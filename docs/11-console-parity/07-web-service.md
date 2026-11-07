@@ -334,7 +334,8 @@ takes 0.1.0.
 
 **Where a crate changes.** The versions are pinned in `Cargo.lock`, as every dependency is. A move
 to a new line, such as 0.2 once it is released, is a task of its own. That task runs the tests of
-each rule and both fuzz targets again, and ADR-343 gets a line for the new versions. A crate that
+each rule and both fuzz targets again. It comes with a new ADR that amends point 4 of ADR-343
+(review A343-009). The log is append-only, so a note under ADR-343 names the new ADR. A crate that
 stops being kept is replaced the same way, because the reader uses only its types, its KDF and its
 ciphers.
 
@@ -373,9 +374,11 @@ value.
 the binary over a channel, as the cache routes reach the cache. The task is the one writer of
 `secrets/node/` while the server runs.
 
-**A value that a running source reads is tried first.** Take a source of the running revision that
-reads this secret. An example is `tls_pkcs12_file` for `tls_pkcs12_password`. The task opens that
-file with the new value before it writes anything. A clear tries the empty password the same way.
+**A value that a certificate source reads is tried first.** Take a certificate source of the running
+revision that reads this secret. An example is `tls_pkcs12_file` for `tls_pkcs12_password`. The task
+opens that file with the new value before it writes anything. A clear tries the empty password the
+same way. A secret that only a route reads is not tried, such as the password of the proxy of
+feature 08. The next request takes it, with `reload: next_request` (review A343-001).
 
 - Where the file opens, the write goes on.
 - Where it does not, the route answers 422 with the rule token `secret-refused`, with the reason,
@@ -486,14 +489,20 @@ routes. Each prints the result of the reload.
   under the lock of the state root, in the order of a write above. That is the way out of a start
   that a password stops. `tadoru acme rotate-account-key` is the precedent. With the server stopped
   there is no running source, so nothing is tried first. The next start reads the file.
+- Run as root over a state root of another user, `set` and `clear` refuse, as `tadoru restore` does.
+  A file of root counts as unreadable at the next start, and stops it again. The manual runs the
+  command as the service account (review A343-008).
 
 ### A certificate that the server makes (decisions 326 and 330)
 
 `tls_self_signed = true` in `node.toml` is a fourth source. The check refuses it beside another
 source.
 
-**The certificate.** A key of ECDSA P-256 and a certificate that signs itself, made with `rcgen` and
-the `ring` provider (ADR-001). `rcgen` becomes a dependency of the binary, beside its use in tests.
+**The certificate.** A key of ECDSA P-256 and a certificate that signs itself, made by the writer of
+`acme::der` with `ring` (decision 347). That writer already makes the certificate of the challenge
+of TLS-ALPN-01. It is made wider for IP names in `subjectAltName` and for a key that it is given. So
+`08-encrypted-transports/06-acme.md` keeps its rejection of `rcgen` at run time, and `rcgen` stays a
+dependency of the tests alone (review A343-002).
 
 - Its `subjectAltName` holds `tls_server_name` where it is set, each IP address of the encrypted
   listeners and of the doors of the console and the API, and `localhost`. The names are lowercase,
@@ -518,13 +527,19 @@ makes the first certificate at once, before the commit. So the listeners have it
 - A new generation writes its directory, syncs both files and the directory, then writes `current`
   to a temporary name, renames it into place, and syncs `pki/self-signed/`. The rename of `current`
   is the commit.
+- A preflight writes only the directory of its generation. The commit of its revision renames
+  `current`. A revision that a later check refuses leaves a directory that the next start removes,
+  so its fingerprint never serves (review A343-012).
 - `current` is written under the lock of the certificate slots of the listeners, with the guard of
   the revision and the source generation, as the `current` of ACME is. So a stale renewal cannot
   rename `current` after a newer one.
 - The store keeps exactly two generations: the one that `current` names and the one before it. A
   start removes every other directory, such as one that a crash left before its commit.
 - A start reads `current`, and checks that its key matches its certificate. A pair that does not
-  match stops the start, as a bad key file does (`08-encrypted-transports/01-dot.md`).
+  read, or does not match, stops the start, as a bad key file does
+  (`08-encrypted-transports/01-dot.md`). A start with no `current` finds no generation that serves.
+  It removes the other directories, and makes a new certificate (review A343-015).
+- `<serial>` is the serial number of the certificate, in hexadecimal.
   `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
   server then makes a new certificate, with a new fingerprint.
 
@@ -576,8 +591,9 @@ turns each request stream of `h3` into an `http::Request` with a body that strea
 router, and writes the response back.
 
 - Before the router, the adapter puts the address of the QUIC peer into the request, where a TCP
-  door puts its peer today. So the remote layer of today (`api/src/guard.rs`) runs before the role
-  guard, as on TCP: it reads the trust of the peer and the header of a proxy.
+  door puts its peer today. It inserts no peer credential, as point 6 of ADR-088 says for a TCP door
+  (review A343-014). So the remote layer of today (`api/src/guard.rs`) runs before the role guard,
+  as on TCP: it reads the trust of the peer and the header of a proxy.
 
 - The same router serves both, and a request over HTTP/3 meets the same layers. They are the
   session, the forgery token of a write, and the rate limits of a login. They are also the limit of
@@ -614,6 +630,10 @@ of the console there, and the DoH3 listener takes the handshake with the same ce
 `http3_listen` also holds. It does so whatever `console_http3` says, as it refuses two TCP doors on
 one port today.
 
+A `node.toml` that holds such a pair loads today. After the upgrade it stops loading, at a start and
+at the next revision. The refusal names both lists, and `manual/troubleshooting.md` gives its row
+with the upgrade that causes it (review A343-013).
+
 **The bounds.** The values of the DoH3 listener of `server/src/quic.rs` and of the TCP doors of the
 console (`10-web-console/01-console-listener.md`):
 
@@ -630,6 +650,11 @@ console (`10-web-console/01-console-listener.md`):
 | Idle timeout                                  | 30 seconds                                                         |
 
 - TLS 1.3 alone, which QUIC always is, so ADR-100 holds, with the certificate of the node.
+- Tickets come from a ticketer of the UDP doors, apart from DoQ and DoH3, with no store of sessions
+  (decision 348, review A343-005). It is built with each configuration, as `api::tls::server_config`
+  builds one for the TCP doors (ADR-100, ADR-175 point 7). The bounded keys of ADR-305 point 9
+  (`server::tickets::Tickets`) do not reach the UDP doors, as they do not reach the TCP doors.
+  Bounded keys for the doors need `Tickets` to move first to a crate that `api` can use.
 - No 0-RTT. A request in 0-RTT data can be replayed (RFC 9001 section 4.6), and a write of the API
   must not run twice. With `max_early_data_size` at 0, a resumed client sends no early data that the
   server reads, and its first request waits for the handshake.
@@ -698,22 +723,28 @@ Task 2 writes three, after ADR-342 of feature 06:
 
 - **ADR-343.** "A certificate can come from a PKCS #12 file that a reader of our own opens, and a
   node keeps its own secrets in files of mode 0600 that a route and the socket write". It extends
-  ADR-059 and ADR-012 rule 5, and amends point 3 of ADR-025 for the three routes of a secret. Its
-  points are the third source, the checks of a key file, and the rules and bounds of the reader. It
-  names the crates of RustCrypto with their versions, why it takes no pre-release, and what a change
-  of a crate takes. It gives the hand-off to the judge of `certificates.rs`, so ADR-061 stands. It
-  also gives the directory `secrets/node/`, the order of a write, the try before it, and the
-  generation of each name. Its last points are the routes, the grant to the socket, the command with
-  the server stopped, and that no route returns a value.
+  ADR-059 and ADR-012 rule 5, and amends point 3 of ADR-025 for the three routes of a secret. A PKCS
+  #12 file is a third source of the certificate of the node, so it amends point 3 of ADR-088 too. It
+  says that `x509-cert`, which `pkcs12` uses, joins the readers of X.509 that the binary holds:
+  `x509-parser` for the dates, as ADR-061 says, `webpki`, and the reader of `acme::der`. Its points
+  are the third source, the checks of a key file, and the rules and bounds of the reader. It names
+  the crates of RustCrypto with their versions, why it takes no pre-release, and what a change of a
+  crate takes. It gives the hand-off to the judge of `certificates.rs`, so ADR-061 stands. It also
+  gives the directory `secrets/node/`, the order of a write, the try before it, and the generation
+  of each name. Its last points are the routes, the grant to the socket, the command with the server
+  stopped, and that no route returns a value.
 - **ADR-344.** "A node can make a certificate of its own, from its first start, kept, renewed with
   its key, with its fingerprints over the socket". It amends point 3 of ADR-088, and supersedes the
-  rejected option of ADR-088 and the line of `10-web-console/01-console-listener.md`. Its points are
-  that it is opt-in, and the first certificate from the clock floor. They are also its store, its
-  names, its renewal with the same key, and its fingerprints. ACME keeps no placeholder.
-- **ADR-345.** "The doors of the console can answer over HTTP/3". It extends ADR-088 and ADR-100.
-  Its points are `console_listen` alone, the same router, no 0-RTT and no migration. It also gives
-  the client of a proxy with ADR-089 whole, and `Alt-Svc` only for a direct peer and a door that
-  serves. Its last points are the UDP port of a door kept from the DNS listeners, and the bounds.
+  reason of the rejected option of ADR-088 and of the line of
+  `10-web-console/01-console-listener.md`. The writer of `acme::der` makes the certificate (decision
+  347). Its points are that it is opt-in, and the first certificate from the clock floor. They are
+  also its store, its names, its renewal with the same key, and its fingerprints. ACME keeps no
+  placeholder.
+- **ADR-345.** "The doors of the console can answer over HTTP/3". It extends ADR-088, ADR-100,
+  ADR-175 and ADR-305, with the ticketer of the UDP doors (decision 348). Its points are
+  `console_listen` alone, the same router, no 0-RTT and no migration. It also gives the client of a
+  proxy with ADR-089 whole, and `Alt-Svc` only for a direct peer and a door that serves. Its last
+  points are the UDP port of a door kept from the DNS listeners, and the bounds.
 
 The rest needs no ADR. The name, the watch, the help page and the shared port are settings and rules
 of a listener.
@@ -734,6 +765,11 @@ of a listener.
 6. Zeus, for WS-A-003: the reader does the work of the container alone, and hands the chain and the
    key to the judge of `certificates.rs`. The chain is ordered by the names, with no check of a
    signature. ADR-061 stands whole.
+7. 347 (Zeus, after the review of the ADRs): the writer of `acme::der`, made wider for IP names and
+   a given key, makes the certificate of the node. `rcgen` stays a dependency of the tests alone.
+8. 348 (Zeus, after the review of the ADRs): the HTTP/3 doors take tickets from a ticketer of their
+   own, built with each configuration, with no store of sessions. The bounded keys of `server` do
+   not reach them, as they do not reach the TCP doors.
 
 ## Tasks
 
@@ -746,7 +782,7 @@ about 400 changed lines of code and docs, with its tests on top. The estimate of
 brackets.
 
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
-- [ ] 2. Docs: ADR-343, ADR-344 and ADR-345 in `docs/00-project/02-decisions.md`, the rows of
+- [x] 2. Docs: ADR-343, ADR-344 and ADR-345 in `docs/00-project/02-decisions.md`, the rows of
       `secrets/node/` and `pki/self-signed/` in `docs/00-project/05-storage-layout.md`, and the line
       of `10-web-console/01-console-listener.md` that ADR-344 supersedes. [about 350]
 - [ ] 3. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
@@ -816,8 +852,9 @@ brackets.
       - no echo on a terminal [about 300]
 - [ ] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
       state root. `manual/cli.md` and `manual/troubleshooting.md`, with the start that a password
-      stops. Tests: a write with the server stopped, the refusal while it runs, and a start after it
-      reads the new value. [about 200]
+      stops. Tests: a write with the server stopped, and the refusal while it runs. A run as root
+      over a state root of another user is refused, and a start after a write reads the new value.
+      [about 200]
 - [ ] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
       of the empty password, rules 1 to 4, and the budget of the KDFs, with the bounds of a fuzz
       build. The crates of the table, at their versions. The `description` of `config` names the
@@ -870,7 +907,11 @@ brackets.
       - a crash before the rename of `current`: the start serves the old one and removes the new
         directory
       - a stale renewal after a newer one: `current` keeps the newer one
-      - a key that does not match its certificate: the start stops, and the way out works
+      - a key that does not match its certificate, and a pair that does not read: the start stops,
+        and the way out works
+      - no `current`: the start makes a new certificate
+      - a revision whose preflight made a generation and that a later check refuses: `current`
+        does not move, and the next start removes the directory
       - exactly two generations stay [about 350]
 - [ ] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
       problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
@@ -879,8 +920,10 @@ brackets.
       preflight, from the clock floor. A new one once the clock is trusted, and a new one at a
       change of names. Renewal with the same key, and the fingerprints in the health and in
       `tadoru health`. `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/console.md`.
+      `acme::der` writes the certificate, made wider for IP names and a given key (decision 347).
       Tests:
-      - the names of `subjectAltName`, in one spelling, and 397 days
+      - the names of `subjectAltName`, in one spelling, and 397 days, read by `x509-parser` and
+        by `openssl x509`
       - a first start with a clock that the gate does not trust: a certificate from the clock floor,
         and a new one once it trusts the clock
       - a revision with new names: a new certificate in its preflight
@@ -906,6 +949,9 @@ brackets.
         the handshake
       - past the bound of connections, of one peer, and of requests: refused
       - a new certificate serves the next handshake, and migration stays off after it
+      - a resumed client gets a ticket of the UDP doors, and a ticket of DoH3 does not open there
+      - the upgrade of a `node.toml` with a `console_listen` port that `http3_listen` holds: the
+        start refuses, with the row of `manual/troubleshooting.md`
       - `api_listen` answers no QUIC [about 400]
 - [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer. Tests:
       - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`

@@ -1386,6 +1386,11 @@ means a proxy that somebody set up wrong. No line carries a password, a token or
 - A certificate that the server makes itself where no source is named. A browser warns about a
   self-signed certificate on every visit, and an operator who accepts that once accepts it for an
   attacker too. A node with no certificate source uses the socket, or names a certificate.
+  **Its reason is superseded by ADR-344:** `tls_self_signed = true` lets an operator turn on a
+  certificate that
+  the node makes. The node keeps it, renews it with its key, and gives its fingerprints over the
+  socket (`11-console-parity/07-web-service.md`). The server still makes none where no source is
+  named.
 - CORS for a console on another origin (gap A3).
 - The address in the audit rows, which phase 16 owns.
 - Per-page policies, until the console writes a map of hashes per page.

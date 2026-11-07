@@ -39,6 +39,8 @@ with something else that answers differently.
 | The log files                         | Node                                   | No                                         |
 | Zone signing keys                     | Cluster, by secret command             | Yes, encrypted                             |
 | ACME material and the node key        | Node                                   | Yes, encrypted                             |
+| The secrets of a node                 | Node                                   | Yes, encrypted                             |
+| The certificate that the node makes   | Node                                   | Yes, encrypted                             |
 | DHCP leases (phase 15)                | Node                                   | Yes, once they exist                       |
 
 Scope is about the content, not about the file: every path in both trees is a local file
@@ -156,6 +158,7 @@ unencrypted.
 | `trust-anchors.toml`             | The root's keys as RFC 5011 tracks them, and the time of the last query to the root | No | The server starts from the keys built into it. A key it learned since that build is learned again, with a new hold-down | No |
 | `trust-anchors.toml.damaged`     | The last file that a start refused as damaged, kept for the operator | No | Nothing. The server never opens it | No |
 | `secrets/dnssec/<zone-id>/`      | Zone signing keys                                                 | Yes                                         | The zone cannot be signed, and the parent's DS record changes | Yes    |
+| `secrets/node/<name>`            | A secret of this node, one file for each name of a closed set, the password of a PKCS #12 file first (ADR-343). The secret task writes a temporary file beside it, and a start removes one that a stopped write left | No: no command carries it to another node | The secret counts as not set. A source that reads it then fails: a PKCS #12 file that needs its password does not open, and a start stops. `tadoru secret set` writes it again, with the server stopped too | Yes |
 | `pki/acme/accounts/<directory-id>/key.pem` | The ACME account key of one directory, PKCS #8 PEM | No | The next order makes a new account. The old one can no longer revoke what it ordered | Yes |
 | `pki/acme/accounts/<directory-id>/key.next.pem` | The new account key of a rotation that did not finish | No | The authority may hold this key alone, and then no order can sign for the account. Run the rotation again before it goes | Yes |
 | `pki/acme/accounts/<directory-id>/account.toml` | The directory URL, the account URL, the time it was made | No | The next order finds the account again with the key | No, but 0600 in its 0700 directory |
@@ -164,6 +167,9 @@ unencrypted.
 | `pki/acme/certificates/<serial>-<digest>/order.toml` | The names, the directory, the order URL, and the renewal information state | No | As for its chain | No, but 0600 |
 | `pki/acme/challenges.toml`       | The DNS-01 challenge records that a zone holds or may hold, from before each add until its removal settles | No | A record stays in its zone until an operator deletes it | No, but 0600 |
 | `pki/acme/current`               | Which certificate directory serves                                 | No                                          | The listeners keep serving what they loaded. A restart serves nothing and orders at once, which spends one of the limits of the authority | No, but 0600 |
+| `pki/self-signed/<serial>/key.pem` | The key of the certificate that the node makes, ECDSA P-256 (ADR-344). Each renewal keeps it | No | The pair no longer reads, and the next start stops, as for a key that does not match its certificate. Removing `pki/self-signed/` whole lets the next start make a new key and certificate, with new fingerprints, and each pin of a client then fails | Yes |
+| `pki/self-signed/<serial>/chain.pem` | The certificate that the node makes, which signs itself | No | As for its key | No, but 0600 |
+| `pki/self-signed/current`         | Which generation of the certificate that the node makes serves. The store keeps it and the one before | No | The next start finds no generation that serves. It removes the other directories, and makes a new key and certificate, with new fingerprints, and each pin of a client then fails | No, but 0600 |
 | `cluster/node-key.pem`           | This node's identity                                              | No                                          | The node joins the cluster again as a new member              | Yes    |
 
 `<directory-id>` is the host name of the directory URL, a hyphen, and the first 8 hex digits of the
@@ -171,7 +177,10 @@ SHA-256 of the whole URL, so staging and production keep separate accounts. `<se
 serial number of the leaf and 16 octets of the SHA-256 of the chain, in hexadecimal, so two chains
 never share a directory. Every directory under `pki/acme/` is 0700 and every file 0600, as
 `08-encrypted-transports/06-acme.md` says. The task keeps the certificate that served last beside
-the current one, and deletes older ones.
+the current one, and deletes older ones. Every directory under `pki/self-signed/` is 0700 and every
+file 0600 too. `<serial>` under `pki/self-signed/` is the serial number of the certificate, in
+hexadecimal. A start keeps only the generation that `current` names and the one before it
+(ADR-344).
 
 Rules:
 
@@ -296,6 +305,8 @@ place" in `11-console-parity/04-logs-and-stats.md` gives the steps.
 | Anything the tables mark secret       | service account | 0600, directory 0700        |
 | `STATE_ROOT/telemetry.sqlite` and its journals | service account | 0600          |
 | `STATE_ROOT/telemetry.place`          | service account | 0600                        |
+| `STATE_ROOT/secrets/node/` and each secret | service account | 0600, directory 0700 |
+| `STATE_ROOT/pki/self-signed/` and its files | service account | 0600, directory 0700 |
 | `STATE_ROOT/logs/` and each log file  | service account | 0600, directory 0700        |
 | `RUNTIME_ROOT/telemetry-<id>/` and the files of the store | service account | 0600, directory 0700 |
 | The cache snapshot and its temporary file | service account | 0600                    |
@@ -325,11 +336,14 @@ then refuses the update or stops the zone. Other files of the state root keep th
 The TLS certificate and its key (`08-encrypted-transports/01-dot.md`) can live outside both
 roots, at the paths that `tls_certificate_file` and `tls_private_key_file` name. The operator
 owns them, often through certbot, and the server only reads them (ADR-059).
+A PKCS #12 file, which `tls_pkcs12_file` names, holds a certificate and its key in one file. It
+takes the rules of the key file, and the server only reads it (ADR-343).
 
 | Path                    | Owner             | Mode the server accepts            | Same on every node | In a backup | Secret |
 | ----------------------- | ----------------- | ---------------------------------- | ------------------ | ----------- | ------ |
 | `tls_certificate_file`  | root or service   | no group or other write bit        | No                 | No          | No     |
 | `tls_private_key_file`  | root or service   | no other bit, no group write bit   | No                 | No          | Yes    |
+| `tls_pkcs12_file`       | root or service   | no other bit, no group write bit   | No                 | No          | Yes    |
 
 A restore on a new machine does not bring these files back. The operator puts them at the same
 paths, or the revision that names them is refused.
@@ -350,6 +364,8 @@ One writer per file, with one exception at the end of this section:
 | `cache/snapshot.bin` | the snapshot task of the binary, one job at a time                      |
 | `trust-anchors.toml` | the binary: the start, then the anchor task                             |
 | `pki/acme/`        | the ACME renewal task of the binary, one order at a time. `current` is written under the lock of the certificate slots of the listeners. `tadoru acme rotate-account-key` writes the account key with the server stopped, under the state root's lock |
+| `pki/self-signed/` | the binary. A preflight writes the directory of a new generation. The commit of its revision renames `current` under the lock of the certificate slots of the listeners, as for ACME. The hourly check of the end and the first trusted clock make a new generation the same way. A start checks the end, removes the other directories, and makes a certificate where none serves (ADR-344) |
+| `secrets/node/`    | the secret task of the binary, which the routes of a secret reach over a channel. `tadoru secret set` and `clear` write it with the server stopped, under the lock of the state root (ADR-343) |
 | `auth.sqlite`      | the auth manager. `tadoru rewrite` replaces it whole with the server stopped, under the lock of the state root and with `auth.gate` and `auth.lock` exclusive (ADR-330) |
 | `serials.sqlite`   | `config`, through the command applier and the generation path, as the one writer of the zones (ADR-194). `tadoru zone witness` and `tadoru restore` write it with the server stopped, under the lock of the state root. `tadoru rewrite` replaces it whole the same way, with every row (ADR-330) |
 | `record_times.sqlite` | the command applier of `config`, under its lock, after each change of a zone commits and before the view is published (ADR-307). `tadoru restore` deletes it with the server stopped, under the lock of the state root, and `tadoru rewrite` replaces it whole the same way, with every row (ADR-330) |

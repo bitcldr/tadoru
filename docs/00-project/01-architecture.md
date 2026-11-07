@@ -77,6 +77,13 @@ Dependency rules that prevent cycles (from external review):
   and `GET /api/logs` reads. The formats of a line and the threads of the sinks stay in the binary.
   The binary depends on `api` already, so no edge is new (ADR-339,
   `11-console-parity/04-logs-and-stats.md`).
+- `api` also serves the doors of `console_listen` over HTTP/3 where `console_http3` is on, with
+  `quinn`, `h3` and `h3-quinn`, which the workspace holds for the DoH3 listener of `server`. The
+  rule above holds: `api` never depends on `server` (ADR-345,
+  `11-console-parity/07-web-service.md`).
+- The routes of a secret of the node, under `/api/node/secrets`, send the value to the secret task
+  of the binary over a channel, so `api` writes no file. That task is the one writer of
+  `secrets/node/` while the server runs (ADR-343).
 - `api` depends on `zone` for the zone routes: the id of a zone read from a path, the records,
   the state and the freeze of each zone of the running revision, and each line of a change of
   records, which `zone::read_line` reads (`09-authoritative-zones/07-zone-types.md`).
@@ -110,6 +117,9 @@ Dependency rules that prevent cycles (from external review):
   that `acme` writes to the listeners. Nothing on the query path depends on it. Its protocol part
   (`jws.rs`, `der.rs`, `order.rs`) has no IO, in the shape of ADR-044
   (`08-encrypted-transports/06-acme.md`).
+- `config` holds the reader of a PKCS #12 file (`config/src/pkcs12.rs`), over the parts of
+  RustCrypto. It opens the container, and hands the chain and the key to the judge of the binary in
+  `tadoru/src/certificates.rs`. So it judges no certificate (ADR-343, ADR-061).
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It reads a list file through the config manager, from the generation of a revision
   (ADR-337). It depends on `blocklist` and on `config`, and nothing on the query path depends on

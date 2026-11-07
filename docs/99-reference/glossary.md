@@ -40,6 +40,7 @@ abbreviations on first use; this is the quick lookup.
 | Cut                                   | A zone cut: the name where a parent zone hands a child zone to other servers, with NS records. A signed parent puts DS records there |
 | DANE                                  | DNS-Based Authentication of Named Entities ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698))                                                                                                  |
 | DDR                                   | Discovery of Designated Resolvers ([RFC 9462](https://datatracker.ietf.org/doc/html/rfc9462)): how a client finds the encrypted version of its resolver                                                 |
+| DER                                   | Distinguished Encoding Rules: the binary encoding of ASN.1 that certificates and keys use |
 | DHCID                                 | DHCP Identifier record ([RFC 4701](https://datatracker.ietf.org/doc/html/rfc4701)): marks a name as the name a DHCP server registered |
 | DHCP                                  | Dynamic Host Configuration Protocol ([RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131))                                                                                                         |
 | Difference list                       | The difference sequences that one zone can send, oldest first. The server keeps them in memory beside the zone, and each start begins with none (`12-zone-replication/03-ixfr.md`) |
@@ -82,6 +83,7 @@ abbreviations on first use; this is the quick lookup.
 | Journal cut                           | A journal that keeps the frames of another up to a point, made by `tadoru zone journal cut` (ADR-079). Not a zone cut |
 | Journal floor                         | The point the current journal starts from over the files: the header base of the last remake after the journal of the anchor, or else the anchor (ADR-079) |
 | Journal outline                       | A reading of a journal that checks every frame as the full reading does and keeps no record: the header, the end, and a summary of each frame (`journal::outline`, `05-dynamic-updates.md`) |
+| KDF                                   | Key derivation function: turns a password and a salt into a key, as PBKDF2 does |
 | Key tag                               | A 16-bit number that names a DNSKEY in a DS record and an RRSIG. Two keys can share one (RFC 4034 appendix B) |
 | KeyTrap                               | An attack (CVE-2023-50387) with many keys that share a tag and many signatures, which costs a validator billions of checks. ADR-048 bounds it |
 | KSK                                   | Key Signing Key: signs the DNSKEY record set                                                                                                                                                            |
@@ -89,6 +91,7 @@ abbreviations on first use; this is the quick lookup.
 | Lift                                  | The end of a negative trust anchor before its `until`, because the probe found the name validates again (`07-dnssec-validation/04-trust-anchors.md`) |
 | List file                             | The file of a `[[source]]` with a `path`, in `blocklists/` of the config root for an upload. It is configuration, up to 16 MiB under `blocklists/` and 4 MiB elsewhere, and a pass reads it from the generation of its revision (ADR-337) |
 | Lost journal                          | A current journal that its file does not hold whole: the file ends short of a known transaction or holds another journal. A journal recorded in place whose file is missing or cut short is lost too where an update of an earlier run waits. So is a missing file where the ledger cannot be read (ADR-079). Its zone answers SERVFAIL |
+| MAC                                   | Message authentication code: a check value that proves that a holder of the key wrote the data. A PKCS #12 file carries one over its contents |
 | MAILA                                 | Obsolete question-only type 254, "mail agent for this domain" (RFC 1035 section 3.2.3). Never used in practice; we reject it as a record type                                                           |
 | MAILB                                 | Obsolete question-only type 253, "mailbox-related records" (RFC 1035 section 3.2.3). Same treatment as MAILA                                                                                            |
 | Master file                           | The text format a zone is written in (RFC 1035 section 5): one record per line, with `$TTL` and `$ORIGIN` directives                                                                                    |
@@ -106,6 +109,10 @@ abbreviations on first use; this is the quick lookup.
 | OPT                                   | Option: the EDNS pseudo-record (type 41). Message metadata, never zone data ([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891))                                                                 |
 | Opt-out                               | An NSEC3 flag that lets a zone skip unsigned delegations in its chain. A name covered that way is Insecure (RFC 5155 section 6) |
 | OTLP                                  | OpenTelemetry Protocol: export format for logs, metrics, traces                                                                                                                                         |
+| PBES1 / PBES2                         | Password-based encryption schemes 1 and 2 ([RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018)). PBES2 uses PBKDF2 and a cipher such as AES-CBC |
+| PBKDF2                                | Password-based key derivation function 2 ([RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018)), with a count of iterations |
+| PFX                                   | The outer structure of a PKCS #12 file: its safes and its MAC |
+| PKCS #12                              | A file that holds certificates and a key under a password ([RFC 7292](https://datatracker.ietf.org/doc/html/rfc7292)). The server reads one through `tls_pkcs12_file` (ADR-343) |
 | Point of the times                    | The place in the history of a zone that the rows of `record_times.sqlite` match: its records version, a revision and the identity of its record, a digest of the files of the zone, a journal id and a sequence (ADR-307, `09-authoritative-zones/07-zone-types.md`). Not a journal anchor |
 | Prefetch                              | A refresh of a cached answer before it expires, started by a client's hit in the last share of its life (`06-advanced-cache/02-prefetch.md`)                                                            |
 | Proof                                 | The NSEC or NSEC3 sets that show that a name, a type, or the DS set at a cut does not exist. Their signatures must pass. A wildcard answer carries one too, to show that no closer name exists (`07-dnssec-validation/03-denial-of-existence.md`) |
@@ -137,6 +144,7 @@ abbreviations on first use; this is the quick lookup.
 | SOA                                   | Start of Authority record: zone metadata (serial, refresh, retry, expire)                                                                                                                               |
 | Source of synthesis                   | The wildcard `*` at the closest encloser of a name. A wildcard answer comes from it, and an NXDOMAIN proves that it does not exist ([RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 3.3.1) |
 | Span                                  | The range of names one validated NSEC or NSEC3 record proves absent, which aggressive use answers from |
+| SPKI                                  | Subject public key info: the public key of a certificate with its algorithm. A pin of it survives a renewal that keeps the key (ADR-344) |
 | SRV                                   | Service: which host and port provide a named service, with priority and weight ([RFC 2782](https://datatracker.ietf.org/doc/html/rfc2782)). The only common record type carrying a port                 |
 | Stamp of the prune                    | `kept_from` of a command of the ledger: the frame time of the batch that stamped it after the commit of its terminal state, from which its 7 days and 1 hour count (ADR-166) |
 | Start hold                            | The first 7 days and 1 hour of the monotonic clock of a process, in which the prune of the ledger deletes nothing (ADR-166) |
