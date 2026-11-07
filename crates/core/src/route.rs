@@ -559,7 +559,7 @@ impl Routes {
 
 /// Whether `host` is `suffix` or a name under it, by whole labels: `nas.lan` is under `lan`, and
 /// `plan` is not. Both are lower case with no final dot.
-fn under(host: &HostName, suffix: &str) -> bool {
+pub(crate) fn under(host: &HostName, suffix: &str) -> bool {
     let host = host.as_str();
     host == suffix
         || host

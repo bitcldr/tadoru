@@ -156,12 +156,25 @@ The target of the DNS client is a type of its own, beside it:
 
 ```rust
 pub enum ClientTarget {
-    /// An entry that `Forwarder::parse` reads, with its addresses.
-    Entry(Forwarder),
-    /// A host name that waits for its lookup, with the transport, the port and the DoH path.
-    Named { transport: ClientTransport, name: HostName, port: u16, path: Option<UrlPath> },
+    /// A plain address and its port, which `Forwarder::parse` reads, asked over UDP or TCP. The
+    /// fields of `PlainTarget` are private too.
+    Plain(PlainTarget),
+    /// An encrypted entry that `Forwarder::parse` reads, with its addresses.
+    Encrypted(EncryptedForwarder),
+    /// A host name that waits for its lookup: the name, the port, and the transport with the
+    /// DoH path. The fields are private, and `parse` is the one way to make one.
+    Named(NamedTarget),
 }
+
+pub enum ClientTransport { Plain(PlainTransport), Encrypted(Encryption) }
 ```
+
+Task 4a built this shape in place of `Entry(Forwarder)` and a `Named` with an `Option<UrlPath>`.
+`Forwarder::Plain` does not hold the transport, and a plain address can be asked over UDP or TCP.
+The path lives in `Encryption::Https`, so an `https` target with no path, or a `tls` target with
+one, cannot be built. A refusal is a `ClientTargetError`. It holds a `ForwarderError` for each
+rule that a target shares with an entry, so those keep their words, and its own variants for the
+rest.
 
 `ClientTarget::parse(text, transport)` reads `Forwarder::parse` first. Where that fails because the
 text names no address, it reads a host name: `dns.google`, `dns.google:5353`, `tls://dns.google`,
@@ -173,6 +186,14 @@ the two read one syntax. The parts keep their rules:
   DNS. A plain target takes a port from 1 to 65535.
 - A host name follows the rule of the name of a certificate, so `resolver.123` is refused.
 - An `https` target needs its path. A `tls` or `quic` target refuses one.
+- A path can hold parentheses, so `https://dns.example/dns-query(v1)` is a host name with that
+  path. `Forwarder::parse` reads the last parenthesis as the list of addresses. Where that list
+  holds no address and the text has no space, the text is read again as a host name. A list that
+  is not closed, or that names an address, keeps its refusal (review CT-C-002).
+- A name under `onion` is refused in every form, with addresses or without, on the name in lower
+  case with no final dot. Such a name is reached through Tor alone, and the DNS client goes direct
+  (ADR-346, Zeus decision 378). Task 4a adds this refusal, which task 14 of `08-outbound-proxy.md`
+  named, because the DNS client can be reached before that task lands.
 
 The checks, each a `422` that names its field in `setting`:
 
@@ -225,7 +246,7 @@ holds it (decision 3, Zeus decision 271). Its five steps:
    as `sendable` reads it.
 2. A form of translation holds an IPv4 address, and the IPv4 address meets the rule (reviews
    DC-P-001 and DC-A-002). The rule reads the IPv4 address with the logic of RFC 6052 section 2.2
-   that `tadoru_core::Rebinding` uses (`rebinding.rs`, `embedded_ipv4`). Task 4 makes that logic
+   that `tadoru_core::Rebinding` uses (`rebinding.rs`, `embedded_ipv4`). Task 4b makes that logic
    a public helper of `destination`, which `Rebinding` then calls, so the two never differ. The
    forms:
    - the well-known prefix `64:ff9b::/96`
@@ -830,11 +851,17 @@ route, so the route lands with its whole behavior (review DC-P-014).
 - [x] 3. `core` and `config`: `tadoru_core::Forwarder::parse`, the reader of an entry of
       `forwarders`, moved from `config/src/server.rs` with no change of behavior. `config` calls it.
       Tests: every test of the entries of today passes unchanged, and each refusal keeps its words.
-- [ ] 4. `core`: `ClientTarget` and its reader, beside `Forwarder::parse`, and the rule of the
-      target in `destination`: `client_allowed` with its five steps, and the RFC 6052 helper that
-      `Rebinding` now calls. Tests:
+- [x] 4a. `core`: `ClientTarget` and its reader, beside `Forwarder::parse`, with the helpers of
+      the reader that the two share in `forwarder.rs` (Zeus decision 379, review CT-A-008). Tests:
       - each form of `ClientTarget`, its default port for each transport, and each refusal: port 53
         for TLS and QUIC, an `https` target with no path, and `resolver.123`
+      - a name under `onion` refused in every form, in any case, with a final dot and with
+        addresses, and `notonion` and `onion.example` taken (Zeus decision 378, review CT-C-001)
+      - a path with parentheses, with addresses and without, and a parenthesis with no `)`, and a
+        list that names an address, refused (review CT-C-002)
+      - a property test of drawn targets and of text of any shape
+- [ ] 4b. `core`: the rule of the target in `destination`: `client_allowed` with its five steps,
+      and the RFC 6052 helper that `Rebinding` now calls. Tests:
       - each address that `sendable` refuses, and a private address taken
       - each form of translation, with an allowed and a refused IPv4 address inside. The forms
         are the /96 prefix, a `rebind_nat64` /64 prefix, the translated and compatible forms, and
@@ -842,9 +869,14 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - inside `64:ff9b:1::/48`: an address whose four layouts each give an allowed address,
         taken. A /48 address that carries `169.254.169.254`, refused. `64:ff9b:1::808:808`,
         refused, and taken where `rebind_nat64` names `64:ff9b:1::/96` (review DC-C-001)
+      - a prefix of `rebind_nat64` of a length that RFC 6052 does not allow refuses every address
+        inside it (review CT-A-009)
       - `::1` with a listener there taken, and `::` and `::1` not read as compatible
       - a loopback listener for its own transport taken, and refused for another transport, for an
         address of no listener, and after the listener is gone from the list of `DnsListener`
+      - the full text of a loopback refusal, itself and inside a form (review CT-A-001)
+      - a property test against an oracle that reads each form by the text of its RFC (reviews
+        CT-C-003 and CT-A-002)
       - control: every test of `Rebinding` passes unchanged
 - [ ] 5. `resolver`: the pure parts of `dns_client`. `ClientQuery`, `Gate`, the rules of a reply on
       its octets, and the outcomes. No socket. Tests: each rule of a reply (QR, the opcode, the
