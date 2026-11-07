@@ -1262,8 +1262,9 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 # max_invalid_percent = 20
 
-#: The fewest block rules a list may compile to. An empty body, or a maintenance
-#: page, compiles into a set that blocks nothing and says nothing.
+#: The fewest rules a list may compile to: block rules for a list that blocks,
+#: and allow rules for a list that allows. An empty body, or a maintenance page,
+#: compiles into a set that blocks nothing and says nothing.
 #:
 #: Between 1 and 10000000 rules. A source with a path starts from a floor of one
 #: rule rather than a hundred, because a file in this directory is what you
@@ -1329,6 +1330,12 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: More keys are optional per source. Each has a default that is right for the
 #: lists above.
 #:
+#:     action = "block"
+#:
+#: What the rules of the list do. "block" is the default. "allow" reads every
+#: rule of the list as a name to allow, a plain name included, and cancels every
+#: block of the groups that use the list. An allow source takes no exceptions.
+#:
 #:     subtree = true
 #:
 #: Whether a plain name in the list covers the names under it. On by default,
@@ -1360,7 +1367,8 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 
 #: Your own entries {{{
 
-#: Names you block whatever the lists say:
+#: Names you block whatever a block list says. An allow source, and an @@ line
+#: of a source with exceptions = "global", still allow them:
 #:
 #:     [[block]]
 #:     name = "ads.example.net"

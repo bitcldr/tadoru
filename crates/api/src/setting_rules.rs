@@ -602,6 +602,14 @@ mod tests {
             Some(json!("source"))
         );
         assert_eq!(
+            at("BlockingSource", "action", "enum"),
+            Some(json!(["block", "allow", null]))
+        );
+        assert_eq!(
+            at("BlockingSource", "action", "default"),
+            Some(json!("block"))
+        );
+        assert_eq!(
             at("BlockingSource", "subtree", "default"),
             Some(json!(true))
         );
@@ -879,7 +887,10 @@ mod tests {
         let schema = referred(&document, &answer["schema"]).unwrap();
         let checked = nulls_are_allowed(&document, schema, &answer["example"], "Blocking");
         // The control: the example holds nulls of the file and of a source, so the walk reached both.
-        assert_eq!(checked, 16, "eight of the file and eight of its source");
+        assert_eq!(
+            checked, 17,
+            "eight of the file and nine of its source, `action` of a block source included"
+        );
         assert!(!takes_null(&json!({"type": "integer"})));
     }
 

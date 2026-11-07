@@ -2547,6 +2547,179 @@ mod tests {
         );
     }
 
+    /// An allow source compiles every rule of its body as allow, with the global scope, and is held
+    /// to the floor of its allow rules, in a pass and in the load of a start. The body holds two
+    /// plain names, a `||name^` line and an `@@` line, so a floor of five refuses it with the words
+    /// of the action and a floor of four passes it. A start then loads the stored set with the
+    /// global scope, under the key of the allow source. A change of the action back to block gives
+    /// the source another key, and leaves the stored set unloaded. Break: compile with the block
+    /// reading, take `exceptions` in place of the scope, hold the gate of the pass or of the load
+    /// to block rules, or leave the action out of the fingerprint.
+    #[tokio::test]
+    async fn an_allow_source_is_held_to_its_allow_rules_with_the_global_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(
+            root.join("blocklists/fixes.txt"),
+            "a.example.com\nb.example.com\n||c.example.org^\n@@||ok.example.net^\n",
+        )
+        .unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let file = |action: &str, floor: u32| {
+            std::fs::write(
+                root.join("blocking.toml"),
+                format!(
+                    "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\n\
+                     {action}min_rules = {floor}\n"
+                ),
+            )
+            .unwrap();
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
+        };
+        let allow = "action = \"allow\"\n";
+
+        let strict = file(allow, 5);
+        let source = strict.sources()[0].clone();
+        let (outcome, compiled) = pass_over(
+            None,
+            &source,
+            &roots,
+            None,
+            strict.limits_for(&source),
+            None,
+        )
+        .await;
+        let Outcome::Refused { why, .. } = &outcome else {
+            panic!("four allow rules passed a floor of five: {outcome:?}");
+        };
+        assert_eq!(
+            why,
+            &gate::Refusal::TooFew {
+                rules: 4,
+                floor: 5,
+                action: blocklist::Action::Allow,
+            }
+        );
+        assert!(why.to_string().contains("allow rules"), "{why}");
+        assert!(compiled.is_none());
+
+        let loose = file(allow, 4);
+        let source = loose.sources()[0].clone();
+        let (outcome, compiled) =
+            pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        let compiled = compiled.expect("a compiled set");
+        assert_eq!(compiled.scope, blocklist::Exceptions::Global);
+        assert_eq!(compiled.rules.rules_of(blocklist::Action::Allow), 4);
+        assert_eq!(compiled.rules.rules_of(blocklist::Action::Block), 0);
+        for name in [
+            &[b"a".as_slice(), b"example", b"com"][..],
+            &[b"x", b"c", b"example", b"org"],
+        ] {
+            let key = blocklist::Key::new(name.iter().copied()).unwrap();
+            assert!(
+                matches!(compiled.decide(&key), blocklist::Decision::Allowed(_)),
+                "{name:?}"
+            );
+        }
+
+        // A restart: the stored set loads with the global scope, under the key of the allow source.
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, loose.sources(), &loose, &sources).await;
+        let serving = sources.load();
+        let set = serving
+            .get(&key)
+            .expect("the stored set of the allow source");
+        assert_eq!(set.scope, blocklist::Exceptions::Global);
+        assert_eq!(set.rules.rules_of(blocklist::Action::Allow), 4);
+        let strict = file(allow, 5);
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, strict.sources(), &strict, &sources).await;
+        assert!(
+            sources.load().is_empty(),
+            "a stored set of four allow rules loaded under a floor of five"
+        );
+
+        // The same source turned back to block: the stored set was compiled as allow, so it does
+        // not load, and the pass reads the file again.
+        let block = file("", 1);
+        assert_ne!(
+            block.sources()[0].inputs(),
+            source.inputs(),
+            "a block source has the key of the allow source of before"
+        );
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, block.sources(), &block, &sources).await;
+        assert!(
+            sources.load().is_empty(),
+            "a set compiled as allow loaded for a block source"
+        );
+    }
+
+    /// A block source keeps its stored set across the upgrade that brought the key `action`. The
+    /// pass writes the fingerprint of the build before the key into the artifact, the literal that
+    /// `config` holds for the default settings, and a start serves that artifact. Break: hash the
+    /// action of a block source into its fingerprint.
+    #[tokio::test]
+    async fn a_block_source_keeps_its_stored_set_across_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(root.join("blocklists/ours.txt"), "a.example.com\n").unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root.clone()),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let source = blocking.sources()[0].clone();
+        let (outcome, _) = pass_over(
+            None,
+            &source,
+            &roots,
+            None,
+            blocking.limits_for(&source),
+            None,
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+
+        let before = "ab1bd3845f76b4618ec9f6954415095917c2cb0c65040a76b78073360121be26";
+        let found = store::held(&roots.state.path, source.id()).expect("a matched pair");
+        assert_eq!(found.artifact.inputs.to_string(), before);
+
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        load(&roots, blocking.sources(), &blocking, &sources).await;
+        let key = blocklist::SourceKey::new(
+            source.id().clone(),
+            blocklist::Checksum::parse(before).expect("a checksum"),
+        );
+        assert!(
+            sources.load().get(&key).is_some(),
+            "the stored set of a block source did not load under the fingerprint of before"
+        );
+    }
+
     /// A 304 publishes the stored set of a block source with the scope of the source, and holds it
     /// to the floor of its block rules, as the load of a start does. The body holds two block rules
     /// and three `@@` rules under `exceptions = "global"`, so a floor of three refuses the stored
@@ -2930,6 +3103,24 @@ mod tests {
         assert!(
             !deadline.stands_for(&of("https://lists.example.com/one.txt", false), same),
             "a compile setting that changed empties the source until it is read again"
+        );
+        // So does a change of the action, which the fingerprint holds for an allow source.
+        let allow = config::blocking::Blocking::validate(
+            config::raw::Blocking {
+                source: Some(vec![config::raw::Source {
+                    id: Some(String::from("ours")),
+                    url: Some(String::from("https://lists.example.com/one.txt")),
+                    action: Some(String::from("allow")),
+                    ..config::raw::Source::default()
+                }]),
+                ..config::raw::Blocking::default()
+            },
+            std::path::Path::new("blocking.toml"),
+        )
+        .expect("a checked file");
+        assert!(
+            !deadline.stands_for(&allow.sources()[0], same),
+            "a source turned to allow waits for its old deadline"
         );
         // A threshold an operator just changed is read now as well. They are fixing a refusal they
         // read a minute ago, and a day is not an answer to that. Found by review.

@@ -22,6 +22,10 @@ pub struct Rule {
     /// Whether the check refuses an entry of an array of tables that leaves the key out, such as
     /// `id` of a `[[source]]`. A setting of the file is never required.
     pub required: bool,
+    /// Whether a block that a `PATCH` writes leaves the key out at its default even where the block
+    /// of the file wrote it. Only `action` of a `[[source]]`, so a file written back never carries
+    /// `action = "block"`, which an older build refuses (`11-console-parity/02-allow-and-block-lists.md`).
+    pub left_out_at_default: bool,
 }
 
 /// One bound of a setting that a keyword of JSON Schema can say.
@@ -66,6 +70,7 @@ impl Rule {
             applies: Applies::AtOnce,
             default: None,
             required: false,
+            left_out_at_default: false,
         }
     }
 
@@ -87,6 +92,15 @@ impl Rule {
     pub const fn required(self) -> Self {
         Self {
             required: true,
+            ..self
+        }
+    }
+
+    /// The same rule, for a key that a block written by a `PATCH` leaves out at its default even
+    /// where the block of the file wrote it.
+    pub const fn left_out_at_default(self) -> Self {
+        Self {
+            left_out_at_default: true,
             ..self
         }
     }
@@ -1119,9 +1133,9 @@ mod tests {
             }
         }
         assert_eq!(
-            defaults, 9,
-            "dnssec, rebind_protection, probe, subtree, exceptions, format, action, invert and \
-             blocking have defaults"
+            defaults, 10,
+            "dnssec, rebind_protection, probe, action and subtree, exceptions and format of a \
+             source, action and invert of a pattern, and blocking have defaults"
         );
     }
 

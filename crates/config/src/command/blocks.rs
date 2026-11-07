@@ -34,7 +34,18 @@ pub(super) fn replace_blocks(
     array: &ArrayOfTables,
     value: Option<&str>,
 ) -> Result<String, CommandError> {
-    let changed = blocks_in_text(file, text, array, value)?;
+    let changed = blocks_in_text(file, text, array, value, Defaults::LeftOut)?;
+    // The check reads some keys by their presence, as `exceptions` on an allow source, whose
+    // default the blocks leave out. So the entries as they were sent, with every key they wrote,
+    // are checked too, before anything compares with the file. A refusal of them alone is the
+    // answer, so one request gets one answer whatever the file held before (review LK-001).
+    let sent = blocks_in_text(file, text, array, value, Defaults::AsSent)?;
+    if sent != changed
+        && let Some(refused) = refusal_of(file, &sent, array)
+        && refusal_of(file, &changed, array).is_none()
+    {
+        return Err(refused.into());
+    }
     if changed != text && same_tables(file, text, &changed, array) {
         return Ok(text.to_string());
     }
@@ -93,6 +104,39 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
     }
 }
 
+/// What the check of the file says of `text`, where it refuses it. A text that is not TOML is
+/// left to the write path, which refuses it with its line.
+fn refusal_of(file: &Path, text: &str, array: &ArrayOfTables) -> Option<ConfigError> {
+    match array.same {
+        Same::Server(_) => toml::from_str::<crate::raw::Server>(text)
+            .ok()
+            .and_then(|raw| crate::Server::validate(raw, file).err()),
+        Same::Blocking(_) => toml::from_str::<crate::raw::Blocking>(text)
+            .ok()
+            .and_then(|raw| crate::Blocking::validate(raw, file).err()),
+        Same::Zone(_) => toml::from_str::<crate::raw::Zone>(text)
+            .ok()
+            .and_then(|raw| {
+                crate::zones::validate_meta(&raw, file)
+                    .and_then(|meta| crate::zones::overrides_of(&raw, &meta, file))
+                    .err()
+            }),
+        Same::Clients(_) => toml::from_str::<crate::raw::Clients>(text)
+            .ok()
+            .and_then(|raw| crate::clients::validate(raw, file).err()),
+    }
+}
+
+/// Which keys at their default a block keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Defaults {
+    /// What the file is written with: a key at its default is left out, unless the block at the
+    /// same place of the file wrote it and its rule does not leave it out there too.
+    LeftOut,
+    /// Every key that the entry sent, for the check of what was sent.
+    AsSent,
+}
+
 /// The place of one block in the text: where the comment lines above it start, where its header
 /// line starts, and the end of the line where its last value ends.
 struct Place {
@@ -115,6 +159,7 @@ fn blocks_in_text(
     original: &str,
     array: &ArrayOfTables,
     value: Option<&str>,
+    defaults: Defaults,
 ) -> Result<String, CommandError> {
     let setting = array.setting;
     let path: Vec<&str> = setting.split('.').collect();
@@ -234,7 +279,7 @@ fn blocks_in_text(
     let mut blocks: Vec<String> = entries
         .iter()
         .enumerate()
-        .map(|(at, entry)| block_of(array, entry, old.get(at).copied(), line_end))
+        .map(|(at, entry)| block_of(array, entry, old.get(at).copied(), line_end, defaults))
         .collect();
     // An empty list of an array whose table means something keeps that table: where the file holds
     // no header of it, its header goes where the first block stood, or at the end.
@@ -505,6 +550,7 @@ fn block_of(
     entry: &toml_edit::InlineTable,
     old: Option<&toml_edit::Table>,
     line_end: &str,
+    defaults: Defaults,
 ) -> String {
     let keys: Vec<&str> = array.setting.split('.').collect();
     let mut block = format!("[[{}]]{line_end}", header(&keys));
@@ -521,7 +567,15 @@ fn block_of(
         let at_default = rule
             .default
             .is_some_and(|default| same_value(value, default));
-        if !at_default || old.is_some_and(|old| old.contains_key(rule.setting)) {
+        let kept = match defaults {
+            Defaults::AsSent => true,
+            Defaults::LeftOut => {
+                !at_default
+                    || (!rule.left_out_at_default
+                        && old.is_some_and(|old| old.contains_key(rule.setting)))
+            }
+        };
+        if kept {
             line(rule.setting, value);
         }
     }
@@ -698,6 +752,94 @@ mod tests {
             Some(applied.revision)
         );
         assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
+    }
+
+    /// `exceptions` on an allow source is refused through the write path whatever the file held
+    /// before, though the blocks leave `exceptions = "source"` out at its default: with no source,
+    /// over a source that wrote no `exceptions`, over one that wrote it, and over the same allow
+    /// source with no `exceptions`, where the text with the default left out is the file as it is.
+    /// Each word is refused, each refusal names the setting and the source, and the revision and
+    /// the file stay. The control: a block source takes the key at its default. Break: check only
+    /// the text with defaults left out, or compare with the file before the check of what was sent
+    /// (review LK-001).
+    #[test]
+    fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
+        use crate::command::tests::{command, manager};
+        let path = || std::path::PathBuf::from("blocking.toml");
+        let files = [
+            "refresh_hours = 12\n",
+            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n",
+            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n\
+             exceptions = \"source\"\n",
+            "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\naction = \"allow\"\n",
+        ];
+        for file in files {
+            let (_dir, manager) = manager();
+            let written = crate::Payload::ReplaceFile {
+                path: path(),
+                content: file.to_owned(),
+            };
+            let applied = manager.submit(command("file", written), 100).unwrap();
+            let on_disk = manager.roots.config.path.join("blocking.toml");
+            for (at, word) in ["source", "global"].into_iter().enumerate() {
+                let sent = format!(
+                    r#"[{{ id = "fixes", url = "https://lists.example/f", action = "allow", exceptions = "{word}" }}]"#
+                );
+                let set = crate::Payload::Set {
+                    path: path(),
+                    setting: "source".into(),
+                    value: sent,
+                };
+                let answer = manager.submit(command(&format!("bad-{at}"), set), 200);
+                let Err(CommandError::Invalid(error)) = answer else {
+                    panic!("{file:?} {word}: {answer:?}");
+                };
+                assert_eq!(error.setting.as_deref(), Some("exceptions"), "{file:?}");
+                assert!(
+                    error.problem.contains("fixes is an allow source"),
+                    "{file:?}: {error}"
+                );
+                assert_eq!(
+                    manager.generations.current().unwrap(),
+                    Some(applied.revision),
+                    "{file:?} {word}"
+                );
+                assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), file);
+            }
+        }
+        let block = r#"[{ id = "fixes", url = "https://lists.example/f", exceptions = "source" }]"#;
+        assert_eq!(blocking(files[2], "source", Some(block)).unwrap(), files[2]);
+    }
+
+    /// A source turned back to block writes no `action`, though the block of the file wrote
+    /// `action = "allow"`, so a file written back never carries `action = "block"`. The control: a
+    /// `[[regex]]` keeps `action = "block"` where its block wrote the key. Break: keep the key of a
+    /// source where the file wrote it, as for the other keys.
+    #[test]
+    fn a_source_turned_back_to_block_writes_no_action() {
+        let allow = "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n\
+                     action = \"allow\"\n";
+        let block = "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f\"\n";
+        for sent in [
+            r#"[{ id = "fixes", url = "https://lists.example/f", action = "block" }]"#,
+            r#"[{ id = "fixes", url = "https://lists.example/f" }]"#,
+        ] {
+            assert_eq!(
+                blocking(allow, "source", Some(sent)).unwrap(),
+                block,
+                "{sent}"
+            );
+        }
+        let regex = "[[regex]]\npattern = \"^ad\"\naction = \"allow\"\n";
+        assert_eq!(
+            blocking(
+                regex,
+                "regex",
+                Some(r#"[{ pattern = "^ad", action = "block" }]"#)
+            )
+            .unwrap(),
+            "[[regex]]\npattern = \"^ad\"\naction = \"block\"\n"
+        );
     }
 
     /// The text of `clients.toml` after a `Set` of `setting` to `value`.

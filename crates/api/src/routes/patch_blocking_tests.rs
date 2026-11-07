@@ -488,6 +488,41 @@ async fn a_body_that_blocking_cannot_take_is_refused() {
     }
 }
 
+/// A `PATCH` of an allow source with `exceptions` is `422` naming the setting and the source,
+/// whatever the file held at that place: no source, or a source with or without an `exceptions`
+/// line. The file and the revision stay. Break: check the entries only with their defaults left
+/// out, so `exceptions = "source"` goes in silence where the file wrote none (review LK-001).
+#[tokio::test]
+async fn an_allow_source_with_exceptions_is_refused_whatever_the_file_held() {
+    let source = "[[source]]\nid = \"fixes\"\nurl = \"https://lists.example/f.txt\"\n";
+    for file in [
+        String::from(FILE),
+        format!("{FILE}\n{source}"),
+        format!("{FILE}\n{source}exceptions = \"source\"\n"),
+    ] {
+        let (_dir, state, manager, _) = crate::testing::served();
+        replaced(&manager, &file);
+        let socket = crate::testing::router(state, crate::Door::Socket);
+        let revision = running(&manager);
+        let body = r#"{"source": [{"id": "fixes", "url": "https://lists.example/f.txt", "action": "allow", "exceptions": "source"}]}"#;
+        let answer = call(&socket, patch(&[], body, true)).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{file}: {}",
+            answer.body
+        );
+        assert!(answer.body.contains("exceptions"), "{}", answer.body);
+        assert!(
+            answer.body.contains("fixes is an allow source"),
+            "{}",
+            answer.body
+        );
+        assert_eq!(running(&manager), revision, "{file}");
+        assert_eq!(text(&manager).as_deref(), Some(file.as_str()));
+    }
+}
+
 /// The comment above a block stays at its place in the list, not with its entry (ADR-092 point
 /// 4): with the first entry taken out, the comment above the first block sits above the entry
 /// that is first now.

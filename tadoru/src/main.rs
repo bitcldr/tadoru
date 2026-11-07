@@ -3494,10 +3494,12 @@ mod tests {
     /// `dns_blocklist_rules` of a block source counts its block rules, as before a source had an
     /// action, under `action="block"`, and writes 0 under `action="allow"`. The body holds two
     /// block rules and one allow rule, so a count of every rule shows. A source with no set writes
-    /// the 0 of the other action alone. A change of the action writes 0 to the series of the old
-    /// action at the next sample, before any pass holds a set under the new key. Break: count every
-    /// rule of the set, leave the label out, drop the 0 of the other action, or write it only
-    /// where a set is held.
+    /// the 0 of the other action alone. A revision that turns the source to `action = "allow"`
+    /// writes 0 to the series of the old action at the next sample, while the set of the old
+    /// action is still held and before any pass holds a set under the new key. Once the pass holds
+    /// the allow set, the allow series counts its three allow rules. Break: count every rule of the
+    /// set, leave the label out, drop the 0 of the other action, write it only where a set is held,
+    /// or count block rules for an allow source.
     #[test]
     fn the_rules_gauge_counts_the_rules_of_the_action_of_a_source() {
         let file = config::blocking::Blocking::from_text(
@@ -3546,13 +3548,15 @@ mod tests {
             "{text}"
         );
 
-        // The same source as allow, sampled before any pass: no set is held for it.
-        let allow = [source
-            .clone()
-            .with_action_for_tests(blocklist::Action::Allow)];
-        metrics::with_local_recorder(&recorder, || {
-            sample_sets(&allow, &blocklist::Sources::empty());
-        });
+        // A revision turns the same source to allow. The set of the block source is still held,
+        // under its old key, and no pass has compiled the allow set yet.
+        let allowed = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"mixed\"\nurl = \"https://lists.example.com/a\"\n\
+             action = \"allow\"\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .unwrap();
+        metrics::with_local_recorder(&recorder, || sample_sets(allowed.sources(), &sets));
         let text = handle.render();
         assert!(
             text.contains("dns_blocklist_rules{source=\"mixed\",action=\"block\"} 0\n"),
@@ -3560,6 +3564,31 @@ mod tests {
         );
         assert!(
             text.contains("dns_blocklist_rules{source=\"mixed\",action=\"allow\"} 0\n"),
+            "{text}"
+        );
+
+        // The pass compiles the body as allow: every rule allows its name.
+        let source = &allowed.sources()[0];
+        let mut compiler = blocklist::Compiler::new(source.reading());
+        compiler
+            .read_body(b"ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n")
+            .unwrap();
+        let (rules, counts) = compiler.finish();
+        let sets = sets.with(Arc::new(blocklist::Compiled {
+            id: source.id().clone(),
+            rules,
+            scope: source.scope(),
+            counts,
+            inputs: source.inputs(),
+        }));
+        metrics::with_local_recorder(&recorder, || sample_sets(allowed.sources(), &sets));
+        let text = handle.render();
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"allow\"} 3\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("dns_blocklist_rules{source=\"mixed\",action=\"block\"} 0\n"),
             "{text}"
         );
     }
@@ -4530,6 +4559,93 @@ mod tests {
             lists_of(pipeline::Ixfr::Whole),
             config::DifferenceLists::Off
         );
+    }
+
+    /// An allow source of `blocking.toml` crosses the bridge with its key: a group that uses it and
+    /// a block source gets the name that the block source blocks, and a group that uses the block
+    /// source alone does not. The sets are compiled as the pass compiles them, with the reading,
+    /// the scope and the fingerprint of each checked source, and the search reads what the query
+    /// path reads. It names the allow rule as the one that decides, with the origin `source`.
+    /// Break: a check that leaves `action` unread, a scope that ignores the action, or a key of the
+    /// allow source without its action.
+    #[test]
+    fn an_allow_source_of_the_file_cancels_the_blocks_of_its_groups() {
+        let blocking = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"ads\"\nurl = \"https://example.test/ads.txt\"\n\
+             [[source]]\nid = \"fixes\"\nurl = \"https://example.test/fixes.txt\"\n\
+             action = \"allow\"\n",
+            std::path::Path::new("blocking.toml"),
+        )
+        .unwrap();
+        let clients = {
+            let raw: config::raw::Clients = toml::from_str(
+                "[[group]]\nname = \"default\"\nsources = [\"ads\"]\n\
+                 [[group]]\nname = \"both\"\nsources = \"all\"\n\
+                 [[client]]\nname = \"laptop\"\naddresses = [\"192.0.2.7\"]\ngroup = \"both\"\n",
+            )
+            .unwrap();
+            config::clients::validate(raw, std::path::Path::new("clients.toml")).unwrap()
+        };
+        // Each body names the same name, and each set is compiled from its checked source.
+        let mut sets = blocklist::Sources::empty();
+        for source in blocking.sources() {
+            let mut compiler = blocklist::Compiler::new(source.reading());
+            compiler.read_body(b"ads.example.com\n").unwrap();
+            let (rules, counts) = compiler.finish();
+            sets = sets.with(Arc::new(blocklist::Compiled {
+                id: source.id().clone(),
+                rules,
+                scope: source.scope(),
+                counts,
+                inputs: source.inputs(),
+            }));
+        }
+        let patterns =
+            config::patterns::compile(std::path::Path::new("."), &blocking, &clients).unwrap();
+        let snapshot = config::Snapshot::new(
+            3,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+            clients,
+            patterns,
+            std::sync::Arc::default(),
+        );
+        let service = pipeline::DnsService::new()
+            .with_sources(Arc::new(arc_swap::ArcSwap::from_pointee(sets)));
+        service.reload(3, build_settings(&snapshot, &Walking::default()));
+
+        let search = |client: &str| {
+            let ask = pipeline::SearchAsk {
+                name: dns_proto::Name::from_text("ads.example.com").unwrap(),
+                qtype: dns_proto::RecordType::A,
+                client: pipeline::SearchClient::Name(tadoru_core::ClientName::new(client).unwrap()),
+            };
+            match service.search(&ask) {
+                pipeline::Searched::Found(search) => search,
+                pipeline::Searched::NoClient => panic!("no client {client}"),
+            }
+        };
+        let rule = |list: &str| pipeline::SearchRule {
+            origin: state::telemetry::Origin::Source,
+            list: Some(list.to_owned()),
+            text: Some(String::from("*.ads.example.com")),
+        };
+
+        let both = search("laptop");
+        assert_eq!(both.group.as_str(), "both");
+        assert_eq!(both.decision, pipeline::Decision::Allowed(rule("fixes")));
+        let decides: Vec<(blocklist::Action, &pipeline::SearchRule)> = both
+            .matches
+            .iter()
+            .filter(|entry| entry.effect == blocklist::Effect::Decides)
+            .map(|entry| (entry.action, &entry.rule))
+            .collect();
+        assert_eq!(decides, [(blocklist::Action::Allow, &rule("fixes"))]);
+
+        let alone = search("default");
+        assert_eq!(alone.group.as_str(), "default");
+        assert_eq!(alone.decision, pipeline::Decision::Blocked(rule("ads")));
     }
 
     /// The two built-in settings cross the same bridge, in both directions.

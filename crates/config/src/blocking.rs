@@ -117,10 +117,10 @@ impl Source {
         self.exceptions
     }
 
-    /// What its rules do: block their names, or allow them.
+    /// What its rules do: block their names, or allow them, as the key `action` says.
     ///
-    /// `block` for every source until the key `action` comes (`02-allow-and-block-lists.md`).
-    /// Each count of the rules of a source counts the rules of this action.
+    /// Each count of the rules of a source counts the rules of this action
+    /// (`11-console-parity/02-allow-and-block-lists.md`).
     pub fn action(&self) -> Action {
         self.action
     }
@@ -150,15 +150,6 @@ impl Source {
         self.format
     }
 
-    /// The same source with another action, for a test of another crate. No file names an allow
-    /// source until the key `action` comes (`02-allow-and-block-lists.md`), and a report that
-    /// reads the action needs one to test. Never in a build without debug assertions.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    #[must_use]
-    pub fn with_action_for_tests(self, action: Action) -> Self {
-        Self { action, ..self }
-    }
-
     /// How to read its body, which is what the compiler needs.
     pub fn reading(&self) -> Reading {
         Reading {
@@ -170,10 +161,10 @@ impl Source {
 
     /// A fingerprint of what the compiled bytes depend on.
     ///
-    /// The format, the `subtree` rule, the `exceptions` scope, and the version of the reader
-    /// that made them. Where any of those changes, a set compiled under the old ones is a set
-    /// nobody is running, and a request finds no set rather than the wrong one
-    /// (`02-atomic-list-compilation.md`).
+    /// The format, the `subtree` rule, the `exceptions` scope, the action of an allow source, and
+    /// the version of the reader that made them. Where any of those changes, a set compiled under
+    /// the old ones is a set nobody is running, and a request finds no set rather than the wrong
+    /// one (`02-atomic-list-compilation.md`).
     ///
     /// What is **not** in it, and the reason for each. The URL: the compiled bytes do not
     /// depend on where the body came from, and a URL edit has to leave the old content serving
@@ -209,17 +200,17 @@ impl Source {
         // And the reader itself, so a set compiled by an older build of it is not read as one
         // this build would have made.
         part(&blocklist::READER_VERSION.to_be_bytes());
+        // The action, for an allow source alone. A block source hashes the parts of the build
+        // before the key, so its stored set still loads after the upgrade and nothing is compiled
+        // again. A set compiled as block never serves as allow, or the other way
+        // (`11-console-parity/02-allow-and-block-lists.md`).
+        match self.action {
+            Action::Block => {}
+            Action::Allow => part(b"action-allow"),
+        }
 
         Checksum::new(*hasher.finalize().as_bytes())
     }
-}
-
-/// A build without debug assertions holds no hook above. A twin of its name makes such a build
-/// fail to compile where the gate is lost (`04-command-write-path.md`).
-#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-impl Source {
-    #[allow(dead_code)]
-    fn with_action_for_tests(self) {}
 }
 
 /// One name an operator decided about, checked.
@@ -355,7 +346,7 @@ const EXCEPTIONS: &[&str] = &["source", "global"];
 /// The words of `format` of a `[[source]]`. The first is the default.
 const FORMATS: &[&str] = &["auto", "abp"];
 
-/// The words of `action` of a `[[regex]]`. The first is the default.
+/// The words of `action` of a `[[regex]]` and of a `[[source]]`. The first is the default.
 const ACTIONS: &[&str] = &["block", "allow"];
 
 /// The alphabet of a source id, of a client name and of a group name, as a pattern of JSON
@@ -1128,7 +1119,8 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root)?),
     };
 
-    // Each word of `FORMATS` and `EXCEPTIONS` has its arm here, so a word added there needs one.
+    // Each word of `FORMATS`, `ACTIONS` and `EXCEPTIONS` has its arm here, so a word added there
+    // needs one.
     let format = match raw.format.as_deref() {
         Some(other) if !FORMATS.contains(&other) => {
             return Err(ConfigError::invalid(
@@ -1140,6 +1132,32 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         Some("abp") => blocklist::Format::Abp,
         None | Some(_) => blocklist::Format::Auto,
     };
+
+    let action = match raw.action.as_deref() {
+        Some(other) if !ACTIONS.contains(&other) => {
+            return Err(ConfigError::invalid(
+                file,
+                "action",
+                format!("{id}: {other} is not `block` or `allow`"),
+            ));
+        }
+        Some("allow") => Action::Allow,
+        None | Some(_) => Action::Block,
+    };
+
+    // An allow source cancels every block of the groups that use it, so a scope of its own allow
+    // rules is a setting nothing reads. Refused rather than ignored, as for an answer on an allow
+    // rule, and before the word is read, so the refusal says what is wrong with the entry.
+    if action == Action::Allow && raw.exceptions.is_some() {
+        return Err(ConfigError::invalid(
+            file,
+            "exceptions",
+            format!(
+                "{id} is an allow source, which cancels every block of the groups that use it, so \
+                 it takes no `exceptions`. Take the key out, or write `action = \"block\"`"
+            ),
+        ));
+    }
 
     let exceptions = match raw.exceptions.as_deref() {
         Some(other) if !EXCEPTIONS.contains(&other) => {
@@ -1175,8 +1193,7 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         subtree: raw.subtree.unwrap_or(true),
         format,
         exceptions,
-        // Every source blocks until the key `action` comes (`02-allow-and-block-lists.md`).
-        action: Action::Block,
+        action,
         refresh,
         thresholds,
     })
@@ -1598,6 +1615,12 @@ impl raw::Source {
                 Limit::Bytes(MAX_PATH_BYTES),
             ],
         ),
+        // Left out at `block` even where the file wrote it, so a file that a route writes back
+        // keeps no key that an older build refuses (`11-console-parity/02-allow-and-block-lists.md`,
+        // "A downgrade").
+        Rule::of("action", &[Limit::Choices(ACTIONS)])
+            .with_default("\"block\"")
+            .left_out_at_default(),
         Rule::of("subtree", &[]).with_default("true"),
         Rule::of("exceptions", &[Limit::Choices(EXCEPTIONS)]).with_default("\"source\""),
         Rule::of("format", &[Limit::Choices(FORMATS)]).with_default("\"auto\""),
@@ -1691,11 +1714,22 @@ impl From<&Blocking> for raw::Blocking {
                     Origin::Path(path) => Some(path.display().to_string()),
                     Origin::Url(_) => None,
                 },
+                // `allow` alone. A block source writes no key, as before the key came, so a file
+                // that a route writes back stays one that an older build reads
+                // (`11-console-parity/02-allow-and-block-lists.md`, "A downgrade").
+                action: match source.action {
+                    Action::Block => None,
+                    Action::Allow => Some(String::from(Action::Allow.word())),
+                },
                 subtree: Some(source.subtree),
-                exceptions: Some(String::from(match source.exceptions {
-                    Exceptions::Source => "source",
-                    Exceptions::Global => "global",
-                })),
+                // An allow source refuses the key, so it writes none, and the text reads back.
+                exceptions: match source.action {
+                    Action::Block => Some(String::from(match source.exceptions {
+                        Exceptions::Source => "source",
+                        Exceptions::Global => "global",
+                    })),
+                    Action::Allow => None,
+                },
                 format: Some(String::from(match source.format {
                     blocklist::Format::Auto => "auto",
                     blocklist::Format::Abp => "abp",
@@ -2236,33 +2270,227 @@ name = "clicks.example.com"
         );
     }
 
-    /// Every source blocks until the key `action` comes, and the scope of a block source is the
-    /// key `exceptions`. An allow source has the global scope whatever the key says, keeps the key
-    /// for the writer, and reads its body as allow. No file can name an allow source yet, so the
-    /// test makes one from each checked source with `with_action_for_tests`. Break: a `scope` that
-    /// gives `exceptions` for an allow source or `Global` for every source, or a `reading` that
-    /// keeps `block`.
+    /// The key `action` reads into the source: `block` where it is absent or says so, and `allow`
+    /// where it says so. The scope of a block source is the key `exceptions`, and an allow source
+    /// has the global scope and reads its body as allow. Break: a check that leaves every source
+    /// `block`, a `scope` that gives `exceptions` for an allow source or `Global` for every source,
+    /// or a `reading` that keeps `block`.
     #[test]
     fn the_scope_and_the_reading_of_a_source_follow_its_action() {
         let blocking = checked(
             "[[source]]\nid = \"own\"\nurl = \"https://lists.example.com/a.txt\"\n\n\
              [[source]]\nid = \"every\"\nurl = \"https://lists.example.com/b.txt\"\n\
-             exceptions = \"global\"\n",
+             exceptions = \"global\"\n\n\
+             [[source]]\nid = \"said\"\nurl = \"https://lists.example.com/c.txt\"\n\
+             action = \"block\"\n\n\
+             [[source]]\nid = \"fixes\"\nurl = \"https://lists.example.com/d.txt\"\n\
+             action = \"allow\"\n",
         )
         .expect("a good file");
-        let sources = blocking.sources();
-        assert_eq!(sources.len(), 2);
-        for (source, scope) in sources.iter().zip([Exceptions::Source, Exceptions::Global]) {
-            assert_eq!(source.action(), Action::Block, "{:?}", source.id());
-            assert_eq!(source.scope(), scope, "{:?}", source.id());
-            assert_eq!(source.reading().action, Action::Block);
+        let got: Vec<(&str, Action, Exceptions, Exceptions, Action)> = blocking
+            .sources()
+            .iter()
+            .map(|source| {
+                (
+                    source.id().as_str(),
+                    source.action(),
+                    source.exceptions(),
+                    source.scope(),
+                    source.reading().action,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "own",
+                    Action::Block,
+                    Exceptions::Source,
+                    Exceptions::Source,
+                    Action::Block
+                ),
+                (
+                    "every",
+                    Action::Block,
+                    Exceptions::Global,
+                    Exceptions::Global,
+                    Action::Block
+                ),
+                (
+                    "said",
+                    Action::Block,
+                    Exceptions::Source,
+                    Exceptions::Source,
+                    Action::Block
+                ),
+                (
+                    "fixes",
+                    Action::Allow,
+                    Exceptions::Source,
+                    Exceptions::Global,
+                    Action::Allow
+                ),
+            ]
+        );
+    }
 
-            let allow = source.clone().with_action_for_tests(Action::Allow);
-            assert_eq!(allow.action(), Action::Allow);
-            assert_eq!(allow.scope(), Exceptions::Global, "{:?}", source.id());
-            assert_eq!(allow.exceptions(), scope, "the key stays as written");
-            assert_eq!(allow.reading().action, Action::Allow);
+    /// An `action` that is neither word is refused, and the refusal names the setting and the
+    /// source. Break: read any other word as `block`.
+    #[test]
+    fn the_action_of_a_source_is_one_of_two_words() {
+        let error = checked(
+            "[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\naction = \"drop\"\n",
+        )
+        .expect_err("not an action");
+        assert_eq!(error.setting.as_deref(), Some("action"));
+        let said = error.to_string();
+        assert!(
+            said.contains("one: drop is not `block` or `allow`"),
+            "{said}"
+        );
+    }
+
+    /// `exceptions` on an allow source is refused, whichever word it holds, and the refusal names
+    /// the setting `exceptions` and the source. The control: a block source takes both words.
+    /// Break: drop the refusal, or refuse only `global`.
+    #[test]
+    fn an_allow_source_takes_no_exceptions() {
+        for word in ["source", "global"] {
+            let error = checked(&format!(
+                "[[source]]\nid = \"fixes\"\nurl = \"https://example.com/a\"\n\
+                 action = \"allow\"\nexceptions = \"{word}\"\n"
+            ))
+            .expect_err("an allow source with exceptions");
+            assert_eq!(error.setting.as_deref(), Some("exceptions"), "{word}");
+            let said = error.to_string();
+            assert!(said.contains("fixes is an allow source"), "{said}");
+            assert!(said.contains("takes no `exceptions`"), "{said}");
+
+            checked(&format!(
+                "[[source]]\nid = \"ads\"\nurl = \"https://example.com/a\"\n\
+                 action = \"block\"\nexceptions = \"{word}\"\n"
+            ))
+            .expect("a block source takes the key");
         }
+    }
+
+    /// The fingerprint of a block source is the one of the build before the key `action`, for each
+    /// setting that it hashes, whether the file writes `action = "block"` or nothing. So a stored
+    /// set of today loads after the upgrade, and nothing is compiled again. The literals are those
+    /// of the build of task 4 of `11-console-parity/02-allow-and-block-lists.md`, before the key.
+    /// An allow source has a fingerprint of its own for each setting. Break: hash the action of a
+    /// block source too, or leave it out of an allow source.
+    #[test]
+    fn the_fingerprint_of_a_block_source_is_the_one_of_the_build_before() {
+        let of = |text: &str| {
+            checked(text)
+                .expect("a good file")
+                .sources()
+                .first()
+                .expect("one source")
+                .inputs()
+                .to_string()
+        };
+        let before = [
+            (
+                "true",
+                "source",
+                "auto",
+                "ab1bd3845f76b4618ec9f6954415095917c2cb0c65040a76b78073360121be26",
+            ),
+            (
+                "true",
+                "source",
+                "abp",
+                "757970969218ffcaaa6b4273a6e3ffcfc147510a73951587d9a259420f5b4819",
+            ),
+            (
+                "true",
+                "global",
+                "auto",
+                "51db86a3fe95e552a97e58628f35ff66374565845b99f1298a31582edc38f1ec",
+            ),
+            (
+                "true",
+                "global",
+                "abp",
+                "63726cf70e400a02f512376234a020d5aa0daca1a98286a8173ebb739c720f46",
+            ),
+            (
+                "false",
+                "source",
+                "auto",
+                "9ae9198ff65eb5beabb62b010bc34ff9424a8b89644ab46b2d3fa624d050cf54",
+            ),
+            (
+                "false",
+                "source",
+                "abp",
+                "53a048ce43f6e695c2754f3c688ef4ba8a2ed5eb7863de1d67ad5f3d448d066c",
+            ),
+            (
+                "false",
+                "global",
+                "auto",
+                "762d4a0708636fbe70e12ff1655a6e916936468628e34e6a3b0b95a5cff4c404",
+            ),
+            (
+                "false",
+                "global",
+                "abp",
+                "133137bfd70273363963ee06d8489c035cdab5fe98f591f02f92410506eef3a6",
+            ),
+        ];
+        let mut allows = std::collections::BTreeSet::new();
+        for (subtree, exceptions, format, literal) in before {
+            let text = format!(
+                "[[source]]\nid = \"one\"\nurl = \"https://example.com/a\"\n\
+                 subtree = {subtree}\nformat = \"{format}\"\n"
+            );
+            let scoped = format!("{text}exceptions = \"{exceptions}\"\n");
+            assert_eq!(of(&scoped), literal, "{subtree} {exceptions} {format}");
+            assert_eq!(
+                of(&format!("{scoped}action = \"block\"\n")),
+                literal,
+                "{subtree} {exceptions} {format}, with the key written"
+            );
+            if exceptions == "source" {
+                // The default scope is the one that writes nothing, which is what an allow source
+                // holds.
+                assert_eq!(of(&text), literal, "{subtree} {format}");
+                let allow = of(&format!("{text}action = \"allow\"\n"));
+                assert!(
+                    before.iter().all(|(.., block)| *block != allow),
+                    "an allow source shares a fingerprint with a block source: {subtree} {format}"
+                );
+                allows.insert(allow);
+            }
+        }
+        assert_eq!(allows.len(), 4, "two allow sources share a fingerprint");
+    }
+
+    /// What `From<&Blocking>` writes for each action reads back to the same file. An allow source
+    /// writes `action = "allow"` and no `exceptions`, which it refuses, and a block source writes
+    /// no `action`, as before the key came. Break: write `exceptions` for an allow source (the text
+    /// is refused), drop the action of an allow source (it reads back as block), or write
+    /// `action = "block"`.
+    #[test]
+    fn the_written_file_reads_back_with_each_action() {
+        let file = checked(
+            "[[source]]\nid = \"ads\"\nurl = \"https://example.com/a\"\nexceptions = \"global\"\n\n\
+             [[source]]\nid = \"fixes\"\nurl = \"https://example.com/b\"\naction = \"allow\"\n",
+        )
+        .expect("a good file");
+        let written = raw::Blocking::from(&file);
+        let sources = written.source.as_deref().expect("the sources");
+        assert_eq!(sources[0].action, None);
+        assert_eq!(sources[0].exceptions.as_deref(), Some("global"));
+        assert_eq!(sources[1].action.as_deref(), Some("allow"));
+        assert_eq!(sources[1].exceptions, None);
+
+        let text = toml::to_string(&written).expect("TOML");
+        assert_eq!(checked(&text).expect("the written file"), file, "{text}");
     }
 
     /// An empty file, and a file that is not there, are the same thing: nothing blocked.

@@ -197,6 +197,32 @@ As built in task 4:
   The fast path is not seen from outside that crate: a group that takes it answers as one that
   tests and finds no block.
 
+As built in task 5:
+
+- `raw::Source` has `action`, with the rule of the words `block` and `allow` and the default
+  `block`, so the schema of `BlockingSource` gives the enum and the default. The check reads it
+  before `exceptions`. A word that is neither is refused with the setting `action` and the id in
+  its detail. `exceptions` on an allow source is refused whichever word it holds, with the setting
+  `exceptions` and the id, before the word is read, as an answer on an allow rule of a
+  `[[regex]]` is.
+- `Source::inputs()` adds the part `action-allow` after the version of the reader, for an allow
+  source alone. A test holds the fingerprint of a block source, for each `subtree`, `exceptions`
+  and `format`, to the literal of the build of task 4.
+- `From<&Blocking> for raw::Blocking` writes `action = "allow"` for an allow source and no
+  `exceptions` for it, so the text reads back. It writes no `action` for a block source. So
+  `GET /api/blocking` gives `null` there, and a file that a route writes back from it keeps no key
+  that an older build refuses ("A downgrade", decision 343).
+- The blocks that a `PATCH` writes leave `action` of a source out at `block`, even where the block
+  of the file wrote the key (`Rule::left_out_at_default`). So a source turned back to block writes
+  no `action = "block"`.
+- The check reads `exceptions` by its presence, and the blocks leave `exceptions = "source"` out
+  at its default. So a `PATCH` checks the entries as sent too, with every key that they wrote,
+  before it compares them with the file, and a refusal of them alone is its answer (review
+  LK-001). The same request gets the same refusal whatever the file held.
+- The pass and `load` needed no change: task 4 had them compile with `reading()` and `scope()`, and
+  the fingerprint makes a change of action due at once and leaves the stored set of the old action
+  unloaded. `Source::with_action_for_tests` is gone, because a test now writes the key.
+
 ### The setting and the switch
 
 `enabled = false` in `blocking.toml` turns blocking off for every client, as a revision. Absent,
@@ -830,7 +856,8 @@ AB-P-013). The way back, as one revision before the older binary starts:
    of `clients.toml`. Do not remove `action` alone: the older build reads the source as a block
    list, and its names to allow become names to block. The older build has no allow list. Its
    nearest form is `[[allow]]` entries, 10,000 at most, or `exceptions = "global"` on a list in
-   the `@@` form.
+   the `@@` form. Then remove every other `action` line of a `[[source]]`, such as an
+   `action = "block"` that a hand edit wrote. A route writes no such line (decision 343).
 2. For each list file past 4 MiB: remove the file and the source that reads it, with its group
    references. A source without its file serves nothing.
 3. Remove `enabled`. Where it is `false`, the older build blocks after the downgrade. Turn the
@@ -1035,7 +1062,7 @@ AB-A-021).
       `manual/observability.md` and `manual/cli.md`. Tests:
       - each count of today unchanged for a block source, with `action="block"` on the metric
       - a group with no source that can block takes the fast path, as today
-- [ ] 5. `config` and `blocklist-sources`: the key `action`, with its whole behavior. The key, its
+- [x] 5. `config` and `blocklist-sources`: the key `action`, with its whole behavior. The key, its
       rule, its schema and the refusal of `exceptions` on an allow source, named as today.
       `Source::inputs()` adds `action-allow` for an allow source alone. The pass and `load` compile
       with the action and the scope. `manual/configuration.md` and `manual/blocking.md`, with the

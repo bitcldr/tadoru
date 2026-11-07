@@ -1,0 +1,5 @@
+[[source]]
+id = "fixes"
+url = "https://a.example/"
+action = "allow"
+exceptions = "global"

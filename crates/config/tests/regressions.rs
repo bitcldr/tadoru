@@ -326,6 +326,19 @@ fn blocking_seeds() -> Vec<(&'static str, String, bool)> {
             text("[[regex]]\npattern = \"a\"\naction = \"allow\"\nmode = \"nodata\"\n"),
             false,
         ),
+        (
+            "allow-source",
+            text("[[source]]\nid = \"fixes\"\nurl = \"https://a.example/\"\naction = \"allow\"\n"),
+            true,
+        ),
+        (
+            "allow-source-with-exceptions",
+            text(
+                "[[source]]\nid = \"fixes\"\nurl = \"https://a.example/\"\naction = \"allow\"\n\
+                 exceptions = \"global\"\n",
+            ),
+            false,
+        ),
         ("bad-pattern", text("[[regex]]\npattern = \"(\"\n"), false),
         (
             "regex-of-a-group",

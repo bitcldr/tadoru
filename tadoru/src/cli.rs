@@ -10916,6 +10916,42 @@ mod tests {
         );
     }
 
+    /// `tadoru blocklist status` with the server stopped counts the allow rules of an allow source,
+    /// named so by the key of the file, and prints `allow`. Every rule of the body allows its name,
+    /// so the body of two plain names and one `@@` line is three allow rules and passes a floor of
+    /// three. Break: read the body as block, count block rules, or hold the gate to block rules.
+    #[test]
+    fn the_status_of_a_stopped_server_counts_the_rules_of_an_allow_source() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\naction = \"allow\"\n\
+             min_rules = 3\n",
+        );
+        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
+        std::fs::write(
+            roots.config.path.join("blocklists/fixes.txt"),
+            "ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n",
+        )
+        .unwrap();
+        let id = blocklist::SourceId::new("fixes").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+
+        let rows = status_offline(&roots).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "ok");
+        assert_eq!(rows[0].action.as_deref(), Some("allow"));
+        assert_eq!(rows[0].rules, Some(3));
+        let lines = source_block(&rows[0]);
+        assert!(
+            lines.starts_with(
+                "fixes  ok\n  from     blocklists/fixes.txt\n  action   allow\n  serving  3 rules, "
+            ),
+            "{lines}"
+        );
+    }
+
     /// A row of the running server carries its action into the lines, and a row without one, from
     /// a server of before, prints no action line. Break: read the action from another field, or
     /// print the line where the row has none.

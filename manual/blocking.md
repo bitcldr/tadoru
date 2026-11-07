@@ -55,7 +55,7 @@ waits the source's ordinary interval instead: the publisher has to change it, an
 it twice a minute is a bill they pay for this server's opinion.
 
 A source whose `url` you change is read at once, whatever its interval says. So is one whose
-`subtree` or `exceptions` you change, because those decide what the compiled list holds.
+`action`, `subtree` or `exceptions` you change, because those decide what the compiled list holds.
 
 What each source last did is written down. `blocklists/attempts.toml` in the state root holds one
 record per source: when this server last asked, what happened, when it last worked, the numbers a
@@ -129,7 +129,9 @@ becomes visible. `format = "auto"` is the default and reads all of the above.
 
 ## How to allow a name
 
-Put it in the same file. Your own entries beat every list, in both directions.
+Put it in the same file. Your own allow entries beat every list. Your own blocks beat every list
+except two kinds of allow rule: an `@@` line of a source with `exceptions = "global"`, and every
+rule of an allow source, below.
 
 A group can allow a name you block here. Every allow name is read before every block name, so
 an allow wins wherever you write it. [Configuration](configuration.md) has the group keys.
@@ -146,6 +148,28 @@ note = "the smart television"
 
 Save the file and ask again. A blocked answer lives two seconds, so the name works almost at
 once, and nothing on your network holds the old answer for long.
+
+### A list of names to allow
+
+A published list of names to allow is a source with `action = "allow"`:
+
+```toml
+[[source]]
+id = "fixes"
+url = "https://example.net/lists/allow-common-breakage.txt"
+action = "allow"
+```
+
+Every rule of its body allows its name: a plain name, a hosts line, `||name^` and `@@||name^`
+alike. A `$badfilter` line takes out the rule of its name inside the list. An allow source
+cancels every block of the groups that use it: the other lists, your own `[[block]]` entries and
+the group's own `block` names. A group that does not use it keeps its blocks. The answers to the
+canary name and to the Private Relay names come first, and an allow source does not change them.
+
+An allow source takes no `exceptions`, and a file that gives it the key is refused. Its
+`min_rules` counts its allow rules, and so do its row in `GET /api/blocking/sources`, its
+`dns_blocklist_rules` and `tadoru blocklist status`. A change of `action` reads the list again,
+and the set of the old action does not serve in the meantime.
 
 If you arrive from another server with a file of names, read the file in. Typing it again is
 not a migration.
