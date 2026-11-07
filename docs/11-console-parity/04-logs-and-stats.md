@@ -70,6 +70,10 @@ The log today (`01-wire-format-and-transports/09-observability-skeleton.md`, ADR
 ADR-326):
 
 - `tracing` with two forms, text and JSON, in one layer, behind a filter that a revision reloads.
+- That filter is built by `logging::level_filter`, with a cap beside it that keeps the HTTP and QUIC
+  libraries at `info` (ADR-348). A directive that task 13 adds goes to the `EnvFilter` of
+  `level_filter` alone, which the file controls. `TADORU_LOG` still wins over
+  `log_resolution_errors`, and the cap holds under both.
 - Every form writes into one bounded queue, `logging::Pipe`, of 16,384 lines and 8 MiB. One thread,
   `log`, writes the queue to standard output. A thread that logs never waits, and a full queue drops
   the new line and counts it in `dns_log_dropped_total{reason}`.
@@ -865,6 +869,7 @@ top. The estimate of each is in brackets.
       `manual/observability.md`, with the line on `trace`. Tests:
       - with `store_names` off, a reply in another case at `warn`: no question name in the log
       - with it on, the line names the question, as today [about 150]
+- [x] 3b. `tadoru`: the log keeps the HTTP and QUIC libraries at `info` by default, so their frame dumps leave a log at `debug` or `trace`, and `TADORU_LOG` that names a library brings it back (the maintainer, 2026-11-07, decision 374). `manual/observability.md`. Tests: at `log_level = "debug"`, an event of target `h2` at debug is dropped and one of target `tadoru` is kept; with `TADORU_LOG=debug`, the `h2` event is dropped too, and with `TADORU_LOG=debug,h2=debug` it is kept (ADR-348); a revision that changes `log_level` keeps the quiet directives
 - [ ] 4. `tadoru`: the three kinds of item of the pipe, the metadata of an event through
       `make_writer_for`, and the text form with no colour codes. No new sink.
       `manual/observability.md` (review LG-A-023). Tests (review LG-P-001):

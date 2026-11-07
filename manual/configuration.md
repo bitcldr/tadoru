@@ -52,7 +52,7 @@ because every setting in it is about this machine's own network.
 | `log_format`        | `"text"`             | `"text"`, `"json"` | How the server writes a log line. A new value takes effect at once. `TADORU_LOG_FORMAT` wins where it is set |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
-level for every part of the server. A level for each part, such as `info,resolver=debug`, is a value of
+level for every part of the server, and the HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
 the environment variable `TADORU_LOG` alone. The first line of a start already follows `log_format` of this
 file. It follows `log_level` too, where that level is not quieter than the one of the configuration
 that ran last. [Logs and metrics](observability.md) says why. `TADORU_LOG` and `TADORU_LOG_FORMAT`

@@ -2872,6 +2872,8 @@ ADR-083 stands. Both variables are still read once at the start.
   - The file names one level for every target. A level for each target stays with `TADORU_LOG`,
     because a list of targets names crates, and the file is for the operator rather than for the
     reader of the code.
+    **Superseded in part by ADR-348:** at `debug` and `trace`, the file reaches every target but the
+    HTTP and QUIC libraries, which stay at `info`.
   - A variable that is set and reads wins over the file. The operator who sets one has decided for
     this run, as with a flag. When a revision names a value that the variable overrides, the log
     says so once for each change. A variable that is set and does not read is ignored, with the
@@ -11044,3 +11046,61 @@ fixes the number.
     calls them. `acme` already depends on `tadoru-core`, so the crate map gains no edge.
   - The binary gains `tokio-rustls`, with the feature `ring`, and `rand` as dependencies.
   - The pages of `manual/` that the tasks of the feature file name change with those tasks.
+
+## ADR-348: The log keeps the HTTP and QUIC libraries at `info` (supersedes a line of ADR-084)
+
+Decided 2026-11-07 by the maintainer (decision 374) and by Zeus (decision 375), for
+`11-console-parity/04-logs-and-stats.md` task 3b. The review is QL-A-001 to QL-A-008. The landing
+fixes the number.
+
+- **Context:**
+  - At `log_level = "debug"` the log showed lines such as `frame=Headers { stream_id: StreamId(1),
+    ... }`. They come from `h2`, the HTTP/2 library, and from its peers. Each frame and each packet
+    is a line, so the lines of the server drown, and each line takes a slot of the ring of 10,000
+    lines that the Server log page reads.
+  - ADR-084 says that the file names one level for every target. That no longer holds for these
+    libraries.
+  - A directive of `EnvFilter` matches each target that starts with its name, and a later
+    directive for the same target replaces an earlier one.
+- **Decision:**
+  - The log keeps these roots at `info` where the level for every target is louder than `info`:
+    `h2`, `h3`, `hyper`, `quinn`, `rustls`, `tokio_rustls` and `tower`. A name covers each target
+    that starts with it, so `hyper_util`, `quinn_proto`, `quinn_udp`, `h3_quinn` and `tower_http`
+    are covered. Their `WARN` and `ERROR` lines show. At `warn` and `error`, and at `info`, no
+    directive is added, so a library is never louder than the level.
+  - The cap is a filter of its own beside the `EnvFilter`, and the log shows an event only where
+    both allow it (`logging::level_filter`, `logging::cap_of`). It holds each root at `info` and
+    allows every other target as far as the `EnvFilter` does, so it never shows what the
+    `EnvFilter` hides and a library never shows `info` under `warn`. A directive of a span cannot
+    lift it, such as `[request]=trace`, because the `EnvFilter` checks the span scope before its
+    targets and the cap does not. The cap acts on events alone and lets every span pass, so a span
+    of a library that the `EnvFilter` needs stays enabled, and the `warn` and `error` events in it
+    show. `log_level` builds both at the start and at each revision, and
+    the file cannot bring a library back.
+  - `TADORU_LOG` goes through the same cap. The cap reads the targets that the `EnvFilter` itself
+    parsed, so a stray comma or a space reads as the filter reads it. A root is left out of the
+    cap where a target of the operator starts with its name or where its name starts with that
+    target, so `quinn=debug` brings back `quinn_proto` and `quinn_proto=debug` brings back
+    `quinn`. Only naming a library, or a target under it, lifts the cap. So `TADORU_LOG=debug` is
+    quiet, and `TADORU_LOG=debug,h2=debug` brings `h2` back.
+  - `mio` and `notify` are outside the list. They write through the `log` crate, they are I/O
+    libraries, and the decision names HTTP and QUIC libraries.
+  - A later task that adds a directive to the filter of the file, such as task 13 of the same
+    feature file, adds it to the `EnvFilter` that `level_filter` builds, and to that alone.
+    `TADORU_LOG` still wins over a setting such as `log_resolution_errors` (decision 376).
+- **Alternatives:**
+  - Add the caps as `lib=info` directives in front of the `EnvFilter`. Rejected by review QL-C-003:
+    a directive of a span lifts them without naming the library.
+  - Take `TADORU_LOG` as written, and cap `log_level` alone. A value such as
+    `debug,resolver=trace` then brings the frame dumps back with no sign that it did. Rejected by
+    decision 375, because naming a library would then do nothing.
+  - Cap `log_level` alone and ask the operator to write ten `=info` directives. Rejected for the
+    same reason.
+  - A cap of every dependency. Rejected: it hides lines of crates that the operator may want, such
+    as `notify`.
+- **Consequences:**
+  - An operator who wants the frames writes `TADORU_LOG=debug,h2=debug`. An operator who wrote
+    `debug` for the whole server before now gets no frames.
+  - `manual/observability.md` and `manual/configuration.md` say what the default leaves out.
+  - A value of `TADORU_LOG` that does not read still falls back to the file with its caps.
+

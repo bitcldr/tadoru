@@ -32,7 +32,7 @@ fn a_record_of_the_log_crate_reaches_the_log() {
     let captured = Captured::default();
     let sink = captured.clone();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
+        .with_env_filter(tracing_subscriber::EnvFilter::new("rustls=info,debug"))
         .with_writer(move || sink.clone())
         .json()
         .flatten_event(true)
@@ -40,6 +40,12 @@ fn a_record_of_the_log_crate_reaches_the_log() {
         .try_init()
         .expect("installs once");
     log::warn!("a note from a library");
+    // A cap of the quiet libraries (ADR-348) holds against a `log` record too: rustls writes
+    // through `log`, and its record at `debug` is dropped where another target's is kept.
+    log::debug!(target: "rustls::client::hs", "a rustls detail");
+    log::debug!(target: "notify", "a notify detail");
     let written = String::from_utf8(captured.0.lock().expect("lock").clone()).expect("utf-8");
     assert!(written.contains("a note from a library"), "{written}");
+    assert!(written.contains("a notify detail"), "{written}");
+    assert!(!written.contains("a rustls detail"), "{written}");
 }

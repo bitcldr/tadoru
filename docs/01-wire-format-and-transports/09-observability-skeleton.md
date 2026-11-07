@@ -22,7 +22,7 @@ Our conventions (no RFC):
 
 - **System log** is for humans: startup, config changes, errors, warnings.
   Default level `info`. `log_level` in `node.toml` names one level for every
-  part. `TADORU_LOG` wins where it is set, and it also takes a level for each
+  part, except that the HTTP and QUIC libraries stay at `info` (ADR-348). `TADORU_LOG` wins where it is set, and it also takes a level for each
   module, in the syntax of `RUST_LOG`. The server reads `TADORU_LOG` alone,
   because `RUST_LOG` is read by many Rust programs of a host (changed
   2026-10-17, ADR-083, and `log_level` added in ADR-084).
@@ -87,8 +87,8 @@ Our conventions (no RFC):
   JSON form panics at an event inside a span that the text form opened, so the layers
   are never swapped, and two layers with a filter each could write an event twice or
   not at all while the flag flips. A variable that is set wins, and the log says once
-  that the file changed nothing. The file takes one level for every target, and a
-  level for each target stays with `TADORU_LOG` (ADR-084).
+  that the file changed nothing. The file takes one level for every target but the HTTP and QUIC libraries, which stay at `info`, and a
+  level for each target stays with `TADORU_LOG` (ADR-084, ADR-348).
 - Each query gets a span: `span!(Level::TRACE, "query", %client, transport)`
   created by the transport, entered across the pipeline - the async-context
   learning piece.
