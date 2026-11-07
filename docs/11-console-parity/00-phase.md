@@ -109,7 +109,10 @@ engine of a later phase stays with that phase, and the list at the end of this f
    is an onion service, such as the hidden resolver of Cloudflare. Its ADR is ADR-346. This was
    feature 03 of ops polish.
 9. `09-update-check.md` - a check against the GitHub releases, off by default, that the console
-   shows after a login. This was feature 08 of ops polish.
+   shows after a login. It asks about once a day, on the route of the kind `updates` of feature 08,
+   and `GET /api/info` gives the result to any role. It never downloads or installs a release. Its
+   ADR is ADR-347, which waits for the name of the public repository. This was feature 08 of ops
+   polish.
 
 ## Functions that stay with a later phase
 

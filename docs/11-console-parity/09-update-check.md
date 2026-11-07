@@ -1,0 +1,488 @@
+# Update Check
+
+## What
+
+This feature lets the server check whether a newer release of Tadoru exists, and lets the console
+name it after a login.
+
+- `update_check` in `node.toml`, `false` by default, turns the check on.
+- While it is on, the server asks the list of releases of the project on GitHub about once a day.
+  The request takes the route of the kind `updates` of feature 08.
+- `GET /api/info` gains `update`: the newest release that the check found, its link, and whether it
+  is newer than the running one. It also gives the time of the last check.
+- While the check is off, the server makes no request of it, and `update` is absent.
+- The server never downloads or installs a release. It names one, and the operator decides.
+
+## Why
+
+The status icon and the Disk and API tab of This node wait for this feature. The row of
+`tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes", is "The update check", on
+This node, Disk and API tab, and the status icon. The row "The newest release that the update check
+found (11.09)" of `tadoru-console/docs/99-reference/server-requests.md` names the field.
+
+An exit criterion of phase 11 asks two things of the check. It names a newer release of a fake
+release feed. And it makes no request while it is off.
+
+Without it, an operator learns of a release with a fix of security only by watching the project.
+
+## Spec
+
+- The REST API of GitHub, "List releases": `GET /repos/{owner}/{repo}/releases`, which answers a
+  JSON array, newest first, with `per_page` and `page`. Each release has `tag_name`, `draft` and
+  `prerelease`, among other fields. Drafts are visible only to the owner, so an anonymous request
+  gets none.
+- The same API asks for a `User-Agent`, and limits an anonymous client to 60 requests an hour for
+  each address. It answers 403 or 429 past the limit, with `Retry-After` or `x-ratelimit-reset`.
+- [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html): the grammar of a version in its
+  "Backus-Naur Form", and the order of two versions in section 11. A version with a pre-release part
+  comes before the same version without it, and build metadata takes no part in the order.
+
+## Design
+
+Crates: `tadoru-core` for the version and the choice of a release, with no IO. `config` for the
+settings. `api` for the field of `GET /api/info`, and its types. `tadoru` for the task of the check,
+with the connector of feature 08 and the roots of `tadoru/src/trust_store.rs`. `api` never depends
+on the binary: the binary writes the report to a pointer whose type is in `api`.
+
+### The settings (decision 340, Q1 and Q3)
+
+Two settings of `node.toml`, because each node runs its own binary:
+
+| Setting                | Default | Range               | What it does                                                    |
+| ---------------------- | ------- | ------------------- | --------------------------------------------------------------- |
+| `update_check`         | `false` | `true` or `false`   | Whether the server asks GitHub about once a day for a newer release |
+| `update_prereleases`   | `false` | `true` or `false`   | Whether a pre-release counts as a newer release                 |
+
+- A node that runs a pre-release counts pre-releases whatever `update_prereleases` says, because it
+  already runs one. The manual says so beside the setting.
+- The manual says what the request tells GitHub, and what the route tells others (below).
+
+### The feed (decision 340, Q2)
+
+The feed is a constant of the binary: the owner and the name of the public repository of the
+project, and the host `api.github.com`. No setting changes it.
+
+**The identity of the repository is open.** `Cargo.toml` names `https://github.com/bitcldr/tadoru`,
+and the remote of the checkout names `TadoruDNS/tadoru`. The plan pass got a 404 from the anonymous
+feed. A 404 does not tell a private repository from a missing one. Task 2 gets the public identity
+from the maintainer, and ADR-347 names it. The check follows no redirect and sends no token, so a
+moved or private repository fails the check rather than reaching it by another way.
+
+The server has no release yet: the repository holds no tag `v...`. The console publishes its own
+pre-releases in its own repository, which this check does not read. So the check finds nothing until
+the first release of the server.
+
+A test hands the task another target through its constructor: a name, a port, a path and the roots
+of a test authority. No setting can do that.
+
+### The path of a request (decision 340)
+
+1. At the start of each check, the task reads the `Routes` of the running revision, and the password
+   of the proxy with its generation (feature 08, "A change of the password"). So a password that
+   changes, or a proxy that a revision adds, applies to the next check.
+2. The task builds the target: the name `api.github.com`, port 443, and its identity, the same name.
+3. It calls `Routes::select(updates, &target)` of feature 08.
+4. Through a proxy, it calls `outbound::connect` with the name. The proxy resolves it, and this
+   machine looks up nothing. It hands the credential for the tunnel alone. Where
+   `outbound_proxy_user` is set, it follows feature 08 (review UC-C-003). With no password stored,
+   an HTTP proxy gets Basic with an empty password, and a SOCKS5 proxy fails the check with
+   `proxy`. A password that does not read fails the check with `proxy` on both kinds. The check
+   never goes direct.
+5. On `Direct`, it looks the name up on this machine, and calls `outbound::connect` once for each
+   address, in turn, until one connects. That is the one lookup of the check, and it goes to the
+   resolver of this machine. A lookup that fails, or a name with no address, fails the check with
+   `connect`.
+6. Over the stream, it speaks TLS with `tokio-rustls` and the roots that ACME uses. The certificate
+   must name `api.github.com`. Then HTTP/1.1 with `hyper`.
+
+**The new dependencies of the binary.** `tokio-rustls` moves from the dev-dependencies of `tadoru`
+to its dependencies. It takes `default-features = false` and the feature `ring`, as the line of the
+workspace says (ADR-001). `rand`, which the workspace and `resolver` hold, becomes a dependency of
+the binary for the random parts of the schedule. The edge from the binary to `outbound` is the one
+that feature 08 task 15 adds. `hyper`, `hyper-util`, `http-body-util` and `serde_json` are
+dependencies of the binary today.
+
+**What each party learns.**
+
+- GitHub learns the address of the node, or of the proxy, and the version of the server in its
+  `User-Agent`.
+- Direct, an observer of the network path sees the address of GitHub and the name `api.github.com`
+  in the TLS handshake (SNI). The client of rustls sends no encrypted ClientHello.
+- Through an HTTP proxy, the request `CONNECT api.github.com:443` crosses the network to the proxy
+  in the clear, as feature 08 says. Through SOCKS5, the name crosses it in the clear too. The proxy
+  learns that the node reaches `api.github.com`.
+- Direct, the resolver of this machine learns the name `api.github.com`.
+- Nothing else goes: no name of the node, no setting, no token.
+
+### The request and the answer
+
+The task asks page 1, then the next page, up to 5 pages of 30 releases:
+`/repos/<owner>/<repo>/releases?per_page=30&page=<n>`. It builds each address itself from the
+constant. It never reads the `Link` header for the next page.
+
+- Each request: `GET`, with `Accept: application/vnd.github+json`,
+  `X-GitHub-Api-Version: 2022-11-28` and `User-Agent: tadoru/<version>`. No conditional request: a
+  check costs a few requests a day, and the limit is 60 an hour.
+- The task stops at a page with fewer than 30 releases, or after page 5. So the check promises the
+  newest eligible release among the 150 most recent. The manual says so: a release older than that
+  is not seen.
+- A redirect is not followed. A request of a page has 30 seconds, and the whole check 2 minutes.
+- **A page has a bound of 4 MiB.** Each release in the list carries its notes and an array of
+  assets, and each asset carries an object of its uploader of about 1 KiB. A page of 30 releases
+  with 20 assets each is about 1 MiB. So 4 MiB holds an honest page with a margin, and still bounds
+  a hostile one. A longer body fails the check with `body`, and the client stops reading.
+- **The fields.** `serde_json` reads `tag_name`, `draft` and `prerelease` of each release, and
+  nothing more. Each is optional in the type. An entry that lacks one, or holds one of another type,
+  is skipped, and the page still reads. A body that is not a JSON array fails the page.
+
+**The reasons.**
+
+| What happens                                                      | `reason`      |
+| ----------------------------------------------------------------- | ------------- |
+| A lookup that fails, a name with no address, or a connect that fails | `connect`  |
+| A proxy that refuses, a SOCKS5 proxy with a user and no password, or a password that does not read | `proxy` |
+| A TLS handshake that fails, or a certificate that does not name `api.github.com` | `tls` |
+| The 30 seconds of a page, or the 2 minutes of the check          | `timeout`     |
+| A 404, or a 3xx, which GitHub answers for a repository that moved or that this check cannot read | `unavailable` |
+| A 403 with `x-ratelimit-remaining: 0` or `Retry-After`, or a 429  | `limit`       |
+| A 403 without those, or any other status                          | `status`      |
+| A 200 whose `content-type` is not JSON, a body past 4 MiB, or a body that is not a JSON array | `body` |
+
+- A 200 with an empty array is a good check with no release.
+- A message of failure holds the status or the kind of failure, never bytes of the body.
+
+### The version (decision 340)
+
+A tag counts only where it is `v`, then a version, with nothing else. The grammar is the
+"Backus-Naur Form" of Semantic Versioning 2.0.0, with these bounds:
+
+- The tag is ASCII, at most 64 bytes.
+- `MAJOR.MINOR.PATCH`: each is `0` or a digit 1 to 9 followed by digits, at most 19 digits, read
+  with a checked conversion into a `u64`. A longer number is refused, not wrapped.
+- A pre-release part after `-`: identifiers split by `.`, each one or more of `[0-9A-Za-z-]`. A
+  numeric identifier has no leading zero and at most 19 digits. The part is at most 48 bytes.
+- A tag with build metadata, after `+`, is refused, so two tags never name one version.
+- The running version is `CARGO_PKG_VERSION`. Its build metadata, where it has any, takes no part in
+  the order, as section 11 says.
+- Every refusal is a value, never a panic.
+
+The order is section 11, written as a small function of our own in `tadoru-core`. Its tests:
+
+- A table of the examples of section 11, in order, and a table of pairs that are equal.
+- A property, on arbitrary bytes: the parser never panics, and never takes more than the bound.
+- A property, on generated versions: the order agrees with a plain reference in the test that
+  compares the parts one by one, it is total, and it is the reverse of itself with its arguments
+  swapped.
+- A test of each property changes the order in a known way, such as reading `alpha.10` before
+  `alpha.9`, and finds that the property fails. So no property can pass in silence.
+- The property tests run 10,000 cases each, as the bounded smoke run of the parser.
+
+### Which release counts (decision 340, Q3)
+
+- A draft is skipped.
+- A release is a pre-release where its tag has a pre-release part, or where the feed says
+  `prerelease: true`. Both make it a pre-release: a tag `v2.0.0-alpha.1` with `prerelease: false`,
+  and a tag `v2.0.0` with `prerelease: true`.
+- A pre-release counts where `update_prereleases` is `true`, or where the running version has a
+  pre-release part.
+- The newest release is the counted one with the highest version. It is newer where it is higher
+  than the running version.
+
+**Its link.** The link is built from the tag, never read from the feed:
+`https://github.com/<owner>/<repo>/releases/tag/v<version>`. The tag passed the grammar, so it holds
+no `/`, no `.` segment and no character to escape. `html_url` and the text of a release, its name
+and its notes, are never read, so nothing of them reaches the console.
+
+**What the check keeps.** The task keeps the counted set of the last good check, every release that
+passed the grammar with its two flags. A revision that changes `update_prereleases` picks the newest
+again from that set, with no request. A revision that turns the check off drops the set, so a check
+that is turned on again starts from nothing.
+
+### Who runs the check (decision 340)
+
+One task owns the schedule, each request and its connection. The connection of hyper is driven
+inside the same task, in one `select!` with the request, and never spawned.
+
+- **What stops with the task.** A cancel drops the connection, the tunnel, TLS and the body at once.
+  A lookup of the name on this machine runs on the blocking pool of tokio, which no cancel stops: it
+  finishes there, to its own end, and nothing reads its result. The test of a cancel during a lookup
+  drives a lookup fixture, and proves that no result of it is read.
+- **`ReleaseCheck` holds the runtime.** It holds a `tokio::runtime::Handle`, as the listener set
+  does, and starts and stops its task through it. The commit of the start runs outside any
+  `runtime.enter()` (`tadoru/src/main.rs`), so a bare `tokio::spawn` there has no runtime and
+  panics.
+- **`apply` is synchronous, infallible and quick.** `ReleaseCheck::apply(enabled, prereleases)`
+  spawns or aborts through the handle, moves the epoch and writes the report, and returns. It does
+  no IO, no asynchronous wait and no join of a task, and it never fails. It can wait a moment for
+  the mutex of the report, which a task holds for a compare and a store alone (review UC-C-001).
+  The commit is code that must not fail, under `Live::hold()`.
+- **Where it runs.** Inside `Reload::commit`, under the publishing lock of `Live`, before the
+  pointer of the snapshot moves. So it runs in the order of the revisions, the start included. It
+  does not read a `watch`, which can skip a value, so a quick off and on is seen as two changes.
+- **On, from off:** the task starts, with a new epoch, and the report is `waiting`.
+- **Off, from on:** the task is cancelled, the epoch moves, and the report goes.
+
+**The epoch and the report are one value.** A `Mutex<(epoch, Option<Report>)>` holds both, so a
+compare and a store are one step. `abort` takes effect only at the next yield of the task, so a task
+can reach its publish after `apply(false)`.
+
+- `apply` moves the epoch and writes the report under the lock.
+- The task publishes under the lock, and only where the epoch that it carries is the epoch of now.
+  So a task that `apply(false)` stopped, and then `apply(true)` replaced, cannot publish its report,
+  even where it reached its publish after `apply(false)`.
+- The task holds the mutex for a compare and a store alone. It does no IO and no asynchronous wait
+  under it, and it never takes the publishing lock of `Live` while it holds it. `apply` runs under
+  the publishing lock, and waits a moment for the mutex at most. So the two locks never wait on
+  each other (review UC-C-001).
+
+**A short window.** `GET /api/info` reads the snapshot and then the report. Take the moment between
+the commit of a revision that turns the check off and the move of the pointer of the snapshot. A
+read then can find the old snapshot, with the check on, and no report. It then shows
+`state: "waiting"` for that moment. The next read is right. `GET /api/info` shows `update` only
+where `update_check` is on in the snapshot that it reads.
+
+**The route.** Each check reads the `Routes` and the credential of now at its start, as above. A
+revision that changes the proxy applies to the next check.
+
+### When it runs (decision 340, Q4)
+
+**The deadlines are of a type that cannot hold a wall time.** Each deadline of the schedule is a
+`tokio::time::Instant`, in the types. The wall clock is read only through a clock that the task is
+given, for `checked_at`, `good_at`, and the date of `Retry-After`. So a jump of the wall clock moves
+no deadline, and on a paused clock a test can show it.
+
+**The schedule is a pure function** in `tadoru-core`: from the count of failures in a row, the wait
+that GitHub named, and a random draw, to the next wait. A named wait can be absent. The task calls
+it, and the tests of it need no runtime.
+
+- **The first check** runs 1 to 10 minutes after the task starts, at a random moment.
+- **After a good check**, the next runs 24 hours later, plus a random part of up to one hour. So two
+  checks are at most 25 hours apart.
+- **After a failure**, the wait is the back-off: 1 hour after the first failure in a row, then 2, 4,
+  8, 16, and 24 at most. A random part of up to a quarter of it comes on top.
+- **After a failure of `limit`**, the wait is the larger of the back-off and the wait that GitHub
+  names, with the same random part on top. `Retry-After` comes first, as seconds or as a date of
+  HTTP. `x-ratelimit-reset` comes next, as seconds since 1970.
+- **A wait that GitHub names** is read once, at the answer, by `retry_after` and `http_date`, which
+  move from `acme/src/client.rs` to `tadoru-core`, with the calendar helper `days_from_civil` of
+  `acme/src/der.rs`. Both clients then use one reader, and `tadoru-core` gains no edge to `acme`. It
+  reads the IMF-fixdate form alone, as `acme` reads it today. A valid date reads as it does today. A
+  malformed one is refused (review UC-C-002). Today an hour, a minute or a second below 0 passes,
+  because the reader checks the upper bound alone, and `hour * 3600` can then overflow. The moved
+  reader refuses a field with a sign or out of its range, and a day past the end of its month. It
+  computes with checked arithmetic. A date is turned into a span from the wall clock of that moment,
+  with checked arithmetic, and then lives on the monotonic clock. A value that does not read is
+  ignored. A span below 0 is 0, and one past 24 hours is 24 hours. That clamp is the update check's,
+  outside the shared reader, so `acme` keeps the waits that it reads today.
+- The random draw comes from `rand`.
+- The result lives in memory alone. A restart starts again with no result.
+
+The random parts spread the checks of one node over time. They do not keep many nodes behind one
+address under the limit of GitHub: past about 60 such nodes, some checks get a 403, and the back-off
+takes them. The manual says so.
+
+### What the console reads (decision 340, Q5)
+
+`GET /api/info`, any role, gains `update`, present only while `update_check` is on. `latest` is the
+version without its `v`, such as `1.2.0` or `1.3.0-rc.1`. Its shape in each state:
+
+| State                                       | Fields                                                           |
+| ------------------------------------------- | ---------------------------------------------------------------- |
+| Before the first check                      | `state: "waiting"`                                               |
+| A good check, no release                    | `state: "ok"`, `checked_at`, `newer: false`                      |
+| A good check, a release                     | `state: "ok"`, `checked_at`, `latest`, `url`, `newer`            |
+| A failure, no good check yet                | `state: "failed"`, `checked_at`, `reason`                        |
+| A failure after a good check with no release | `state: "failed"`, `checked_at`, `reason`, `newer: false`, `good_at` |
+| A failure after a good check with a release | `state: "failed"`, `checked_at`, `reason`, and `latest`, `url`, `newer` and `good_at` of the good check |
+
+- `checked_at` is the time of the last check, good or failed, and `good_at` the time of the last
+  good one, each in seconds since 1970.
+- `reason` is one of the reasons of the table above.
+- The OpenAPI document gives an example of each state.
+- `api` makes no request. The binary writes the report to the pointer, whose types are in `api`.
+
+**The choice of a permission.** `GET /api/info` takes any role that has a session or a token, and no
+anonymous client. The field tells a viewer whether the check is on, and what it found. That is new
+to a viewer: today a viewer sees the version and not the state of a check. The design chooses it on
+purpose, so that a viewer of the console also learns of a release. ADR-347 records it.
+
+### What an operator sees
+
+- With the check off: no request, and no field.
+- With it on: the field in `GET /api/info`, and one line in the log for each new release that it
+  finds.
+- A check that fails: `state: failed` with its reason, and a warning in the log, once for each kind
+  of failure in a row.
+- `manual/configuration.md` gains the two settings. Beside them it says:
+  - that a node on a pre-release counts pre-releases whatever `update_prereleases` says
+  - the first wait of 1 to 10 minutes, the next check up to 25 hours later, and the back-off
+  - that a failure keeps the last good result, marked failed
+  - that an empty feed is a good check with no release, and that the server has none yet
+  - what the request tells GitHub, a proxy, the resolver of this machine and the network path
+  - that only the 150 most recent releases are read
+- `manual/troubleshooting.md` gains a row for each `reason`.
+
+### Failure and crash points
+
+1. GitHub is down, or the proxy refuses: `state: failed`, and the check tries again after its
+   back-off.
+2. GitHub limits the address: the check waits for the larger of the back-off and the wait that it
+   names.
+3. A body that is too large, or that does not parse: `state: failed` with `body`.
+4. A revision that turns the check off during a request: the task is cancelled, the request is
+   dropped, and `update` goes. A request of the old task cannot publish later. A lookup that runs
+   finishes on the blocking pool, and nothing reads it.
+5. A crash or a restart: nothing of this feature is state.
+
+### The ADR this feature needs
+
+ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
+newer release, off by default, and never installs one". Its points:
+
+1. Off by default, a setting of each node.
+2. One fixed feed, the releases of the public repository of the project, whose identity task 2 gets
+   from the maintainer. Through the route of `updates`, with bounded pages and bodies, no redirect
+   and no token.
+3. What the request tells GitHub, a proxy, the resolver of this machine and the network path: the
+   name in the TLS handshake, and the request to the proxy in the clear. Nothing else goes.
+4. A release counts by a tag of a bounded grammar, its flags of pre-release are both read, and its
+   link is built from its tag.
+5. One task owns the check, through the runtime handle. The epoch and the report are one value under
+   one lock, so a stopped task cannot publish. `apply` runs in `Reload::commit`. It does no IO, no
+   asynchronous wait and no join, and it never fails.
+6. Any role reads the result in `GET /api/info`, by choice.
+7. The server names a release, and never downloads or installs one.
+
+### Decisions
+
+1. 340 (Zeus, on autopilot, for the review of the maintainer): Q1 to Q5 take pick A, with the
+   conditions of the plan pass. Eligibility reads the parsed version and the flag of the feed
+   together. The retries have their own random part on the monotonic clock. The design makes no
+   claim that the delay at a start saves many nodes behind one address. The field of `GET /api/info`
+   is recorded as a chosen permission. The maintainer gives the identity of the public repository
+   before ADR-347.
+
+## Tasks
+
+Each task that adds a setting gives it a rule in `Node::RULES` and a row in
+`manual/configuration.md`. It writes `manual/api.md` again, whose lines count in its estimate. It
+also writes fresh seeds of the fuzz targets `setting_write` (`config`) and `settings_body` (`api`).
+The parts land dormant, and the last task turns them on with the settings. Each task is one commit
+of about 400 changed lines of code and docs, with its tests on top. The estimate of each is in
+brackets.
+
+- [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
+- [ ] 2. Docs: the identity of the public repository, from the maintainer, and ADR-347 in
+      `docs/00-project/02-decisions.md` with that identity. [about 100] (needs the answer of the
+      maintainer: the owner and the name of the repository, `bitcldr/tadoru` or
+      `TadoruDNS/tadoru`, review UC-P-010)
+- [ ] 3. `tadoru-core`: the version, its grammar and its bounds, the order of section 11, and the
+      choice of the newest release from a set with its flags and the running version. No IO. Tests:
+      - the tables of section 11, and the pairs that are equal
+      - a tag with build metadata, a leading zero, 20 digits, an empty identifier, a byte that is
+        not ASCII, and a tag past 64 bytes: refused
+      - each mismatch of the tag and the flag: a pre-release
+      - the running pre-release counts pre-releases with `update_prereleases` off
+      - the properties above, with a test that each can fail [about 350]
+- [ ] 4. `tadoru-core` and `acme`: `retry_after`, `http_date` and `days_from_civil` move from
+      `acme` to `tadoru-core`, and `acme` calls them. A valid date reads as today, and a malformed
+      one is refused, with checked arithmetic (review UC-C-002). The schedule of the check as a
+      pure function: from the failures in a row, a named wait and a random draw, to the next wait.
+      Tests:
+      - the tests of `acme` on `Retry-After` and on the dates of a certificate pass unchanged
+      - named regressions, each refused with no panic: `Mon, 01 Jan 2024
+        -9223372036854775808:00:00 GMT`, a negative minute and second, a field with `+`, a day of
+        0, and `Fri, 30 Feb 2024 00:00:00 GMT`
+      - property: `http_date` never panics on arbitrary text, and agrees with a reference that
+        writes a time as IMF-fixdate and reads it back
+      - property, on structured dates: take a valid date and replace one field. A value out of its
+        range, a sign, `i64::MIN`, `i64::MAX` and 21 digits: each is refused, with no panic
+      - a `Retry-After` of `u64::MAX`, a date in the far future, and a value that does not read
+      - the back-off, its random part, and the larger of it and a named wait [about 300]
+- [ ] 5. `tadoru`: the request of the pages through the route of `updates`, with the bounds of a
+      page, of a body and of the time, the reading of the answer, the reasons, and the link built
+      from the tag. The credential read at the start of each check. `tokio-rustls` with `ring` moves
+      to the dependencies of the binary. No task runs it yet. Needs the connector of feature 08 (its
+      tasks 3 to 6). Tests against a fake feed:
+      - through a fake proxy of each kind, with the feed under a name of `.invalid` that the proxy
+        maps to it: the check reads it, and the lookup fixture and the direct connect are never
+        called.
+      - direct, through the lookup fixture of the test, and a lookup that fails: `connect`
+      - a proxy that fails, a host of the bypass list, and a change of the route between two checks
+      - with a user set and no password: an HTTP proxy gets Basic with an empty password, and a
+        SOCKS5 proxy fails with `proxy` (review UC-C-003)
+      - with a user set and a password that does not read: `proxy` on both kinds, with no direct
+        connect
+      - a 200 with a release, an empty array, a 404, a 301, a 403 with `x-ratelimit-remaining: 0`, a
+        403 without it, and a 500, each with its reason.
+      - a 200 that is not JSON, a body past 4 MiB, and a body that is not an array: `body`
+      - a page shaped like a real one, with notes and assets, that reads within the bound
+      - a page with a draft whose `published_at` is null, and an entry with a field of another type:
+        the page reads, and the entry is skipped
+      - an eligible release on page 2, and a stop at page 5
+      - a redirect: not followed
+      - the request carries the `User-Agent` and nothing of the node beyond it [about 400]
+- [ ] 6. `tadoru` and `api`: `ReleaseCheck` with its runtime handle, and the task that owns the
+      check and its connection. The epoch and the report under one lock, the deadlines as `Instant`,
+      the kept set, and the types of the report in `api`. `rand` joins the dependencies of the
+      binary. No commit calls it yet. Tests, on a paused clock:
+      - a cancel during the tunnel, TLS and the body: nothing runs on. A cancel during the lookup
+        fixture: no result of it is read
+      - a hook pauses the task at its publish, before it takes the mutex of the report.
+        `apply(false)` and `apply(true)` run to their end. The task then resumes, takes the mutex,
+        and its publish is refused: nothing of the old epoch shows (review UC-C-001)
+      - two calls in a row, off then on: both are seen
+      - a jump of the injected wall clock moves `checked_at` and no deadline
+      - a change of `update_prereleases` picks again from the kept set, with no request [about 350]
+- [ ] 7. `config`, `api` and `tadoru`: `update_check` and `update_prereleases`, the call of `apply`
+      inside `Reload::commit`, and the field `update` of `GET /api/info` with its states and their
+      examples. Needs feature 08 task 15, so that the check never goes direct where a proxy covers
+      `updates`. `manual/configuration.md`, `manual/troubleshooting.md` and `manual/api.md`. Tests:
+      - on a paused clock, with the check off at the start: past 10 minutes and past 25 hours, a
+        fake feed counts no request. The control, on the same clock and setup with the check on,
+        counts at least one.
+      - on a paused clock, a good check, then a revision that turns it off: no request past 25
+        hours, and the field goes at once
+      - a start with `update_check = true` already in `node.toml`: the server starts, and the check
+        runs
+      - through the real settings: `outbound_proxy` with the default `outbound_proxy_for`, and the
+        feed under `.invalid` through a fake proxy. The check reads it, and the lookup fixture and
+        the direct connect are never called
+      - `updates` taken out of `outbound_proxy_for`: the check goes direct
+      - a revision that adds the proxy: the next check takes it
+      - each state of the table, with a viewer, an operator and an admin, and a 401 with no
+        credential [about 400]
+
+Notes for Zeus:
+
+- 7 tasks: 1 of docs, 1 of an ADR, 5 of code and tests. Of high risk: 2 (an ADR), 4 (a reader of
+  network input moved), 5, 6 and 7 (a request to a third party from a setting, its route, its
+  cancellation, and what each role reads). Of medium risk: 1 and 3.
+- Task 2 needs an answer of the maintainer: the public identity of the repository. The check is off
+  by default, so a wrong identity costs a failed check, `unavailable`, and nothing more. That is the
+  safe default while the answer waits.
+- Tasks 3 to 6 land dormant. Task 7 turns them on with the settings, and alone calls `apply`.
+
+## Testing
+
+- **No request while the check is off**, on a paused clock past every wait, beside a control that
+  shows one where it is on.
+- **A newer release shows**, after a check, in `GET /api/info`, in each state of the table.
+- **Only a tag of the grammar counts**, both flags of pre-release are read, and the link is built
+  from the tag.
+- **The bounds hold**: the pages, the body, the time, no redirect, and the waits of GitHub.
+- **The request goes through the route of `updates`**, through the real settings: through a proxy,
+  the machine looks up nothing, and nothing goes direct.
+- **A stopped check never publishes**, a quick off and on is seen, and a start with the check on
+  starts.
+- **Every deadline is an `Instant`**, so a jump of the wall clock moves none.
+- **Controls.** With `update_check` off, the server behaves as today.
+
+## References
+
+- `11-console-parity/08-outbound-proxy.md` - the connector, `Routes::select` and the kind `updates`.
+- `10-web-console/02-session-and-node.md` - `GET /api/info`.
+- `tadoru-console/docs/07-parity/00-phase.md` - feature 06, the update notice.
+- [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+- The REST API of GitHub,
+  [List releases](https://docs.github.com/en/rest/releases/releases#list-releases).
