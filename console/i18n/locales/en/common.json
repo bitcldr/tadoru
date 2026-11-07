@@ -369,240 +369,299 @@
     "server": {
       "resolution": {
         "label": "Resolution mode",
+        "short": "How the server answers a name that no zone and no \"Forwarding by name\" entry holds.",
         "help": "How the server answers a name that no zone and no entry of \"Forwarding by name\" holds. forward sends the question to the \"Forwarders\". recurse asks the servers of DNS itself: first the root servers, the servers at the top of DNS, and then the servers of each level below. The server refuses recurse while \"Forwarders\" has entries. For example, pick forward to use a resolver that you trust, such as the one of your internet provider. Pick recurse so that no single resolver sees every name that your network asks for."
       },
       "forwarders": {
         "label": "Forwarders",
+        "short": "The resolvers that get each question in the forward mode, one on each line.",
         "help": "The resolvers, DNS servers that find answers for others, that get each question in the forward mode, one on each line, such as your router or a public DNS service. A plain entry is an address, such as 192.0.2.1 or 192.0.2.1:5353, and takes no name. Without a port, the server uses port 53. An entry that starts with tls://, https:// or quic:// names the server and its addresses, such as tls://dns.example.net (192.0.2.1). With more than one, the server asks the fastest most often. Empty by default, and then every name that no zone and no entry of \"Forwarding by name\" holds gets NXDOMAIN, the answer that the name does not exist."
       },
       "root_hints": {
         "label": "Root hints",
+        "short": "The addresses of the root servers, where the recurse mode starts.",
         "help": "The addresses of the root servers, the servers at the top of DNS where the recurse mode starts, one IP address on each line, with no port. If the file leaves this out, the server uses its own list, which the operators of the root publish. An empty list is not allowed. Change it only for a root of your own."
       },
       "qname_minimization": {
         "label": "Name minimization",
+        "short": "How much of a name the recurse mode tells each server on the way down.",
         "help": "How much of a name the recurse mode tells each server on the way down. A label is one part of a name between dots, so mail.example.com has three labels. relaxed gives each server only the next label, and asks the whole name once if a server says that a part does not exist. strict never sends the whole name early, so a few badly run zones stop working. off sends the whole name to every server. For example, with relaxed, the root servers hear only com, and only the servers of example.com hear mail.example.com."
       },
       "ipv6": {
         "label": "IPv6 to name servers",
+        "short": "Whether the recurse mode reaches name servers over IPv6.",
         "help": "Whether the recurse mode reaches name servers over IPv6. enabled uses either IPv4 or IPv6. disabled uses only IPv4, for a network with an IPv6 address and no IPv6 connection. preferred tries IPv6 first."
       },
       "local_zones": {
         "label": "Answer private reverse names",
+        "short": "The server answers the reverse names of private, loopback and documentation addresses itself.",
         "help": "The server answers the reverse names of private, loopback and documentation addresses itself, because no public server holds them. On by default. Turn it off if your router knows the names of the addresses it gave out, so those questions go to the forwarders."
       },
       "max_retries": {
         "label": "Retries after a failure",
+        "short": "How many more times the server tries after the first failure.",
         "help": "How many more times the server tries after the first failure. An upstream is a server that this one asks, such as a forwarder. A failure is an upstream that does not reply in time, or that replies with an error, such as SERVFAIL, the code that says it could not get an answer. Every upstream gets at least one try. For example, with 2, the server can ask two more times after a forwarder failed, until \"Deadline of a resolution\" ends."
       },
       "upstream_timeout_ms": {
         "label": "Wait for one upstream",
+        "short": "How long the server waits for one upstream before it tries another.",
         "help": "How long the server waits for one upstream before it tries another. It must not be longer than the deadline of a resolution."
       },
       "resolution_deadline_ms": {
         "label": "Deadline of a resolution",
+        "short": "The longest time that one resolution can take, across all of its tries.",
         "help": "The longest time that one resolution can take, across all of its tries. A resolution is the work of finding one answer that the cache does not hold. When the time ends, the device gets SERVFAIL, the code that says the server could not get an answer, or an old answer from the cache where it has one. For example, when a forwarder stops answering, the first devices that ask for a name wait this long before they get SERVFAIL."
       },
       "latency_alpha": {
         "label": "Weight of a new measurement",
+        "short": "How much one new measurement moves the average response time of an upstream.",
         "help": "How much one new measurement moves the average response time of an upstream, a server that this one asks, in hundredths. The server sends most questions to the upstream with the shortest average. A higher number follows a change faster. For example, with 20, the average moves a fifth of the way to each new time, so a forwarder that gets slow loses its questions sooner with a higher number."
       },
       "hedge": {
         "label": "Ask a second server when slow",
+        "short": "In the recurse mode, the server asks a second name server when the first is slow.",
         "help": "In the recurse mode, the server asks a second name server if the first one is three times slower than usual. The first useful reply wins. On by default."
       },
       "case_randomization": {
         "label": "Mix the case of names",
+        "short": "The server sends each name in mixed case, so a forged answer is harder.",
         "help": "Each query that the server sends writes the name in a random mix of upper and lower case, and the server refuses a reply that does not match. This makes a forged answer harder. On by default. Turn it off only to find a device that changes the case."
       },
       "max_concurrent_resolutions": {
         "label": "Resolutions at the same time",
+        "short": "How many resolutions the server runs at the same time for all clients.",
         "help": "How many resolutions the server runs at the same time for all clients. A query above this number gets SERVFAIL."
       },
       "lame_interval_minutes": {
         "label": "Rest time of a bad name server",
+        "short": "How long the recurse mode skips a name server that does not serve its zone.",
         "help": "How long the recurse mode stops asking a name server, a server that holds the records of a zone, about a zone after it answered as if it did not hold that zone. In that time, the server asks the other servers of the zone. If every server of the zone answers so, the server asks them anyway. For example, a zone moved to new name servers, and an old server that is still on the list answers that it does not know the zone."
       },
       "forward": {
         "label": "Forwarding by name",
+        "short": "Names that go to a resolver that you pick, not to the \"Forwarders\".",
         "help": "Names that go to a resolver that you pick, not to the \"Forwarders\". Each entry gives a suffix, a name and every name under it, and the servers to send them to. An entry works in both resolution modes, and a zone of yours wins over it. For example, send home.lan to your router at 192.168.1.1, because the router knows the names of the devices that it gave addresses to. Turn off its \"Rebinding protection\", because the router answers with private addresses."
       },
       "cache_bytes": {
         "label": "Cache size",
+        "short": "How much memory the cache of answers can use.",
         "help": "How much memory the cache of answers can use. When the cache is full, the server drops the answers that devices did not use for the longest time, to make room. A size near the smallest value leaves very little room for each part of the cache. For example, a network whose devices visit many different sites gets more answers at once from a bigger cache, with no question to an upstream."
       },
       "delegation_bytes": {
         "label": "Size of the delegation store",
+        "short": "How much memory the recurse mode can use to remember which servers hold which zone.",
         "help": "How much memory the recurse mode can use to remember which servers hold which zone. No client gets an answer from this store."
       },
       "minimum_ttl": {
         "label": "Shortest time to keep an answer",
+        "short": "The shortest time that the cache keeps an answer, even if the answer asks for less.",
         "help": "The shortest time that the cache keeps an answer, even if the answer asks for less. Each answer carries a time to live (TTL), the seconds that the owner of the name sets for how long a copy stays good. An answer with a TTL of 0 is never kept. It must not be more than \"Longest time to keep an answer\". For example, with 60, an answer with a TTL of 5 seconds stays in the cache for 60 seconds, but a name that moved can give its old address for that long."
       },
       "maximum_ttl": {
         "label": "Longest time to keep an answer",
+        "short": "The longest time that the cache keeps an answer.",
         "help": "The longest time that the cache keeps an answer, so a name that changed does not stay old for too long. For example, the owner of a site moves it to a new address, but the old answer asked to be kept for a week. With 86400 seconds, one day, this server asks again after a day at most, and gets the new address."
       },
       "failure_ttl": {
         "label": "Time to remember a failure",
+        "short": "How long the cache remembers that a name failed to resolve.",
         "help": "How long the cache remembers that a name failed to resolve, such as when its servers did not reply, or its answer failed the DNSSEC check. In that time, the server does not ask again for that name. For example, an app asks every second for a name whose servers are down. With 60, the server asks for it once a minute, not every second."
       },
       "prefetch_minimum_ttl": {
         "label": "Shortest time for a refresh",
+        "short": "The shortest time to live that an answer needs to get an early refresh.",
         "help": "The shortest time to live (TTL) that an answer needs to get an early refresh. An early refresh is a fresh copy that the server gets before the answer ends, so the next device does not wait for it. It must not be more than \"Longest time to keep an answer\". For example, with 10, an answer with a TTL of 5 seconds gets no early refresh, and an answer with a TTL of 300 seconds gets one."
       },
       "prefetch_trigger_percent": {
         "label": "Refresh point",
+        "short": "The share of time to live left at which a question refreshes an answer early.",
         "help": "When a device asks for an answer that has this share of its time to live (TTL) left, the server gets a fresh copy before the answer ends. The device gets the answer of the cache at once. 0 turns the early refresh off. For example, with 10, an answer with a TTL of 300 seconds gets a fresh copy when a device asks for it in its last 30 seconds. A name that devices ask for often then stays in the cache."
       },
       "stale_ttl": {
         "label": "Keep old answers for",
+        "short": "How long the cache keeps an old answer after its time to live ends.",
         "help": "How long the cache keeps an answer after its time to live (TTL) ends, so the server can still answer when the source fails. 0 turns this off. For example, your forwarder stops answering for an hour while the internet still works. Devices still get answers for most of the names that they used before."
       },
       "stale_answer_ttl": {
         "label": "Lifetime of an old answer",
+        "short": "The time to live that the server gives an old answer when it sends one.",
         "help": "The time to live (TTL) that the server gives an old answer when it sends one: how long the device can keep the answer before it asks again. For example, with 30, a device that got an old answer during an outage asks again after 30 seconds, and gets a fresh answer once the outage ends."
       },
       "stale_max_wait_ms": {
         "label": "Wait before an old answer",
+        "short": "How long a query waits for a fresh answer before it gets the old one.",
         "help": "How long a query waits for a fresh answer before it gets the old one. 0 sends the old answer at once and gets a fresh one after."
       },
       "stale_reset_ttl": {
         "label": "Pause after a failed refresh",
+        "short": "How long a name gets its old answer at once after a refresh of it fails.",
         "help": "After a refresh of a name fails, how long the server answers that name with old data at once before it tries again. So during an outage, a name costs the wait of \"Wait before an old answer\" once in each such time, not on every query. For example, with 30, while your forwarder does not answer, the first query for a name waits and gets the old answer. For the next 30 seconds, each query for that name gets the old answer at once."
       },
       "dnssec_validation": {
         "label": "Check DNSSEC signatures",
+        "short": "The server checks the signatures that prove an answer comes from the owner of the name.",
         "help": "DNSSEC is a system of signatures that prove that an answer comes from the owner of the name, and that nobody changed it. The server checks each signed answer along a chain of keys from the root down. A name whose chain is broken gets SERVFAIL, the code that says the server could not get an answer, not data that an attacker could write. A name whose zone is not signed still answers, with nothing to prove it. On by default. For example, turn it off for a while to find out whether the check stops a name, or when your forwarders remove the signatures."
       },
       "dnssec_sha1": {
         "label": "Zones signed with SHA-1",
+        "short": "What a zone signed only with SHA-1, an old method of signatures, proves.",
         "help": "What a zone signed only with SHA-1 proves. SHA-1 is an old method of signatures that the DNS standards no longer recommend. insecure treats such a zone as an unsigned zone: its names answer, but nothing proves them. validate checks it as any other zone: an answer that passes carries the mark that the server proved it, and one that fails gets SERVFAIL. A change empties the cache. Keep insecure unless a device on your network needs that mark for such a zone."
       },
       "aggressive_nsec": {
         "label": "Use proofs of absence",
+        "short": "The server answers names from a signed proof that a range of names does not exist.",
         "help": "A signed zone can prove with one record that a whole range of names does not exist. The server checks such a proof, and then answers the other names of the range from it, with no question upstream. On by default. It does nothing while \"Check DNSSEC signatures\" is off. A name that a zone just added can stay missing until the proof ends, for three hours at most. For example, a proof says that no name exists between apple.example and cherry.example, so a question for banana.example gets NXDOMAIN at once."
       },
       "negative_trust_anchor": {
         "label": "Names not checked",
+        "short": "Names with broken DNSSEC signatures, which the server does not check for a time.",
         "help": "Names whose DNSSEC signatures are broken. The server does not check them until the time of each entry, so the names still answer, with nothing to prove them. For example, a site that you need today answers SERVFAIL, because its owner broke its signatures. Add its name here until the owner fixes them, for 7 days at most."
       },
       "ecs_accept": {
         "label": "Accept client subnet",
+        "short": "Whether the server uses the client subnet that a resolver in front of it can add.",
         "help": "Whether the server uses the client subnet option of a query: a part of the address of the device, which a resolver in front of this one can add. off ignores it. trusted uses it only from the senders in \"Trusted client subnet senders\" in This node, and the option then also picks the device by the subnet that it names. For example, pick trusted when another resolver of yours sends the questions of your devices to this one, so that this server can still tell the networks of your devices apart."
       },
       "ecs_send": {
         "label": "Send client subnet",
+        "short": "Whether the queries of the server carry a part of the address of the client.",
         "help": "Whether the queries of the server carry a part of the address of the client. off sends nothing. A pair such as 24/56 sends that many bits of an IPv4 and of an IPv6 address. A server behind one public address gains nothing from it."
       },
       "ecs_exclude": {
         "label": "Zones without client subnet",
+        "short": "Zones whose servers never get a part of the address of a client.",
         "help": "Zones whose servers never get a part of the address of a client, one name on each line. The root, the top-level domains and the common public suffixes are already left out. Empty by default."
       },
       "rebind_protection": {
         "label": "Refuse private addresses from outside",
+        "short": "The server refuses an answer from the internet that points to a private address.",
         "help": "The server refuses an answer from the internet that points to a private address. This stops a public name from giving a way into your network. On by default."
       },
       "rebind_allow": {
         "label": "Names allowed private addresses",
+        "short": "Names that can answer with a private address from the internet, one on each line.",
         "help": "Names that can answer with a private address from the internet, one on each line. A private address works only inside a network, such as 192.168.1.10 or 10.8.0.1. A name below an entry is not covered. Empty by default. For example, the name of your work VPN, such as vpn.example.com, answers 10.8.0.1. \"Refuse private addresses from outside\" refuses that answer until you add the name here."
       },
       "rebind_inside": {
         "label": "Addresses of this network",
+        "short": "More addresses and prefixes that belong to your network, one on each line.",
         "help": "More addresses and prefixes that belong to your network, one on each line. Add the IPv6 prefix that your provider gives you here, such as 2001:db8:1234::/56. Empty by default."
       },
       "rebind_nat64": {
         "label": "NAT64 prefixes",
+        "short": "The NAT64 prefixes of your network, one on each line.",
         "help": "The NAT64 prefixes of your network, one on each line, such as 64:ff9b::/96. The check reads the IPv4 address inside each of these addresses. Empty by default."
       },
       "rate_queries_per_minute": {
         "label": "Queries per minute",
+        "short": "How many queries one client address can send in a minute.",
         "help": "How many queries one client address can send in a minute. The server drops the rest until the minute ends. 0 turns the limit off. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
       },
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
+        "short": "How many questions that the cache cannot answer one client address can start in a minute.",
         "help": "How many questions that the cache cannot answer one client address can start in a minute. The client still gets answers from the cache. 0 turns the limit off."
       },
       "rate_resolutions_in_flight": {
         "label": "Resolutions at the same time for a client",
+        "short": "How many resolutions one client address can have running at the same time.",
         "help": "How many resolutions one client address can have running at the same time. 0 turns the limit off."
       },
       "rate_connections": {
         "label": "TCP connections",
+        "short": "How many TCP connections one client address can keep open at the same time.",
         "help": "How many TCP connections one client address can keep open at the same time. It can open five times as many in a minute. 0 turns both limits off."
       },
       "store_names": {
         "label": "Store the names",
+        "short": "The query log stores the name that each query asked for.",
         "help": "The query log stores the name that each query asked for. On by default. If you turn it off, new rows do not hold the name, but the old rows keep it."
       },
       "store_clients": {
         "label": "Store the clients",
+        "short": "The query log stores who asked: the address and the name of the client.",
         "help": "The query log stores who asked: the address and the name of the client. On by default. If you turn it off, new rows do not hold them, but the old rows keep them."
       },
       "retention_days": {
         "label": "Keep the query log for",
+        "short": "How long the query log keeps each row.",
         "help": "How long the query log keeps each row. After that, the server deletes the row. The hourly counts of the overview stay for \"Keep the hourly counts for\". A longer time takes more room on disk, up to \"Room for the query log\", and when that room is full, the oldest rows go first. For example, with 30, you can still see what a device asked for three weeks ago."
       },
       "retention_mib": {
         "label": "Room for the query log",
+        "short": "The most room that the query log and its hourly counts take, in MiB.",
         "help": "The most room that the query log and its hourly counts take, in MiB (1 MiB is 1,048,576 bytes). When the log is full, the oldest rows go first. A quarter of it holds the hourly counts, so with the 1826 days of counts by default it must be at least 428 MiB. If you make it smaller, the oldest rows go within a minute, and they do not come back."
       },
       "stats_retention_days": {
         "label": "Keep the hourly counts for",
+        "short": "How long the server keeps the counts of each hour, which the overview shows.",
         "help": "How long the server keeps the counts of each hour, which the overview shows. At about 60 KiB a day, the counts must fit a quarter of the room for the query log, or the server refuses the change."
       },
       "zones": {
         "default_ttl": {
           "label": "Default time to live",
+          "short": "The time to live of a record that the API adds without one.",
           "help": "The time to live of a record that the API adds without one. When \"Lifetime of the NS records\" is set, a new set of NS records takes that lifetime instead."
         },
         "expire": {
           "label": "Expire",
+          "short": "How long a secondary server keeps answering for a new zone that it cannot check.",
           "help": "How long a secondary server, a server that keeps a copy of a zone and answers for it too, keeps answering for a new zone while it cannot reach this server to check it. This server does not use this time itself. It must be at least \"Refresh\" plus \"Retry\". For example, with 1209600 seconds, two weeks, a secondary still answers for the zone two weeks after this server stopped."
         },
         "minimum": {
           "label": "Lifetime of a negative answer",
+          "short": "How long other servers remember that a name of a new zone does not exist.",
           "help": "How long other servers keep the answer that a name of a new zone does not exist, or that it has no record of the type asked for. They keep the smaller of this time and \"Lifetime of the SOA record\". For example, a resolver on the internet asks for www.example.com before you add it. It then keeps the answer that the name does not exist for this long, also after you add the name."
         },
         "name_server": {
           "label": "Primary name server",
+          "short": "The name of the main name server of a zone that the API makes.",
           "help": "The name of the main name server of a zone that the API makes, such as ns1.example.com. An address is not allowed. There is no default."
         },
         "ns_ttl": {
           "label": "Lifetime of the NS records",
+          "short": "How long other servers keep the NS records of a zone that the console makes.",
           "help": "An NS record names a name server of a zone: a server that answers for the names of the zone. The lifetime, or time to live, is how long other servers keep a copy of a record before they ask again. This setting gives the lifetime of the NS records of a zone that the console makes from its fields. It also gives the lifetime of NS records that you add without a lifetime at a name that has none yet, such as a delegation to a child zone. A new NS record beside the NS records of its name takes their lifetime, and the NS records that a zone already has keep their lifetime. A zone that sets its own lifetime of the NS records uses that. Name servers seldom change, so a long lifetime is usual, such as 86400 seconds (one day). Other servers then ask less often, but a change of a name server takes up to that long to reach them. If this setting is not set, NS records take the default time to live: the one of the zone, or else \"Default time to live\"."
         },
         "notify": {
           "label": "Servers to notify",
+          "short": "The secondary servers that a zone tells at each change of its serial.",
           "help": "At each change of its serial, a zone tells these secondary servers. One on each line, such as 192.0.2.53 or [2001:db8::53]:5300. Without a port, the server uses port 53. A zone that has its own list uses that list. Empty means nobody."
         },
         "query_from": {
           "label": "Who can ask the zones",
+          "short": "The networks whose devices get answers from your zones, one on each line.",
           "help": "The networks whose devices get answers from your zones, one on each line. A zone that names its own list uses that list. The default lets every address ask. An empty list refuses every device. A device outside the list gets REFUSED, the code that says the server will not answer, also when it is in \"Who can use the resolver\" in This node. For example, write 192.168.1.0/24, 127.0.0.0/8 and the IPv6 prefix of your house, so that only your devices get the names of your zones. A zone that holds the record of the dns-01 check needs every address."
         },
         "refresh": {
           "label": "Refresh",
+          "short": "How often a secondary server asks whether a new zone changed.",
           "help": "How often a secondary server asks whether a new zone changed. It compares the serial number of the zone, and takes a new copy when the number is higher. This server does not use this time itself. For example, with 3600, a secondary that heard of no change still gets it within about an hour."
         },
         "responsible": {
           "label": "Responsible mailbox",
+          "short": "The mailbox of the person in charge of a new zone.",
           "help": "The mailbox of the person in charge of a new zone: a local part such as hostmaster, which the name of the zone completes, or a whole address."
         },
         "retry": {
           "label": "Retry",
+          "short": "How long a secondary server waits to check a new zone again after a failed check.",
           "help": "How long a secondary server waits to check a new zone again after it could not reach this server. This server does not use this time itself. For example, with 900, a secondary tries again 15 minutes after a failed check, and does not wait for the next \"Refresh\"."
         },
         "serial": {
           "label": "Serial number scheme",
+          "short": "How the server changes the serial number of a zone at each change.",
           "help": "How the server changes the serial number of a zone at each change. increment adds one. unixtime uses the current time in seconds. date uses the date of today, such as 2026101800. If the new number is not higher than the old one, the server adds one to the old one."
         },
         "soa_ttl": {
           "label": "Lifetime of the SOA record",
+          "short": "How long other servers keep a copy of the SOA record of a new zone.",
           "help": "The time to live of the SOA record of a new zone: how long other servers keep a copy of it before they ask again. The SOA record, the start of authority, is the record at the top of a zone. It holds the serial number of the zone and the times of \"Refresh\", \"Retry\", \"Expire\" and \"Lifetime of a negative answer\". Other servers keep the answer that a name does not exist for the smaller of this time and \"Lifetime of a negative answer\"."
         },
         "transfer": {
           "allow": {
             "label": "Who can transfer the zones",
+            "short": "Who can transfer a zone that names no rules of its own.",
             "help": "The zones that name no rules of their own use these rules. A rule lists the networks of a secondary server. No rule means nobody, this server included."
           }
         }
@@ -611,248 +670,309 @@
     "node": {
       "name": {
         "label": "Node name",
+        "short": "The name of this node as people read it, such as dns1.",
         "help": "The name of this node as people read it, such as dns1. Letters, digits, -, _ and . only. With no name, the server uses the host name of the machine."
       },
       "listen": {
         "label": "DNS addresses",
+        "short": "The addresses where the server answers DNS on UDP and TCP, one on each line.",
         "help": "The addresses where the server answers DNS on UDP and TCP, one on each line, such as 192.168.1.2:53. Without a port, the server uses port 5300. A name, a wildcard address and port 0 are not allowed. The default is 127.0.0.1:5300."
       },
       "udp_workers": {
         "label": "UDP workers",
+        "short": "How many UDP workers to run, each with its own socket.",
         "help": "How many UDP workers to run. Each worker has its own socket. 0 runs one worker for each core of the processor. A change applies only after a restart of the server."
       },
       "outbound_addresses": {
         "label": "Outgoing addresses",
+        "short": "The addresses of this machine that the server sends its queries from.",
         "help": "The addresses of this machine that the server sends its queries from, one on each line. For each query, the server picks one of them at random, of the family of the destination. Empty by default, and then the operating system picks, which is right on a machine with one address of each family. For example, set it on a machine with several addresses, where a firewall lets DNS out from one address only."
       },
       "exclude_ports": {
         "label": "Ports not to send from",
+        "short": "The source ports that the server never sends a query from.",
         "help": "The source ports that the server never sends a query from, one on each line, such as a port that a VPN on this machine uses. Write a number for one port, or a range such as 8000-8100. The server refuses a list that leaves fewer than 4096 ports from 1024 up. Empty by default."
       },
       "allow_recursion": {
         "label": "Who can use the resolver",
+        "short": "The clients that the server resolves names for, one address or subnet on each line.",
         "help": "The clients that the server resolves names for, one address or subnet on each line. Other clients get REFUSED. The default is loopback and the private networks. An empty list lets nobody resolve, and the server answers only its own zones."
       },
       "encrypted_allow_recursion": {
         "label": "Who can use the encrypted resolver",
+        "short": "The clients that the server resolves names for when the query comes encrypted.",
         "help": "The clients that the server resolves names for when the query comes encrypted. For those queries, this list takes the place of the list above. The default is the same. To let a phone outside the house resolve, add 0.0.0.0/0 and ::/0, but then any stranger can use the resolver."
       },
       "rate_bypass": {
         "label": "No rate limit for",
+        "short": "The clients that no rate limit applies to, one address or subnet on each line.",
         "help": "The clients that no rate limit applies to, one address or subnet on each line, such as a monitoring machine. Empty by default."
       },
       "proxy_protocol_from": {
         "label": "Load balancers with PROXY protocol",
+        "short": "The load balancers that put a PROXY protocol header, which names the device, before each query.",
         "help": "The load balancers that put a PROXY protocol header, a short line that names the device, before each query. A load balancer that relays TCP hides the address of the device, so the server sees the load balancer, and the header gives the address back. One address or subnet on each line. Each of them must send the header on every DNS listener, except the QUIC listeners, which never read one. A list that holds every address, such as 0.0.0.0/0, is not allowed. Empty by default. Leave it empty unless such a load balancer sits in front of this server."
       },
       "ecs_trust": {
         "label": "Trusted client subnet senders",
+        "short": "The senders whose client subnet option the server uses when \"Accept client subnet\" is trusted.",
         "help": "The senders whose client subnet option the server uses when Accept client subnet on the DNS page is trusted, such as a resolver in front of this one. One address or subnet on each line. Empty by default."
       },
       "http_listen": {
         "label": "Plain HTTP addresses",
+        "short": "The addresses where the server answers plain HTTP from a reverse proxy, one on each line.",
         "help": "The addresses where the server answers plain HTTP from a reverse proxy that holds the TLS session, one on each line. Without a port, the server uses port 8053. Only the proxies in Trusted proxies get an answer. Empty by default."
       },
       "http_socket": {
         "label": "HTTP on a Unix socket",
+        "short": "Answer plain HTTP from a reverse proxy on the Unix socket doh.sock.",
         "help": "Answer plain HTTP from a reverse proxy on the Unix socket doh.sock in the runtime directory. The file mode of the socket decides who can connect. Off by default."
       },
       "http_trust": {
         "label": "Trusted proxies",
+        "short": "The reverse proxies whose client header the server believes.",
         "help": "The reverse proxies whose client header the server believes, one address or subnet on each line. Empty by default."
       },
       "http_client_header": {
         "label": "Client header",
+        "short": "The header in which a trusted proxy names the device.",
         "help": "The header in which a trusted proxy names the device. The server reads the last address of the last such header. For example, X-Forwarded-For holds a list of addresses. A proxy adds the address that it saw at the end, and the earlier addresses come from the device, which can write anything."
       },
       "http_path": {
         "label": "URL path",
+        "short": "The URL path of every HTTP listener, such as /dns-query.",
         "help": "The URL path of every HTTP listener. It starts with / and holds no ?, # or space. For example, with /dns-query, a device asks https://dns.example.net/dns-query, where dns.example.net is the host name of this server, as in \"Server name\"."
       },
       "tls_listen": {
         "label": "DNS over TLS addresses",
+        "short": "The addresses where the server answers DNS over TLS (DoT), one on each line.",
         "help": "The addresses where the server answers DNS over TLS (DoT), one on each line. DoT sends DNS inside TLS, the encryption of HTTPS sites, so others on the network cannot read the names. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an Android phone asks over DoT when its \"Private DNS\" names this server."
       },
       "https_listen": {
         "label": "DNS over HTTPS addresses",
+        "short": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line.",
         "help": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line. DoH sends DNS inside HTTPS, as a browser loads a web page. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser with secure DNS, or an iPhone with an encrypted DNS profile, asks over DoH when it names this server."
       },
       "quic_listen": {
         "label": "DNS over QUIC addresses",
+        "short": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line.",
         "help": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line. QUIC is a newer encrypted transport on UDP. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an app that you set up with quic://dns.example.net, the DoQ address of this server, asks over DoQ."
       },
       "http3_listen": {
         "label": "DNS over HTTP/3 addresses",
+        "short": "The addresses where the server answers DNS over HTTPS on HTTP/3, one on each line.",
         "help": "The addresses where the server answers DNS over HTTPS on HTTP/3, which uses UDP, one on each line. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser that asks over DNS over HTTPS can move to HTTP/3 by itself, when \"DNS over HTTPS addresses\" names the same IP address."
       },
       "tls_certificate_file": {
         "label": "Certificate file",
+        "short": "The full path of the PEM file with the certificate chain that the encrypted listeners show.",
         "help": "The full path of the PEM file with the certificate chain that the encrypted listeners show, the server certificate first. Set it together with the private key file. Not set by default. The server reads the file again every hour, so a renewed certificate serves with no change here. For example, /etc/letsencrypt/live/dns.example.net/fullchain.pem, the file that certbot writes."
       },
       "tls_private_key_file": {
         "label": "Private key file",
+        "short": "The full path of the PEM file with the private key of the certificate.",
         "help": "The full path of the PEM file with the private key of the certificate. The server reads the key where it is and never copies it, so a backup does not hold it. Not set by default."
       },
       "tls_server_name": {
         "label": "Server name",
+        "short": "The host name of this node that the server gives for its encrypted addresses.",
         "help": "The host name of this node that the server gives when a client asks for its encrypted addresses, such as dns.example.com. An IP address and a wildcard are not allowed. Not set by default, and then the server gives no encrypted address."
       },
       "advertise_encrypted": {
         "label": "Tell clients about encrypted DNS",
+        "short": "Tell devices that this node also answers encrypted DNS.",
         "help": "Tell devices that this node also answers encrypted DNS. A device asks plain DNS for the name _dns.resolver.arpa, gets the encrypted addresses of this node, and can move to them by itself. It needs \"Server name\", a record in one of your zones that gives that name one address of this node, and a certificate. Without them, the answer names no address. On by default. For example, some phones and computers move to DNS over TLS or HTTPS this way, with no setting on the device."
       },
       "quic_backlog": {
         "label": "QUIC waiting connections",
+        "short": "How many new QUIC connections can wait for the server.",
         "help": "How many new QUIC connections can wait for the server. The server drops a new connection after that, and the client tries again."
       },
       "quic_idle_timeout_seconds": {
         "label": "QUIC idle time",
+        "short": "How long a QUIC connection with no traffic stays open.",
         "help": "How long a QUIC connection with no traffic stays open."
       },
       "quic_max_streams": {
         "label": "QUIC queries at a time",
+        "short": "How many queries one QUIC connection can have open at the same time.",
         "help": "How many queries one QUIC connection can have open at the same time. A client that wants more waits."
       },
       "acme_names": {
         "label": "Certificate names",
+        "short": "The host names on the certificate that the server gets and renews by itself.",
         "help": "The host names on the certificate that the server gets and renews by itself, one on each line, up to 100. ACME is the way the server gets a certificate from a certificate authority, such as Let's Encrypt, and renews it by itself. A wildcard such as *.example.com needs the dns-01 check. Empty by default, which turns ACME off. Names here need \"Agree to the terms\" and an encrypted listener, and no certificate file. For example, write dns.example.net, a name of yours that points to this server, so that a phone can name it as its Private DNS."
       },
       "acme_challenge": {
         "label": "How to prove the names",
+        "short": "How the certificate authority checks that the names are yours.",
         "help": "How the certificate authority checks that the names are yours. It asks from the internet. http-01: the authority asks port 80 of the name, which your router forwards to an address of \"HTTP-01 addresses\". tls-alpn-01: it asks port 443, which goes to an address of \"DNS over TLS addresses\" or \"DNS over HTTPS addresses\". dns-01: it asks for a TXT record, a record of free text, in a zone of this server, which the server writes and removes. It is the only check for a wildcard. For example, on a home network, pick http-01, and forward port 80 of your router to this server."
       },
       "acme_directory": {
         "label": "Certificate authority",
+        "short": "The ACME authority that the server gets its certificate from, such as letsencrypt.",
         "help": "The ACME authority: letsencrypt, letsencrypt-staging for tests, or the https:// address of another directory."
       },
       "acme_contact": {
         "label": "Contact addresses",
+        "short": "The mailto: addresses of the account at the certificate authority, one on each line.",
         "help": "The mailto: addresses of the account at the certificate authority, one on each line, so that the authority can reach you. Empty by default. For example, mailto:you@example.com."
       },
       "acme_terms_agreed": {
         "label": "Agree to the terms",
+        "short": "Turn this on when you read the terms of the certificate authority and agree to them.",
         "help": "Turn this on when you read the terms of the certificate authority and agree to them. Certificate names need it. Off by default."
       },
       "acme_http_listen": {
         "label": "HTTP-01 addresses",
+        "short": "The addresses where the server answers the http-01 check on TCP, one on each line.",
         "help": "The addresses where the server answers the http-01 check on TCP, one on each line. Without a port, the server uses port 80. Empty by default, and http-01 needs one."
       },
       "acme_dns01_skip": {
         "label": "Addresses the dns-01 check skips",
+        "short": "The addresses that the dns-01 check does not ask, one on each line.",
         "help": "The addresses that the dns-01 check does not ask, such as the public address of a router that cannot reach itself from inside. One IP address on each line with no port, up to 16. Empty by default."
       },
       "log_level": {
         "label": "Log level",
+        "short": "How much the server writes to its log.",
         "help": "How much the server writes to its log: error, warn, info, debug or trace. The environment variable TADORU_LOG wins when it is set. A change applies at once."
       },
       "log_format": {
         "label": "Log format",
+        "short": "How the server writes each log line: text for a person, or json for a collector.",
         "help": "How the server writes each log line: text for a person to read, or json for a log collector. The environment variable TADORU_LOG_FORMAT wins when it is set. A change applies at once."
       },
       "metrics_listen": {
         "label": "Metrics address",
+        "short": "The address where Prometheus reads the metrics, such as 127.0.0.1:9153.",
         "help": "The address where Prometheus reads the metrics, such as 127.0.0.1:9153. Leave it empty to turn the metrics off. Turning the metrics on applies at once. A new address, or turning them off, applies only after a restart of the server."
       },
       "clock_grace_minutes": {
         "label": "Clock wait after a start",
+        "short": "How long after startup the server waits to trust a clock that no time client set.",
         "help": "How long after a start the server does not trust the clock, if no time client set it. A time client is a program that sets the clock from the internet, such as systemd-timesyncd. DNSSEC signatures hold dates, so a wrong clock, such as that of a Raspberry Pi with no clock battery, makes signed names fail. While the server does not trust the clock, the names of \"Time server names\" answer without a DNSSEC check, so the time client can reach them. After this time, the server trusts a clock that reads later than this release. 0 does that from the start. A shorter time applies at once, and a longer one at the next start."
       },
       "clock_grace_names": {
         "label": "Time server names",
+        "short": "The names that answer without a DNSSEC check while the server does not trust the clock.",
         "help": "The names that a time client on this network asks for, one on each line, up to 64. While the server does not trust the clock, it answers these names, and the names under them, without a DNSSEC check. The default holds the common time servers."
       },
       "clock_synchronized_file": {
         "label": "Clock set file",
+        "short": "The full path of a file that a time client makes when it sets the clock.",
         "help": "The full path of a file that a time client makes when it sets the clock. Leave it empty if there is no such file. On Linux, the default is the file of systemd-timesyncd."
       },
       "cache_snapshot_minutes": {
         "label": "Cache save interval",
+        "short": "How often the server writes the cache of answers to disk.",
         "help": "How often the server writes the cache of answers to disk, so that a restart starts with a full cache. 0 turns this off and deletes the file."
       },
       "console_listen": {
         "label": "Console address",
+        "short": "Where the server serves this console and the management API over TLS.",
         "help": "Where the server serves this console and the management API over TLS, on one address. You can only read this setting. The server refuses every address here until it serves the console."
       },
       "api_listen": {
         "label": "API address",
+        "short": "Where the management API alone listens over TLS, for a script on another computer.",
         "help": "Where the management API alone listens over TLS, for a script on another computer. You can only read this setting here, because a wrong address can cut the console off."
       },
       "api_trust": {
         "label": "Trusted API proxies",
+        "short": "The reverse proxies whose client header the console address and the API address believe.",
         "help": "The reverse proxies whose client header the console address and the API address believe, one address or subnet on each line. Up to 16, and empty by default."
       },
       "api_client_header": {
         "label": "API client header",
+        "short": "The header in which a trusted API proxy names the client.",
         "help": "The header in which a trusted API proxy names the client."
       }
     },
     "blocking": {
       "mode": {
         "label": "Answer to a blocked name",
+        "short": "What a blocked name gets as its answer.",
         "help": "What a blocked name gets. zero answers 0.0.0.0 and :: for an address, and nothing for other types. nodata answers nothing, nxdomain says that the name does not exist, and address answers the two addresses below. zero is the default, because it keeps a device asking this server. For example, a browser with its own resolver can take nxdomain as a sign of a broken resolver, and ask another one. A resolver can also take nxdomain to mean that no name under it exists, so it can break a name that nobody blocked."
       },
       "block_v4": {
         "label": "IPv4 address of the answer",
+        "short": "The IPv4 address that a blocked A question gets.",
         "help": "The IPv4 address that a blocked A question gets. Only with the answer address."
       },
       "block_v6": {
         "label": "IPv6 address of the answer",
+        "short": "The IPv6 address that a blocked AAAA question gets.",
         "help": "The IPv6 address that a blocked AAAA question gets. Only with the answer address."
       },
       "answer_ttl_seconds": {
         "label": "Life of a blocked answer",
+        "short": "How long a device keeps a blocked answer.",
         "help": "How long a device keeps a blocked answer. It is short on purpose, so a name that you allow works again soon."
       },
       "cname_blocking": {
         "label": "Test the names inside an answer",
+        "short": "The server also tests each name that an answer points to.",
         "help": "The server also tests each name that an answer points to. It catches a tracker behind an alias of the site."
       },
       "canary": {
         "label": "Tell Firefox that this network filters",
+        "short": "The server tells Firefox that this network filters DNS, so Firefox keeps asking it.",
         "help": "The server answers use-application-dns.net with NXDOMAIN, the answer that the name does not exist. Firefox asks for that name before it turns on its own DNS over HTTPS, and this answer tells it that the network filters DNS. Firefox then keeps asking this server, so the blocks still work for it. Turn it off on a server that filters nothing, because the answer then says something false about the network. For example, without it, Firefox can ask its own encrypted resolver, and this server sees none of its questions."
       },
       "private_relay": {
         "label": "Apple Private Relay",
+        "short": "Whether Apple devices can start Private Relay, which sends DNS questions past this server.",
         "help": "Private Relay is a paid feature of iCloud that hides the browsing of an Apple device, and the device then sends many of its DNS questions past this server. allow lets Apple devices start it. block answers its two names, mask.icloud.com and mask-h2.icloud.com, with NXDOMAIN, the answer that the name does not exist, so the devices ask this server. allow is the default, because people pay for Private Relay. For example, pick block when the blocks of this server must also work on the iPhones of your house."
       },
       "block_report": {
         "label": "Say why a name is blocked",
+        "short": "A TXT question about a blocked name gets the list and the rule that blocked it.",
         "help": "A TXT question about a blocked name, a question for its records of free text, gets the list and the rule that blocked it. Whoever asks gets this answer, so it never names a group or a device. Turn it off, and a TXT question gets what \"Answer to a blocked name\" says. For example, on a laptop that asks this server, the command dig ads.example.com TXT answers \"blocked by tadoru: list ads, rule *.ads.example.com\"."
       },
       "bypass": {
         "label": "Clients that are never blocked",
+        "short": "The clients that no rule blocks, one address or subnet on each line.",
         "help": "An address or a subnet, one on each line, such as 192.168.1.10 or 192.168.10.0/24. No rule blocks a client in this list."
       },
       "refresh_hours": {
         "label": "Read the lists every",
+        "short": "The time between two reads of a list that names no time of its own.",
         "help": "The time between two reads of a list that names no time of its own."
       },
       "min_refresh_minutes": {
         "label": "Shortest time between reads",
+        "short": "The server never reads a list more often than this.",
         "help": "The server never reads a list more often than this, whatever the publisher of the list asks. It is at most the time of \"Read the lists every\"."
       },
       "max_source_bytes": {
         "label": "Largest copy",
+        "short": "The most bytes that one copy of a list can hold.",
         "help": "The most bytes that one copy of a list can hold. Default: 64 MiB."
       },
       "max_invalid_percent": {
         "label": "Most unreadable lines",
+        "short": "How much of a copy can be lines that the server cannot read.",
         "help": "How much of a copy can be lines that the server cannot read. Default: 20. An error page reads as many unreadable lines."
       },
       "min_rules": {
         "label": "Fewest rules",
+        "short": "The fewest rules that a copy can give.",
         "help": "The fewest rules that a copy can give. Default: 100. A list in a file of the configuration folder needs 1, where it names no number of its own."
       },
       "min_share_percent": {
         "label": "Least share of the old copy",
+        "short": "How much of the old copy a new copy must still hold.",
         "help": "How much of the old copy a new copy must still hold. Default: 50. A list that lost half its names is broken."
       },
       "max_compiled_bytes": {
         "label": "Largest compiled set",
+        "short": "The most memory that the rules of one list can take.",
         "help": "The most memory that the rules of one list can take. Default: 256 MiB."
       },
       "max_count_drift_percent": {
         "label": "Most rules short of the count",
+        "short": "How far a copy can fall short of the count of rules in its own header.",
         "help": "How far a copy can fall short of the count of rules that its own header gives. Default: 5. A cut download falls short."
       }
     }
