@@ -8610,6 +8610,7 @@ mod tests {
                     command: [1; 16],
                     removed: Vec::new(),
                     added: Vec::new(),
+                    noted: Vec::new(),
                 })
                 .unwrap()
         };

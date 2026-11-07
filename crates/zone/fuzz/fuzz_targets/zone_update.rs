@@ -998,6 +998,7 @@ fn replay_explained(before: &Zone, after: &Zone, change: &Change) {
                 how: Addition::New,
             })
             .collect(),
+        noted: Vec::new(),
     };
     // Through the bytes of a journal, as the start reads it.
     let header = Header {

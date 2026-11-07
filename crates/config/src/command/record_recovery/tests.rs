@@ -998,6 +998,7 @@ fn the_start_checks_a_full_window() {
                 command: crate::command::updates::command_digest(&command),
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             }
             .write(&mut frames[zone])
             .unwrap();

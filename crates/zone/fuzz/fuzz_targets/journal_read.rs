@@ -11,7 +11,9 @@
 //! sequence the fields hold. Two, the target builds up to four valid transactions from the rest and
 //! writes them, and the reading must give them back whole. Each record of them comes from a
 //! template of one variant of `RData`, picked by the input, with octets of the input in it. It must
-//! read as that variant and write back to its octets, or the target fails. Three, the first 122
+//! read as that variant and write back to its octets, or the target fails. A change holds notes
+//! too: a comment of letters, blanks and two-octet letters that the input picks, an expiry time,
+//! both, or neither. Three, the first 122
 //! octets of the rest, padded with zeros, go behind the magic and get a checksum, so the fields of
 //! a header are read behind a checksum that holds. Random octets almost never pass a `blake3`
 //! checksum, so without the last three the readers of the fields would see the seeds alone.
@@ -24,8 +26,14 @@
 //! - What it read writes back to the same octets: the header, and each whole transaction, with the
 //!   checksum that the reading gave.
 //! - Each sequence number is one more than the one before, from the base of the header.
-//! - A freeze, a thaw and a base that read hold no record, and a freeze that reads records one
-//!   serial: the writer refuses any other, so the reader reads it as damage of its fields.
+//! - A freeze, a thaw and a base that read hold no record and no note, and a freeze that reads
+//!   records one serial: the writer refuses any other, so the reader reads it as damage of its
+//!   fields.
+//! - The section of notes after the adds reads where a second reading of it reads it (`form`): a
+//!   count that is not 0, then each record, a comment as a length of four octets and its octets,
+//!   and an expiry time. A comment is text, with no blank at either end and no line feed, and a
+//!   time is 0 or within the range of a mark. So a frame with notes has one form, and a frame with
+//!   none has no section (ADR-334 point 4).
 //! - The order of the marks reads as `Outline::state` says, and as a second reading of the marks
 //!   gives, the kind and the fields of a refusal included: a freeze stands until the thaw that
 //!   follows it at once from its serial, and a thaw that is the first transaction is in order only
@@ -67,9 +75,10 @@ use zone::ZoneId;
 use dns_proto::{Name, RData, Record};
 use zone::journal::{
     Added, Addition, Counts, Damage, End, Extent, Frames, Header, HeaderError, JournalId, Kind,
-    OrderError, Outline, Reading, Removal, Removed, Stop, Summary, Transaction, decode, extent,
-    outline, read,
+    Noted, OrderError, Outline, Reading, Removal, Removed, Stop, Summary, Transaction, decode,
+    extent, outline, read,
 };
+use zone::{Expiry, Notes, RecordComment};
 
 /// The magic of the format, written here a second time.
 const MAGIC: &[u8; 8] = b"TADORUJ1";
@@ -78,6 +87,8 @@ const MAGIC: &[u8; 8] = b"TADORUJ1";
 const HEADER: usize = 8 + 1 + 40 + 16 + 8 + 32 + 1 + 8 + 16 + 32;
 /// The smallest transaction after its length and its check.
 const SMALLEST: usize = 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
+/// The last moment that a mark holds, 9999-12-31T23:59:59Z, in seconds since 1970.
+const LAST: u64 = 253_402_300_799;
 
 /// A valid header with `base`, then the fields `body` sealed as one frame.
 fn sealed(body: &[u8]) -> Vec<u8> {
@@ -257,6 +268,29 @@ fn record(next: &mut impl FnMut() -> u8) -> Record<'static> {
     parsed.into_owned()
 }
 
+/// A note of a record built from the octets that `next` gives: a comment of up to 31 letters,
+/// blanks and two-octet letters, cut to the form that the reader of a file keeps, and an expiry
+/// time from 0, which is none, to the last that a mark holds.
+fn note(next: &mut impl FnMut() -> u8) -> Noted {
+    let record = record(next);
+    let letters = ["a", " ", "\t", "\r", ";", "=", "é", "z"];
+    let text: String = (0..next() % 32)
+        .map(|_| letters[usize::from(next()) % letters.len()])
+        .collect();
+    let text = text.trim_matches([' ', '\t', '\r']);
+    let comment = (!text.is_empty())
+        .then(|| RecordComment::new(text).expect("a comment cut to form"));
+    let expiry = match next() {
+        0 => None,
+        255 => Expiry::new(LAST),
+        octet => Expiry::new(u64::from(octet) << 28),
+    };
+    Noted {
+        record,
+        notes: Notes::new(comment, expiry),
+    }
+}
+
 /// Up to four valid transactions built from `rest`, after a base the first octets choose.
 fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
     let mut octets = rest.iter().copied().chain(core::iter::repeat(0));
@@ -291,14 +325,19 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
                     [usize::from(next() % 3)],
             })
             .collect();
-        // A mark holds no record, and a freeze records one serial.
-        let (removed, added) = if kind.is_mark() {
-            (Vec::new(), Vec::new())
-        } else {
-            (removed, added)
-        };
         let serial_before = u32::from(next());
         let serial_after = u32::from(next());
+        let time = u64::from(next()) << 24;
+        let command = [next(); 16];
+        // The notes come last, so an input of the build before keeps its shape up to them
+        // (review JN-A-006).
+        let noted: Vec<Noted> = (0..next() % 3).map(|_| note(&mut next)).collect();
+        // A mark holds no record and no note, and a freeze records one serial.
+        let (removed, added, noted) = if kind.is_mark() {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            (removed, added, noted)
+        };
         transactions.push(Transaction {
             kind,
             sequence,
@@ -308,10 +347,11 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
             } else {
                 serial_after
             },
-            time: u64::from(next()) << 24,
-            command: [next(); 16],
+            time,
+            command,
             removed,
             added,
+            noted,
         });
     }
     (header, transactions)
@@ -368,8 +408,10 @@ fn check_marks(data: &[u8], read: &Reading) {
     for transaction in &transactions {
         if transaction.kind.is_mark() {
             assert!(
-                transaction.removed.is_empty() && transaction.added.is_empty(),
-                "a mark that reads holds no record"
+                transaction.removed.is_empty()
+                    && transaction.added.is_empty()
+                    && transaction.noted.is_empty(),
+                "a mark that reads holds no record and no note"
             );
         }
         if transaction.kind == Kind::Freeze {
@@ -407,6 +449,13 @@ impl Octets<'_> {
         )
     }
 
+    /// The next `length` octets.
+    fn take(&mut self, length: usize) -> Option<&[u8]> {
+        let taken = self.body.get(self.at..self.at.checked_add(length)?)?;
+        self.at += length;
+        Some(taken)
+    }
+
     /// One record, read from a slice that starts at it, and whether it writes again with no
     /// compression to the octets it was read from.
     fn record(&mut self) -> Option<bool> {
@@ -419,14 +468,27 @@ impl Octets<'_> {
     }
 }
 
+/// Whether `octets` are a comment as the reader of a file keeps it, read a second time: text, not
+/// empty, with no space, tab or CR at either end, and no line feed.
+fn comment_form(octets: &[u8]) -> bool {
+    let blank = |octet: Option<&u8>| octet.is_none_or(|octet| b" \t\r".contains(octet));
+    std::str::from_utf8(octets).is_ok()
+        && !blank(octets.first())
+        && !blank(octets.last())
+        && !octets.contains(&b'\n')
+}
+
 /// The verdict on the fields `body` of a frame whose checksum holds, after the transaction of
 /// `sequence`, read a second time: damage of the fields where a field does not read, then damage of
 /// the sequence where it does not follow, then damage of the fields where a record does not write
-/// again to the octets it was read from, a mark holds a record, or a freeze moves its serial.
+/// again to the octets it was read from, a mark holds a record or a note, or a freeze moves its
+/// serial. A section of notes after the adds has a count that is not 0, and each comment and each
+/// time of it reads by [`comment_form`] and the range of a mark, or it is a field that does not
+/// read.
 fn form(body: &[u8], sequence: u64) -> Result<(), Damage> {
     let mut octets = Octets { body, at: 0 };
     // The kind, the sequence, the serials, then the time and the command, then the removed records
-    // each with its flag, and the added records each with its time and its flag.
+    // each with its flag, the added records each with its time and its flag, and the notes.
     let mut fields = || -> Option<(u64, u64, bool, u64, bool)> {
         let kind = octets.number(1).filter(|kind| *kind <= 3)?;
         let (this, before, after) = (octets.number(8)?, octets.number(4)?, octets.number(4)?);
@@ -443,6 +505,18 @@ fn form(body: &[u8], sequence: u64) -> Result<(), Damage> {
                 octets.number(1).filter(|how| *how <= 2)?;
                 records += 1;
             }
+        }
+        let notes = match octets.at < body.len() {
+            true => octets.number(4).filter(|count| *count > 0)?,
+            false => 0,
+        };
+        for _ in 0..notes {
+            alike &= octets.record()?;
+            let length = usize::try_from(octets.number(4)?).ok()?;
+            let comment = octets.take(length)?;
+            (length == 0 || comment_form(comment)).then_some(())?;
+            octets.number(8).filter(|time| *time <= LAST)?;
+            records += 1;
         }
         (octets.at == body.len()).then_some((kind, this, before != after, records, alike))
     };

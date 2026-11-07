@@ -144,6 +144,7 @@ pub(super) fn append_frame(dir: &tempfile::TempDir, sequence: u64, digest: [u8; 
         command: digest,
         removed: Vec::new(),
         added: Vec::new(),
+        noted: Vec::new(),
     }
     .write(&mut bytes)
     .unwrap();

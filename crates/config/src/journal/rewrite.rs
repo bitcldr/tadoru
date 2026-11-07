@@ -747,6 +747,7 @@ mod tests {
             command: [u8::try_from(sequence % 256).unwrap(); 16],
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         }
     }
 

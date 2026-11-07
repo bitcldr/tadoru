@@ -6453,6 +6453,7 @@ pub(super) mod tests {
                     command: command_digest(&id("u0")),
                     removed: Vec::new(),
                     added: Vec::new(),
+                    noted: Vec::new(),
                 })
                 .unwrap();
             }
@@ -9103,6 +9104,7 @@ pub(super) mod tests {
             command: [5; 16],
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         drop(made);
@@ -11265,6 +11267,7 @@ pub(super) mod tests {
                 refreshed: None,
                 how: zone::journal::Addition::New,
             }],
+            noted: Vec::new(),
         };
         append_marks(
             &dir,
@@ -16241,6 +16244,7 @@ pub(super) mod tests {
                 command: [5; 16],
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             })
             .unwrap();
         }
@@ -16501,6 +16505,7 @@ pub(super) mod tests {
             command: [5; 16],
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         drop(made);
@@ -18027,6 +18032,7 @@ pub(super) mod tests {
                         command: command_digest(&id("u0")),
                         removed: Vec::new(),
                         added: Vec::new(),
+                        noted: Vec::new(),
                     })
                     .unwrap();
                 }
@@ -26980,6 +26986,7 @@ pub(super) mod tests {
                 command: command_digest(&id(command)),
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             })
             .unwrap();
         JournalPlace {
@@ -27190,6 +27197,7 @@ pub(super) mod tests {
             command: command_digest(&id("u2")),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         }
         .write(&mut second)
         .unwrap();
@@ -27351,6 +27359,7 @@ pub(super) mod tests {
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             })
             .unwrap();
         drop(other);
@@ -27494,6 +27503,7 @@ pub(super) mod tests {
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             })
             .unwrap();
         drop(other);
@@ -27818,6 +27828,7 @@ pub(super) mod tests {
                         command: command_digest(&id(&format!("old{sequence}"))),
                         removed: Vec::new(),
                         added: Vec::new(),
+                        noted: Vec::new(),
                     })
                     .unwrap();
             }
@@ -27879,6 +27890,7 @@ pub(super) mod tests {
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
                 added: Vec::new(),
+                noted: Vec::new(),
             })
             .unwrap();
         let second = JournalPlace {
@@ -28895,6 +28907,7 @@ pub(super) mod tests {
             command: command_digest(&id("u5")),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         manager
@@ -29016,6 +29029,7 @@ pub(super) mod tests {
             command: command_digest(&id("u3")),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         drop(file);
@@ -29182,6 +29196,7 @@ pub(super) mod tests {
             command: command_digest(&id(name)),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         };
         let broken = || {
             let (dir, manager, _live) = serving();
@@ -29257,6 +29272,7 @@ pub(super) mod tests {
             command: command_digest(&id("nobody")),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         drop(file);
@@ -29370,6 +29386,7 @@ pub(super) mod tests {
             command: command_digest(&id("u5")),
             removed: Vec::new(),
             added: Vec::new(),
+            noted: Vec::new(),
         })
         .unwrap();
         let recovered = manager.recover(500).unwrap();

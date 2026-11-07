@@ -253,6 +253,7 @@ fn frame(zone: &Zone, removed: Vec<Removed>, added: Vec<Added>) -> Transaction {
         command: [0; 16],
         removed: all_removed,
         added: all_added,
+        noted: Vec::new(),
     }
 }
 
@@ -382,6 +383,7 @@ fn a_refresh_alone_gives_no_row() {
             refreshed: NonZeroU64::new(1_000),
             how: Addition::New,
         }],
+        noted: Vec::new(),
     };
     assert!(rows(&zone, &refresh).is_empty());
 }

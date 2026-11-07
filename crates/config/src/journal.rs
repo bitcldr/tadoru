@@ -1513,6 +1513,7 @@ mod tests {
                 refreshed: None,
                 how: Addition::New,
             }],
+            noted: Vec::new(),
         }
     }
 
