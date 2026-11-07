@@ -1,0 +1,867 @@
+# Transport Settings
+
+## What
+
+This feature adds the settings of transport of the console of the reference server that Tadoru
+lacks.
+
+- `edns_answer_payload` sets the largest answer over UDP that this server sends to a client, and the
+  size that its answers offer. `edns_upstream_payload` sets the size that this server offers to the
+  servers it asks. Both are 1232 by default, as today.
+- `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds` and `tcp_write_timeout_seconds` set the
+  waits of a TCP connection. They are 10 seconds each by default, as today.
+- `tcp_backlog` sets how many connections wait for the accept of a TCP listener. It is 128 by
+  default, as today.
+- `udp_receive_buffer_kib` and `udp_send_buffer_kib` set the socket buffers of each UDP listener.
+  Absent, the kernel default stays, as today. A revision applies these three to the sockets that
+  run. This is the open task of `01-wire-format-and-transports/05-udp-transport.md`.
+- An entry of a DNS listener can name a device, such as `192.0.2.1:53@eth0` or
+  `10.8.0.1:53@vrf-blue`. The listener then takes queries from that interface or that VRF (a virtual
+  routing and forwarding table) alone.
+- `rate_window_minutes`, `rate_prefix` and `rate_udp_queries_per_minute` shape the limits of
+  queries: the window that a count runs over, the prefix that groups the clients, and a separate bar
+  for UDP.
+- A deny entry, such as `!10.1.0.0/16`, can stand in `allow_recursion`, `encrypted_allow_recursion`,
+  `api_trust` and `http_trust`.
+
+## Why
+
+The Listening tab and the Safety tab of the console wait for this feature. The rows of
+`tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes", are:
+
+- "Parallel queries of recursion, and the EDNS payload size", on DNS, Resolving tab (with 11.05)
+- "Query limits by UDP and TCP, with a prefix length and a window", on DNS, Safety tab
+- "TCP timeouts and backlog, UDP buffers, an interface or a VRF", on This node, Listening tab
+- "Deny entries in `allow_recursion`, `api_trust` and `http_trust`", on This node, Listening and
+  Disk and API tabs
+
+Without it:
+
+- A network that drops fragments loses every answer larger than its path takes, and a network that
+  carries large datagrams pays a TCP retry for each answer over 1232 bytes. The network to the
+  clients and the network to the internet are often not the same.
+- A slow link, such as a satellite or a VPN, closes TCP connections that a client still uses.
+- A burst of datagrams fills the default socket buffer of the kernel, and the kernel drops them.
+  `dns_udp_kernel_drops_total` counts them, and nothing lets the operator act on the count.
+- On a host with a VPN or a VRF, an address can move between interfaces. A listener cannot keep to
+  one of them.
+- A house behind a carrier NAT shares one address with its neighbours, and the fixed `/24` groups
+  them all into one limit.
+- An operator who allows `10.0.0.0/8` cannot leave out one subnet of it without writing every other
+  subnet by hand.
+
+## Spec
+
+- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891) section 6.2.5: the payload size is the
+  largest UDP message that the sender can take. Values under 512 are read as 512.
+- [DNS Flag Day 2020](https://www.dnsflagday.net/2020/): 1232 bytes avoids IP fragmentation on most
+  paths, and is the default of this server today.
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) section 6.2.3: a server closes an idle
+  TCP connection after a timeout, and a few seconds is the advice.
+- The Linux socket options `SO_RCVBUF`, `SO_SNDBUF` and `SO_BINDTODEVICE`, from `socket(7)`. The
+  facts below come from the kernel source of `net/core/sock.c`, which the plan pass read at the tags
+  v5.6 and v5.7:
+  - The kernel caps a buffer at `net.core.rmem_max` or `net.core.wmem_max`, doubles the value for
+    its own accounting, and reports the doubled value. A floor of the kernel applies too. A buffer
+    set on a socket that is bound already applies at once.
+  - A second `listen` on a listening TCP socket sets its backlog again. The kernel caps the backlog
+    at `net.core.somaxconn`.
+  - Since Linux 5.7, `SO_BINDTODEVICE` needs `CAP_NET_RAW` only where the socket is bound to a
+    device already. Linux 5.6 asks for it always. A security module can still refuse the call.
+  - A VRF is a device, so the same option binds a socket to a VRF ([kernel VRF
+    documentation](https://docs.kernel.org/networking/vrf.html)).
+  - A run on Linux 5.10, as a user with no capability, showed the same. A receive buffer of 64 KiB
+    read back as 128 KiB. A buffer of 64 MiB read back as twice `net.core.rmem_max`. A first bind to
+    `lo` passed, and a second bind to another device failed with `EPERM`. A device that does not
+    exist failed with `ENODEV`.
+
+## Design
+
+Crates: `core` for the access list, the form of a listen entry and the device of a served listener.
+`config` for the settings and their checks. `server` for the socket options and the TCP waits.
+`pipeline` for the payload size of an answer, the trust of a proxy and the rate limits. `resolver`
+takes the upstream payload through the builder that it has. `api` for the trusted proxies of the
+API. `tadoru` for the wiring and the listeners.
+
+### The EDNS payload sizes (decision 311)
+
+`server.toml` gains two settings, each 512 to 4096 bytes, 1232 by default:
+
+| Setting                 | What it does                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `edns_answer_payload`   | The largest answer over UDP that this server sends, and the size its answers offer |
+| `edns_upstream_payload` | The size that this server offers to a forwarder and to each server of the walk   |
+
+Two settings, because the network to the clients and the network to the internet differ. A LAN can
+carry 4096 bytes where the path upstream drops fragments.
+
+**Answers.** Today `MAX_UDP_PAYLOAD` of `tadoru/src/main.rs` is 1232, and the binary passes it once
+to `Listeners::new`, for the life of the process. It reaches each query in
+`QueryContext::max_udp_payload`.
+
+- The listener passes `MAX_DATAGRAM` (4096) as its hard cap, because a UDP socket of this server
+  reads at most that much.
+- `DnsService::handle` and `DnsService::handle_stream` fold the setting into
+  `QueryContext::max_udp_payload` once, at the top: the smaller of the cap and `edns_answer_payload`
+  of the snapshot that answers. So every reader of the field gets it, with no change of its own.
+- The readers of today are the answer of a query, the refusal of a stream query over a rate limit
+  (`Message::refusal_to`), the answers of a zone transfer (`transfer.rs`), and the answers of an
+  UPDATE (`update.rs`). Every stream listener passes the field too: DoT, DoH, DoQ and HTTP/3.
+- The largest UDP answer is the smallest of that value and the size that the client offers. A client
+  with no OPT record gets 512, and an offer under 512 is read as 512, as today.
+- An answer that does not fit is cut with TC set, as today.
+- The OPT record of every answer offers `edns_answer_payload`, through `Message::response_to`. A
+  stream answer does too, and a stream answer is never cut for the UDP size.
+- A revision applies it at the next query, with no new socket.
+
+**Upstream.** `UpstreamClient::with_payload_size` exists, and clamps its value to 512 and 4096. The
+builder of the forwarding client and the builder of the walking client in the binary call it with
+`edns_upstream_payload`. A revision builds a new client, so it applies there. The fallback without
+OPT of today keeps its rule.
+
+The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
+can be lost, or forged by a fragment attack.
+
+### The waits of a TCP connection (decision 312)
+
+`node.toml` gains three settings. Each applies to plain TCP and to DNS over TLS, which run one loop
+(`server/src/tcp.rs`).
+
+| Setting                     | Default | Range        | What it does                                                           |
+| --------------------------- | ------- | ------------ | ---------------------------------------------------------------------- |
+| `tcp_idle_timeout_seconds`  | `10`    | 1 to 300     | How long a plain TCP connection can wait for a query                   |
+| `tcp_read_timeout_seconds`  | `10`    | 1 to 60      | How long the rest of a message can take, once its length arrived       |
+| `tcp_write_timeout_seconds` | `10`    | 1 to 60      | How long one answer can take to reach the client                       |
+
+- Today these are the constants `IDLE_TIMEOUT`, `READ_TIMEOUT` and `WRITE_TIMEOUT` of `tcp.rs`. The
+  defaults keep their values.
+- `READ_TIMEOUT` and `WRITE_TIMEOUT` stay, because DoQ (`doq.rs`) and HTTP/3 (`http3.rs`) import
+  them, and the comment of `SHUTDOWN_BOUND` in `https.rs` ties to the write wait. They are renamed
+  `QUIC_READ_TIMEOUT` and `QUIC_WRITE_TIMEOUT`, and keep their 10 seconds. Only the loop of TCP and
+  DoT reads `Waits`.
+- A connection reads the three values once at its accept, from the snapshot that runs, into a
+  `Waits` of its own. So a revision applies them to each new connection, and a connection that runs
+  keeps the values it started with.
+- **The idle wait** reaches the first wait of a connection too. `starts_as_dns` waits for the first
+  octets before the loop starts, with the fixed `IDLE_TIMEOUT` today. It takes the idle wait of the
+  connection. So a client gets the same wait before its first query and between queries.
+- The idle wait applies to plain TCP alone. DNS over TLS keeps its own idle wait of 30 seconds
+  (`tls.rs`), because a TLS handshake costs more, and the profile of each transport holds its own. A
+  setting for the idle wait of DoT is a later task.
+- **The read wait** is what closes a client that sends one byte a second to hold a place. The manual
+  row says so, and says that a long value lets one client hold a place for longer.
+- **The write wait** reaches each place that waits on a write today. One is the writer of the
+  connection. Two are the paths of the drain of a connection that closes. The last are the waits of
+  the queue of a zone transfer.
+- These waits keep their constants: the wait for a PROXY header (`PROXY_HEADER_TIMEOUT`), the TLS
+  handshake (`HANDSHAKE_TIMEOUT`), DNS over HTTPS (`https.rs`), DoQ and DoH over HTTP/3. Each has a
+  rule of its own, and the item of the phase names the TCP waits.
+
+### The options of a listening socket (decisions 317 and 320)
+
+Three settings of `node.toml` set options of each socket of a DNS listener:
+
+| Setting                  | Default            | Range            | What it does                                               |
+| ------------------------ | ------------------ | ---------------- | ---------------------------------------------------------- |
+| `tcp_backlog`            | `128`              | 16 to 4096       | Connections that wait for the accept of a TCP listener     |
+| `udp_receive_buffer_kib` | The kernel default | 64 to 65536 KiB  | The receive buffer of each UDP socket of a DNS listener    |
+| `udp_send_buffer_kib`    | The kernel default | 64 to 65536 KiB  | The send buffer of each UDP socket of a DNS listener       |
+
+- `tcp_backlog` applies to every TCP listener of DNS: plain TCP, DoT, DoH and the plain HTTP
+  listener of a proxy (`http_listen`). It is the argument of `listen` in `server::tcp::bind`, where
+  `listen(128)` stands today. `quic_backlog` stays the backlog of QUIC.
+- The buffers apply to each socket of each UDP worker, and to the sockets of DoQ and of DoH over
+  HTTP/3. `server::listening_socket`, which opens every socket of a DNS listener, sets them before
+  the bind of a new socket.
+- `SO_RCVBUFFORCE` is not used. It needs `CAP_NET_ADMIN`, and ADR-035 keeps the service to
+  `CAP_NET_BIND_SERVICE` alone.
+
+**A revision applies them to the sockets that run (decision 320).** Linux applies a buffer to a UDP
+socket that is bound already. A second `listen` sets the backlog of a listening socket again. So a
+change of these three needs no new socket and no restart.
+
+- Each running listener keeps a handle on each of its sockets: a `socket2::Socket` from `try_clone`
+  at its bind. quinn and the workers own the sockets themselves, and the handle shares the same open
+  socket. Each handle is one more descriptor. The test of the descriptors of
+  `packaging/tadoru.service` (`tadoru/tests/packaging.rs`) counts them.
+- At the commit of a revision, after it is published, the binary sets the buffers and calls `listen`
+  with the new backlog on each served socket whose value changed.
+- A call that fails does not undo the revision, which is published already. The server writes a
+  warning, and the socket keeps its old value. On Linux these calls do not fail for a value in the
+  range.
+- A new address takes the options of the revision at its bind, as today.
+- These three need no rule of a restart, and no state of what a served socket asked for.
+
+**A removed buffer setting gives back the default.** A socket keeps the buffer of its last explicit
+value until something sets it again. So the server keeps the default before any explicit value
+replaces it.
+
+- At the bind of each UDP socket of a DNS listener, before any explicit value, the server reads the
+  receive and the send buffer that the kernel gave it. The handle of the socket keeps these two
+  values as the default of that socket. This holds for each UDP worker, and for the sockets of DoQ
+  and of DoH over HTTP/3.
+- On Linux, the kept value is the raw value halved, in the terms of the setting, so that setting it
+  back gives the same raw value. On another system, the kept value is the raw value.
+- A revision that removes a buffer setting, from `Some` to `None`, sets each served socket back to
+  its kept default, and reads it back. The gauge then gives that default. A revision from `None` to
+  `Some` sets the value, and a revision from `Some` to `Some` sets the new one.
+- On Linux, an explicit value sets a lock flag of the kernel on the socket, which stays after the
+  reset. A UDP buffer does not grow by itself, so the flag changes nothing for these sockets.
+- A new socket of an address bound while the setting is absent gets no call, and keeps the kernel
+  default, as today.
+
+**What the kernel gives.** The server reads each buffer back after it sets it, at a bind or at a
+commit.
+
+- On Linux, the kernel reports twice the size that it keeps for the socket. The server halves the
+  raw value to get the size in the terms of the setting. Where that is less than the setting, it
+  writes one warning line. The line names the address, the size asked, the size given, and the
+  sysctl that raises the cap, `net.core.rmem_max` or `net.core.wmem_max`.
+- On another system, the server reports the raw value, with no halving and no sysctl. Where the call
+  fails, such as for a size past the limit of the system, the server writes a warning and keeps the
+  value of the socket. The listener still runs.
+- The gauge `dns_udp_socket_buffer_bytes{address, direction}` gives the size given, in the terms of
+  the setting.
+- The backlog cannot be read back. On Linux, the server reads `/proc/sys/net/core/somaxconn` and
+  writes one warning line where the setting is higher, because the kernel then cuts it with no word.
+
+### A listener on a device (decision 316)
+
+An entry of `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` or `http3_listen`
+can end with `@` and the name of a device:
+
+```toml
+# node.toml
+listen = ["192.168.1.2:53@eth0", "10.8.0.1:53@wg0"]
+tls_listen = ["10.20.0.1:853@vrf-blue"]
+```
+
+- The socket of the entry is bound to the device with `SO_BINDTODEVICE`, before its bind, through
+  `socket2::Socket::bind_device`. It then takes packets that arrive on that device alone.
+- A VRF is a device. A socket bound to a VRF device takes the packets of that VRF, and its answers
+  leave by the routing table of that VRF.
+- `http_listen` is a listener of DNS too: plain DoH from a reverse proxy. A proxy on another VRF or
+  interface is the same case as a client there, so it takes a device as the others do.
+- The address must still be an address of this host, and a wildcard address stays refused, with or
+  without a device. ADR-035 refuses it for a reason of the transport: a wildcard UDP socket cannot
+  answer from the address that a query reached. A device does not change that.
+- A device name is 1 to 15 bytes, the limit of the kernel (`IFNAMSIZ`), with no `/`, no `@`, no
+  space and no control character. The check refuses another name.
+- The form works on Linux alone. On another system, the check refuses an entry with a device, with a
+  message that says so. `socket2` gives `bind_device` only on Linux.
+- A device needs Linux 5.7 or later. Linux 5.6 refuses the option to a process with no
+  `CAP_NET_RAW`, and the packaged unit never has it: `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`
+  (`packaging/tadoru.service`), as ADR-035 says. The refusal names the kernel version.
+  `manual/install.md` says so.
+- The queries that this server sends keep the routing of today. A device binds a listener, not the
+  sockets of a forwarder or of the walk. The manual says so, and a walk inside a VRF is a later task
+  beside `outbound_addresses`.
+- The listeners of the API, of the console, of metrics and of ACME take no device. They serve the
+  operator, not the clients, and the item of the phase names the DNS listeners.
+
+**One entry type.** `tadoru_core::ListenEntry` holds the address and the device. The six lists hold
+it in place of `SocketAddr`, and each reader of them takes `ListenEntry::address`. The writer writes
+an entry back as it was read. The health answer of `api/src/routes.rs` shows each entry of `listen`
+as it is written, so a device shows there, and `manual/api.md` says so. The form lands first with
+the device refused, and a later task turns the device on, so no commit offers a form that does
+nothing.
+
+**The identity of a listener stays its kind and its address.** `Listeners::bind_checked` and the
+reconcile of `tadoru/src/listeners.rs` key a served listener by `(Kind, SocketAddr)`. They keep that
+key. The device that a served listener was bound with is held in `tadoru_core::Serving`, beside the
+count of UDP workers of today.
+
+| A revision that                          | Does                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| adds an address, with or without a device | Binds it in the preflight, with its device                              |
+| adds, changes or drops the device of a served address | Keeps the served socket. The preflight probes the new device, and `waits_for_restart` names the list |
+| removes an address                        | Stops its listener, as today                                            |
+| moves an address to another list          | Takes two revisions, as today, because the old listener holds the port  |
+
+- A change of the device of a served address waits for a restart. A socket with a device cannot take
+  another one without `CAP_NET_RAW`, and a new socket on the served port collides with the old one.
+  This is the rule of `udp_workers` today.
+- So the rules of the six lists in `Node::RULES` gain `Applies::SometimesAfterRestart`, and
+  `Node::waits_for_restart` names the list whose served entry changed its device. The schema then
+  marks these lists as "sometimes after a restart", which the console reads.
+- The preflight probes a new device of a served address without the served port. For UDP and for
+  TCP, it opens a socket, binds it to the device, binds the address of the entry with port 0, and
+  closes it. So a device that does not exist refuses the revision before it is published, as for a
+  new address. So does an address that is not in the table of that device or VRF. A bind past the
+  probe then cannot fail at the next start for those reasons.
+- One address and port is refused in two entries of one list, or in two lists, whatever their
+  devices, as today. One port takes one socket.
+
+### The limits of queries (decisions 313, 314 and 315)
+
+Three settings of `server.toml` shape the limits of `05-recursive-resolver/07-rate-limiting.md`:
+
+| Setting                       | Default                                | Range                        | What it does                                                    |
+| ----------------------------- | -------------------------------------- | ---------------------------- | --------------------------------------------------------------- |
+| `rate_window_minutes`         | `1`                                    | 1 to 60                      | How many minutes one count of a client runs over                |
+| `rate_prefix`                 | `"24/56"`                              | IPv4 8 to 32, IPv6 32 to 128 | The prefix around a client that is counted beside its address   |
+| `rate_udp_queries_per_minute` | The value of `rate_queries_per_minute` | 0 to 1000000                 | The bar of queries in a minute, for a query over UDP            |
+
+#### The window (decision 314)
+
+Each limit with "a minute" in its name stays an average for one minute. A window of
+`rate_window_minutes` holds that limit times the minutes. With 5, a client can send 5000 queries in
+its window of five minutes, at the default. The names of the limits stay true, so no setting is
+renamed.
+
+- The whole allowance of a window can come at once, as a burst. With 60 minutes, a client can send
+  60000 queries in its first minute and then nothing for an hour. The manual row says so.
+- The window applies to `rate_queries_per_minute`, `rate_udp_queries_per_minute`,
+  `rate_resolutions_per_minute`, and the connections that a client opens in a minute.
+- `rate_resolutions_in_flight` and `rate_connections` count what runs now, so the window does not
+  change them.
+- The suppression of one second after a costly failure keeps its second.
+
+**One value, read in one place.** Today the window is the constant `WINDOW` of
+`pipeline/src/rate.rs`, 60 seconds. It becomes a value of the table, which the apply of a revision
+sets with `RateTable::set_window`. Every reader of the window reads that one value: `Spend::roll`,
+the charge, the probe of admission, `Spend::evictable`, the shared bucket, and the half-budget check
+of a prefetch (ADR-039).
+
+**The transition.** A revision that changes the window applies the new length to every key at once.
+A key's window ends at its start plus the length that runs now.
+
+- A longer window extends each running window, and its counts stay.
+- A shorter window ends each window whose start plus the new length is past. The next charge of that
+  key rolls it, as a window ends today.
+- A roll clears the counts of the window alone. The counts of what runs now, in flight and open,
+  stay, as today.
+- An entry over a limit stays pinned in the table until its window ends (`07-rate-limiting.md`, "The
+  table"). A window of 60 minutes pins it for an hour. The table keeps its bound of 65536 keys and
+  its shared bucket, so the bound holds.
+
+#### The prefix (decision 315)
+
+`rate_prefix` takes the form of `ecs_send`: two lengths, IPv4 then IPv6, such as `"24/56"`.
+
+- It replaces the fixed `/24` and `/56` of `rate::prefix_of` for the limits of queries, resolutions
+  and connections, through a new `prefix_within`.
+- The suppression of one second after a costly failure (`Suppressed::hold` and `Suppressed::holds`)
+  counts per prefix too. It is a limit of clients, so it takes `rate_prefix`. With `"32/128"`, the
+  neighbours of a house behind a carrier NAT are then no longer held together.
+- The limits of a zone transfer and the plan of NOTIFY call `pipeline::rate::prefix_of`, and keep
+  its fixed prefix. They limit the peers of this server, not its clients. The sessions of the server
+  have their own `prefix_of` (`server/src/sessions.rs`), which this feature does not touch.
+- A prefix of 32 or 128 makes the prefix the address. The prefix limits then add nothing, and the
+  manual row says so.
+- The prefix limits stay eight times the limits of one address (`PREFIX_FACTOR`).
+- `Key::Prefix` holds the length beside the first address. So two prefixes of different lengths with
+  the same first address are two keys.
+
+**The grouping and its epoch.** The table holds its grouping, the two lengths, and an epoch, behind
+one `RwLock`.
+
+- Each public call of the table takes the read side once, at its start, and passes the guard down.
+  No inner call takes it again: not `refund`, and not the drop of a `Permit` inside a call. The
+  `RwLock` of std on Linux lets a waiting writer go first. So a nested read waits for the writer,
+  and the writer waits for the outer read.
+- A charge takes the read side, which no other charge contends for. A regroup takes the write side,
+  and adds one to the epoch.
+
+**A permit knows where it landed.** A `Permit` holds, as today, the key and the `Landed` of each of
+its two charges: `Tracked`, `Shared` or `Skipped`. It also holds the epoch of its charge. When it
+drops:
+
+| The permit                                       | Gives back to                                                 |
+| ------------------------------------------------ | ------------------------------------------------------------- |
+| of the epoch that runs                           | each key where it landed, as today. A `Skipped` prefix gets nothing |
+| of an older epoch, with its address `Tracked`    | its address, and the new prefix of its address, which the regroup gave its count |
+| of an older epoch, with its address `Shared`     | the shared bucket, as today. It charged no prefix              |
+
+**A live regroup keeps the counts of what runs.** Under the write side, the regroup drops every
+prefix entry. It builds new ones from the address entries.
+
+- It rolls each address entry first, so a window that ended adds nothing.
+- Each address entry adds its counts to the entry of its new prefix: the counts of its window, and
+  its counts in flight and open. A new prefix entry starts its window at the time of the regroup.
+- An address entry with a resolution in flight or a connection open is never evicted
+  (`Spend::evictable`). So the counts in flight and open of each new prefix are the sum of those of
+  its addresses. That is what each permit gives back.
+- The counts of a window can come out lower than the truth, because an address entry that was
+  evicted is not there to add. They can also come out higher, because an address keeps a query that
+  its prefix refused. The manual row says that a change of the prefix starts each prefix window
+  afresh, from the counts of its addresses.
+- A new prefix entry with a count in flight or open is always kept. A new prefix entry with counts
+  of its window alone fills the room of its shard, up to its bound, and the rest is dropped. So a
+  shard can hold more than its bound for a while, by at most the prefixes with a live count. The
+  caps of resolutions and of connections bound those.
+
+#### UDP and the other transports (decision 313)
+
+One count, and two bars.
+
+- A client has one count of queries in its window, as today, over every transport.
+- A query over UDP passes where the count is under `rate_udp_queries_per_minute`. A query over any
+  other transport passes where it is under `rate_queries_per_minute`.
+- So a query over TCP spends the same count, and it counts against the bar of UDP. A client that
+  sends 900 queries over TCP has 100 left over UDP with a UDP bar of 1000. The manual row says so.
+- Absent, `rate_udp_queries_per_minute` takes the value of `rate_queries_per_minute`, and the server
+  counts as today.
+- An operator can hold UDP lower than TCP. A UDP source can be forged, and a reply to a forged
+  source is the reflection that the limit is for. A TCP client proved its address in a handshake.
+- "UDP" is plain DNS over UDP. DoQ and DoH over HTTP/3 run on UDP, but a QUIC handshake proves the
+  address, so they take the bar of the other transports.
+
+**Zero.** A bar of 0 is off for its transports.
+
+| `rate_queries_per_minute` | `rate_udp_queries_per_minute` | What the table does                                         |
+| ------------------------- | ----------------------------- | ----------------------------------------------------------- |
+| on                        | on                            | Counts every query, and holds each transport to its bar     |
+| on                        | 0                             | Counts every query, and refuses none over UDP               |
+| 0                         | on                            | Counts every query, and refuses none over the other transports |
+| 0                         | 0, or absent                  | Counts nothing, as today                                    |
+
+So `charge_query` returns at once only where both bars are off. Where one is on, it counts every
+query, and then tests the bar of the transport of the query.
+
+**Eviction.** `Spend::evictable` keeps an entry that is at or over half of a limit. With two bars,
+it reads the smallest bar that is on, whatever the transport of the charge that asks for a place. So
+an entry at the UDP bar stays pinned, and a flood over TCP cannot evict it to give that client a new
+UDP allowance. The rule holds for address keys, prefix keys at eight times, and the shared bucket,
+which carries the bars of one address.
+
+### Deny entries (decisions 309, 310 and 321)
+
+An entry of `allow_recursion`, `encrypted_allow_recursion`, `api_trust` or `http_trust` can start
+with `!`. A deny entry takes an address or a subnet away from the list:
+
+```toml
+# node.toml
+allow_recursion = ["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]
+```
+
+Here every address of `10.0.0.0/8` is allowed, but `10.1.0.0/16`. Inside that, `10.1.2.0/24` is
+allowed again.
+
+**The longest prefix decides.** For an address, the entry with the longest prefix that holds it
+decides: allow or deny. An address that no entry holds is outside the list, as today.
+
+- The order of the entries does not count. The console edits the list as rows, and a person can move
+  a row with no change of meaning.
+- An allow entry and a deny entry of the same range are refused, because neither can decide.
+- A deny entry is refused where it does not change the allowed set. That is a deny whose closest
+  shorter entry that holds it is not an allow, such as a deny inside another deny or inside no entry
+  at all. It is also a deny whose whole range longer allow entries give back. A typo of a range is
+  the likely cause of each.
+- A list of deny entries alone is refused for the same reason.
+- The checks of an allow entry hold for a deny entry: a range with a bit outside its prefix, a range
+  named twice, and an IPv4 range written as IPv6 are each refused.
+- The limit of entries counts both kinds: 64 for the recursion lists and `http_trust`, and 16 for
+  `api_trust`.
+
+#### Written entries, the allowed set, and coverage
+
+A list has three views, and each reader takes the one it needs.
+
+- **The written entries.** Each entry with its sign, in the order of the file. The writer of a
+  generation writes these back, so a write and a read keep every deny entry. Today the writer of
+  `node.toml` writes `Recursion::allowed()`. That method returns the allowed ranges alone, so it is
+  renamed `AccessList::entries`, and it returns each entry with its sign.
+- **The allow entries.** The entries with no `!`, read with no deny applied:
+  `AccessList::allow_entries`. The refusal of a list that trusts a whole family reads these.
+- **The allowed set.** The addresses that the list allows, after the longest prefix decides. It is a
+  list of disjoint ranges for each family, which `AccessList::allowed_set` builds once at the read
+  of the file.
+
+Two questions read them:
+
+- **Membership.** `AccessList::allows(address)` answers for one address, by the longest prefix. It
+  takes the canonical form of the address first, so `::ffff:10.1.1.1` is `10.1.1.1` whatever the
+  caller passes. Today each caller does that itself (`core/src/recursion.rs` does not). One rule
+  inside the type means that a caller that forgets cannot slip past a deny with an IPv4-mapped
+  address.
+- **Coverage.** `AccessList::covers(nets)` answers whether the allowed set holds every address of
+  each net. It reads the allowed set, so a denied hole counts as a hole, and an allow that fills it
+  again counts as filled.
+
+`tadoru_core::AccessList` holds all of this. ADR-006 holds: one concrete type, and no trait.
+
+#### The rules of each list (decisions 310 and 321)
+
+Each list keeps its safeguards. A refusal of a list that trusts every address reads the allow
+entries alone.
+
+| List                        | The refusal of a whole family                                           |
+| --------------------------- | ----------------------------------------------------------------------- |
+| `allow_recursion`           | None. `0.0.0.0/0` and `::/0` are read, and the manual warns, as today   |
+| `encrypted_allow_recursion` | None, as `allow_recursion` (ADR-060)                                    |
+| `api_trust`                 | Refused where the allow entries hold every address of a family (ADR-089, `trusted_proxies` in `config/src/node.rs`) |
+| `http_trust`                | New: refused where the allow entries hold every address of a family (decision 321) |
+
+**`api_trust` reads the allow entries alone.** A deny entry must not get past the refusal of
+ADR-089. `api_trust = ["0.0.0.0/0", "!192.168.0.0/16"]` trusts every machine of the internet but one
+range. Each of them can then choose the address that its failed logins count under. Today a hole
+needs 16 entries, and it is a `/16` at best. With a deny, it takes two entries. So the refusal reads
+the allow entries with no deny applied, through today's `holds_every_address`. A list with no deny
+entry gets the same answer as today, so no list that loads today stops loading.
+
+**`http_trust` gains the same refusal (decision 321).** A header from a trusted proxy names the
+client of a DoH query. A list that trusts a whole family lets any machine on a public DoH listener
+name a LAN address. That gets past `allow_recursion` and the limits of each client. So `http_trust`
+refuses, as `api_trust` and `proxy_protocol_from` do, a list whose allow entries hold every address
+of a family.
+
+- This is a change for a list that loads today. A `node.toml` with `http_trust = ["0.0.0.0/0"]`, or
+  two `/1` entries, stops loading after the upgrade. The refusal names the setting and says to name
+  the reverse proxies.
+- `manual/troubleshooting.md` gives the row of the refusal, with the upgrade that causes it. The row
+  of `http_trust` in `manual/configuration.md` says so.
+- It lands as a task of its own, apart from the deny entries.
+
+#### The checks of an ANAME
+
+Two checks keep an ANAME owner from serving the data of a private route to a wider audience. Both
+ask whether a recursion list covers the `query_from` of the zone of the owner:
+
+- `no_private_aname_route_serves_a_wider_owner` in `config/src/cross_file.rs`
+- the check of the pipeline in `pipeline/src/lib.rs` that reads `recursion.allowed()`
+
+Both call `IpNet::union_covers` on the allowed ranges today. Both call `AccessList::covers`. So a
+denied subnet inside the `query_from` of an owner makes the list not cover it. The owner then cannot
+serve the private data to the clients that the deny refuses for direct recursion. `manual/zones.md`
+says that `query_from` must lie inside the allowed set of `allow_recursion`, deny entries applied.
+
+#### The readers of `http_trust`
+
+Three readers decide whether a sender is a trusted proxy, and all three take `AccessList::allows`:
+
+- the check of a sender at each accept, in `server/src/https.rs`
+- `Relays::trusted_by` in `pipeline/src/lib.rs`, which checks the claim again at the admission of
+  the query
+- the discovery of designated resolvers in `pipeline/src/lib.rs`, which leaves out DoH for a sender
+  in the list
+
+The transport keeps its refusal of a peer in the form of an IPv4-mapped address. Take a revision
+that adds a deny entry while a request waits. `trusted_by` then refuses the claim at the pipeline,
+as it does today after a revision that removes an entry. `manual/encrypted-dns.md` says how a deny
+entry leaves out a proxy.
+
+`api_trust` has one reader, `api/src/guard.rs`, which takes `AccessList::allows`.
+
+**Why four lists.** The item names three. `encrypted_allow_recursion` is the same type as
+`allow_recursion` (ADR-060), so it reads the same entries. A list that takes `!` where its twin
+refuses it is a trap. `rate_bypass`, `ecs_trust` and `proxy_protocol_from` keep their form. Each is
+a short list of named hosts, and nobody asked for a deny entry there.
+
+**The schema and the console.** The schema of each list says that an entry can start with `!`. The
+console shows a row with the choice "Allow" or "Deny", and writes the `!` itself
+(`tadoru-console/docs/07-parity/00-phase.md`, feature 01).
+
+### The routes and settings of this feature
+
+No route is new. Two schemas gain fields:
+
+| Method and path                    | Role     | What changes                                                       | Console page                     |
+| ---------------------------------- | -------- | ------------------------------------------------------------------ | -------------------------------- |
+| `GET`, `PATCH /api/server`, schema | As today | `edns_answer_payload`, `edns_upstream_payload`, `rate_window_minutes`, `rate_prefix`, `rate_udp_queries_per_minute` | DNS, Resolving and Safety tabs |
+| `GET`, `PATCH /api/node`, schema   | As today | The three waits of TCP, `tcp_backlog` and the two UDP buffers. The device of a listen entry. Deny entries in four lists. The refusal of a whole family in `http_trust` | This node, Listening, and Disk and API tabs |
+| `GET /api/health`                  | As today | Each entry of `listen` as written, with its device                 | The status icon, This node       |
+
+Each new setting has a rule in `Server::RULES` or `Node::RULES`, with its default and its limits,
+and a row in `manual/configuration.md`. A change of the device of a served entry waits for a
+restart, so the rules of the six listen lists gain `Applies::SometimesAfterRestart`. Every other
+setting applies with its revision, the buffers and the backlog to the sockets that run.
+
+The health answer shows each entry of `listen` as it is written, with its device.
+
+### What an operator sees
+
+- Answers over UDP up to the size that the operator sets, and a size offered upstream that can
+  differ.
+- TCP connections that stay open for the waits that the operator sets, from the first octet.
+- Buffers and a backlog that change on the sockets that run, with a warning line and a gauge where
+  the kernel gives a UDP buffer less than the setting, and a warning where the backlog passes
+  `net.core.somaxconn`.
+- A listener that answers on one interface or one VRF.
+- Limits that group clients by the prefix the operator sets, over a window of several minutes, with
+  a lower bar for UDP where the operator wants one.
+- Lists with deny entries.
+- An `http_trust` that trusts a whole family stops loading, after the upgrade.
+- The new refusals have their rows in `manual/troubleshooting.md`. Four are of a device: on a system
+  that is not Linux, a device that does not exist, an address outside its table, and a kernel older
+  than 5.7. Three are of a list: a deny that does not change the allowed set, an allow and a deny of
+  one range, and a whole family in `http_trust`.
+
+### Failure and crash points
+
+1. A device that does not exist, an address that is not in the table of its device, or a kernel that
+   refuses the option: the preflight fails, for a new address and for a new device of a served one.
+   The revision is refused with nothing changed.
+2. A kernel that caps a buffer: the socket runs with what it got, and the warning says so. On a
+   system that is not Linux, a buffer that the system refuses keeps the value of the socket.
+3. A revision that changes a buffer or the backlog: the commit sets them on the sockets that run. A
+   call that fails writes a warning, and the revision stays published.
+4. A revision that changes the device of a served address: the listener keeps its socket and its
+   device, and `waits_for_restart` names the list.
+5. A revision that changes the window: every key takes the new length at once, by the rule of the
+   transition above.
+6. A revision that changes the prefix: the regroup holds the write side of the lock while it runs,
+   and charges wait for it. Each permit gives back to the entry that holds its count.
+7. A crash or a restart: nothing of this feature is state. The rate table starts empty, as today.
+
+### The ADR this feature needs
+
+Task 2 writes ADR-342, after ADR-341 of feature 05. Its title: "An access list takes deny entries,
+the longest prefix decides, and a refusal of a whole family reads the allow entries". It extends
+ADR-060 and ADR-089. Its points:
+
+1. `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` take entries that
+   start with `!`.
+2. For an address, the entry with the longest prefix that holds it decides, on its canonical form.
+   The order does not count.
+3. An allow and a deny of one range, a deny that does not change the allowed set, and a list of deny
+   entries alone are refused.
+4. The refusal of ADR-089 for `api_trust` reads the allow entries, with no deny applied. So a deny
+   entry cannot open the API to every proxy but a hole.
+5. `http_trust` gains the same refusal. A list that trusts a whole family stops loading.
+6. The two checks of an ANAME read the allowed set, deny entries applied. A written deny entry
+   survives each write of a generation.
+7. `rate_bypass`, `ecs_trust` and `proxy_protocol_from` keep their form.
+
+The rest needs no ADR. The payload sizes, the waits, the socket options and the limits are settings.
+The buffers and the backlog apply to the sockets that run. Linux takes a buffer on a bound socket,
+and a second `listen` sets the backlog again. Only a change of the device of a served address waits
+for a restart, by the rule of `udp_workers`. The device of an entry keeps ADR-035: a wildcard stays
+refused, the platform still grants the port, and a device needs no more capability on Linux 5.7 and
+later.
+
+### Decisions
+
+Zeus logged decisions 309 to 317, for the review of the maintainer. The maintainer decided 320 and
+321.
+
+1. 309: a deny entry, where the longest prefix decides. An allow and a deny of one range are
+   refused.
+2. 310: deny entries in four lists, each with its own safeguards kept.
+3. 311: two payload sizes, for answers to clients and for the offer upstream, both 1232 by default.
+4. 312: the three waits of TCP, with the first wait of a connection, and the idle wait of DoT kept.
+5. 313: one count with a bar for UDP, with the rule of eviction and of zero above. The manual says
+   that TCP spends the shared count.
+6. 314: a window of minutes that multiply the limits of a minute. The manual says that the whole
+   allowance can come as a burst. A change applies to every key at once.
+7. 315: one prefix for the limits of queries, and a live regroup that keeps the counts of what runs.
+8. 316: a suffix `@device` on each entry of a DNS listener, on Linux, with the wildcard still
+   refused. Upstream sockets keep their routing.
+9. 317: the identity of a listener stays its kind and its address.
+10. 320 (the maintainer): the UDP buffers and the TCP backlog apply to the sockets that run. Only a
+    change of the device waits for a restart.
+11. 321 (the maintainer): `http_trust` refuses a list whose allow entries hold every address of a
+    family, as `api_trust` does, in a task of its own, with the effect of the upgrade in the manual.
+
+## Tasks
+
+Each task that adds a setting gives it a rule in `Server::RULES` or `Node::RULES` and a row in
+`manual/configuration.md`, and writes `manual/api.md` again:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It also writes fresh seeds of the fuzz
+targets `setting_write` (`config`) and `settings_body` (`api`). A setting lands with its whole
+behavior, and a form lands refused until its behavior is complete. Each task is one commit of about
+400 changed lines of code and docs, with its tests on top. The estimate of each is in brackets.
+
+- [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
+- [ ] 2. Docs: ADR-342 in `docs/00-project/02-decisions.md`. In the same commit, the open task of
+      `01-wire-format-and-transports/05-udp-transport.md` names this file, and its old line of a
+      default of 2 MB says that the kernel default stays.
+      `05-recursive-resolver/07-rate-limiting.md` names the three settings of its limits. [about
+      150]
+- [ ] 3. `core`: `AccessList`, with its written entries, its allow entries, its allowed set,
+      `allows` on the canonical form, and `covers`, and the refusals of a list. No list uses it yet.
+      Tests:
+      - the example of the design: `10.1.5.1` denied, `10.1.2.1` and `10.2.0.1` allowed
+      - the order of the entries does not change a decision
+      - an allow and a deny of one range, a deny inside a deny, a deny that longer allows give back
+        whole, and a list of deny entries alone: refused
+      - under `["::/0", "10.0.0.0/8", "!10.1.0.0/16"]`, `10.1.1.1` and `::ffff:10.1.1.1` are denied,
+        and `10.2.0.1` and `::ffff:10.2.0.1` are allowed
+      - `covers`: a denied hole inside a net is not covered, and an allow that fills it is
+      - property: `allows` agrees with a search of every entry for the longest prefix, and `covers`
+        agrees with `allows` on every address of a small net
+      - property: to remove any accepted deny entry changes the allowed set [about 300]
+- [ ] 4. `config`, `core` and `pipeline`: `Recursion` holds an `AccessList`, so `allow_recursion`
+      and `encrypted_allow_recursion` take `!`. `allowed()` becomes `entries()`. The writer of
+      `node.toml` writes each entry with its sign. Both checks of an ANAME call `covers`.
+      `manual/configuration.md`, `manual/zones.md`, and the refusals in `manual/troubleshooting.md`.
+      Tests:
+      - a write and a read of a generation keep every deny entry
+      - a denied subnet inside the `query_from` of an owner: both checks refuse the private route
+      - an allow inside that denied subnet: the checks still refuse where a hole stays, and pass
+        where the allow fills it
+      - a deny entry with a bit outside its prefix: refused, as an allow entry is
+      - control: a list with no `!` decides as today [about 400]
+- [ ] 5. `config` and `api`: `api_trust` holds an `AccessList`. `trusted_proxies` refuses where the
+      allow entries hold every address of a family. `guard.rs` takes `allows`.
+      `manual/configuration.md`. Tests:
+      - `0.0.0.0/0`, and two `/1` entries: refused
+      - `0.0.0.0/0` with `!192.168.0.0/16`: refused
+      - a list of named proxies with a deny inside one: read, and the denied address is not believed
+      - the limit of 16 entries counts deny entries [about 250]
+- [ ] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
+      three readers. `docs/00-project/01-architecture.md` names the type. `manual/configuration.md`
+      and `manual/encrypted-dns.md`. Tests:
+      - a proxy inside a denied range: its header is not believed, at the accept and at `trusted_by`
+      - a deny entry added while a request waits: `trusted_by` refuses its claim
+      - a connection exempt today stays exempt where no deny reaches it
+      - DoH over HTTP/3 and the plain HTTP listener of a proxy read the same decision
+      - an IPv4-mapped claim is read in its canonical form, and a mapped peer is still refused
+      - designated discovery leaves out DoH for a sender that the list allows, and not for a denied
+        one [about 300]
+- [ ] 7. `config`: `http_trust` refuses a list whose allow entries hold every address of a family.
+      `manual/configuration.md`, and the row of `manual/troubleshooting.md` with the effect of the
+      upgrade. Tests: `0.0.0.0/0`, two `/1` entries, and `::/0` are refused, and a list of named
+      proxies is read. [about 100]
+- [ ] 8. `config`, `pipeline` and `tadoru`: `edns_answer_payload`. The listener passes its cap of
+      4096, and `handle` and `handle_stream` fold the setting into `max_udp_payload`. Tests:
+      - with 1400, an answer of 1300 bytes goes over UDP, and with 1232 it is cut with TC
+      - a client with no OPT record gets 512, and an offer of 300 is read as 512
+      - the size that the client offers still wins where it is smaller
+      - a stream answer is whole, and its OPT record offers the setting
+      - the REFUSED of a rate limit over DoT, and the answer of an UPDATE over UDP, offer the
+        setting
+      - a revision applies it to the next query, with no new socket
+      - control: at 1232, the answers of today [about 300]
+- [ ] 9. `config` and `tadoru`: `edns_upstream_payload`, through `UpstreamClient::with_payload_size`
+      in the builders of the forwarding and the walking clients. Tests: the OPT record of a
+      forwarded query and of a query of the walk offers the setting, and the fallback without OPT
+      keeps its rule. [about 150]
+- [ ] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
+      and carried to `starts_as_dns`, the writer, both drains and the queue of a transfer. The
+      renamed waits of DoQ and HTTP/3. Tests:
+      - a client that sends nothing closes at `tcp_idle_timeout_seconds`, also before its first
+        query
+      - a message whose rest does not come closes at `tcp_read_timeout_seconds`
+      - a client with a small receive window that stops reading, under answers larger than the
+        buffers of the kernel: it closes at `tcp_write_timeout_seconds`
+      - a revision changes the next connection, not the one that runs
+      - DoT keeps its idle wait of 30 seconds and takes the read and write waits
+      - DoQ keeps its 10 seconds under a `tcp_read_timeout_seconds` of 60
+      - the PROXY header and the TLS handshake keep their waits [about 350]
+- [ ] 11. `server` and `tadoru`: the handles of the sockets of each running listener, from
+      `try_clone`, and the calls that set a buffer and the backlog and read a buffer back, by
+      platform. Each handle keeps the default buffers of its UDP socket, read at the bind before any
+      explicit value. No setting. The test of the descriptors of the unit counts the handles. Tests:
+      the sockets of today are the same, and a buffer set on a bound socket reads back. A reset to
+      the kept default reads back the default. [about 300]
+- [ ] 12. `config`, `server` and `tadoru`: `tcp_backlog`, `udp_receive_buffer_kib` and
+      `udp_send_buffer_kib`, at the bind and at the commit, with the warning lines and the gauge.
+      `manual/configuration.md`, `manual/observability.md` and `manual/install.md` for the sysctls.
+      Tests:
+      - a buffer under `net.core.rmem_max`, which the test reads from `/proc`, reads back as asked
+      - a buffer over the cap: the warning names the sysctl
+      - a revision that changes a buffer and the backlog of a served address: the sockets that run
+        read back the new buffer, and nothing waits for a restart.
+      - a buffer from `None` to `Some` to `None` on the UDP workers, DoQ and HTTP/3: each socket
+        reads back its default, and the gauge gives it
+      - a backlog over `net.core.somaxconn`: the warning names it
+      - a new address takes the options of the revision at once [about 350]
+- [ ] 13. `core`, `config`, `api` and `tadoru`: `ListenEntry` in the six lists, its reader and its
+      writer, with the device refused by the check until task 14. Each reader of the lists takes the
+      address, `tadoru/src/designation.rs` included. The health answer shows each entry as written.
+      `manual/api.md`. Tests:
+      - every list reads and writes back as today, and the health answer of today is the same
+      - an entry with a device: refused, with a message that names the later support
+      - property: the reader of an entry and its writer round-trip [about 400]
+- [ ] 14. `config`, `core`, `server` and `tadoru`: the device turns on. Its checks, and
+      `bind_device` in `listening_socket`. The device in `Serving`. The probe of a new device of a
+      served address in the preflight. The rules of the six lists with
+      `Applies::SometimesAfterRestart`. The refusal on a system that is not Linux.
+      `manual/configuration.md`, `manual/troubleshooting.md` and `manual/install.md`. Tests:
+      - an entry with a device: the socket reads back that device
+      - where the test machine has a second interface, a query that arrives on the other one gets no
+        answer. The test skips where it has none
+      - a name of 16 bytes, a name with `/`, and a wildcard with a device: refused
+      - a device that does not exist, for a new address and for a served one: the preflight refuses
+        the revision, and the served socket stays
+      - with a dummy or VRF device that does not hold the address of the entry, the probe refuses
+        the revision. The test skips without the privilege to make one. With `lo` and `127.0.0.1`,
+        it passes
+      - a change of the device of a served address: the socket stays, and `waits_for_restart` names
+        the list [about 400]
+- [ ] 15. `config` and `pipeline`: `rate_window_minutes`, one value of the table that every reader
+      reads, and the transition. `manual/configuration.md`. Tests:
+      - with 5 minutes, a client sends 5000 queries in its window, and the next is refused
+      - in-flight and open counts do not change with the window
+      - a longer window extends a running window, and a shorter one ends a window that is past
+      - the shared bucket and the half-budget check of a prefetch read the same window
+      - property: for random windows and charges, a key never passes its limit times its minutes
+        [about 300]
+- [ ] 16. `config` and `pipeline`: `rate_prefix`, `prefix_within`, the length in `Key::Prefix`, the
+      grouping with its epoch behind one lock, the regroup, the release of a permit, and
+      `Suppressed`. `manual/configuration.md`. Tests:
+      - with `"32/128"`, two addresses of one `/24` are counted apart, and are suppressed apart
+      - `10.0.0.0/8` and `10.0.0.0/24` are two keys
+      - a permit whose prefix was skipped, with no regroup: its drop gives nothing to a later prefix
+        entry
+      - the same across a regroup, and a permit of the shared bucket across a regroup
+      - a regroup to `"32/128"` on a full table, with connections open and resolutions running:
+        every live prefix is kept, and each permit gives back to it
+      - the limits of a transfer keep the `/24`
+      - property: after a regroup, the counts in flight of each prefix equal the sum of its
+        addresses [about 400]
+- [ ] 17. `config`, `core`, `pipeline` and `server`: `rate_udp_queries_per_minute`, one count with
+      two bars, the rule of zero and the rule of eviction. `manual/configuration.md`. Tests:
+      - a UDP bar of 100 and a bar of 1000: the 101st query over UDP is refused, and a query over
+        TCP passes
+      - 900 queries over TCP leave 100 over UDP at a UDP bar of 1000
+      - each row of the table of zero
+      - an entry at the UDP bar under a flood of new keys over TCP: it stays pinned
+      - DoQ takes the bar of the other transports
+      - absent: the count of today [about 300]
+
+Notes for Zeus:
+
+- 17 tasks: 1 of docs, 1 of an ADR, 15 of code and tests. All of 2 to 17 are of high risk. Each
+  changes one of these: who gets recursion, whose header is believed, or what an ANAME can serve. Or
+  it changes the size of a UDP message, the listeners, or the limits against a flood. Task 1 is of
+  medium risk.
+- Tasks 3 to 7 land in order: 4 to 6 use the type of 3, and 7 reads the allow entries of 6. Tasks 11
+  and 12 land in order, and so do 13 and 14. Tasks 15 to 17 can land in any order after 2.
+- Task 7 is the one change that refuses a file that loads today. It lands alone, so that a release
+  note can name it.
+- Task 14 needs Linux for its tests of a bind. The tests skip on another system, and the check of
+  the form runs everywhere.
+- The console needs tasks 4 to 7 for the rows "Allow" and "Deny", 8 and 9 for the Resolving tab, 10,
+  12 and 14 for the Listening tab, and 15 to 17 for the Safety tab. Task 14 marks the six listen
+  lists "sometimes after a restart" in the schema.
+
+## Testing
+
+- **A deny entry takes its range away**, and the longest prefix decides in any order, on the
+  canonical form.
+- **A refusal of a whole family reads the allow entries**, for `api_trust` and `http_trust`.
+- **The checks of an ANAME read the allowed set**, and a deny entry survives a write and a read.
+- **The three readers of `http_trust` agree.**
+- **Each payload size reaches its direction**, and every reader of the answer size gets it.
+- **The waits of TCP close what they name**, from the first octet, and DoQ keeps its own.
+- **A buffer and a backlog change on the sockets that run.** Where the kernel gives less, a warning
+  says so. A buffer that the setting no longer names goes back to the default of its socket.
+- **A device keeps a listener to one interface**, the socket reads it back, the probe checks the
+  address in the table of the device, and a wildcard stays refused.
+- **The window and the prefix shape the limits**, a regroup keeps the counts of what runs, and each
+  permit gives back where its count is.
+- **UDP can have a lower bar** over one count, and eviction reads the lower bar.
+- **Controls.** With every new setting at its default, each listener, each answer and each limit
+  behaves as today.
+
+Property tests cover the decision, the coverage and the denies of `AccessList` in task 3, and the
+form of a listen entry in task 13. They also cover the bound of a window in task 15, and the counts
+of a regroup in task 16. No new fuzz target: the readers of these settings are the readers of
+`setting_write`, whose seeds each task writes again.
+
+## References
+
+- `01-wire-format-and-transports/05-udp-transport.md` - the UDP listener, and its open task of the
+  socket buffers.
+- `01-wire-format-and-transports/06-tcp-transport.md` - the TCP listener and its waits.
+- `04-blocking-and-first-deploy/11-first-deploy-safety.md` - the refusal of a wildcard listener.
+- `05-recursive-resolver/07-rate-limiting.md` - the limits of queries.
+- `08-encrypted-transports/01-dot.md` - the loop that DoT shares with TCP.
+- `08-encrypted-transports/02-doh.md` - the proxies of `http_trust`.
+- ADR-006, ADR-035, ADR-039, ADR-060 and ADR-089 in `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` - the Listening, the Safety and the Resolving tabs.
+- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891), [RFC
+  7766](https://datatracker.ietf.org/doc/html/rfc7766), and [DNS Flag Day
+  2020](https://www.dnsflagday.net/2020/).

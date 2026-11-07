@@ -85,11 +85,16 @@ engine of a later phase stays with that phase, and the list at the end of this f
    forwarders that the console offers, at `GET /api/forwarders/catalog`. Concurrent forwarding is
    the open task of `02-forwarder-and-cache/05-latency-based-selection.md`, and this feature does
    it. Its ADR is ADR-341.
-6. `06-transport-settings.md` - the EDNS UDP payload size. The TCP send and receive timeouts, and
-   a backlog for TCP listeners. The UDP socket buffers. A listener bound to an interface or a
-   VRF (a virtual routing and forwarding table). Query limits by UDP and by TCP, with a prefix length and a time window. Deny entries
-   (`!`) in `allow_recursion`, `api_trust` and `http_trust`. The socket buffers are the open task of
-   `01-wire-format-and-transports/05-udp-transport.md`, and this feature does it.
+6. `06-transport-settings.md` - two EDNS payload sizes, for the answers to clients and for the
+   queries sent upstream. The idle, read and write waits of TCP, and a backlog for TCP listeners.
+   The UDP socket buffers, which apply to the sockets that run. A listener bound to an interface or
+   a VRF (a virtual routing and forwarding table), by a suffix `@device` of its entry. A device
+   needs Linux 5.7 or later. Query limits with a window of minutes, a prefix length, and a lower bar
+   for UDP. Deny entries (`!`) in `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and
+   `http_trust`, where the longest prefix decides. `http_trust` refuses a list that trusts a whole
+   address family, as `api_trust` does. The socket buffers are the open task of
+   `01-wire-format-and-transports/05-udp-transport.md`, and this feature does it. Its ADR is
+   ADR-342.
 7. `07-web-service.md` - one domain name for the server, and HTTP/3 for the console. A help page
    for a browser on the path of DoH. A reload of a certificate on a change of its file. One port
    for plain DoH and the HTTP-01 challenge of ACME. [PKCS #12](https://datatracker.ietf.org/doc/html/rfc7292) certificates with a password. A
