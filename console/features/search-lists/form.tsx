@@ -89,7 +89,7 @@ export function SearchForm({ id, fields, errors, busy, onSearch }: SearchFormPro
     <form
       onSubmit={onSubmit}
       noValidate
-      className="grid max-w-5xl gap-4 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1.4fr)_minmax(0,0.8fr)_auto] sm:items-start"
+      className="grid gap-4 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1.4fr)_minmax(0,0.8fr)_auto] sm:items-start"
     >
       <Field data-invalid={shown.name === undefined ? undefined : true}>
         <FieldLabel htmlFor={`${id}-name`}>{t("search.name")}</FieldLabel>
