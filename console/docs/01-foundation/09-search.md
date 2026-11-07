@@ -152,22 +152,45 @@ groups of `searchPlaces` as its items and does no filter of its own (`filter={nu
 - The box sits near the top of the screen, 36rem wide at most, so the input does not move while
   the list changes. On a phone, it is 1rem from each edge. The page behind it gets a light dim
   with no blur, as behind a drawer (decision 264).
-- The first row is the input, with a search icon and the close button.
+- The panel of the box sits in a thick gray frame, 0.375rem wide, with the `2xl` radius and a
+  large soft shadow (decision 323). The frame is darker than the panel in the light theme and
+  lighter in the dark theme, as the frame of the page is. In the light theme, it is `border`
+  with 8 percent of `foreground`, one step darker than the dim page, so it shows as a surface
+  of its own. In the dark theme, it is `muted`. The panel has the `xl` radius and a thin ring.
+- The first row is the input, in a field of its own: 2.5rem high, with the `lg` radius, a light
+  gray fill and a thin border. A search icon is at its start, and the close button at its end.
+  The input has the focus while the box is open, so the field shows no ring.
 - Under it, the list scrolls, at most 24rem high, or 60 percent of the screen on a phone.
 - Each group has its name, "Pages", "Settings" or "Zones", in small gray type.
-- Each result has the icon of its page, as in the sidebar, then its label. Under the label, the
+- Each result starts with the icon of its kind: an arrow for a page or a tab, a gear for a
+  setting, and the icon of the Zones page for a zone. In a long list, the icon tells the kind of
+  a result after the name of its group scrolls away. Then comes its label. Under the label, the
   trail is in small gray type, with an arrow icon between two parts. A setting also shows its key
   in the mono face at the right end of the first line. Under 40rem the key hides, and the trail
   says where the setting is. A screen reader hears the parts of the trail with a comma between
   them, from `searchBox.trailSeparator`.
+- Each result has 0.625rem of space above and under it. The result with the highlight has the
+  gray of `accent`, a thin border and the `lg` radius.
+- A footer is at the bottom of the box, in a shade of `muted`. At its start, it shows a small key
+  cap with the Enter sign and the words of what Enter does for the result with the highlight:
+  "Open the page", "Open the tab", "Open the setting" or "Open the zone". `enterKey(kind)` in
+  `lib/places/match.ts` gives the key of the words. At its end, it shows the key cap "Esc" and
+  "to close", so it does not repeat the name of the close button. The footer shows while the
+  list has results. When no result has the highlight, such as before the first word or after
+  the pointer leaves the list, the footer keeps its height and shows only the part of Escape.
+  A screen reader skips the footer, because it repeats what the keys of the list do, as it
+  skips the keys on the button.
 - With no result, the list says "No page, setting or zone matches "...".", with the query, and a
   screen reader hears it. While the zones read, the line of the zones says so in its place. After
   a failed read, it says "No page or setting matches "...".".
 - The line of the zones is under the list, in a status region, so a screen reader hears it.
 - The first result has the highlight while the user types. Arrow Up and Arrow Down move the
   highlight, Enter opens the result, and Escape closes the box. A click or a tap opens a result.
-  A click outside the box closes it. A press on the name of a group or on the space between two
-  results keeps the focus in the input, so the user can type on.
+  A click outside the box closes it. A press on the name of a group, on the space between two
+  results, on the frame, on the margin around the input, on the footer or on a line under the
+  list keeps the focus in the input, so the user can type on. The frame and the panel keep the
+  focus only for a press on themselves, so the input and the close button inside them act as
+  they do.
 - When the box closes with no choice, the focus goes back to where it was: the button, or the
   part of the page that had it before the shortcut. After the choice of a page or a tab, the
   focus goes back there too, before the move. Where that part leaves the page with the move, the
@@ -239,7 +262,7 @@ The mark is the neutral `accent`, because a state color marks a state and nothin
 | File                              | Holds                                                  |
 | --------------------------------- | ------------------------------------------------------ |
 | `lib/places/table.ts`             | `Place`, `placesFor`, `zonePlaces` and each address    |
-| `lib/places/match.ts`             | `searchPlaces`, the scores and `zonesNote`             |
+| `lib/places/match.ts`             | `searchPlaces`, the scores, `zonesNote`, `enterKey`    |
 | `lib/api/zones.ts`                | `zonesQuery`, the list of zones with the time of read  |
 | `lib/places/shortcut.ts`          | `isApple`, `opensSearch` and `MODAL_PARTS`             |
 | `components/shell/search-box.tsx` | The button, the shortcut and the box                   |
@@ -266,6 +289,12 @@ pure file gives the ids, and a pure file cannot import a component.
 | `searchBox.close`            | Close the search                                                          |
 | `searchBox.keys`             | Ctrl K                                                                    |
 | `searchBox.userMenu`         | User menu                                                                 |
+| `searchBox.openPage`         | Open the page                                                             |
+| `searchBox.openTab`          | Open the tab                                                              |
+| `searchBox.openSetting`      | Open the setting                                                          |
+| `searchBox.openZone`         | Open the zone                                                             |
+| `searchBox.escape`           | Esc                                                                       |
+| `searchBox.escapeHint`       | to close                                                                  |
 
 `searchBox.keysMac` is the Command sign and K, which this file cannot write.
 `searchBox.trailSeparator` is a comma and a space, which a cell of the table cannot hold. The labels of the
@@ -281,6 +310,8 @@ screen reader only.
       the step of the form, the focus and the mark.
 - [x] The zones as places, from the list of zones, once the box can read a list of the server.
       The maintainer chose to keep this task (decision 262).
+- [x] The look of the box, after a picture of the maintainer: the frame, the field of the input,
+      the icon of each kind, the result with the highlight and the footer (decision 323).
 
 ## Testing
 
@@ -313,11 +344,21 @@ screen reader only.
   and of an unknown key.
 - `tests/lib/leave-guard.test.ts`: a move that adds or takes out `?setting=` does not ask.
 - `tests/lib/places/words.test.ts` holds `common.json` to the table of words.
+- `tests/lib/places/match.test.ts` also holds the words of the footer: `enterKey` gives "Open
+  the page", "Open the tab", "Open the setting" or "Open the zone" by the kind of the result.
+- `tests/components/search-box-look.test.ts` holds the classes of the look to the source: the
+  frame and its shadow, the field of the input, the border of the result with the highlight, the
+  icon of each kind, and the footer with its words. It also holds the rule of `app/globals.css`
+  that turns off the blur of the dim, outside the layers, and the parts where a press keeps the
+  focus in the input.
 - By hand, at 1366 px and 360 px, in both themes: the box with the query "zones", the keyboard
   path (Arrow Down, Enter, Escape), the focus back after Escape, and the mark of a setting with
   and without reduced motion. Also: the focus on the switch of `hedge`, the focus in the input
   after a press on a group name, the length of the history after a move on the same page, and a
-  second pick before the mark ends.
+  second pick before the mark ends. For the look, the query "zone", with the highlight on a
+  page, a setting and a zone, the line of a failed read, and the line of no result. Also: a
+  press on the frame, on the margin around the input and on the footer keeps the focus and the
+  caret in the input.
 
 ## Decisions
 
@@ -340,3 +381,8 @@ screen reader only.
 9. Zeus chose on 2026-11-06, while the maintainer was away, that a query with a final dot, such as
    "home.lan.", finds the zone, and that the groups keep the fixed order Pages, Settings, Zones
    (decision 294).
+10. The maintainer asked on 2026-11-06 for the look of a picture: the input in a field of its
+    own, an icon at the start of each result, a soft gray result with the highlight, a footer
+    that says what Enter does, and a thick frame with a soft shadow (decision 323). The
+    maintainer chose an icon by the kind of the result in place of one arrow for all (decision
+    327), and the part of Escape in the footer, so the footer is never empty (decision 328).

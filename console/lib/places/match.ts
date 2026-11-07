@@ -2,7 +2,7 @@
 // and in which group. The design is in docs/01-foundation/09-search.md,
 // under "The match" (ADR-064).
 
-import type { Place } from "./table.ts"
+import type { Place, PlaceKind } from "./table.ts"
 
 // "pages" holds the pages and the tabs, "settings" the settings, and
 // "zones" the zones. The box shows the groups in this order. The zones come
@@ -138,4 +138,17 @@ export function zonesNote(read: { loading: boolean; failed: boolean }, query: st
 export function noneKey(note: ZonesNote): "searchBox.none" | "searchBox.noneWithoutZones" | null {
   if (note === "reading") return null
   return note === "failed" ? "searchBox.noneWithoutZones" : "searchBox.none"
+}
+
+// The key of the words in the footer of the box, which say what Enter does
+// for the active result.
+const ENTER_KEYS = {
+  page: "searchBox.openPage",
+  tab: "searchBox.openTab",
+  setting: "searchBox.openSetting",
+  zone: "searchBox.openZone",
+} as const satisfies Record<PlaceKind, string>
+
+export function enterKey(kind: PlaceKind): (typeof ENTER_KEYS)[PlaceKind] {
+  return ENTER_KEYS[kind]
 }
