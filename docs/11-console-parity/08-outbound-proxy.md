@@ -101,11 +101,35 @@ stay direct.
   user. `Routes::select(kind, &target)` is the one selector. It returns one route for the whole
   target. The check of a revision and each connection call the same function on the same target.
 
+What task 3 built, where the list above left a detail open (the module `tadoru_core::route`):
+
+- The kind of a request is `RequestKind`: `Blocklists`, `Acme`, `Updates` or `Forwarders`.
+- `Bypass` is one entry of the list. `Routes::new` takes the entries, brings each to its normal form
+  again, and refuses one named twice. The limit of 64, an empty `outbound_proxy_for` with a proxy,
+  and the bounds of the user stay with the reader of `node.toml` (task 14).
+- Each constructor of `Target` keeps at least one destination. "Every destination matches" holds
+  for an empty list, so such a target would go direct. The selector also gives the proxy, not
+  `Direct`, to a target with no destination. `Target::new` refuses a name destination that is not
+  the host of the identity, and a suffix entry tests the identity alone, as step 3 says.
+- An IPv4-mapped address takes its IPv4 form. Every other address keeps its scope and flow label,
+  so a link-local forwarder or proxy keeps its link.
+- The refusal of a split says the way out of its cause: an address of this machine, which always
+  stays direct, an identity that is an address, or a name.
+- `select` returns `Result<Route, RouteProblem>`: a split target and a direct name under `onion`
+  are refused at each connection too, so a connection never goes direct where the check refused.
+- The `Debug` forms of `Route` and of `Routes` say whether a user is set, and never print the user,
+  because a route travels in the key of a pool and in a refusal (task 6).
+
 **The selector.**
 
 1. A kind outside `outbound_proxy_for`, or an empty proxy, is `Direct`.
 2. A target on loopback, `localhost` or a name under it, is `Direct`. That is the one exception that
-   no list writes. A forwarder on loopback stays on this machine.
+   no list writes. A forwarder on loopback stays on this machine. A target is on loopback where each
+   of its destinations is: an address of loopback, the wildcard address, which as a destination
+   means this machine, or the name `localhost` or a name under it. Its identity alone does not
+   count, so `tls://localhost (192.0.2.1)` takes the proxy. In step 4 a destination on loopback
+   counts as one that matches, so a target with an address on loopback and one elsewhere splits.
+   Through the proxy, the address on loopback would reach the machine of the proxy, not this one.
 3. A target that matches the bypass list is `Direct`. A target matches where its identity matches a
    suffix entry, or where every destination of it matches an address or subnet entry.
 4. A target where some destinations match and some do not, with an identity that does not match, is
@@ -115,7 +139,10 @@ stay direct.
 
 **The bypass list.** An entry is a host suffix, an IP address, or a subnet. Each is normalized as a
 destination is: lowercase, no final dot, a subnet with no bit past its prefix, and an IPv4-mapped
-IPv6 address in its IPv4 form. An entry named twice after that is refused. A leading dot is refused,
+IPv6 address in its IPv4 form. A subnet with a bit set past its prefix, such as `10.1.2.3/8`, is
+refused, as `IpNet` refuses it everywhere else. Rounded down, it would send more requests direct
+than the operator wrote. An IPv4-mapped range, such as `::ffff:10.0.0.0/104`, becomes `10.0.0.0/8`.
+An entry named twice after that is refused. A leading dot is refused,
 so one form means one thing. A suffix under `onion` is refused, because an onion service has no
 direct way.
 
@@ -555,7 +582,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
 - [x] 2. Docs: ADR-346 in `docs/00-project/02-decisions.md`, the row of `outbound` in
       `docs/00-project/01-architecture.md`, and the note in `04-encrypted-forwarders.md` that
       ADR-346 amends its rule. [about 200]
-- [ ] 3. `core`: `ProxyKind`, `Proxy`, `Destination`, `Target`, `Route`, `Bypass`, `Routes` and
+- [x] 3. `core`: `ProxyKind`, `Proxy`, `Destination`, `Target`, `Route`, `Bypass`, `Routes` and
       `Routes::select`, with their normalization. No setting reads them yet. Tests:
       - `nas.lan` matches `lan`, and `plan` does not
       - a name destination is never tested against a subnet

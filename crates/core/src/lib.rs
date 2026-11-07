@@ -24,6 +24,7 @@ pub mod prefetch;
 pub mod rates;
 pub mod rebinding;
 pub mod recursion;
+pub mod route;
 pub mod secret;
 pub mod serving;
 pub mod signatures;
@@ -58,6 +59,10 @@ pub use prefetch::Prefetch;
 pub use rates::RateLimits;
 pub use rebinding::{Reach, Rebinding};
 pub use recursion::Recursion;
+pub use route::{
+    Bypass, BypassProblem, Destination, Proxy, ProxyKind, RequestKind, Route, RouteProblem, Routes,
+    Target,
+};
 pub use secret::Secret;
 pub use serving::Serving;
 pub use signatures::{Report, Signatures};
