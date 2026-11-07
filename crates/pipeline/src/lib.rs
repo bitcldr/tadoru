@@ -3587,8 +3587,12 @@ fn inside_insecure(settings: &Settings, suffix: &Name<'_>) -> bool {
 #[derive(Debug, Clone)]
 pub struct Forwarding {
     pub upstreams: Vec<Upstream>,
-    /// The client and the retry policy, which carry the upstream timeout, the
-    /// resolution deadline and the retry count.
+    /// The client and the retry policy, which carry the wait of one forwarder, the
+    /// resolution deadline and the retry count. The ordinary list and each `[[forward]]` share
+    /// them, and so does a stub whose servers are reached through a forwarder. The binary builds
+    /// them from `forwarder_timeout_ms` and `forwarder_retries`, which fall back to
+    /// `upstream_timeout_ms` and `max_retries`. A walk takes only the deadline from them: its own
+    /// client carries its timeout.
     pub resolution: Resolution,
     /// How far one measurement moves an upstream's average, in hundredths.
     pub latency_alpha: u32,

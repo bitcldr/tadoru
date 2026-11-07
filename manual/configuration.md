@@ -518,8 +518,10 @@ it is about one machine.
 | `qname_minimization`          | `"relaxed"`        | `relaxed`, `strict` or `off`             | How much of a name the recursive mode tells each server on the way down                                                         |
 | `delegation_bytes`            | `8388608`          | 524288 or more                           | How much memory the recursive mode's store of zone cuts accounts for                                                            |
 | `resolution_deadline_ms`      | `3000`             | 100 to 10000 ms                          | How long one resolution takes at most, across every attempt                                                                     |
-| `upstream_timeout_ms`         | `2000`             | 100 to 10000 ms                          | How long to wait for one upstream before trying elsewhere                                                                       |
-| `max_retries`                 | `2`                | 0 to 10                                  | Attempts after the first failure. Every upstream is tried at least once                                                         |
+| `upstream_timeout_ms`         | `2000`             | 100 to 10000 ms                          | How long to wait for one upstream before trying elsewhere: a name server of the walk, and a forwarder without `forwarder_timeout_ms` |
+| `max_retries`                 | `2`                | 0 to 10                                  | Attempts after the first failure, for a forwarder without `forwarder_retries`. Every upstream is tried at least once            |
+| `forwarder_timeout_ms`        | The value of `upstream_timeout_ms` | 100 to 10000 ms          | How long to wait for one forwarder before the next                                                                              |
+| `forwarder_retries`           | The value of `max_retries` | 0 to 10                          | Attempts after the first failure, for a forwarder. Every forwarder is tried at least once                                       |
 | `latency_alpha`               | `20`               | 1 to 100 hundredths                      | How far one measurement moves an upstream's average round-trip time                                                             |
 | `cache_bytes`                 | `67108864`         | 32768 or more                            | How much memory the cache accounts for. The answers take fifteen sixteenths, divided between their shards. The records that prove a name does not exist take the rest. They take 65536 bytes at the least, so a value below 1 MiB accounts for more than it names |
 | `minimum_ttl`                 | `0`                | 0 to 86400 s                             | The shortest time to live an answer is stored with                                                                              |
@@ -757,10 +759,26 @@ This server holds its own lists, so an upstream that filters nothing leaves one 
 charge of what goes missing. The two rows above that block nothing are the ones to name for
 that.
 
-Two pairs have to agree. `upstream_timeout_ms` must not outlive
+Three pairs have to agree. `upstream_timeout_ms` and `forwarder_timeout_ms` must not outlive
 `resolution_deadline_ms`, and `minimum_ttl` must not exceed `maximum_ttl`. A floor above a
 ceiling is two rules that cannot both hold, so the server refuses the pair rather than
 choosing one.
+
+`forwarder_timeout_ms` and `forwarder_retries` set the wait and the retries of a forwarder apart
+from the wait of the walk. A forwarder is an entry of `forwarders`, or of the `to` of a
+`[[forward]]`, and the two keys apply to both. Without them, a forwarder waits
+`upstream_timeout_ms` and takes `max_retries`, as before, and a change of those two reaches it. A
+`[[forward]]` takes no key of its own. The walk of the recursive mode always waits
+`upstream_timeout_ms`, and `max_retries` acts on forwarders alone. So a server whose forwarders
+are near by can wait 500 ms for each of them and still give a far name server 2000 ms. For an
+encrypted forwarder, the wait also covers setting up a new connection: the TCP connect, and the
+TLS or QUIC handshake. So keep it well above the time of a few round trips to that forwarder:
+
+```toml
+upstream_timeout_ms = 2000
+forwarder_timeout_ms = 500
+forwarder_retries = 1
+```
 
 `rebind_allow` takes whole names, and it covers the name the server asked the upstream for.
 For an alias that leaves your own zone, that is the target rather than the name your client
@@ -900,7 +918,8 @@ stay silent is remembered for `failure_ttl`. The server then asks nobody about a
 even the zone above it. Each time the zone fails again, it is remembered twice as long, up to
 five minutes. `upstream_timeout_ms`
 is how long the server waits for one name server before it asks the next. A `[[forward]]`
-still sends its suffix where it says, in either mode.
+still sends its suffix where it says, in either mode, and waits `forwarder_timeout_ms` for each
+forwarder where that is set.
 
 ### Sending some names to a resolver you choose
 
@@ -2257,7 +2276,9 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 A setting sent as `null` goes back to its default. The server takes its line out of the file and
 keeps the comments above it. The file that a first boot writes has a commented line for most
 settings, such as `# max_retries = 2`. That line comes back in its place, so the file reads as it
-shipped. A setting that the file does not hold is no change, and without an idempotency key it
+shipped. A setting with no default of its own, such as `forwarder_timeout_ms`, has no such line, so its
+`null` puts nothing back. The file names it in prose, and its first `PATCH` writes it under that
+paragraph. A setting that the file does not hold is no change, and without an idempotency key it
 spends no revision. A setting that the file cannot hold is refused, as it is with a value. A `null`
 inside a list is refused. The table `zones` takes no `null` whole, whether the file holds it or not.
 A `null` of `forward` or `negative_trust_anchor` takes every block of it out of the file, and keeps

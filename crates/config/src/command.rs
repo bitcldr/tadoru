@@ -4309,6 +4309,20 @@ fn set_in_text(
         return Ok(uncommented);
     }
 
+    // A setting with no default of its own, such as `forwarder_timeout_ms`, has no commented line,
+    // and only prose documents it. Its line goes under the one paragraph that names it, as the line
+    // of such a key of a table does. The document edit below wrote it above the banner of a file of
+    // comments (FT-A-002), and it stays the way where no one paragraph names the setting.
+    if path.len() == 1
+        && document.get(setting).is_none()
+        && let Some(placed) = under_prose(text, setting, value)
+        && let Ok(parsed) = crate::toml_text::editable(&placed)
+        && parsed.get(setting).is_some()
+        && only_this_setting_arrived(&document, &parsed, setting)
+    {
+        return Ok(placed);
+    }
+
     // A key of a table the file does not hold yet, such as `zones.default_ttl` in the file as it
     // ships: the commented `# [zones]` header and the one commented line of the key are brought to
     // life in place. A table added by the document edit below lands above the banner of a file of
@@ -4884,18 +4898,32 @@ fn uncomment_table_default(
 /// the header. A paragraph is a run of `#:` lines, so one that names the key on two of its lines
 /// is one paragraph. A key named by two paragraphs, or by none, goes under the header.
 fn prose_place(lines: &[&str], at: usize, key: &str) -> usize {
+    let Some((after, end)) = paragraph_end(lines, at + 1, key) else {
+        return at + 1;
+    };
+    match lines.get(after) {
+        Some(blank) if after < end && blank.trim().is_empty() => after + 1,
+        _ => after,
+    }
+}
+
+/// The line right after the one `#:` paragraph that names `key = ` among the lines from `from` to
+/// the next header, live or commented, and the line of that header, or the end. `None` where two
+/// paragraphs name the key, or none. [`prose_place`] reads it for a table, from the line under its
+/// header, and [`under_prose`] for the top of a file, from its first line.
+fn paragraph_end(lines: &[&str], from: usize, key: &str) -> Option<(usize, usize)> {
     let end = lines
         .iter()
         .enumerate()
-        .skip(at + 1)
+        .skip(from)
         .find(|(_, line)| header_of(line).is_some())
         .map_or(lines.len(), |(number, _)| number);
     let prose = |number: &usize| lines[*number].starts_with("#:");
     // The first line of the paragraph of each line that names the key.
-    let mut starts: Vec<usize> = (at + 1..end)
+    let mut starts: Vec<usize> = (from..end)
         .filter(|number| names_in_prose(lines[*number], key))
         .map(|number| {
-            (at + 1..=number)
+            (from..=number)
                 .rev()
                 .take_while(prose)
                 .last()
@@ -4904,13 +4932,46 @@ fn prose_place(lines: &[&str], at: usize, key: &str) -> usize {
         .collect();
     starts.dedup();
     let [start] = starts[..] else {
-        return at + 1;
+        return None;
     };
-    let after = (start..end).find(|number| !prose(number)).unwrap_or(end);
-    match lines.get(after) {
-        Some(blank) if after < end && blank.trim().is_empty() => after + 1,
-        _ => after,
+    Some((
+        (start..end).find(|number| !prose(number)).unwrap_or(end),
+        end,
+    ))
+}
+
+/// The text with the line `setting = value` right under the one `#:` paragraph before the first
+/// header that names `setting = `, for a setting at the top of the file that only prose documents,
+/// such as `forwarder_timeout_ms` of the file as it ships. No blank line is added, so a `null` of
+/// the setting, which cuts its line and nothing else, gives back the file as it was. The line takes
+/// the ending of the paragraph, so a file written with CRLF stays that way. `None` where no one
+/// paragraph names the setting, or where the paragraph ends the file with no line end: the caller
+/// then edits the document. The caller parses the result
+/// and refuses it where it holds more than the file and this one setting.
+fn under_prose(text: &str, setting: &str, value: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let (number, _) = paragraph_end(&lines, 0, setting)?;
+    let end = match number.checked_sub(1).map(|above| ending(lines[above])) {
+        Some(end) if !end.is_empty() => end,
+        _ => "\n",
+    };
+    // A paragraph that ends the file with no line end would need one added, and a `null` would
+    // leave it there. The document edit takes that case, as it did before (FT-C2-001).
+    if number
+        .checked_sub(1)
+        .is_some_and(|above| ending(lines[above]).is_empty())
+    {
+        return None;
     }
+    let mut written = String::with_capacity(text.len() + setting.len() + value.len() + 4);
+    for line in &lines[..number] {
+        written.push_str(line);
+    }
+    written.push_str(&format!("{setting} = {value}{end}"));
+    for line in &lines[number..] {
+        written.push_str(line);
+    }
+    Some(written)
 }
 
 /// Whether `line` is prose of a default file, `#:`, that names `key = ` as a whole key: the sign
@@ -7655,6 +7716,107 @@ mod tests {
     }
 
     /// What is in the running generation, as text.
+    /// `tadoru config show` reads `forwarder_timeout_ms` and `forwarder_retries` as the value a
+    /// forwarder takes, in text and in JSON, through each step of their life: absent, after a
+    /// change of the setting they fall back to, set, and taken out with the `null` of a PATCH.
+    /// Review found `show` calling them no such setting where the file names none (FT-C-001).
+    /// Breaks: drop the case of each key in `setting_value_of`, and the first read is refused.
+    #[test]
+    fn show_reads_the_wait_and_the_retries_of_a_forwarder_through_their_life() {
+        let (_dir, manager) = manager();
+        let shown = |manager: &ConfigManager| {
+            let text = running(manager, "server.toml");
+            ["forwarder_timeout_ms", "forwarder_retries"].map(|key| {
+                let printed = crate::setting_of("server.toml", &text, key).unwrap();
+                let value = crate::setting_value_of("server.toml", &text, key).unwrap();
+                let json = serde_json::to_string(&value).unwrap();
+                assert_eq!(printed, json, "{key}: the two readers differ");
+                printed
+            })
+        };
+        let set = |name: &str, setting: &str, value: &str| {
+            command(
+                name,
+                Payload::Set {
+                    path: PathBuf::from("server.toml"),
+                    setting: setting.into(),
+                    value: value.into(),
+                },
+            )
+        };
+        manager
+            .submit(command("c1", replace("server.toml", "# mine\n")), 100)
+            .unwrap();
+        assert_eq!(shown(&manager), ["2000", "2"]);
+        manager
+            .submit(set("c2", "upstream_timeout_ms", "1500"), 200)
+            .unwrap();
+        manager.submit(set("c3", "max_retries", "4"), 300).unwrap();
+        assert_eq!(shown(&manager), ["1500", "4"]);
+        manager
+            .submit(set("c4", "forwarder_timeout_ms", "700"), 400)
+            .unwrap();
+        manager
+            .submit(set("c5", "forwarder_retries", "0"), 500)
+            .unwrap();
+        assert_eq!(shown(&manager), ["700", "0"]);
+        for (name, setting) in [("c6", "forwarder_timeout_ms"), ("c7", "forwarder_retries")] {
+            let unset = Payload::Unset {
+                path: PathBuf::from("server.toml"),
+                setting: setting.into(),
+            };
+            manager.submit(command(name, unset), 600).unwrap();
+        }
+        let text = running(&manager, "server.toml");
+        assert!(!text.contains("forwarder_"), "{text}");
+        assert_eq!(shown(&manager), ["1500", "4"]);
+    }
+
+    /// A PATCH of `resolution_deadline_ms` alone is refused where a `forwarder_timeout_ms` that the
+    /// file holds would outlive it, and the refusal names `forwarder_timeout_ms`. The revision does
+    /// not move. Its control: the same change passes once the wait fits (FT-A-006).
+    #[test]
+    fn a_shorter_deadline_alone_is_refused_for_the_wait_of_a_forwarder() {
+        let (_dir, manager) = manager();
+        let written = "upstream_timeout_ms = 500\nforwarder_timeout_ms = 2000\n";
+        manager
+            .submit(command("c1", replace("server.toml", written)), 100)
+            .unwrap();
+        let deadline = |name: &str| {
+            command(
+                name,
+                Payload::Set {
+                    path: PathBuf::from("server.toml"),
+                    setting: "resolution_deadline_ms".into(),
+                    value: "1000".into(),
+                },
+            )
+        };
+        match manager.submit(deadline("c2"), 200) {
+            Err(CommandError::Invalid(error)) => {
+                assert_eq!(
+                    error.setting.as_deref(),
+                    Some("forwarder_timeout_ms"),
+                    "{error}"
+                );
+                let text = error.to_string();
+                assert!(text.contains("resolution_deadline_ms"), "{text}");
+                assert!(text.contains("1000"), "{text}");
+            }
+            other => panic!("not a refusal of forwarder_timeout_ms: {other:?}"),
+        }
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        let fits = Payload::Set {
+            path: PathBuf::from("server.toml"),
+            setting: "forwarder_timeout_ms".into(),
+            value: "800".into(),
+        };
+        manager.submit(command("c3", fits), 300).unwrap();
+        manager.submit(deadline("c4"), 400).unwrap();
+        let text = running(&manager, "server.toml");
+        assert!(text.contains("resolution_deadline_ms = 1000"), "{text}");
+    }
+
     fn running(manager: &ConfigManager, path: &str) -> String {
         let revision = manager.generations.current().unwrap().expect("a revision");
         let file = manager.generations.directory(revision).join(path);
@@ -13071,6 +13233,85 @@ mod tests {
             set_in_text(path, bare, "zones.ns_ttl", "60").unwrap(),
             "#: banner\n\n[zones]\nns_ttl = 60\n\n#: prose\n\n# retry = 900\n"
         );
+    }
+
+    /// A setting at the top of the file that the file as it ships documents in prose alone, with no
+    /// commented line, because it has no default of its own: `forwarder_timeout_ms` and
+    /// `forwarder_retries`. A first change writes the key right under the paragraph that names it.
+    /// The banner stays the first line, the file grows by that line alone, it reads with the value,
+    /// and a later change of another setting keeps it. A `null` of it gives back the file as it shipped. The document edit wrote
+    /// the key above the banner (FT-A-002). Where no one paragraph names the setting, the document
+    /// edit still writes it, and the file reads.
+    #[test]
+    fn a_setting_documented_in_prose_alone_is_written_under_its_paragraph() {
+        let shipped = crate::ConfigFile::Server.default_text();
+        let path = std::path::Path::new("server.toml");
+        let read = |text: &str| {
+            let raw: crate::raw::Server = toml::from_str(text).unwrap();
+            crate::Server::validate(raw, path).unwrap()
+        };
+        let before: Vec<&str> = shipped.lines().collect();
+        for (key, value) in [("forwarder_timeout_ms", "500"), ("forwarder_retries", "1")] {
+            let after = set_in_text(path, shipped, key, value).unwrap();
+            let lines: Vec<&str> = after.lines().collect();
+            assert_eq!(lines.len(), before.len() + 1, "{key}:\n{after}");
+            assert_eq!(lines[0], before[0], "{key}: the banner moved");
+            let named = format!("{key} = {value}");
+            let paragraph = before
+                .iter()
+                .position(|line| line.starts_with("#:") && line.contains(&named))
+                .expect("the paragraph that names the key with this example");
+            let end = (paragraph..before.len())
+                .find(|at| !before[*at].starts_with("#:"))
+                .unwrap();
+            // The paragraph, the key right under it, and the blank line of the paragraph.
+            assert_eq!(before[end], "", "{key}");
+            assert_eq!(lines[..end], before[..end], "{key}");
+            assert_eq!(lines[end], named, "{key}");
+            assert_eq!(lines[end + 1..], before[end..], "{key}");
+            // A `null` then gives the file back as it shipped.
+            let unset = Payload::Unset {
+                path: std::path::PathBuf::from("server.toml"),
+                setting: key.into(),
+            };
+            assert_eq!(edit_text(path, &after, &unset).unwrap(), shipped, "{key}");
+            let later = set_in_text(path, &after, "store_names", "false").unwrap();
+            assert_eq!(
+                read(&later),
+                read(&format!("{key} = {value}\nstore_names = false\n")),
+                "{key}"
+            );
+        }
+        // A file written with CRLF stays that way.
+        let crlf = "#: banner\r\n\r\n#: as forwarder_retries = 1\r\n\r\n# max_retries = 2\r\n";
+        assert_eq!(
+            set_in_text(path, crlf, "forwarder_retries", "3").unwrap(),
+            "#: banner\r\n\r\n#: as forwarder_retries = 1\r\nforwarder_retries = 3\r\n\r\n\
+             # max_retries = 2\r\n"
+        );
+        // A paragraph that ends the file with no line end: the document edit, so a `null` after
+        // the change gives back the same bytes (FT-C2-001).
+        let unterminated = "#: forwarder_retries = 1";
+        let written = set_in_text(path, unterminated, "forwarder_retries", "3").unwrap();
+        assert_eq!(written, "forwarder_retries = 3\n#: forwarder_retries = 1");
+        let unset = Payload::Unset {
+            path: std::path::PathBuf::from("server.toml"),
+            setting: String::from("forwarder_retries"),
+        };
+        assert_eq!(edit_text(path, &written, &unset).unwrap(), unterminated);
+        // Two paragraphs that name it, or none: the document edit, and the file reads.
+        for text in [
+            "#: banner\n\n#: as forwarder_retries = 1\n\n#: or forwarder_retries = 2\n",
+            "#: banner\n\n#: prose\n\n# max_retries = 2\n",
+        ] {
+            let written = set_in_text(path, text, "forwarder_retries", "3").unwrap();
+            assert_eq!(
+                written,
+                format!("forwarder_retries = 3\n{text}"),
+                "{text:?}"
+            );
+            assert_eq!(read(&written).forwarder_retries(), 3);
+        }
     }
 
     /// A list of rules of transfers in the file as it ships writes `[[zones.transfer.allow]]` at the

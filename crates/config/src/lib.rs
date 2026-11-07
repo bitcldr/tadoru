@@ -466,21 +466,41 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
 pub fn setting_of(name: &str, text: &str, key: &str) -> Result<String, ConfigError> {
     Ok(match setting_value_of(name, text, key)? {
         Some(value) => toml_text(&value),
-        None => String::from("# not set: the list built into the server"),
+        None => String::from(unset_text(key)),
     })
+}
+
+/// The comment that `setting_of` prints for a setting that [`setting_value_of`] gives as `None`:
+/// what the server does in place of a value. `zones.ns_ttl` has no one value of its own, because a
+/// zone can set `default_ttl` of its own, and every other such setting is `root_hints`.
+fn unset_text(key: &str) -> &'static str {
+    let keys: Vec<String> = toml_edit::Key::parse(key)
+        .map(|keys| keys.iter().map(|key| key.get().to_string()).collect())
+        .unwrap_or_default();
+    match keys.as_slice() {
+        [table, inner] if table == "zones" && inner == "ns_ttl" => {
+            "# not set: an NS set takes default_ttl"
+        }
+        _ => "# not set: the list built into the server",
+    }
 }
 
 /// One setting's value, as the checked value holds it, for a reader that writes it in another
 /// form, such as `tadoru config show --json`. `key` is a TOML key path, so `zones.default_ttl`
 /// reaches into the `[zones]` table, parsed the way the writer of a setting parses one. `None` for
 /// `root_hints` where the file sets none: its default is the list built into the server, which has
-/// no spelling in the file.
+/// no spelling in the file. `None` for `zones.ns_ttl` too, where the file sets none: an NS set then
+/// takes the `default_ttl` of its zone, which is no one value. `forwarder_timeout_ms` and
+/// `forwarder_retries` where the file sets none give the value that a forwarder takes:
+/// `upstream_timeout_ms` and `max_retries`.
 pub fn setting_value_of(
     name: &str,
     text: &str,
     key: &str,
 ) -> Result<Option<toml::Value>, ConfigError> {
     let path = Path::new(name);
+    // The checked `server.toml`, for the settings whose value in use the file shape leaves out.
+    let mut server = None;
     let table: toml::Table = match name {
         node::FILE => {
             let raw: raw::Node = toml::from_str(text)
@@ -492,7 +512,9 @@ pub fn setting_value_of(
             let raw: raw::Server = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
             let checked = Server::validate(raw, path)?;
-            as_table(path, &raw::Server::from(&checked))?
+            let table = as_table(path, &raw::Server::from(&checked))?;
+            server = Some(checked);
+            table
         }
         // A file this crate does not read has no settings it can name, so the
         // whole text is the answer and the caller asked the wrong question.
@@ -525,6 +547,31 @@ pub fn setting_value_of(
         && !table.contains_key("root_hints")
     {
         return Ok(None);
+    }
+    // A key with no default of its own, which the shape of the file writes only where the file
+    // names it, so a later change of the setting it falls back to still reaches it. Left out, it
+    // prints what the server takes in its place. Review found `show` calling it no such setting
+    // (FT-C-001).
+    if let Some(server) = &server {
+        let names: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
+        let held =
+            |table: Option<&toml::Table>, key: &str| table.is_some_and(|t| t.contains_key(key));
+        match names.as_slice() {
+            ["forwarder_timeout_ms"] if !held(Some(&table), "forwarder_timeout_ms") => {
+                let ms = i64::try_from(server.forwarder_timeout().as_millis()).unwrap_or(i64::MAX);
+                return Ok(Some(toml::Value::Integer(ms)));
+            }
+            ["forwarder_retries"] if !held(Some(&table), "forwarder_retries") => {
+                let retries = i64::try_from(server.forwarder_retries()).unwrap_or(i64::MAX);
+                return Ok(Some(toml::Value::Integer(retries)));
+            }
+            ["zones", "ns_ttl"]
+                if !held(table.get("zones").and_then(toml::Value::as_table), "ns_ttl") =>
+            {
+                return Ok(None);
+            }
+            _ => {}
+        }
     }
     let mut keys = keys.iter();
     let first = keys.next().ok_or_else(missing)?;
@@ -1014,6 +1061,27 @@ mod tests {
         .unwrap();
         assert!(set.contains("192.0.2.53"), "{set}");
         assert!(setting_of(server::FILE, "", "root_hint").is_err());
+    }
+
+    /// `zones.ns_ttl` has no one value where the file names none, because each zone can set its own
+    /// `default_ttl`, so `show` says what it falls back to, and JSON says `null`. Set, it is the
+    /// number. Review found it called no such setting (FT-A-001).
+    #[test]
+    fn show_says_what_an_unset_ns_ttl_means() {
+        assert_eq!(
+            setting_of(server::FILE, "", "zones.ns_ttl").unwrap(),
+            "# not set: an NS set takes default_ttl"
+        );
+        assert_eq!(
+            setting_value_of(server::FILE, "", "zones.ns_ttl").unwrap(),
+            None
+        );
+        let set = "[zones]\nns_ttl = 86400\n";
+        assert_eq!(
+            setting_of(server::FILE, set, "zones.ns_ttl").unwrap(),
+            "86400"
+        );
+        assert!(setting_of(server::FILE, "", "zones.ns_tt").is_err());
     }
 
     #[test]

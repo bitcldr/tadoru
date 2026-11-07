@@ -348,11 +348,23 @@ pub struct Server {
     /// 100 to 10000, and 3000 by default.
     pub resolution_deadline_ms: Option<u64>,
     /// How long to wait for one upstream before trying elsewhere, in milliseconds. 100
-    /// to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.
+    /// to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of
+    /// the recursive mode waits this long for each name server, and a forwarder waits this long
+    /// where `forwarder_timeout_ms` is absent.
     pub upstream_timeout_ms: Option<u64>,
-    /// How many attempts after the first failure. 0 to 10, and 2 by default. Every
-    /// upstream is tried at least once whatever this says.
+    /// How many attempts after the first failure, for a forwarder where `forwarder_retries` is
+    /// absent. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says.
     pub max_retries: Option<u32>,
+    /// How long to wait for one forwarder before trying the next, in milliseconds: an entry of
+    /// `forwarders` or of the `to` of a `[[forward]]`. 100 to 10000. Without it, a forwarder waits
+    /// `upstream_timeout_ms`, so the value of `upstream_timeout_ms` is its default. It must not
+    /// outlive `resolution_deadline_ms`. The walk of the recursive mode keeps
+    /// `upstream_timeout_ms`.
+    pub forwarder_timeout_ms: Option<u64>,
+    /// How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a
+    /// forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
+    /// is tried at least once whatever this says.
+    pub forwarder_retries: Option<u32>,
     /// How far one measurement moves an upstream's average round-trip time, in
     /// hundredths. 1 to 100, and 20 by default.
     pub latency_alpha: Option<u32>,
