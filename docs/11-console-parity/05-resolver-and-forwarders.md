@@ -828,7 +828,7 @@ top. The estimate of each is in brackets.
       - set keys: a forwarder takes them, and the walk keeps the old ones
       - a `forwarder_timeout_ms` past `resolution_deadline_ms`: refused
       - one attempt for each upstream with `forwarder_retries = 0` [about 250]
-- [ ] 4. `resolver`: one attempt of the loop of `Resolution` moves into a step of its own, with no
+- [x] 4. `resolver`: one attempt of the loop of `Resolution` moves into a step of its own, with no
       change of behavior. Each rule of the loop of today stays in it, from the backoff to
       `rejected`. Tests: the tests of `Resolution` pass with no change. [about 300]
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The

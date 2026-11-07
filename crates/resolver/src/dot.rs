@@ -89,9 +89,9 @@ impl Dot {
 
     /// Send `query`, a whole DNS message, to `address`, and wait for its answer until `deadline`.
     /// The ID of `query` does not matter, because the connection writes its own. The write of its
-    /// frame can take `write_limit`, which is `upstream_timeout_ms`. The limit travels with each
-    /// frame rather than with the connection, because the pool outlives a revision that changes
-    /// it.
+    /// frame can take `write_limit`, which is the timeout of the forwarder (`forwarder_timeout_ms`,
+    /// else `upstream_timeout_ms`). The limit travels with each frame rather than with the
+    /// connection, because the pool outlives a revision that changes it.
     ///
     /// The server can close a connection at any time. A query that loses a connection which
     /// answered before goes again once, on a new connection, so a server that closes an idle

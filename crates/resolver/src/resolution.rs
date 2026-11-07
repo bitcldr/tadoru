@@ -12,21 +12,25 @@
 //!
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
+mod schedule;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use dns_proto::{Message, Rcode};
-use metrics::counter;
 use tokio::time::Instant;
 
-use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
+use crate::allowance::{Allowance, Budget};
+// The tests below read it through `super::*`, as they did while the loop of attempts lived here.
+#[cfg(test)]
+use crate::allowance::Ceiling;
 use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::{Heard, Probe, UpstreamHealth};
 use crate::path::{Outcome, Path, Purpose, Step};
 use crate::request::Request;
-use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
+use schedule::{Begin, Schedule, Turn, Verdict};
 
 /// How the retry budget is spent.
 #[derive(Debug, Clone, Copy)]
@@ -508,391 +512,33 @@ impl Resolution {
         until: Option<(Instant, Cut)>,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        let (until, cut) = match until {
-            Some((until, cut)) => (Some(until), cut),
-            None => (None, Cut::Keeps),
-        };
-        if upstreams.is_empty() {
-            return Err(UpstreamError::NoAddresses);
-        }
-
-        let started = Instant::now();
-        // The order of the attempts, chosen once: the upstreams that do not rest, the first of them
-        // by the latency choice, then the ones at rest. The attempts walk on through it, so a retry
-        // still reaches everybody and still starts somewhere other than the attempt that just
-        // failed.
-        //
-        // Once, and not once per attempt: choosing is a decision with a share
-        // attached, and asking twice for one query spends two turns of that
-        // share on a query that only takes one of the answers.
-        //
-        // Every upstream of the route rests and its probe is out, or not due: nothing is asked,
-        // and the question fails at once (`05-latency-based-selection.md`).
-        let Some(mut order) = health.order(upstreams, started, Some(self.client.timeout())) else {
-            return Err(UpstreamError::Resting);
-        };
-        // A suspect upstream, or one whose rest is over, gets the server's own probe first, and the
-        // order is read again after it, with no second claim. A client question never settles a
-        // rest, so no client chooses which upstream rests (R-UFA-001). A probe that could not be
-        // sent gave its claims back, and where the route is at rest its cause is the answer: the
-        // budget, the sockets or the deadline of this machine, not `resting` (R-UF2-001).
-        if let Some(probe) = order.probe.take() {
-            let sent = self
-                .probe(
-                    Claimed::new(health, probe),
-                    upstreams,
-                    budget,
-                    (started, until, cut),
-                    path,
-                )
-                .await;
-            order = match (health.order(upstreams, Instant::now(), None), sent) {
-                (Some(after), _) => after,
-                (None, Err(error)) => return Err(error),
-                (None, Ok(())) => return Err(UpstreamError::Resting),
-            };
-        }
-        let ordered = order.upstreams.len().max(1);
-        let mut last = None;
-        // The best of the failure replies seen so far, kept so a run where
-        // every upstream fails still answers with a real response code.
-        let mut rejected: Option<Message<'static>> = None;
-        // Addresses that answered FORMERR or NOTIMP in this resolution, and
-        // what each address has left. At most one entry per attempt, so
-        // both are a handful of addresses and a scan beats a hash.
-        let mut edns_blind: Vec<SocketAddr> = Vec::new();
-        let mut allowances: Vec<(SocketAddr, Allowance)> = Vec::new();
-        // Addresses that sent an answer whose alias chain cannot be walked, and the first such
-        // failure. Such an address is not asked again in this resolution: the next reply is the same
-        // zone, read the same way. The failure is what the resolution says where nobody answered and
-        // no upstream sent a failure code, whatever failed after it, so the client learns why. Found
-        // by review.
-        let mut unwalkable: Vec<SocketAddr> = Vec::new();
-        let mut unwalked: Option<UpstreamError> = None;
-        // Doubling carried forward, so no shift can overflow however large the
-        // retry count is set.
-        let mut backoff = self.policy.backoff;
-        // Where the next attempt goes instead of the turn order, with the turn of its address,
-        // after a connect found no socket left (`08-encrypted-transports/04-encrypted-forwarders.md`).
-        let mut moved: Option<usize> = None;
-
+        let mut schedule =
+            Schedule::start(self, request, upstreams, health, budget, until, path).await?;
         // At least one attempt per upstream, whatever the retry count says. A
         // list of four upstreams and a count of two would otherwise leave the
         // fourth untried, and the caller would cache a failure that suppresses
         // the upstream that could have answered. The deadline still bounds the
         // wall time, and the allowance of each address still bounds what
         // any one server receives.
-        let attempts = self.attempts(upstreams.len());
-        // Where the next attempt stands in the order, counted on past its end so the turns of the
-        // addresses follow it. A move to an open connection puts it there, and the attempts after
-        // the move go on from it. They started again from the number of the attempt, which asked
-        // the moved-to upstream twice and skipped the next one (R-UF-002).
-        let mut cursor = 0usize;
-        // Whether an attempt sent anything, for the error where none could.
-        let mut asked = false;
-
-        for attempt in 0..attempts {
-            // A retry goes somewhere else. Asking the address that just failed
-            // to answer usually fails again, and it is the one upstream we have
-            // evidence against. The address rotates as well as the upstream:
-            // one operator's primary and secondary are separate machines, so
-            // retrying an upstream without moving to its other address asks the
-            // dead machine again.
-            let moving = moved.is_some();
-            let place = moved.take().unwrap_or(cursor);
-            cursor = place + 1;
-            let at = place % ordered;
-            let turn = place / ordered;
-            let chosen = order.upstreams.get(at).copied().unwrap_or(0);
-            let upstream = &upstreams[chosen];
-            // Which of this upstream's addresses the rotation lands on, so the
-            // measurement goes against the machine that was actually asked.
-            let address = turn % upstream.addresses().len().max(1);
-            let rotated = upstream.rotated(turn);
-            let target = rotated.addresses()[0].socket();
-
-            // An address that sent an answer whose alias chain cannot be walked is not asked again,
-            // and the turn that comes back to it sends nothing. So it waits for no backoff and
-            // counts no retry. The first version skipped it after both, which spent the deadline
-            // and counted retries that never went out. Found by review.
-            if unwalkable.contains(&target) {
-                continue;
-            }
-
-            // A move to an open connection waits for no backoff: the last attempt asked nobody.
-            if attempt > 0 && !moving {
-                let Some(left) = self.remaining(started, until) else {
-                    break;
-                };
-                // Never past what is left. A backoff that outlasts the deadline
-                // is a wait with no attempt after it.
-                tokio::time::sleep(backoff.min(left)).await;
-                backoff = backoff.saturating_mul(2);
-            }
-
-            // The attempt gets the smaller of its own timeout and what is left
-            // of the whole deadline, so a slow first attempt shortens the
-            // second rather than overrunning the budget.
-            let Some(left) = self.remaining(started, until) else {
-                break;
-            };
-            // The rests again, before each send. Where every upstream of the route rests by now, a
-            // probe that another resolution sent heard nothing, and no question may go to a route at
-            // rest but its probe. The order was read before that (R-UF-001).
-            if health.every_upstream_rests(upstreams, Instant::now()) {
-                break;
-            }
-            asked = true;
-            let deadline = Instant::now() + left.min(self.client.timeout());
-            // Whether this attempt may wait its whole timeout. Only such an attempt can say that
-            // nothing came back: one the deadline cuts short says nothing of a server that answers
-            // in a second, reached as a second attempt with 900 milliseconds left.
-            let full = left >= self.client.timeout();
-
-            // Counted here rather than before the wait, so a backoff that
-            // consumed the budget does not record a retry that never happened.
-            if attempt > 0 {
-                counter!(UPSTREAM_RETRIES).increment(1);
-            }
-
-            // An address with nothing left over the transport of this upstream is skipped rather
-            // than asked again. The rotation can come back to it, and RFC 9520 section 3.1 counts
-            // queries to one server over one transport, not attempts by us.
-            let protocol = rotated.protocol();
-            let allowance = allowances
-                .iter()
-                .find(|(address, _)| *address == target)
-                .map_or(Allowance::FULL, |(_, allowance)| *allowance);
-            if allowance.left(protocol) == 0 {
-                BoundStep::Initial.refused();
-                continue;
-            }
-
-            // An address that already rejected our OPT record is asked without
-            // one. The client would otherwise spend the fallback query on it
-            // again, which is a transmission that has already bought its answer.
-            let blind =
-                !self.client.edns_required(request, protocol) && edns_blind.contains(&target);
-            let attempt_started = std::time::Instant::now();
-            // The attempt sends no query past what the address has left, the stream after a
-            // truncated datagram, the retry without an OPT record and the resend after a lost
-            // connection included.
-            let sends = match budget {
-                Some(budget) => Sends::within(allowance).spending(budget),
-                None => Sends::within(allowance),
-            };
-            let outcome = if blind {
-                self.client
-                    .clone()
-                    .without_edns()
-                    .resolve_within(request, &rotated, deadline, &sends)
-                    .await
+        for attempt in 0..self.attempts(upstreams.len()) {
+            let turn = if attempt == 0 {
+                Turn::First
             } else {
-                // Each attempt draws a new identifier and binds a new socket,
-                // so an attacker who guessed one does not get a second chance.
-                self.client
-                    .resolve_within(request, &rotated, deadline, &sends)
-                    .await
+                Turn::Retry
             };
-            // The step of this attempt, at the address and over the transport it went to. A failure
-            // that every upstream caused has its steps too.
-            record(
-                path,
-                &outcome,
-                (target, protocol),
-                &request.question,
-                attempt_started.elapsed(),
-                Purpose::Answer,
-            );
-
-            // What that attempt left the address, from what the exchange sent over each transport
-            // rather than this guessing from the reply. A stream after a truncated datagram and a
-            // retry without an OPT record are both queries this client sent, and reading the reply
-            // alone missed the first of them. Review found that under-count. Nothing is charged
-            // that did not leave. An over-charge for a refusal of the OPT record spent a datagram
-            // that no attempt sent, and a third attempt that would have answered was not made.
-            // Found by review.
-            let after = allowance.after(outcome.used);
-            match allowances
-                .iter_mut()
-                .find(|(address, _)| *address == target)
-            {
-                Some((_, allowance)) => *allowance = after,
-                None => allowances.push((target, after)),
-            }
-
-            // What that attempt cost, measured around the whole of it: the
-            // EDNS retry and the stream fallback are part of what an answer
-            // from this upstream takes. A timeout is a sample at the timeout
-            // value, because an upstream that never answers must look slow
-            // rather than look like one with no history. A reply that failed
-            // the RFC 5452 checks is not a sample and never reaches here.
-            let target = rotated.addresses()[0].socket();
-            match &outcome.reply {
-                // A reply carrying a failure code is the upstream saying it cannot
-                // answer, so it is sampled the way a timeout is: at the timeout value
-                // rather than at the clock. An upstream that refuses in a millisecond
-                // otherwise holds the best measurement on the table and takes the
-                // first attempt of every resolution, ahead of one that answers in
-                // twenty. The explore share is what gives it another chance, and the
-                // ordinary share is what it has to earn back. Found by review.
-                Ok(reply) if is_failure_code(reply.rcode()) => health.record_unanswered(
-                    chosen,
-                    address,
-                    target,
-                    rotated.protocol().label(),
-                    self.client.timeout(),
-                ),
-                Ok(_) => health.record(
-                    chosen,
-                    address,
-                    target,
-                    rotated.protocol().label(),
-                    attempt_started.elapsed(),
-                ),
-                // At the timeout value and not at what the clock says. An
-                // attempt gets the smaller of its own timeout and what is left
-                // of the deadline, so a late attempt gives up early, and
-                // recording that as the measurement would make an upstream that
-                // did not answer at all look faster than one that did.
-                // A refusal of EDNS is an upstream a validating server cannot use, which counts as
-                // one that did not answer.
-                //
-                // So does each error of the peer of an encrypted upstream: a failed handshake, a
-                // refused certificate, a lost connection, a key still down after a failed connect,
-                // a broken DoQ stream and an HTTP failure. Without a sample, an upstream with a bad
-                // certificate keeps none, and `choose` puts it first in every resolution
-                // (`08-encrypted-transports/04-encrypted-forwarders.md`). `Busy` and
-                // `NoSocketsLeft` are shortages on this machine, and they record nothing.
-                Err(
-                    UpstreamError::TimedOut { .. }
-                    | UpstreamError::EdnsRefused { .. }
-                    | UpstreamError::Handshake { .. }
-                    | UpstreamError::Certificate { .. }
-                    | UpstreamError::ConnectionLost { .. }
-                    | UpstreamError::Down { .. }
-                    | UpstreamError::Protocol { .. }
-                    | UpstreamError::Http { .. }
-                    | UpstreamError::Unwalkable { .. },
-                ) => health.record_unanswered(
-                    chosen,
-                    address,
-                    target,
-                    rotated.protocol().label(),
-                    self.client.timeout(),
-                ),
-                // A socket error after a query left is the network saying the server is not there,
-                // such as an ICMP port unreachable on the connected datagram socket (RFC 9520
-                // section 2.3). It sinks the upstream as a timeout does. Without it, a router whose
-                // DNS port closed kept its last average and took the first attempt of every
-                // resolution. A socket error before anything left, such as a bind that failed, is
-                // this machine's own and records nothing. Found by review of the plan.
-                Err(UpstreamError::Socket { .. }) if outcome.used.total() > 0 => health
-                    .record_unanswered(
-                        chosen,
-                        address,
-                        target,
-                        rotated.protocol().label(),
-                        self.client.timeout(),
-                    ),
-                // Everything else says nothing about how fast this upstream is.
-                Err(_) => {}
-            }
-
-            // What the attempt says about whether the upstream is there, for its rest.
-            if let Some(heard) = heard_from(&outcome, full) {
-                health.heard(chosen, target, protocol.label(), heard, Instant::now());
-            }
-
-            match outcome.reply {
-                // A failure code is the upstream saying it could not answer, so
-                // the next one gets the question. Without this, one resolver
-                // returning SERVFAIL hides a second that works.
-                Ok(reply) if is_failure_code(reply.rcode()) => {
-                    counter!(UPSTREAM_REJECTIONS, "rcode" => reply.rcode().to_string())
-                        .increment(1);
-                    // Marked blind only where dropping the OPT record is allowed. The
-                    // reply has to carry none of its own, because a FORMERR that
-                    // carries one is about the question rather than about EDNS. And
-                    // the request must not have asked for DNSSEC, because dropping
-                    // the OPT record drops the DO bit with it. That is the silent
-                    // downgrade of exactly the request that asked not to be
-                    // downgraded (RFC 6891 section 6.2.2), and `UpstreamClient` holds
-                    // the same two conditions for its own retry. Found by review.
-                    // Never where this client validates, which sends DO on every query, nor
-                    // for a client subnet option or an encrypted upstream, which keeps the OPT
-                    // record that holds the padding of its transport. One predicate,
-                    // `UpstreamClient::edns_required`, says all of it.
-                    if refuses_edns(reply.rcode())
-                        && reply.edns.is_none()
-                        && !self.client.edns_required(request, protocol)
-                    {
-                        edns_blind.push(target);
-                    }
-                    rejected = Some(reply);
-                }
-                Ok(answer) => return Ok(answer),
-                // A full socket budget is ours, not the upstream's. A new socket elsewhere would
-                // meet the same refusal, so retrying would spend the backoff and the deadline to
-                // reach the same answer. An upstream with an open pooled connection needs no new
-                // socket, so the next attempt goes to the first such upstream after this one in
-                // the turn order, with no backoff. The move counts as an attempt, so the bound
-                // on attempts stays the same.
-                // The search follows the order from where this attempt stands, so it reaches an
-                // upstream at rest only after every other one. The numbers of the list took a
-                // resting upstream ahead of one that answers. Found by the plan pass.
-                Err(error @ UpstreamError::NoSocketsLeft { .. }) => {
-                    let next = (1..ordered).map(|step| place + step).find(|next| {
-                        order.upstreams.get(next % ordered).is_some_and(|&index| {
-                            self.client
-                                .is_connected(&upstreams[index].rotated(next / ordered))
-                        })
-                    });
-                    match next {
-                        Some(next) => {
-                            moved = Some(next);
-                            last = Some(error);
-                        }
-                        None => return Err(error),
-                    }
-                }
-                // The bound of the resolution of a caller, the walk of a stub, has no query left.
-                // No other upstream can relieve that, so the resolution ends.
-                Err(
-                    error @ UpstreamError::Bounded {
-                        ceiling: Ceiling::Resolution,
-                        ..
-                    },
-                ) => return Err(error),
-                Err(error @ UpstreamError::Unwalkable { .. }) => {
-                    unwalkable.push(target);
-                    unwalked.get_or_insert(error);
-                }
-                Err(error) => last = Some(error),
+            let attempt = match schedule.begin(turn).await {
+                Begin::Send(attempt) => attempt,
+                Begin::Skip => continue,
+                Begin::Stop => break,
+            };
+            let exchange = attempt.send().await;
+            match schedule.end(&attempt, exchange, path) {
+                Verdict::Answer(answer) => return Ok(answer),
+                Verdict::Failed => {}
+                Verdict::Ends(error) | Verdict::NoSocket(error) => return Err(error),
             }
         }
-
-        // Everybody failed, but somebody said so in a real response. That code
-        // is more truthful than an error we invent, and it carries the reply's
-        // authority section and its extended error, if it has one.
-        //
-        // It wins over every error, a referral included. So where one upstream
-        // answered SERVFAIL and another sent a referral, the client gets the
-        // SERVFAIL, and the referral shows only in the attempt's own failure
-        // counter. The referral is the outcome only where no upstream sent a
-        // failure code.
-        if let Some(reply) = rejected {
-            return Ok(reply);
-        }
-
-        // No attempt ran, so the deadline was already spent when we started, or the route came to
-        // rest before the first send. Reporting `NoAddresses` here would name the wrong cause.
-        if !asked && self.remaining(started, until).is_some() {
-            return Err(UpstreamError::Resting);
-        }
-        Err(unwalked.or(last).unwrap_or(UpstreamError::DeadlineSpent {
-            deadline: self.policy.deadline,
-        }))
+        schedule.finish()
     }
 }
 
