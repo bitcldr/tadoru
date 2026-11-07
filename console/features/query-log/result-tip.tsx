@@ -27,7 +27,7 @@ export function ResultTip() {
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        className="max-h-(--available-height) w-80 max-w-(--available-width) gap-2 overflow-y-auto p-3 text-sm"
+        className="max-h-(--available-height) w-96 max-w-(--available-width) gap-2 overflow-y-auto p-3 text-sm"
       >
         <PopoverTitle className="font-semibold">{t("queries.resultTip")}</PopoverTitle>
         <dl className="flex flex-col gap-2">
