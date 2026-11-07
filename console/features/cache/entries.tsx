@@ -35,7 +35,7 @@ export function Entries({ view }: { view: CacheView }) {
       {root ? (
         <div className="flex flex-col gap-1">
           <h2 className="text-lg font-semibold">{t("cache.root")}</h2>
-          <p className="text-muted-foreground max-w-prose text-sm">
+          <p className="text-muted-foreground text-sm">
             <Trans
               i18nKey={rootHelp(view)}
               components={{ dot: <code className="bg-muted text-foreground rounded px-1.5 font-mono" /> }}
