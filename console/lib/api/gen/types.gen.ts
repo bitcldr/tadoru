@@ -3876,6 +3876,20 @@ export type Server = {
      */
     forward?: Array<Forward> | null;
     /**
+     * How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a
+     * forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
+     * is tried at least once whatever this says.
+     */
+    forwarder_retries?: number | null;
+    /**
+     * How long to wait for one forwarder before trying the next, in milliseconds: an entry of
+     * `forwarders` or of the `to` of a `[[forward]]`. 100 to 10000. Without it, a forwarder waits
+     * `upstream_timeout_ms`, so the value of `upstream_timeout_ms` is its default. It must not
+     * outlive `resolution_deadline_ms`. The walk of the recursive mode keeps
+     * `upstream_timeout_ms`.
+     */
+    forwarder_timeout_ms?: number | null;
+    /**
      * Where to send a question this server cannot answer, in the `forward` mode. An address
      * with a port after it, or without one to default to 53. A name is refused, because resolving one
      * needs the resolver this list configures. A wildcard address and a port of zero
@@ -3928,8 +3942,8 @@ export type Server = {
      */
     max_concurrent_resolutions?: number | null;
     /**
-     * How many attempts after the first failure. 0 to 10, and 2 by default. Every
-     * upstream is tried at least once whatever this says.
+     * How many attempts after the first failure, for a forwarder where `forwarder_retries` is
+     * absent. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says.
      */
     max_retries?: number | null;
     /**
@@ -4089,7 +4103,9 @@ export type Server = {
     store_names?: boolean | null;
     /**
      * How long to wait for one upstream before trying elsewhere, in milliseconds. 100
-     * to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.
+     * to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of
+     * the recursive mode waits this long for each name server, and a forwarder waits this long
+     * where `forwarder_timeout_ms` is absent.
      */
     upstream_timeout_ms?: number | null;
     zones?: null | ZoneDefaults;
@@ -4173,6 +4189,20 @@ export type ServerPatch = {
      */
     forward?: Array<Forward> | null;
     /**
+     * How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a
+     * forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
+     * is tried at least once whatever this says.
+     */
+    forwarder_retries?: number | null;
+    /**
+     * How long to wait for one forwarder before trying the next, in milliseconds: an entry of
+     * `forwarders` or of the `to` of a `[[forward]]`. 100 to 10000. Without it, a forwarder waits
+     * `upstream_timeout_ms`, so the value of `upstream_timeout_ms` is its default. It must not
+     * outlive `resolution_deadline_ms`. The walk of the recursive mode keeps
+     * `upstream_timeout_ms`.
+     */
+    forwarder_timeout_ms?: number | null;
+    /**
      * Where to send a question this server cannot answer, in the `forward` mode. An address
      * with a port after it, or without one to default to 53. A name is refused, because resolving one
      * needs the resolver this list configures. A wildcard address and a port of zero
@@ -4225,8 +4255,8 @@ export type ServerPatch = {
      */
     max_concurrent_resolutions?: number | null;
     /**
-     * How many attempts after the first failure. 0 to 10, and 2 by default. Every
-     * upstream is tried at least once whatever this says.
+     * How many attempts after the first failure, for a forwarder where `forwarder_retries` is
+     * absent. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says.
      */
     max_retries?: number | null;
     /**
@@ -4386,7 +4416,9 @@ export type ServerPatch = {
     store_names?: boolean | null;
     /**
      * How long to wait for one upstream before trying elsewhere, in milliseconds. 100
-     * to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.
+     * to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of
+     * the recursive mode waits this long for each name server, and a forwarder waits this long
+     * where `forwarder_timeout_ms` is absent.
      */
     upstream_timeout_ms?: number | null;
     /**

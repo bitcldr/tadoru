@@ -119,6 +119,44 @@ export function resetLine(field: Field): string {
   return hasDefault(field) ? "settings.goesToDefault" : "settings.goesToNotSet"
 }
 
+// The draft as inheritedPhrase reads it: the flat copy of the answer and the
+// inputs of the user (Draft of draft.ts).
+type DraftInputs = {
+  base: Readonly<Record<string, unknown>>
+  edits: Readonly<Record<string, Input>>
+}
+
+// The line under the limits of a field with `inherits` while it says "Not
+// set" (showsNotSet) and shows a blank input: "Not set, so it takes the value
+// of "Wait for one upstream": 800 milliseconds.". A read value that the user
+// empties is an error, not "Not set", so it gives no line. The value is the shown input of the field that it inherits,
+// so the line follows an edit of the draft. That field comes from `fields`,
+// the fields of the form with their rules, so "Use the default" there shows
+// its default. The value `label` is the key of the label of that field, and
+// `unit` the id of its unit: the component puts their words there. A field
+// with a value or an error, and an inherited input that is empty or does not
+// parse, give null.
+export function inheritedPhrase(field: Field, draft: DraftInputs, fields: readonly Field[]): Phrase | null {
+  if (field.inherits === undefined) return null
+  const input = inputIn(field, draft)
+  if (!showsNotSet(field, draft.base[field.key], input)) return null
+  if (String(shownInput(field, input)).trim() !== "") return null
+  const source = fields.find((other) => other.file === field.file && other.key === field.inherits)
+  if (source === undefined) return null
+  const parsed = valueOf(source, shownInput(source, inputIn(source, draft)))
+  if (!parsed.ok || typeof parsed.value !== "number") return null
+  const label = `settingsFields.${source.file}.${source.key}.label`
+  if (source.unit === undefined) return { key: "settings.inheritsBare", values: { label, value: parsed.value } }
+  return { key: "settings.inherits", values: { label, value: parsed.value, unit: source.unit } }
+}
+
+// The input of a field in the draft: the edit of the user, or the input of
+// the value that the form read.
+function inputIn(field: Field, draft: DraftInputs): Input {
+  const edited = draft.edits[field.key]
+  return edited !== undefined ? edited : inputOf(field, draft.base[field.key])
+}
+
 function hasDefault(field: Field): boolean {
   return field.initial !== undefined && field.initial !== null
 }

@@ -93,3 +93,22 @@ test("the popup of the help is as wide as the popup of a donut legend", () => {
     assert.match(source, /className="[^"]*\bw-96 max-w-\(--available-width\)/)
   }
 })
+
+// docs/07-parity/01-new-settings.md, "The value that another setting gives":
+// the line of an inherited value is one more line under the limits, inside
+// the part that describes the input, so a screen reader hears it too. The
+// form gives the phrase from inheritedPhrase of lib/drafts/values.ts, and the
+// component only puts the words of the label and of the unit in it.
+test("the line of an inherited value is under the limits, in the description of the input", () => {
+  const described = SOURCE.slice(SOURCE.indexOf("<div id={describedBy}"), SOURCE.indexOf("{error ? ("))
+  const limits = described.indexOf("{limits ? <FieldDescription>{limits}</FieldDescription> : null}")
+  const line = described.indexOf(
+    "{inherited ? <FieldDescription>{inheritedText(inherited, t)}</FieldDescription> : null}",
+  )
+  assert.ok(limits > 0 && line > limits, "the line follows the limits inside the description")
+  const text = SOURCE.slice(SOURCE.indexOf("function inheritedText"))
+  assert.match(text, /const label = t\(String\(values\.label\)\)/)
+  assert.match(text, /unit: t\(`settings\.unit\.\$\{values\.unit\}`\)/)
+  const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
+  assert.match(form, /inherited=\{inheritedPhrase\(field, draft, props\.fields\)\}/)
+})

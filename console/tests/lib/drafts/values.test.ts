@@ -6,6 +6,8 @@ import { type RuleBook, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import {
   canReset,
   flatten,
+  inheritedPhrase,
+  type Input,
   inputOf,
   resetLine,
   sameValue,
@@ -291,4 +293,93 @@ test("valueShape with the field gives the networks of each rule of who can trans
   assert.deepEqual(valueShape([]), { kind: "notSet" })
   assert.deepEqual(valueShape([], field("forward")), { kind: "notSet" })
   assert.deepEqual(valueShape(null, rules), { kind: "notSet" })
+})
+
+// docs/07-parity/01-new-settings.md, "The value that another setting gives":
+// a field with `inherits` and no value names the value of the other field,
+// as its input shows it in the draft.
+const SERVER_FIELDS = FIELDS.filter((entry) => entry.file === "server").map((entry) => withRules(entry, RULES.server))
+const READ = { forwarder_timeout_ms: null, forwarder_retries: null, upstream_timeout_ms: 800, max_retries: 2 }
+
+function inherited(key: string, edits: Record<string, Input> = {}, base: Record<string, unknown> = READ) {
+  return inheritedPhrase(ruled(key), { base, edits }, SERVER_FIELDS)
+}
+
+const WAIT_LABEL = "settingsFields.server.upstream_timeout_ms.label"
+
+test("inheritedPhrase names the value of the other field, with its unit, while the field has none", () => {
+  assert.deepEqual(inherited("forwarder_timeout_ms"), {
+    key: "settings.inherits",
+    values: { label: WAIT_LABEL, value: 800, unit: "milliseconds" },
+  })
+})
+
+test("inheritedPhrase gives the key with no unit for a field with none", () => {
+  assert.deepEqual(inherited("forwarder_retries"), {
+    key: "settings.inheritsBare",
+    values: { label: "settingsFields.server.max_retries.label", value: 2 },
+  })
+})
+
+test("inheritedPhrase gives nothing while the field has a value, read or typed", () => {
+  assert.equal(inherited("forwarder_timeout_ms", {}, { ...READ, forwarder_timeout_ms: 500 }), null)
+  assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: "500" }), null)
+  // A value that does not parse is still a value, and its error shows.
+  assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: "5x" }), null)
+})
+
+// FW-A-001: the line shows only where the field says "Not set", so it never
+// names a value that the save would not give.
+test("inheritedPhrase shows the line after Use the default on a field with a value", () => {
+  const base = { ...READ, forwarder_timeout_ms: 500 }
+  assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: null }, base)?.key, "settings.inherits")
+  assert.equal(
+    inherited("forwarder_retries", { forwarder_retries: null }, { ...READ, forwarder_retries: 1 })?.values.value,
+    2,
+  )
+})
+
+test("inheritedPhrase gives nothing for a read value that the user empties, which is an error", () => {
+  const base = { ...READ, forwarder_timeout_ms: 500 }
+  for (const input of ["", "  "]) {
+    assert.equal(inherited("forwarder_timeout_ms", { forwarder_timeout_ms: input }, base), null, JSON.stringify(input))
+  }
+  assert.equal(showsNotSet(ruled("forwarder_timeout_ms"), 500, ""), false)
+})
+
+test("inheritedPhrase shows the line for a null read with a blank input", () => {
+  for (const input of ["", "  "]) {
+    assert.equal(
+      inherited("forwarder_timeout_ms", { forwarder_timeout_ms: input })?.key,
+      "settings.inherits",
+      JSON.stringify(input),
+    )
+  }
+  // A key that the answer lacks counts as null too.
+  const { forwarder_timeout_ms: _, ...lacking } = READ
+  assert.equal(inherited("forwarder_timeout_ms", {}, lacking)?.key, "settings.inherits")
+})
+
+test("inheritedPhrase gives nothing for a null read with a typed value, as the input shows it", () => {
+  assert.equal(inherited("forwarder_retries", { forwarder_retries: "0" }), null)
+  assert.equal(inherited("forwarder_retries", { forwarder_retries: "x" }), null)
+})
+
+test("inheritedPhrase follows an edit of the field that it inherits", () => {
+  const edited = inherited("forwarder_timeout_ms", { upstream_timeout_ms: " 1500 " })
+  assert.equal(edited?.values.value, 1500)
+  // "Use the default" there shows its default, 2000.
+  assert.equal(inherited("forwarder_timeout_ms", { upstream_timeout_ms: null })?.values.value, 2000)
+})
+
+test("inheritedPhrase gives nothing while the input that it inherits is empty or does not parse", () => {
+  assert.equal(inherited("forwarder_timeout_ms", { upstream_timeout_ms: "" }), null)
+  assert.equal(inherited("forwarder_timeout_ms", { upstream_timeout_ms: "15x" }), null)
+  assert.equal(inherited("forwarder_timeout_ms", { upstream_timeout_ms: "99999999999999999" }), null)
+  assert.equal(inherited("forwarder_timeout_ms", {}, { ...READ, upstream_timeout_ms: null }), null)
+})
+
+test("inheritedPhrase gives nothing for a field with no inherits, or whose other field the form lacks", () => {
+  assert.equal(inherited("max_retries", {}, { ...READ, max_retries: null }), null)
+  assert.equal(inheritedPhrase(ruled("forwarder_timeout_ms"), { base: READ, edits: {} }, []), null)
 })

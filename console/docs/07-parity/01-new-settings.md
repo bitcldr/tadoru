@@ -91,9 +91,10 @@ send?)` and `clearNodeSecret(name, send?)`. Each calls the generated SDK through
 ### What each server feature adds, and its task
 
 A number such as "11.06 task 4" names the task of the server feature file in
-`tadoru/docs/11-console-parity/`. Today the server main has none of these settings. Only
-`zones.ns_ttl` of 11.01 is there, and it is a field already. So each task below waits for its
-server task. When that server task has its commit, the task can start (the loop of the workspace).
+`tadoru/docs/11-console-parity/`. The column "On server main" says which settings the server main
+has. `zones.ns_ttl` of 11.01 is a field already, and `forwarder_timeout_ms` and `forwarder_retries`
+of 11.05 task 3 are fields since console task 3. Each other task below waits for its server task.
+When that server task has its commit, the task can start (the loop of the workspace).
 
 | Server feature | Settings and routes                                                                                                              | Server tasks | On server main |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------- |
@@ -102,7 +103,7 @@ server task. When that server task has its commit, the task can start (the loop 
 | 11.04          | `log_local_time`                                                                                                                 | 12           | No             |
 | 11.04          | `log_resolution_errors`                                                                                                          | 13           | No             |
 | 11.04          | `telemetry_storage`, `telemetry_memory_mib`                                                                                      | 19           | No             |
-| 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | No             |
+| 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
 | 11.05          | `forwarder_concurrency`                                                                                                          | 8            | No             |
 | 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | No             |
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
@@ -416,13 +417,17 @@ Five settings take the value of another setting, or of the kernel, while the fil
 - As for `zones.ns_ttl`, the read gives `null` while the file leaves such a setting out, and the
   input says "Not set". "Use the default" takes the key out (`01-forms.md`, "Use the default").
 - An entry can name `inherits`, the key of the field whose value it takes. A field with
-  `inherits` and no value shows one more line under its limits: "Not set, so it takes the value of
-  "Wait for one upstream": 800 milliseconds.". The label is in quotes, as the help words quote a
-  label.
+  `inherits` that says "Not set" and shows a blank input has one more line under its limits: "Not
+  set, so it takes the value of "Wait for one upstream": 800 milliseconds.". The label is in
+  quotes, as the help words quote a label.
+- "Not set" is `showsNotSet` of `lib/drafts/values.ts`: "Use the default" on the field, or a read
+  value of `null`. A read value that the user empties is an error, not "Not set", so it has no line.
 - The value is the shown input of that field, so the line follows an edit of the draft.
-  `inheritedPhrase(field, draft)` of `lib/drafts/values.ts` gives the phrase, with the label, the
-  number and the unit of that field. The component puts the words of `settings.unit.<unit>` after
-  the number. A field with no unit gives the key `settings.inheritsBare`.
+  `inheritedPhrase(field, draft, fields)` of `lib/drafts/values.ts` gives the phrase, with the key
+  of the label, the number and the id of the unit of that field. `fields` are the fields of the
+  form with their rules, so "Use the default" on the field that it inherits shows that default.
+  The component puts the words of the label and of `settings.unit.<unit>` in. A field with no unit
+  gives the key `settings.inheritsBare`.
 - While the input of that field is empty or does not parse, the line does not show.
 - The two buffers have no `inherits`. Their help says that the kernel gives the size, and the
   server writes a warning where the kernel gives less than the setting.
@@ -432,8 +437,9 @@ Five settings take the value of another setting, or of the kernel, while the fil
 The server changes what some settings do. Their `help`, and their `short` where it states the old
 rule, change in the task of that server change:
 
-- `upstream_timeout_ms` and `max_retries`: they hold for the walk of the recurse mode, and for
-  forwarders while "Wait for one forwarder" and "Retries of a forwarder" are not set (11.05 task 3).
+- `upstream_timeout_ms`: it holds for the walk of the recurse mode, and for forwarders while "Wait
+  for one forwarder" is not set. `max_retries`: it acts on forwarders alone, while "Retries of a
+  forwarder" is not set, and in the recurse mode it does nothing (11.05 task 3).
 - `hedge`: it acts only while "Parallel queries to a zone" is 1 (11.05 task 10).
 - `allow_recursion`, `encrypted_allow_recursion`, `http_trust` and `api_trust`: allow and deny
   rows, and the longest prefix decides (11.06 tasks 4 to 6). `http_trust` refuses a list that
@@ -700,13 +706,20 @@ Server feature 11.04:
 
 Server feature 11.05:
 
-- [ ] 3. `forwarder_timeout_ms` and `forwarder_retries` after `forwarders`, after 11.05 task 3,
+- [x] 3. `forwarder_timeout_ms` and `forwarder_retries` after `forwarders`, after 11.05 task 3,
       with `inherits` and `inheritedPhrase`, and the new help of `upstream_timeout_ms` and
       `max_retries`. About 250 lines. Tests:
   - `tests/lib/drafts/values.test.ts`: the line with no value, with a value, after an edit of the
     field that it inherits, while that input is empty, and while it does not parse. The key with a
     unit and the key with none.
   - `tests/features/settings/field.test.ts`: the line under the limits of the field
+  - As built: the fixture and `lib/api/gen/` come from server cca7ea22. `inheritedPhrase` takes a
+    third argument, the fields of the form with their rules, so "Use the default" on the field that
+    it inherits shows that default. The line shows only where the field says "Not set", so an
+    emptied read value, which is an error, has none. The server says that `max_retries` never
+    acted on the walk, so its new help says that it does nothing in the recurse mode.
+    `tests/features/settings/words.test.ts` holds the landed keys of this file to its tables, and
+    each later task adds its keys there.
 - [ ] 4. `forwarder_concurrency` after `forwarder_retries`, after 11.05 task 8, as a whole number
       from 1 to 2 (decision 363). About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys

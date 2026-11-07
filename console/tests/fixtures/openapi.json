@@ -13408,6 +13408,20 @@
             "default": [],
             "maxItems": 32
           },
+          "forwarder_retries": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a\nforwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream\nis tried at least once whatever this says.",
+            "maximum": 10,
+            "minimum": 0
+          },
+          "forwarder_timeout_ms": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How long to wait for one forwarder before trying the next, in milliseconds: an entry of\n`forwarders` or of the `to` of a `[[forward]]`. 100 to 10000. Without it, a forwarder waits\n`upstream_timeout_ms`, so the value of `upstream_timeout_ms` is its default. It must not\noutlive `resolution_deadline_ms`. The walk of the recursive mode keeps\n`upstream_timeout_ms`.",
+            "maximum": 10000,
+            "minimum": 100
+          },
           "forwarders": {
             "type": ["array", "null"],
             "items": {
@@ -13460,7 +13474,7 @@
           "max_retries": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many attempts after the first failure. 0 to 10, and 2 by default. Every\nupstream is tried at least once whatever this says.",
+            "description": "How many attempts after the first failure, for a forwarder where `forwarder_retries` is\nabsent. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says.",
             "default": 2,
             "maximum": 10,
             "minimum": 0
@@ -13668,7 +13682,7 @@
           "upstream_timeout_ms": {
             "type": ["integer", "null"],
             "format": "int64",
-            "description": "How long to wait for one upstream before trying elsewhere, in milliseconds. 100\nto 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.",
+            "description": "How long to wait for one upstream before trying elsewhere, in milliseconds. 100\nto 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of\nthe recursive mode waits this long for each name server, and a forwarder waits this long\nwhere `forwarder_timeout_ms` is absent.",
             "default": 2000,
             "maximum": 10000,
             "minimum": 100
@@ -13752,6 +13766,20 @@
             "description": "The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at\nmost, and none by default. Each is a `[[forward]]` table.",
             "maxItems": 32
           },
+          "forwarder_retries": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a\nforwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream\nis tried at least once whatever this says.",
+            "maximum": 10,
+            "minimum": 0
+          },
+          "forwarder_timeout_ms": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "How long to wait for one forwarder before trying the next, in milliseconds: an entry of\n`forwarders` or of the `to` of a `[[forward]]`. 100 to 10000. Without it, a forwarder waits\n`upstream_timeout_ms`, so the value of `upstream_timeout_ms` is its default. It must not\noutlive `resolution_deadline_ms`. The walk of the recursive mode keeps\n`upstream_timeout_ms`.",
+            "maximum": 10000,
+            "minimum": 100
+          },
           "forwarders": {
             "type": ["array", "null"],
             "items": {
@@ -13797,7 +13825,7 @@
           "max_retries": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How many attempts after the first failure. 0 to 10, and 2 by default. Every\nupstream is tried at least once whatever this says.",
+            "description": "How many attempts after the first failure, for a forwarder where `forwarder_retries` is\nabsent. 0 to 10, and 2 by default. Every upstream is tried at least once whatever this says.",
             "maximum": 10,
             "minimum": 0
           },
@@ -13979,7 +14007,7 @@
           "upstream_timeout_ms": {
             "type": ["integer", "null"],
             "format": "int64",
-            "description": "How long to wait for one upstream before trying elsewhere, in milliseconds. 100\nto 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`.",
+            "description": "How long to wait for one upstream before trying elsewhere, in milliseconds. 100\nto 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of\nthe recursive mode waits this long for each name server, and a forwarder waits this long\nwhere `forwarder_timeout_ms` is absent.",
             "maximum": 10000,
             "minimum": 100
           },
