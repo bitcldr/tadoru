@@ -27,42 +27,74 @@ export type CancelState = "idle" | "armed"
 //   and drops the changes.
 // - "hold": the form sends, so nothing closes it, and Cancel does not arm.
 //   The outcome of the send decides whether the drawer closes.
-export type CloseStep = "close" | "arm" | "discard" | "hold"
+// - "back": the view shows second in the drawer, so the request goes back to
+//   the first view, and the drawer stays (ADR-070.3).
+export type CloseStep = "close" | "arm" | "discard" | "hold" | "back"
 
-// A click on Cancel. `sending` is true while the form waits for the answer
-// of the server, or reads a file before it sends.
-export function cancelStep(edited: boolean, state: CancelState, sending = false): CloseStep {
+// What a close by the user does in the view that the drawer shows
+// (ADR-070.3):
+// - "none": the view shows first, or alone. A close follows ADR-049.4.
+// - "back": the view shows second, such as a picker over the form that it
+//   fills, and loses nothing that the user typed. Each close goes back at
+//   once.
+// - "backLoses": the view shows second, and a back loses what the user typed
+//   in it, such as the form of a known list. Where the view holds a change,
+//   the first close arms the button, and the second goes back. It never
+//   discards and closes.
+export type Back = "none" | "back" | "backLoses"
+
+// The back of a view: whether it gives `onBack`, and whether it gives
+// `backLoses` with it. A view with no `onBack` has no back, so `backLoses`
+// alone changes nothing.
+export function backOf(hasBack: boolean, loses = false): Back {
+  if (!hasBack) return "none"
+  return loses ? "backLoses" : "back"
+}
+
+// A click on Cancel, or on "Back" in its place. `sending` is true while the
+// form waits for the answer of the server, or reads a file before it sends.
+export function cancelStep(edited: boolean, state: CancelState, sending = false, back: Back = "none"): CloseStep {
   if (sending) return "hold"
-  if (!edited) return "close"
-  return state === "armed" ? "discard" : "arm"
+  if (back === "back") return "back"
+  if (!edited) return back === "none" ? "close" : "back"
+  if (state === "idle") return "arm"
+  return back === "none" ? "discard" : "back"
 }
 
 // Any other way to close: Escape, a click outside, the close button, a swipe
-// or the back gesture. A close by code closes.
-export function closeStep(reason: CloseReason, edited: boolean, state: CancelState, sending = false): CloseStep {
-  return closeByUser(reason) ? cancelStep(edited, state, sending) : "close"
+// or the back gesture. A close by code closes, also in a view with a back.
+export function closeStep(
+  reason: CloseReason,
+  edited: boolean,
+  state: CancelState,
+  sending = false,
+  back: Back = "none",
+): CloseStep {
+  return closeByUser(reason) ? cancelStep(edited, state, sending, back) : "close"
 }
 
-// True when the drawer tries to hold a request to close: to arm Cancel, or
-// while the form sends.
+// True when the drawer tries to hold a request to close: to arm Cancel, to go
+// back to the first view, or while the form sends.
 export function holds(step: CloseStep): boolean {
-  return step === "arm" || step === "hold"
+  return step === "arm" || step === "hold" || step === "back"
 }
 
 // What the drawer does with a request to close, after it tried to hold it:
 // - "close": the page closes the form.
 // - "arm": Cancel becomes "Discard changes", with the focus on it.
 // - "stay": nothing changes, because the form sends.
+// - "back": the view runs `onBack`, and the first view shows again.
 // The back gesture of Android cannot be held (`held` is false), so the drawer
-// closes anyway, also while the form sends. Then the page closes the form
-// too, so that it does not stay open with no drawer.
-export function closeAction(step: CloseStep, held: boolean): "close" | "arm" | "stay" {
+// closes anyway, also while the form sends and in a view with a back. Then
+// the page closes the form too, so that it does not stay open with no drawer.
+export function closeAction(step: CloseStep, held: boolean): "close" | "arm" | "stay" | "back" {
   if (!holds(step) || !held) return "close"
-  return step === "arm" ? "arm" : "stay"
+  if (step === "arm" || step === "back") return step
+  return "stay"
 }
 
 // The state of Cancel after a step. It also starts "idle" with each open of
-// the drawer.
+// the drawer. After a back, the first view shows its own Cancel, unarmed.
 export function stateAfter(step: CloseStep): CancelState {
   return step === "arm" ? "armed" : "idle"
 }
@@ -87,14 +119,18 @@ export type IdleWord = "cancel" | "back" | "close"
 // The words of an armed Cancel, as keys of common.json: the word of the
 // button, and the line beside it that says what a second click does. A view
 // that loses something of its own on a close, such as a new token that the
-// server shows once, gives its own words.
+// server shows once, gives its own words. So does a view with `backLoses`,
+// whose armed button goes back and does not close: "Discard and go back",
+// with the line "Click again to go back without your changes." (ADR-070.3).
+// The feature keeps those words (ADR-070.4).
 export type ArmedWords = { word: string; line: string }
 
 export const DISCARD_WORDS: ArmedWords = { word: "feedback.discardChanges", line: "feedback.discardAgain" }
 
 // The word of Cancel, as a key of common.json: its idle word, or the armed
-// word. A review holds no change, so its "Back" closes at once and does not
-// arm, but the armed word wins all the same.
+// word. A review holds no change, so its "Back" does not arm. A second view
+// with `backLoses` arms its "Back" where it holds a change, and then the
+// armed word that the view gives wins over "Back".
 export function cancelWord(state: CancelState, idle: IdleWord, armed: ArmedWords = DISCARD_WORDS): string {
   return state === "armed" ? armed.word : `feedback.${idle}`
 }

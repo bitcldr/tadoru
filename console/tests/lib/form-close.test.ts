@@ -4,6 +4,8 @@ import { test } from "node:test"
 import {
   afterBlur,
   afterGone,
+  type Back,
+  backOf,
   cancelLook,
   cancelStep,
   armedLine,
@@ -93,6 +95,81 @@ test("the drawer tries to hold a close only to arm Cancel or while the form send
   assert.equal(holds("discard"), false)
 })
 
+test("a view gives a back only with onBack, and backLoses alone changes nothing", () => {
+  assert.equal(backOf(false), "none")
+  assert.equal(backOf(false, true), "none")
+  assert.equal(backOf(true), "back")
+  assert.equal(backOf(true, false), "back")
+  assert.equal(backOf(true, true), "backLoses")
+})
+
+test("without onBack, each step of Cancel and of a close stays as ADR-049.4 says", () => {
+  for (const edited of [true, false]) {
+    for (const state of ["idle", "armed"] as const) {
+      for (const sending of [true, false]) {
+        assert.equal(cancelStep(edited, state, sending, "none"), cancelStep(edited, state, sending))
+        for (const reason of [...BY_USER, ...BY_CODE]) {
+          const step = closeStep(reason, edited, state, sending, "none")
+          assert.equal(step, closeStep(reason, edited, state, sending), reason)
+          assert.notEqual(step, "back", reason)
+        }
+      }
+    }
+  }
+})
+
+test("with onBack, Cancel and each close by the user go back and hold the drawer, with and without an edit", () => {
+  for (const edited of [true, false]) {
+    for (const state of ["idle", "armed"] as const) {
+      assert.equal(cancelStep(edited, state, false, "back"), "back")
+      for (const reason of BY_USER) assert.equal(closeStep(reason, edited, state, false, "back"), "back", reason)
+    }
+  }
+  assert.equal(holds("back"), true)
+  assert.equal(closeAction("back", true), "back")
+  assert.equal(stateAfter("back"), "idle")
+})
+
+test("with onBack and backLoses, a view with no change goes back at once", () => {
+  for (const state of ["idle", "armed"] as const) {
+    assert.equal(cancelStep(false, state, false, "backLoses"), "back")
+    for (const reason of BY_USER) assert.equal(closeStep(reason, false, state, false, "backLoses"), "back", reason)
+  }
+})
+
+test("with onBack and backLoses, the first close of an edited view arms, and the second goes back, never discards", () => {
+  const first = cancelStep(true, "idle", false, "backLoses")
+  assert.equal(first, "arm")
+  assert.equal(cancelStep(true, stateAfter(first), false, "backLoses"), "back")
+  for (const reason of BY_USER) {
+    const armed = closeStep(reason, true, "idle", false, "backLoses")
+    assert.equal(armed, "arm", reason)
+    assert.equal(closeAction(armed, true), "arm", reason)
+    const second = closeStep(reason, true, stateAfter(armed), false, "backLoses")
+    assert.equal(second, "back", reason)
+    assert.equal(closeAction(second, true), "back", reason)
+  }
+})
+
+test("in a view with a back, a close by code closes, and a form that sends holds", () => {
+  const backs: readonly Back[] = ["back", "backLoses"]
+  for (const back of backs) {
+    for (const edited of [true, false]) {
+      for (const reason of BY_CODE) {
+        assert.equal(closeStep(reason, edited, "idle", false, back), "close", `${back} ${reason}`)
+        assert.equal(closeStep(reason, edited, "armed", true, back), "close", `${back} ${reason}`)
+      }
+      assert.equal(cancelStep(edited, "idle", true, back), "hold", back)
+      assert.equal(cancelStep(edited, "armed", true, back), "hold", back)
+      for (const reason of BY_USER) assert.equal(closeStep(reason, edited, "idle", true, back), "hold", reason)
+    }
+  }
+})
+
+test("the back gesture of Android cannot be held, so a back closes the drawer", () => {
+  assert.equal(closeAction("back", false), "close")
+})
+
 test("a held close arms Cancel, or keeps a form that sends as it is", () => {
   assert.equal(closeAction("arm", true), "arm")
   assert.equal(closeAction("hold", true), "stay")
@@ -146,7 +223,7 @@ test("the armed Cancel is the solid destructive button, and keeps the outline wi
   assert.equal(cancelLook("armed", true), "outlineRed")
 })
 
-test("Cancel says Back in a review, Close over a new token, and Discard changes once armed", () => {
+test("Cancel says Back in a review and in a second view, Close over a new token, and the armed word once armed", () => {
   assert.equal(cancelWord("idle", "cancel"), "feedback.cancel")
   assert.equal(cancelWord("idle", "back"), "feedback.back")
   assert.equal(cancelWord("idle", "close"), "feedback.close")
@@ -163,6 +240,9 @@ test("the line beside Cancel shows only once armed, and a view can give its own 
   assert.equal(armedLine("armed", own), "x.line")
   assert.equal(cancelWord("idle", "close", own), "feedback.close")
   assert.equal(cancelWord("armed", "close", own), "x.word")
+  // A second view with backLoses says Back, and its own word once armed.
+  assert.equal(cancelWord("idle", "back", own), "feedback.back")
+  assert.equal(cancelWord("armed", "back", own), "x.word")
 })
 
 test("Done runs only while the drawer is open, not while it slides out", () => {
