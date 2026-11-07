@@ -458,7 +458,8 @@ command that fixes it.
 | `PUT /api/node/secrets/{name}`          | `admin`, or the socket                   | `{"value": "..."}`  | `200`, `{"reload": ...}`                   |
 | `DELETE /api/node/secrets/{name}`       | `admin`, or the socket                   | none                | `200`, `{"reload": ...}`                   |
 
-- `name` is one of a closed set. This feature adds `tls_pkcs12_password`. Another name is `404`.
+- `name` is one of a closed set. This feature adds `tls_pkcs12_password`, and feature 08 adds
+  `outbound_proxy_password` (ADR-346). Another name is `404`.
 - `value` is 1 to 1024 bytes of UTF-8, with no NUL and no line break. A longer one is `413`, and
   another bad value `422`.
 - A value that the file of a running source does not open is 422 `secret-refused`. A failure of the

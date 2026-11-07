@@ -174,10 +174,13 @@ where
   that the status is 2xx before it calls `hyper::upgrade::on`, because hyper reads a 101 as an
   upgrade too. A 2xx gives the stream, with every byte that hyper read past the head. So ADR-001
   holds: the HTTP of a proxy comes from the stack of HTTP.
-- **SOCKS5 by hand.** The protocol is small, and no proven stack of it is in the workspace. The
-  codec has no IO, in its own module, with property tests and a fuzz target, `proxy_reply`. The
-  connector reads each reply of SOCKS5 to its exact length, which the codec gives from its first
-  bytes. So it never reads a byte of the tunnel.
+- **SOCKS5 by hand.** The protocol is small. `hyper-util` 0.1.20 ships `SocksV5` and `Tunnel` behind
+  its feature `client-proxy`, and ADR-346 rejects both (review A346-001). Each drops the bytes of
+  the tunnel that its read takes past the reply. `Tunnel` takes only a 200, `with_auth` takes the
+  password as a plain `String`, and the local lookup is blocking. The codec has no IO, in its own
+  module, with property tests and a fuzz target, `proxy_reply`. The connector reads each reply of
+  SOCKS5 to its exact length, which the codec gives from its first bytes. So it never reads a byte
+  of the tunnel.
 - **`Stream`** is the stream that the caller speaks its TLS, HTTP or DNS over: a direct `TcpStream`,
   the upgraded stream of an HTTP tunnel, or the `TcpStream` of a SOCKS5 tunnel. It implements the
   traits of IO of `tokio`.
@@ -276,7 +279,7 @@ and never return it. Each kind of proxy has its rules:
   through the proxy fails. It says "the password is longer than SOCKS5 carries", or "the password
   holds a character that Basic does not carry". The health names it. Nothing goes direct.
 - Both kinds send the user and the password with no encryption on the network to the proxy. The
-  manual says so beside the setting, for HTTP and for SOCKS5. TLS to the proxy is a later task.
+  manual says so beside the setting, for HTTP and for SOCKS5. TLS to the proxy is not planned.
 - The password lives in `tadoru_core::Secret`, as every secret of feature 07 does. It is in no log
   line, problem, trace field or `Debug`. A test puts a marker in the user and in the password. It
   finds in no output, in each refusal of each kind, either the marker or the base64 of
@@ -407,13 +410,14 @@ A list is HTTPS alone, as today. Neither the check of `blocking.toml` nor the fe
   the addresses (`08-encrypted-transports/04-encrypted-forwarders.md`, "Bootstrap"), stands for
   every other entry. Its reason is a lookup that loops to the forwarder itself at a cold start. A
   SOCKS5 proxy resolves the name, so no lookup of this machine starts. ADR-346 records the change.
-- **`Forwarder::parse` keeps refusing it.** The reader of an entry has no context, and the DNS
-  client of feature 03 reads its target through it: where it refuses an entry for "names no
-  address", the client reads the host as a name to look up (`03-dns-client.md`). So the reader stays
-  as it is. The cross-file check of `config`, which knows the route of each forwarder, makes the
-  named form: an encrypted entry that the reader refused for "names no address" alone, whose route
-  by the selector is SOCKS5, becomes `Addresses::ByProxy`. Every other such entry keeps the refusal
-  of today.
+- **`Forwarder::parse` keeps refusing it.** Today the reader of an entry is in
+  `config/src/server.rs`, and task 3 of feature 03 moves it into `tadoru_core::Forwarder::parse`.
+  The reader has no context, and the DNS client of feature 03 reads its target through it: where it
+  refuses an entry for "names no address", the client reads the host as a name to look up
+  (`03-dns-client.md`). So the reader stays as it is. The cross-file check of `config`, which knows
+  the route of each forwarder, makes the named form: an encrypted entry that the reader refused for
+  "names no address" alone, whose route by the selector is SOCKS5, becomes `Addresses::ByProxy`.
+  Every other such entry keeps the refusal of today.
 - `Addresses::ByProxy` in `core` holds no address. It counts as one upstream in the limit of 8
   (`Forwarder::addresses_in`), and `Upstream::of` makes one upstream of it with a `Peer::Named`. Its
   display form is its name and port.
@@ -493,9 +497,12 @@ forwarders = ["https://dns4torpnlfs2ifuz2s2yf3fc7rdmsbhm6rw75euj35pac6ap25zgqad.
 ### The ADR this feature needs
 
 ADR-346, after ADR-345 of feature 07. Its title: "The requests of the server can go through an HTTP
-or SOCKS5 proxy, never fall back to direct, and let a SOCKS5 proxy resolve the name of a forwarder".
-It amends the rule of `08-encrypted-transports/04-encrypted-forwarders.md` that the operator writes
-the addresses of an encrypted forwarder. Its points:
+or SOCKS5 proxy, never fall back to direct, and let a SOCKS5 proxy resolve the name of a forwarder
+(extends ADR-001, adds to ADR-338 and ADR-343, and supersedes part of
+`08-encrypted-transports/04-encrypted-forwarders.md`)". It amends the rule of that file that the
+operator writes the addresses of an encrypted forwarder. It extends ADR-001 with SOCKS5 written by
+hand. It adds the refusal of `.onion` to the DNS client of ADR-338, and the name
+`outbound_proxy_password` to the closed set of ADR-343. Its points:
 
 1. A new crate `outbound` holds the connector. HTTP `CONNECT` goes through `hyper`, so ADR-001
    holds. SOCKS5 is written by hand, with its fuzz target.
@@ -545,7 +552,7 @@ task that turns them on, which wires every caller at once. Each task is one comm
 changed lines of code and docs, with its tests on top. The estimate of each is in brackets.
 
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
-- [ ] 2. Docs: ADR-346 in `docs/00-project/02-decisions.md`, the row of `outbound` in
+- [x] 2. Docs: ADR-346 in `docs/00-project/02-decisions.md`, the row of `outbound` in
       `docs/00-project/01-architecture.md`, and the note in `04-encrypted-forwarders.md` that
       ADR-346 amends its rule. [about 200]
 - [ ] 3. `core`: `ProxyKind`, `Proxy`, `Destination`, `Target`, `Route`, `Bypass`, `Routes` and
@@ -674,6 +681,7 @@ Notes for Zeus:
   can name, and the credential). Of medium risk: 1, 7 and 16.
 - Tasks 8 to 12 change each caller with no proxy, so no commit sends a request where its settings do
   not say. Task 15 turns the settings on, with every caller at once.
+- Tasks 4 and 14 need `tadoru_core::Forwarder::parse`, which feature 03 moves there (its task 3).
 - Task 11 needs the pool of `tcp://` of feature 05 (its task 14). The refusal of `h3://` follows
   feature 05 tasks 16 and 17. Task 13 needs the secret store of feature 07 (its tasks 7 and 8). Task
   16 needs the catalog of feature 05. Each waits where its need has not landed.

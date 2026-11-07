@@ -14,6 +14,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
 | [1912](https://datatracker.ietf.org/doc/html/rfc1912)                                              | Common DNS Operational and Configuration Errors        | 09         | partial |
 | [1928](https://datatracker.ietf.org/doc/html/rfc1928)                                              | SOCKS Protocol Version 5                               | 11         | planned |
+| [1929](https://datatracker.ietf.org/doc/html/rfc1929)                                              | Username/Password Authentication for SOCKS V5          | 11         | planned |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 12 | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 12         | partial |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 12         | partial |
@@ -77,7 +78,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7583](https://datatracker.ietf.org/doc/html/rfc7583)                                              | DNSSEC Key Rollover Timing                             | 13         | planned |
 | [7646](https://datatracker.ietf.org/doc/html/rfc7646)                                              | Definition and Use of DNSSEC Negative Trust Anchors    | 07         | partial |
 | [7671](https://datatracker.ietf.org/doc/html/rfc7671)                                              | DANE Updates and Operational Guidance                  | 09         | planned |
-| [7686](https://datatracker.ietf.org/doc/html/rfc7686)                                              | The `onion` Special-Use Domain Name                    | 04         | partial |
+| [7686](https://datatracker.ietf.org/doc/html/rfc7686)                                              | The `onion` Special-Use Domain Name                    | 04, 11     | partial |
 | [7766](https://datatracker.ietf.org/doc/html/rfc7766)                                              | DNS Transport over TCP                                 | 01         | done    |
 | [7793](https://datatracker.ietf.org/doc/html/rfc7793)                                              | 100.64.0.0/10 in Locally-Served Zones                  | 04         | partial |
 | [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | partial |
@@ -163,6 +164,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08, 10 | partial |
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08, 10 | partial |
 | [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)                     | The Transport Layer Security (TLS) Protocol Version 1.3 | 08 | partial |
+| [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617)                     | The 'Basic' HTTP Authentication Scheme              | 11     | planned |
 | [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265)                     | HTTP State Management Mechanism (cookies)           | 03, 10 | partial |
 | [draft-ietf-httpbis-rfc6265bis](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis) | Cookies: HTTP State Management Mechanism (SameSite) | 03, 10 | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |

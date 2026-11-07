@@ -106,9 +106,11 @@ abbreviations on first use; this is the quick lookup.
 | NXDOMAIN                              | Response code: the queried name does not exist                                                                                                                                                          |
 | NODATA                                | The name exists but has no records of the queried type                                                                                                                                                  |
 | OIDC                                  | OpenID Connect: single sign-on protocol on top of OAuth 2.0                                                                                                                                             |
+| Onion service                         | A service that Tor reaches by a name under `.onion` alone ([RFC 7686](https://datatracker.ietf.org/doc/html/rfc7686)). A forwarder can be one, through a SOCKS5 proxy (ADR-346) |
 | OPT                                   | Option: the EDNS pseudo-record (type 41). Message metadata, never zone data ([RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891))                                                                 |
 | Opt-out                               | An NSEC3 flag that lets a zone skip unsigned delegations in its chain. A name covered that way is Insecure (RFC 5155 section 6) |
 | OTLP                                  | OpenTelemetry Protocol: export format for logs, metrics, traces                                                                                                                                         |
+| Outbound proxy                        | The HTTP or SOCKS5 proxy that `outbound_proxy` names, for the requests that the server makes for itself (`11-console-parity/08-outbound-proxy.md`, ADR-346) |
 | PBES1 / PBES2                         | Password-based encryption schemes 1 and 2 ([RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018)). PBES2 uses PBKDF2 and a cipher such as AES-CBC |
 | PBKDF2                                | Password-based key derivation function 2 ([RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018)), with a count of iterations |
 | PFX                                   | The outer structure of a PKCS #12 file: its safes and its MAC |
@@ -142,6 +144,7 @@ abbreviations on first use; this is the quick lookup.
 | Signer's Name                         | The name of the zone whose key made an RRSIG (RFC 4034 section 3.1.7) |
 | Sink (of the log)                     | A place where the log of the server writes its lines: standard output, the ring or the file. Each sink that can wait has a queue of its own, so a stalled sink stops no other (ADR-339) |
 | SOA                                   | Start of Authority record: zone metadata (serial, refresh, retry, expire)                                                                                                                               |
+| SOCKS5                                | SOCKS version 5 ([RFC 1928](https://datatracker.ietf.org/doc/html/rfc1928)): a proxy that opens a TCP connection for its client, to an address or a name that it resolves |
 | Source of synthesis                   | The wildcard `*` at the closest encloser of a name. A wildcard answer comes from it, and an NXDOMAIN proves that it does not exist ([RFC 4592](https://datatracker.ietf.org/doc/html/rfc4592) section 3.3.1) |
 | Span                                  | The range of names one validated NSEC or NSEC3 record proves absent, which aggressive use answers from |
 | SPKI                                  | Subject public key info: the public key of a certificate with its algorithm. A pin of it survives a renewal that keeps the key (ADR-344) |

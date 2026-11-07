@@ -10826,4 +10826,93 @@ A343-017. The landing fixes the number.
   - A ticket key of a door can stay open after a quiet stretch, as on the TCP doors today (RFC 9325
     section 3.4).
   - `00-project/01-architecture.md` says that `api` serves HTTP/3 with `quinn`, `h3` and `h3-quinn`.
+
+## ADR-346: The requests of the server can go through an HTTP or SOCKS5 proxy, never fall back to direct, and let a SOCKS5 proxy resolve the name of a forwarder (extends ADR-001, adds to ADR-338 and ADR-343, and supersedes part of `08-encrypted-transports/04-encrypted-forwarders.md`)
+
+Decided 2026-11-07 by Zeus (decisions 333 to 339), for `11-console-parity/08-outbound-proxy.md`. The
+maintainer was away, and Zeus listed the decisions for the maintainer's review. The reviews are
+OP-P-001 to OP-P-015, OP-A-001 to OP-A-021 and OP-C-001 to OP-C-002 and A346-001 to A346-010. The
+landing fixes the number.
+
+- **Context:**
+  - The console of the reference server sends its requests through a proxy, and through Tor. Today
+    the server connects direct for each request that it makes for itself: the fetch of a list, the
+    requests of ACME, and its forwarders.
+  - ADR-001 takes TLS, QUIC and HTTP from `rustls`, `quinn`, `hyper` and `h3`, and hand-rolls the
+    protocol logic of DNS. `hyper-util` 0.1.20, which the workspace holds, ships two connectors
+    behind its feature `client-proxy`: `SocksV5` and `Tunnel`, an HTTP `CONNECT`.
+  - `08-encrypted-transports/04-encrypted-forwarders.md`, "Bootstrap", says that the operator writes
+    the addresses of an encrypted forwarder, and that the server never resolves its name. The reason
+    is a lookup that loops to the forwarder itself at a cold start. The reader of an entry, in
+    `config/src/server.rs`, refuses an encrypted entry with no addresses. Task 3 of
+    `11-console-parity/03-dns-client.md` moves it into `tadoru_core::Forwarder::parse`.
+  - The fetcher of a list follows a redirect to another host or port only to a public address, which
+    it checks after its own lookup (`blocklist-sources/src/fetch.rs`).
+  - A connection of the pool of `resolver` has 5 seconds for its setup (`CONNECT_LIMIT` of
+    `resolver/src/connections.rs`), and the key of a pool holds no route.
+  - ADR-343 gives a node its own secrets, in a closed set of names. ADR-338 lets the DNS client look
+    a host name up once, and pin its address.
+- **Decision:**
+  1. A new crate `outbound` holds the connector. HTTP `CONNECT` goes through the HTTP/1.1 client of
+     `hyper` and its upgrade, so ADR-001 holds for HTTP. SOCKS5 is written by hand: a codec with no
+     IO, property tests and a fuzz target.
+  2. Four kinds of request can use the proxy: `blocklists`, `acme`, `updates` and `forwarders`. The
+     first three are the default, and the forwarders are opt-in. The walk, the stub zones, the DS
+     question under `recurse`, NOTIFY, the probes of DNS-01 and the DNS client stay direct.
+  3. One selector, `Routes::select` in `tadoru-core`, gives one route for each whole target. The
+     check of a revision and each connection call it on the same target. Each hop of a list and each
+     URL of ACME selects for itself. Loopback is the one exception that no list writes. A target
+     that splits between the proxy and the bypass list is refused.
+  4. A request through the proxy sends the name, and the machine looks up nothing for it. A redirect
+     of a list to another host or port through a proxy is refused, because the check of a public
+     address needs a local lookup.
+  5. A request that the proxy cannot carry fails, and never goes direct. A forwarder of QUIC through
+     a proxy is refused at the check, and a plain forwarder through a proxy asks over TCP alone.
+  6. The pools key a connection by its route and by the generation of the password. A connection
+     through a proxy has a connect limit of 30 seconds, and a direct one keeps 5.
+  7. Through a SOCKS5 proxy alone, an encrypted forwarder can leave out its addresses, and can be an
+     onion service. The reader of an entry keeps refusing such an entry. The cross-file check of
+     `config`, which knows the route, makes the named form. A name under `onion` needs that form and
+     a SOCKS5 route, and the DNS client refuses a target under `onion`.
+  8. The proxy is an address, never a name, with no user part in its value. Its password is the node
+     secret `outbound_proxy_password` of ADR-343, with the bounds of each kind of proxy. A write of
+     it answers `reload: next_request`, and the next request takes it.
+- **What it changes of older rules:** the rule of `04-encrypted-forwarders.md` that the operator
+  writes the addresses of an encrypted forwarder, for an entry through a SOCKS5 proxy alone. A
+  SOCKS5 proxy resolves the name, so no lookup of this machine starts. The rule stands for every
+  other entry. ADR-001 gains SOCKS5 among the protocols written by hand, because the connectors of
+  `hyper-util` do not meet the rules of the connector (Rejected, below). ADR-338 gains the refusal
+  of a target under `onion`, so the DNS client never looks one up (RFC 7686). ADR-343 gains the name
+  `outbound_proxy_password` in its closed set. For this name, the try of point 6 of ADR-343 is the
+  check of the bounds of the running kind, refused with 422 `secret-refused`. No request tests the
+  value on the network. A write answers `reload: next_request`.
+- **Rejected:**
+  - A fallback to direct where the proxy fails: a network that lets out only a proxy then sees the
+    address of the house, and a person who chose Tor loses it in silence.
+  - A proxy named by a host name: the lookup of this machine can be this server, whose forwarders
+    can go through the same proxy, so a name loops at a cold start.
+  - The redirect of a list through a proxy checked by a local lookup: the local resolver and the
+    proxy can give two answers for one name.
+  - `forwarders` in the default: many HTTP proxies tunnel to port 443 alone, so DoT and plain
+    forwarders then fail with 403.
+  - The connectors `SocksV5` and `Tunnel` of `hyper-util`, for both kinds. Each reads the reply of
+    the proxy into a buffer that can hold the first bytes of the tunnel, and drops the buffer. A
+    proxy that sends its reply and the first bytes of the tunnel in one write then loses those
+    bytes. `Tunnel` takes only a head that starts with `HTTP/1.1 200` or `HTTP/1.0 200`, so it
+    refuses any other 2xx and does not read a 1xx. `with_auth` takes the password as a plain
+    `String`, out of `tadoru_core::Secret`. Its local lookup, where it is on, is the blocking
+    `to_socket_addrs`. The same reasons choose the HTTP/1.1 client of `hyper` for `CONNECT`
+    (decision 335).
+- **Consequences:**
+  - Both kinds send the user, the password and the destination of each tunnel with no encryption on
+    the network to the proxy. Both proxies see the host and port of each tunnel. The manual says so.
+    TLS to the proxy is not planned.
+  - A named or `.onion` forwarder is valid only on a node whose route of forwarders is SOCKS5. Each
+    node checks a revision against its own `node.toml`, and the cluster phase decides how a revision
+    reaches nodes that differ.
+  - The first query after a cold start of Tor can fail. The handshake keeps running in its slot of
+    the pool, and the next queries are quick.
+  - `00-project/01-architecture.md` gains the row of `outbound`. The glossary gains SOCKS5, the
+    onion service and the outbound proxy, and the RFC index gains RFC 1929 and RFC 7617.
+    `04-encrypted-forwarders.md` notes the change of its rule.
   - The pages of `manual/` that the tasks of the feature file name change with those tasks.

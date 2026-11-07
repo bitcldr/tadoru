@@ -190,6 +190,12 @@ A DoH entry names a host. Something has to turn that host into an address before
 The server never resolves it. The operator writes the addresses, and the server connects to them
 and checks the certificate against the name.
 
+**Superseded in part by ADR-346:** through a SOCKS5 proxy alone, an encrypted entry can leave out
+its addresses, and can be an onion service. The proxy resolves the name, so no lookup of this
+machine starts, and the loop below cannot form. The rule stands for every other entry. The reader of
+an entry keeps refusing an entry with no address (`11-console-parity/08-outbound-proxy.md`,
+"Forwarders through a proxy").
+
 The reasons:
 
 - A lookup of the forwarder name needs a resolver. At a cold start, that resolver is the forwarder

@@ -25,6 +25,7 @@ tadoru/
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.
+│   ├── outbound/     # The connector of the requests of the server: direct, or through an HTTP or SOCKS5 proxy.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
 │   ├── console-files/ # The pinned web console: the pin, the checks of each file, the types, the policy, the lookup of a path. Pure.
@@ -120,6 +121,11 @@ Dependency rules that prevent cycles (from external review):
 - `config` holds the reader of a PKCS #12 file (`config/src/pkcs12.rs`), over the parts of
   RustCrypto. It opens the container, and hands the chain and the key to the judge of the binary in
   `tadoru/src/certificates.rs`. So it judges no certificate (ADR-343, ADR-061).
+- `outbound` holds the connector of the requests that the server makes for itself: direct, or
+  through an HTTP or SOCKS5 proxy (ADR-346, `11-console-parity/08-outbound-proxy.md`). Of the
+  workspace, it depends on `tadoru-core` alone, where the pure types of a route live.
+  `blocklist-sources`, `acme`, `resolver` and the binary depend on it. It resolves no name and reads
+  no file, and the caller opens each socket. Its codec of SOCKS5 has no IO.
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It reads a list file through the config manager, from the generation of a revision
   (ADR-337). It depends on `blocklist` and on `config`, and nothing on the query path depends on
