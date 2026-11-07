@@ -14,9 +14,9 @@ const PLAIN_PORT: u16 = 53;
 /// One destination of `forwarders` or of the `to` of a `[[forward]]`.
 ///
 /// An encrypted entry holds its own rules, through [`EncryptedForwarder::new`]. A plain entry is
-/// the socket address of phase 02, and `config` checks it there: no wildcard, no port zero, and no
-/// address of this machine. Those checks need the listeners of the revision, which `core` does not
-/// see.
+/// the socket address of phase 02, and [`Forwarder::parse`] checks it for the wildcard and port
+/// zero. `config` keeps the check for an address of this machine, because that needs the listeners
+/// of the revision, which `core` does not see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Forwarder {
     /// Plain UDP, with TCP for an answer that does not fit. The form of phase 02.
@@ -219,8 +219,12 @@ pub struct EncryptedForwarder {
     addresses: Vec<IpAddr>,
 }
 
-/// Why an encrypted entry cannot be built. Each message follows the entry it refuses, as in
-/// `tls://dns.example.net:53 names port 53, which carries plain DNS`.
+/// Why an entry of `forwarders` cannot be read or built.
+///
+/// The message of an encrypted entry follows the entry it refuses, as in
+/// `tls://dns.example.net:53 names port 53, which carries plain DNS`. The message of a plain entry
+/// starts with its own words. [`ForwarderError::follows_entry`] says which. A variant named
+/// `Plain...` refuses a plain entry, and the rest refuse an encrypted one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForwarderError {
     /// The entry names no address to connect to.
@@ -239,10 +243,238 @@ pub enum ForwarderError {
     #[error(
         "names port 53, which carries plain DNS. DNS over {0} takes another port, 853 by default"
     )]
-    PlainPort(&'static str),
+    DnsPort(&'static str),
     /// An HTTPS path that does not start with `/`, or that holds a query, a fragment or a space.
     #[error("has the path {0:?}, and a path starts with / and holds no ?, # or space")]
     BadPath(String),
+    /// A plain entry that is not an IP address, with a port or without.
+    #[error(
+        "{0:?} is not an address. Write an IP address, with a port after it or left out to use \
+         53. A name is not accepted, because resolving one needs the resolver this file configures"
+    )]
+    PlainNotAnAddress(String),
+    /// A plain entry that is the wildcard address.
+    #[error(
+        "{0} is every address rather than one. As a destination it means this machine, so a \
+         query sent there comes back here and waits for itself. Name the resolver to ask"
+    )]
+    PlainWildcard(SocketAddr),
+    /// A plain entry that names port zero.
+    #[error(
+        "{0} asks for port zero, which nothing listens on. Write the port the resolver holds, or \
+         leave the port out to use {1}"
+    )]
+    PlainPortZero(SocketAddr, u16),
+    /// The scheme is not `tls`, `https` or `quic`.
+    #[error("has the scheme {0}, and an encrypted forwarder takes tls, https or quic")]
+    BadScheme(String),
+    /// The entry has no list of addresses in parentheses.
+    #[error(
+        "names no addresses. The server never looks a forwarder up, because at a cold start the \
+         forwarder is the resolver it would ask. Write the addresses after the name, as in \
+         tls://dns.quad9.net (9.9.9.9, 149.112.112.112)"
+    )]
+    NoAddressList,
+    /// The list of addresses is not closed.
+    #[error("opens a list of addresses and does not close it. End the entry with )")]
+    UnclosedList,
+    /// An item of the list is not an IP address with no port.
+    #[error("names {0:?} in its addresses, and each one is an IP address with no port")]
+    BadAddress(String),
+    /// An item of the list is the wildcard address.
+    #[error("names {0}, which is every address rather than one. Name the address of the resolver")]
+    WildcardAddress(IpAddr),
+    /// The name is missing, or a space stands inside the part before the list.
+    #[error("has a space or nothing where the name goes. Write the name right after ://")]
+    NoName,
+    /// A `tls` or `quic` entry with a path.
+    #[error("has a path, and a {0} entry has none. Only an https entry takes a path")]
+    PathOnNonHttps(String),
+    /// An `https` entry with no path.
+    #[error("has no path. A DoH resolver answers at a path, most often /dns-query")]
+    NoPath,
+    /// An `https` entry with a query in its path.
+    #[error(
+        "has a query in its path. The server writes the query of each request itself, so write \
+         the path alone"
+    )]
+    QueryInPath,
+    /// The port is not a number from 1 to 65535.
+    #[error("names the port of {0:?}, and a port is a number from 1 to 65535")]
+    BadPort(String),
+    /// The name is neither a host name nor an IP address.
+    #[error(
+        "names {0:?}, which is neither a host name nor an IP address. A host name holds letters, \
+         digits and hyphens, and its last label is not digits alone"
+    )]
+    BadName(String),
+}
+
+impl ForwarderError {
+    /// Whether the message follows the entry (`tls://x names port 0`), as the messages of an
+    /// encrypted entry do. A message of a plain entry starts with its own words.
+    #[must_use]
+    pub fn follows_entry(&self) -> bool {
+        match self {
+            Self::PlainNotAnAddress(_) | Self::PlainWildcard(_) | Self::PlainPortZero(..) => false,
+            Self::NoAddress
+            | Self::TooManyAddresses(_)
+            | Self::SameAddressTwice(_)
+            | Self::PortZero
+            | Self::DnsPort(_)
+            | Self::BadPath(_)
+            | Self::BadScheme(_)
+            | Self::NoAddressList
+            | Self::UnclosedList
+            | Self::BadAddress(_)
+            | Self::WildcardAddress(_)
+            | Self::NoName
+            | Self::PathOnNonHttps(_)
+            | Self::NoPath
+            | Self::QueryInPath
+            | Self::BadPort(_)
+            | Self::BadName(_) => true,
+        }
+    }
+}
+
+impl Forwarder {
+    /// Read one entry of `forwarders`: a plain address, with a port or without, or an encrypted
+    /// entry that starts with a scheme, `scheme://name[:port][/path] (address, address)`.
+    ///
+    /// The checks of one entry alone are here: no wildcard, no port zero. The checks that need
+    /// the listeners of the revision stay in `config`.
+    pub fn parse(text: &str) -> Result<Self, ForwarderError> {
+        match text.split_once("://") {
+            None => plain(text).map(Self::Plain),
+            Some((scheme, rest)) => encrypted(scheme, rest).map(Self::Encrypted),
+        }
+    }
+}
+
+/// A plain entry: an address with an optional port, which is 53 where it is left out.
+fn plain(text: &str) -> Result<SocketAddr, ForwarderError> {
+    let address = match text.parse::<IpAddr>() {
+        Ok(ip) => SocketAddr::new(ip, PLAIN_PORT),
+        Err(_) => text
+            .parse::<SocketAddr>()
+            .map_err(|_| ForwarderError::PlainNotAnAddress(text.to_owned()))?,
+    };
+    destination(address, PLAIN_PORT)
+}
+
+/// The two rules of a place to send a query to: not the wildcard, which as a destination means
+/// this machine, and not port zero. `default_port` is only the port the message names for an entry
+/// that leaves its port out. `config` calls this for the other addresses it sends queries to.
+pub fn destination(address: SocketAddr, default_port: u16) -> Result<SocketAddr, ForwarderError> {
+    if is_wildcard(address) {
+        return Err(ForwarderError::PlainWildcard(address));
+    }
+    if address.port() == 0 {
+        return Err(ForwarderError::PlainPortZero(address, default_port));
+    }
+    Ok(address)
+}
+
+/// Whether this address is every address rather than one.
+///
+/// `::ffff:0.0.0.0` is the IPv4 wildcard written as an IPv6 address, and a socket bound to it
+/// takes every IPv4 address the way `0.0.0.0` does. `Ipv6Addr::is_unspecified` answers no to it,
+/// because it is not `::`. So the mapped form is asked separately, or one spelling of the wildcard
+/// walks through a rule written for it. Found by review.
+#[must_use]
+pub fn is_wildcard(address: SocketAddr) -> bool {
+    match address.ip() {
+        IpAddr::V4(ip) => ip.is_unspecified(),
+        IpAddr::V6(ip) => {
+            ip.is_unspecified() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_unspecified())
+        }
+    }
+}
+
+/// Split `name[:port]`, with an IPv6 name in brackets when a port follows. `None` for a port that
+/// is not a number.
+fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    if let Some(inner) = authority.strip_prefix('[') {
+        let (address, after) = inner.split_once(']')?;
+        return match after.strip_prefix(':') {
+            None if after.is_empty() => Some((address, None)),
+            None => None,
+            Some(port) => Some((address, Some(port.parse().ok()?))),
+        };
+    }
+    // A bare IPv6 address has colons of its own and no port.
+    if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Some((authority, None));
+    }
+    match authority.rsplit_once(':') {
+        None => Some((authority, None)),
+        Some((name, port)) => Some((name, Some(port.parse().ok()?))),
+    }
+}
+
+/// Read an encrypted entry, `scheme://name[:port][/path] (address, address)`. `scheme` and `rest`
+/// are the two sides of `://`.
+fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderError> {
+    let https = match scheme {
+        "tls" | "quic" => false,
+        "https" => true,
+        other => return Err(ForwarderError::BadScheme(other.to_owned())),
+    };
+    // The addresses: the server never looks the name up, so they are written here. The list
+    // is the last parenthesis, because a DoH path can hold one and an address cannot. Found by
+    // review.
+    let Some((head, list)) = rest.rsplit_once('(') else {
+        return Err(ForwarderError::NoAddressList);
+    };
+    let Some(list) = list.trim_end().strip_suffix(')') else {
+        return Err(ForwarderError::UnclosedList);
+    };
+    let mut addresses = Vec::new();
+    for item in list.split(',') {
+        let item = item.trim();
+        let Ok(address) = item.parse::<IpAddr>() else {
+            return Err(ForwarderError::BadAddress(item.to_owned()));
+        };
+        // `to_canonical`, because `::ffff:0.0.0.0` is the IPv4 wildcard too. Found by review.
+        if address.to_canonical().is_unspecified() {
+            return Err(ForwarderError::WildcardAddress(address));
+        }
+        addresses.push(address);
+    }
+    // The name, the port and the path. A space can stand before the parenthesis, and nowhere
+    // else in this part.
+    let head = head.trim_end();
+    if head.contains(char::is_whitespace) || head.is_empty() {
+        return Err(ForwarderError::NoName);
+    }
+    let (authority, path) = match head.find('/') {
+        Some(at) => (&head[..at], Some(&head[at..])),
+        None => (head, None),
+    };
+    let protocol = match (https, path) {
+        (false, None) => match scheme {
+            "tls" => Encryption::Tls,
+            _ => Encryption::Quic,
+        },
+        (false, Some(_)) => return Err(ForwarderError::PathOnNonHttps(scheme.to_owned())),
+        (true, None) => return Err(ForwarderError::NoPath),
+        (true, Some(path)) => {
+            // Operators publish the template of RFC 8484 with `{?dns}` at the end, so it is
+            // dropped. Any other query is refused, because the server writes the query itself.
+            let path = path.strip_suffix("{?dns}").unwrap_or(path);
+            if path.contains('?') {
+                return Err(ForwarderError::QueryInPath);
+            }
+            Encryption::https(path)?
+        }
+    };
+    let (name, port) =
+        split_port(authority).ok_or_else(|| ForwarderError::BadPort(authority.to_owned()))?;
+    let Some(name) = PeerName::parse(name) else {
+        return Err(ForwarderError::BadName(name.to_owned()));
+    };
+    EncryptedForwarder::new(protocol, name, port, addresses)
 }
 
 impl EncryptedForwarder {
@@ -262,9 +494,9 @@ impl EncryptedForwarder {
             return Err(ForwarderError::PortZero);
         }
         match &protocol {
-            Encryption::Tls if port == PLAIN_PORT => return Err(ForwarderError::PlainPort("TLS")),
+            Encryption::Tls if port == PLAIN_PORT => return Err(ForwarderError::DnsPort("TLS")),
             Encryption::Quic if port == PLAIN_PORT => {
-                return Err(ForwarderError::PlainPort("QUIC"));
+                return Err(ForwarderError::DnsPort("QUIC"));
             }
             _ => {}
         }
@@ -409,11 +641,11 @@ mod tests {
         let name = host("dns.example.net");
         assert_eq!(
             EncryptedForwarder::new(Encryption::Tls, name.clone(), Some(53), one.clone()),
-            Err(ForwarderError::PlainPort("TLS"))
+            Err(ForwarderError::DnsPort("TLS"))
         );
         assert_eq!(
             EncryptedForwarder::new(Encryption::Quic, name.clone(), Some(53), one.clone()),
-            Err(ForwarderError::PlainPort("QUIC"))
+            Err(ForwarderError::DnsPort("QUIC"))
         );
         assert!(
             EncryptedForwarder::new(https("/dns-query"), name.clone(), Some(53), one.clone())
@@ -571,5 +803,151 @@ mod tests {
             Forwarder::Plain("9.9.9.9:53".parse().unwrap()).to_string(),
             "9.9.9.9:53"
         );
+    }
+
+    /// The reader moved from `config`, and it keeps every word of its refusals.
+    #[test]
+    fn parse_reads_each_form_and_keeps_its_refusals() {
+        assert_eq!(
+            Forwarder::parse("9.9.9.9").unwrap(),
+            Forwarder::Plain("9.9.9.9:53".parse().unwrap())
+        );
+        assert_eq!(
+            Forwarder::parse("[2001:db8::1]:5353").unwrap().to_string(),
+            "[2001:db8::1]:5353"
+        );
+        assert_eq!(
+            Forwarder::parse("https://dns.google/dns-query{?dns} (8.8.8.8)")
+                .unwrap()
+                .to_string(),
+            "https://dns.google/dns-query (8.8.8.8)"
+        );
+        let refused = |text: &str| Forwarder::parse(text).unwrap_err();
+        assert_eq!(
+            refused("dns.example").to_string(),
+            "\"dns.example\" is not an address. Write an IP address, with a port after it or \
+             left out to use 53. A name is not accepted, because resolving one needs the \
+             resolver this file configures"
+        );
+        assert!(!refused("dns.example").follows_entry());
+        assert!(matches!(
+            refused("::ffff:0.0.0.0"),
+            ForwarderError::PlainWildcard(_)
+        ));
+        assert!(matches!(
+            refused("9.9.9.9:0"),
+            ForwarderError::PlainPortZero(..)
+        ));
+        assert_eq!(
+            refused("udp://x (192.0.2.1)"),
+            ForwarderError::BadScheme("udp".to_owned())
+        );
+        assert_eq!(refused("tls://x"), ForwarderError::NoAddressList);
+        assert_eq!(refused("tls://x (192.0.2.1"), ForwarderError::UnclosedList);
+        assert_eq!(
+            refused("tls://x (192.0.2.1:853)"),
+            ForwarderError::BadAddress("192.0.2.1:853".to_owned())
+        );
+        assert_eq!(refused("tls:// (192.0.2.1)"), ForwarderError::NoName);
+        assert_eq!(refused("https://x (192.0.2.1)"), ForwarderError::NoPath);
+        assert_eq!(
+            refused("https://x/p?a=b (192.0.2.1)"),
+            ForwarderError::QueryInPath
+        );
+        assert_eq!(
+            refused("tls://x:53 (192.0.2.1)"),
+            ForwarderError::DnsPort("TLS")
+        );
+        assert!(refused("tls://x:53 (192.0.2.1)").follows_entry());
+    }
+
+    /// One input for each variant of `ForwarderError`, and which side of the entry its message
+    /// stands on. A new variant has to choose a side in `follows_entry`, and this loop names it.
+    #[test]
+    fn every_refusal_says_whether_its_message_follows_the_entry() {
+        let host = || PeerName::parse("x.example").unwrap();
+        let built = |error: Result<EncryptedForwarder, ForwarderError>| error.unwrap_err();
+        let cases = [
+            (Forwarder::parse("dns.example").unwrap_err(), false),
+            (Forwarder::parse("0.0.0.0").unwrap_err(), false),
+            (Forwarder::parse("9.9.9.9:0").unwrap_err(), false),
+            (Forwarder::parse("udp://x (192.0.2.1)").unwrap_err(), true),
+            (Forwarder::parse("tls://x").unwrap_err(), true),
+            (Forwarder::parse("tls://x (192.0.2.1").unwrap_err(), true),
+            (Forwarder::parse("tls://x (1.1.1.1:1)").unwrap_err(), true),
+            (Forwarder::parse("tls://x (0.0.0.0)").unwrap_err(), true),
+            (Forwarder::parse("tls:// (192.0.2.1)").unwrap_err(), true),
+            (Forwarder::parse("tls://x/p (192.0.2.1)").unwrap_err(), true),
+            (Forwarder::parse("https://x (192.0.2.1)").unwrap_err(), true),
+            (
+                Forwarder::parse("https://x/p?a (192.0.2.1)").unwrap_err(),
+                true,
+            ),
+            (Forwarder::parse("tls://x:y (192.0.2.1)").unwrap_err(), true),
+            (Forwarder::parse("tls://a_b (192.0.2.1)").unwrap_err(), true),
+            (
+                Forwarder::parse("https://x/a b (192.0.2.1)").unwrap_err(),
+                true,
+            ),
+            (
+                built(EncryptedForwarder::new(
+                    Encryption::Tls,
+                    host(),
+                    None,
+                    Vec::new(),
+                )),
+                true,
+            ),
+            (
+                built(EncryptedForwarder::new(
+                    Encryption::Tls,
+                    host(),
+                    None,
+                    addresses(&[
+                        "192.0.2.1",
+                        "192.0.2.2",
+                        "192.0.2.3",
+                        "192.0.2.4",
+                        "192.0.2.5",
+                        "192.0.2.6",
+                        "192.0.2.7",
+                        "192.0.2.8",
+                        "192.0.2.9",
+                    ]),
+                )),
+                true,
+            ),
+            (
+                built(EncryptedForwarder::new(
+                    Encryption::Tls,
+                    host(),
+                    None,
+                    addresses(&["192.0.2.1", "192.0.2.1"]),
+                )),
+                true,
+            ),
+            (
+                built(EncryptedForwarder::new(
+                    Encryption::Tls,
+                    host(),
+                    Some(0),
+                    addresses(&["192.0.2.1"]),
+                )),
+                true,
+            ),
+            (
+                built(EncryptedForwarder::new(
+                    Encryption::Tls,
+                    host(),
+                    Some(53),
+                    addresses(&["192.0.2.1"]),
+                )),
+                true,
+            ),
+            (Encryption::https("dns").unwrap_err(), true),
+        ];
+        for (error, follows) in cases {
+            assert_eq!(error.follows_entry(), follows, "{error}");
+        }
     }
 }

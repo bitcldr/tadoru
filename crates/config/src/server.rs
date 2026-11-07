@@ -21,9 +21,6 @@ use crate::rules::{Limit, Rule, between, between_u64};
 /// The name of this file inside the config root.
 pub const FILE: &str = "server.toml";
 
-/// The port an upstream listens on when the entry names no port.
-const DNS_PORT: u16 = 53;
-
 /// How this server resolves, with every value checked.
 ///
 /// The fields are private and the accessors return what is inside. `validate`
@@ -2143,146 +2140,21 @@ fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigErr
     Ok(tadoru_core::SendBits { v4, v6 })
 }
 
-/// One entry of `forwarders`: a plain address, or an encrypted entry that starts with a scheme.
+/// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
+/// follows the entry it refuses, and a plain one starts with its own words.
 fn forwarder(
     file: &Path,
     setting: &str,
     text: &str,
 ) -> Result<tadoru_core::Forwarder, ConfigError> {
-    match text.split_once("://") {
-        None => Ok(tadoru_core::Forwarder::Plain(check::destination(
-            file, setting, text, DNS_PORT,
-        )?)),
-        Some((scheme, rest)) => encrypted_forwarder(file, setting, text, scheme, rest)
-            .map(tadoru_core::Forwarder::Encrypted),
-    }
-}
-
-/// An encrypted entry: `scheme://name[:port][/path] (address, address)`, with each refusal of the
-/// design naming the entry (`08-encrypted-transports/04-encrypted-forwarders.md`).
-fn encrypted_forwarder(
-    file: &Path,
-    setting: &str,
-    text: &str,
-    scheme: &str,
-    rest: &str,
-) -> Result<tadoru_core::EncryptedForwarder, ConfigError> {
-    use tadoru_core::{EncryptedForwarder, Encryption, PeerName};
-    let refuse = |problem: String| ConfigError::invalid(file, setting, format!("{text} {problem}"));
-    let https = match scheme {
-        "tls" | "quic" => false,
-        "https" => true,
-        other => {
-            return Err(refuse(format!(
-                "has the scheme {other}, and an encrypted forwarder takes tls, https or quic"
-            )));
-        }
-    };
-    // The addresses: the server never looks the name up, so they are written here. The list is
-    // the last parenthesis, because a DoH path can hold one and an address cannot. Found by review.
-    let Some((head, list)) = rest.rsplit_once('(') else {
-        return Err(refuse(String::from(
-            "names no addresses. The server never looks a forwarder up, because at a cold start \
-             the forwarder is the resolver it would ask. Write the addresses after the name, as in \
-             tls://dns.quad9.net (9.9.9.9, 149.112.112.112)",
-        )));
-    };
-    let Some(list) = list.trim_end().strip_suffix(')') else {
-        return Err(refuse(String::from(
-            "opens a list of addresses and does not close it. End the entry with )",
-        )));
-    };
-    let mut addresses = Vec::new();
-    for item in list.split(',') {
-        let item = item.trim();
-        let Ok(address) = item.parse::<IpAddr>() else {
-            return Err(refuse(format!(
-                "names {item:?} in its addresses, and each one is an IP address with no port"
-            )));
+    tadoru_core::Forwarder::parse(text).map_err(|error| {
+        let problem = if error.follows_entry() {
+            format!("{text} {error}")
+        } else {
+            error.to_string()
         };
-        // `to_canonical`, because `::ffff:0.0.0.0` is the IPv4 wildcard too. Found by review.
-        if address.to_canonical().is_unspecified() {
-            return Err(refuse(format!(
-                "names {address}, which is every address rather than one. Name the address of \
-                 the resolver"
-            )));
-        }
-        addresses.push(address);
-    }
-    // The name, the port and the path. A space can stand before the parenthesis, and nowhere
-    // else in this part.
-    let head = head.trim_end();
-    if head.contains(char::is_whitespace) || head.is_empty() {
-        return Err(refuse(String::from(
-            "has a space or nothing where the name goes. Write the name right after ://",
-        )));
-    }
-    let (authority, path) = match head.find('/') {
-        Some(at) => (&head[..at], Some(&head[at..])),
-        None => (head, None),
-    };
-    let protocol = match (https, path) {
-        (false, None) => match scheme {
-            "tls" => Encryption::Tls,
-            _ => Encryption::Quic,
-        },
-        (false, Some(_)) => {
-            return Err(refuse(format!(
-                "has a path, and a {scheme} entry has none. Only an https entry takes a path"
-            )));
-        }
-        (true, None) => {
-            return Err(refuse(String::from(
-                "has no path. A DoH resolver answers at a path, most often /dns-query",
-            )));
-        }
-        (true, Some(path)) => {
-            // Operators publish the template of RFC 8484 with `{?dns}` at the end, so it is
-            // dropped. Any other query is refused, because the server writes the query itself.
-            let path = path.strip_suffix("{?dns}").unwrap_or(path);
-            if path.contains('?') {
-                return Err(refuse(String::from(
-                    "has a query in its path. The server writes the query of each request itself, \
-                     so write the path alone",
-                )));
-            }
-            Encryption::https(path).map_err(|error| refuse(error.to_string()))?
-        }
-    };
-    let (name, port) = split_port(authority).ok_or_else(|| {
-        refuse(format!(
-            "names the port of {authority:?}, and a port is a number from 1 to 65535"
-        ))
-    })?;
-    let Some(name) = PeerName::parse(name) else {
-        return Err(refuse(format!(
-            "names {name:?}, which is neither a host name nor an IP address. A host name holds \
-             letters, digits and hyphens, and its last label is not digits alone"
-        )));
-    };
-    EncryptedForwarder::new(protocol, name, port, addresses)
-        .map_err(|error| refuse(error.to_string()))
-}
-
-/// Split `name[:port]`, with an IPv6 name in brackets when a port follows. `None` for a port that
-/// is not a number.
-fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
-    if let Some(inner) = authority.strip_prefix('[') {
-        let (address, after) = inner.split_once(']')?;
-        return match after.strip_prefix(':') {
-            None if after.is_empty() => Some((address, None)),
-            None => None,
-            Some(port) => Some((address, Some(port.parse().ok()?))),
-        };
-    }
-    // A bare IPv6 address has colons of its own and no port.
-    if authority.parse::<std::net::Ipv6Addr>().is_ok() {
-        return Some((authority, None));
-    }
-    match authority.rsplit_once(':') {
-        None => Some((authority, None)),
-        Some((name, port)) => Some((name, Some(port.parse().ok()?))),
-    }
+        ConfigError::invalid(file, setting, problem)
+    })
 }
 
 impl From<&Server> for raw::Server {
@@ -3728,6 +3600,42 @@ mod tests {
         refused("tls://dns.example.net/dns-query (192.0.2.1)", "has a path");
         refused("tls:// dns.example.net (192.0.2.1)", "where the name goes");
         refused("tls:// (192.0.2.1)", "where the name goes");
+    }
+
+    /// An encrypted refusal follows the entry, and a plain one starts with its own words, with no
+    /// doubled address. The full message is held, so the split cannot move quietly.
+    #[test]
+    fn the_message_of_a_forwarder_refusal_follows_the_entry_only_where_it_should() {
+        let message = |entry: &str| {
+            parse(&format!("forwarders = [{entry:?}]"))
+                .expect_err(entry)
+                .to_string()
+        };
+        let encrypted = message("udp://x (192.0.2.1)");
+        assert!(
+            encrypted.ends_with(
+                "udp://x (192.0.2.1) has the scheme udp, and an encrypted forwarder takes tls, \
+                 https or quic"
+            ),
+            "{encrypted}"
+        );
+        let wildcard = message("0.0.0.0");
+        assert!(
+            wildcard.ends_with(
+                ": 0.0.0.0:53 is every address rather than one. As a destination it means this \
+                 machine, so a query sent there comes back here and waits for itself. Name the \
+                 resolver to ask"
+            ),
+            "{wildcard}"
+        );
+        let zero = message("9.9.9.9:0");
+        assert!(
+            zero.ends_with(
+                ": 9.9.9.9:0 asks for port zero, which nothing listens on. Write the port the \
+                 resolver holds, or leave the port out to use 53"
+            ),
+            "{zero}"
+        );
     }
 
     /// A `[[forward]]` reads every form of `forwarders` in `to`, and a revision writes each back as

@@ -827,7 +827,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - `00-project/03-rfc-index.md`: rows for RFC 3056, RFC 2765, RFC 8215 and RFC 8310 where they
         have none, as cited
       - the term "DNS client" in `99-reference/glossary.md`
-- [ ] 3. `core` and `config`: `tadoru_core::Forwarder::parse`, the reader of an entry of
+- [x] 3. `core` and `config`: `tadoru_core::Forwarder::parse`, the reader of an entry of
       `forwarders`, moved from `config/src/server.rs` with no change of behavior. `config` calls it.
       Tests: every test of the entries of today passes unchanged, and each refusal keeps its words.
 - [ ] 4. `core`: `ClientTarget` and its reader, beside `Forwarder::parse`, and the rule of the
