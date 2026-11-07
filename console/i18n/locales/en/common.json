@@ -1735,7 +1735,7 @@
     "timeLeft": "Time left",
     "soa": "Record of the zone (SOA)",
     "dnssec": "DNSSEC",
-    "dnssecInfo": "Whether DNSSEC signatures prove that the answer is real. Secure: a chain of signatures runs from the root to the answer. Insecure: the zone is not signed, or the server does not check it. Bogus: the chain must be there, and it is broken. Indeterminate: the server cannot decide now, for example because of its clock. Unchecked: the check is off.",
+    "dnssecTip": "Whether DNSSEC signatures prove that the answer is real.",
     "records": "Records",
     "noRecords": "No records",
     "failed": "Failed",
@@ -1747,6 +1747,13 @@
       "bogus": "Bogus",
       "indeterminate": "Indeterminate",
       "other": "{{state}}"
+    },
+    "validationInfo": {
+      "secure": "A chain of signatures runs from the root to the answer.",
+      "insecure": "The zone is not signed, or the server does not check it.",
+      "bogus": "The chain must be there, and it is broken.",
+      "indeterminate": "The server cannot decide now, for example because of its clock.",
+      "unchecked": "The check is off."
     },
     "stale": "Stale",
     "staleSent": "Stale, sent with a TTL of {{ttl, number}} s",

@@ -67,14 +67,14 @@ test("the phone rows of the records of a zone describe TTL", () => {
 // `ttlInfo` of LabeledRecord is the info of its TTL tip, also where a
 // condition picks one of two descriptions.
 const INFO_USES: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  "features/cache/entries.tsx": { "cache.ttlInfo": 5, "cache.staleTtlInfo": 2, "cache.dnssecInfo": 2 },
+  "features/cache/entries.tsx": { "cache.ttlInfo": 5, "cache.staleTtlInfo": 2 },
   "features/zones/records-table.tsx": { "zones.ttlInfo": 2 },
   "features/zones/new-records.tsx": { "zones.ttlInfo": 2 },
   "features/zones/records-review.tsx": { "zones.ttlInfo": 2 },
   "features/zones/record-dialog.tsx": { "zones.ttlInfo": 1 },
 }
 
-test("the descriptions of TTL and DNSSEC are only the info of a tip", () => {
+test("the descriptions of TTL are only the info of a tip", () => {
   const keys = new Set(Object.values(INFO_USES).flatMap((uses) => Object.keys(uses)))
   for (const path of sourceFiles().filter((file) => file.endsWith(".tsx"))) {
     const file = relative(ROOT, path)

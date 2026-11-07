@@ -76,6 +76,8 @@ the cache holds at the name:
 - "TTL": the seconds left before the entry ends. "Stale" in yellow-brown means that the time is
   over, and the server keeps the entry to answer while its sources do not.
 - "DNSSEC": "Secure" in green, "Bogus" in red, or "Insecure", "Unchecked" or "Indeterminate".
+  The description of "DNSSEC" in the header gives each of these states on a line of its own, with
+  what it means.
 - "Records": the records, one line each. Each part of a line has its label: "Name", "TTL", "Type"
   and "Data". The TTL of a line is the seconds left. For a stale entry, it is the TTL that a client
   gets with the stale answer. "TTL" and the type open their description.
