@@ -1,0 +1,4 @@
+ads.example.com
+@@||ads.example.com^
+||ads.example.com^
+*.ads.example.com

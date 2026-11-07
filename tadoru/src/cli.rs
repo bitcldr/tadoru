@@ -5475,6 +5475,7 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
                 blocklist::gate::admissible_stored(
                     &artifact.counts,
                     &compiled,
+                    blocklist::Action::Block,
                     artifact.record.declared,
                     &blocking.limits_for(source),
                 )

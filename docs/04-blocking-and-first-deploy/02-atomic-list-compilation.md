@@ -85,7 +85,7 @@ the cache beside it was half written. Review found it.
 | ------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Decoded size        | The decoded body passes `max_source_bytes`, default 64 mebibytes           | A source is not a way to fill this machine's memory or disk    |
 | Not a list          | Invalid lines are more than `max_invalid_percent` of the candidate lines, default 20 | An HTML error page reads as thousands of invalid lines        |
-| Floor               | Fewer than `min_rules` unique block rules, default 100                     | An empty body compiles into a set that blocks nothing          |
+| Floor               | Fewer than `min_rules` unique rules of the action of the source, default 100. Block rules for a block source, allow rules for an allow source (`11-console-parity/02-allow-and-block-lists.md`) | An empty body compiles into a set that blocks nothing          |
 | Floor, for a file   | A `path` source holding no rules at all                                    | A file in the config root is what the operator typed, so three names are three names. Zero is a truncation |
 | Continuity          | Fewer than `min_share_percent` of the previous rules are still there, default 50 | A list that lost half its names is a broken publisher rather than an edit |
 | Compiled size       | The buffer passes `max_compiled_bytes`, default 256 megabytes              | The offsets are `u32`, and a machine has a budget              |

@@ -1,0 +1,7 @@
+||one.example.com^
+||two.example.com^
+@@||three.example.com^
+||four.example.com^
+@@||one.example.com^$badfilter
+||three.example.com^$badfilter
+||nothing.example.com^$badfilter

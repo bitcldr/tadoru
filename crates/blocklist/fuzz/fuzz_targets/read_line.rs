@@ -35,6 +35,9 @@ fuzz_target!(|data: &[u8]| {
             false => Format::Auto,
         },
         subtree: settings & 1 == 1,
+        // The line reader does not read the action: the compile applies it, which
+        // `list_compile` fuzzes.
+        ..Reading::default()
     };
 
     let mut answers = 0;

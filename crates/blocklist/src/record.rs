@@ -368,6 +368,7 @@ mod tests {
             Refusal::TooFew {
                 rules: 3,
                 floor: 100,
+                action: crate::Action::Block,
             },
             Some(Checksum::new([7u8; 32])),
         )
@@ -405,6 +406,7 @@ mod tests {
             Refusal::TooFew {
                 rules: 1,
                 floor: 100,
+                action: crate::Action::Block,
             },
             Some(Checksum::new([9u8; 32])),
         );
@@ -429,7 +431,8 @@ mod tests {
                 1000,
                 Refusal::TooFew {
                     rules: 1,
-                    floor: 100
+                    floor: 100,
+                    action: crate::Action::Block,
                 },
                 None
             )
@@ -445,6 +448,7 @@ mod tests {
         wrong.problem = Some(Refusal::TooFew {
             rules: 1,
             floor: 100,
+            action: crate::Action::Block,
         });
         assert!(!wrong.consistent());
 
@@ -455,6 +459,7 @@ mod tests {
             Refusal::TooFew {
                 rules: 1,
                 floor: 100,
+                action: crate::Action::Block,
             },
             None,
         );
@@ -495,6 +500,39 @@ mod tests {
             "the last time the source itself answered"
         );
         assert_eq!(again.checked_at, 9000);
+    }
+
+    /// The floor refusal of a block source writes the bytes it wrote before a source could allow,
+    /// and a record of before reads back as a block. One of an allow source names its action and
+    /// reads back as itself. Break: an action that is always written, or not at all.
+    #[test]
+    fn a_floor_refusal_names_the_action_of_an_allow_source_alone() {
+        let refusal = |action| {
+            Attempt::refused(
+                id(),
+                5000,
+                Refusal::TooFew {
+                    rules: 3,
+                    floor: 100,
+                    action,
+                },
+                None,
+            )
+        };
+        let block = toml::to_string(&refusal(crate::Action::Block)).expect("it writes");
+        let before = "id = \"ours\"\nchecked_at = 5000\nstate = \"refused\"\n\n\
+                      [problem]\ngate = \"too-few\"\nrules = 3\nfloor = 100\n";
+        assert_eq!(block, before);
+        let back: Attempt = toml::from_str(before).expect("a record of before reads");
+        assert_eq!(back, refusal(crate::Action::Block));
+
+        let allow = toml::to_string(&refusal(crate::Action::Allow)).expect("it writes");
+        assert!(
+            allow.ends_with("floor = 100\naction = \"allow\"\n"),
+            "{allow}"
+        );
+        let back: Attempt = toml::from_str(&allow).expect("and reads back");
+        assert_eq!(back, refusal(crate::Action::Allow));
     }
 
     /// A record reads back as itself through TOML.

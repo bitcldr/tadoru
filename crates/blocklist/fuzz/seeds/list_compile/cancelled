@@ -1,0 +1,4 @@
+||gone.example.com^
+||gone.example.com^$badfilter
+@@||kept.example.com^
+kept.example.com

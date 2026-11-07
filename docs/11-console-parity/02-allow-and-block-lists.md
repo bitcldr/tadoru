@@ -129,6 +129,25 @@ action = "allow"
   every block source stays as it is, and no set on disk is compiled again at the upgrade. A set
   compiled as block never serves as allow, or the other way.
 
+As built in task 3, in `blocklist`:
+
+- `Reading` has `action`, which is `Action::Block` by default. The line reader does not read it.
+  A line still answers with the side that it wrote, and `Compiler` moves each rule of an allow
+  compile to the allow side. This includes the lines that `Compiler::add` takes. A
+  `Line::Cancel` of either side takes out the allow rule of its name.
+- `gate::admissible` and `gate::admissible_stored` take the action as an argument after
+  `compiled`. `Artifact::compiled` takes the scope in the same way: the compiled set does not
+  carry it, and the fingerprint binds it. The floor counts `Rules::rules_of(action)`.
+- `Refusal::TooFew` has the field `action`, and its words say "allow rules" for an allow source.
+  The record of a block source does not write the field. So `attempts.toml` keeps its bytes for
+  a block source, and a record without the field reads as `block`.
+- Until task 4, each caller outside `blocklist` passes `Action::Block`.
+- The fuzz target `list_compile` holds the oracle exactly, for every body. For each shape, the
+  allow sets equal the union of the sets of the block compile, without the names that a
+  `$badfilter` line of either side cancels in that shape. The target reads those names itself,
+  with `read_each`. Where the body has no `$badfilter` line and no name on both sides, the two
+  compiles count the same rules. The counts of the lines are the same for both actions.
+
 The count of rules. Six places count the block rules of a source today. Five count the rules of
 the action of the source after this feature, and one stays a count of block rules:
 
@@ -963,7 +982,7 @@ AB-A-021).
         the export of the entries as gap C10 (review AB-A-023).
       - `99-reference/glossary.md`: "List file", "Allow source".
       Zeus makes the edit of the `AGENTS.md` rule on blocklist content at the landing.
-- [ ] 3. `blocklist`: the action of a compile, with no key that reaches it yet. `Reading` gains
+- [x] 3. `blocklist`: the action of a compile, with no key that reaches it yet. `Reading` gains
       `action`. In an allow compile every rule goes into the allow sets, and a `$badfilter` line
       cancels its name on either side. The floor of `admissible` and `admissible_stored` counts the
       rules of the action, through a new `Rules::rules_of(action)`, and `TooFew` names the action.
