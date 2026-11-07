@@ -862,6 +862,4 @@ of a regroup in task 16. No new fuzz target: the readers of these settings are t
 - `08-encrypted-transports/02-doh.md` - the proxies of `http_trust`.
 - ADR-006, ADR-035, ADR-039, ADR-060 and ADR-089 in `00-project/02-decisions.md`.
 - `tadoru-console/docs/07-parity/00-phase.md` - the Listening, the Safety and the Resolving tabs.
-- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891), [RFC
-  7766](https://datatracker.ietf.org/doc/html/rfc7766), and [DNS Flag Day
-  2020](https://www.dnsflagday.net/2020/).
+- [RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891), [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766), and [DNS Flag Day 2020](https://www.dnsflagday.net/2020/).

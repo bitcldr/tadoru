@@ -95,11 +95,14 @@ engine of a later phase stays with that phase, and the list at the end of this f
    address family, as `api_trust` does. The socket buffers are the open task of
    `01-wire-format-and-transports/05-udp-transport.md`, and this feature does it. Its ADR is
    ADR-342.
-7. `07-web-service.md` - one domain name for the server, and HTTP/3 for the console. A help page
-   for a browser on the path of DoH. A reload of a certificate on a change of its file. One port
-   for plain DoH and the HTTP-01 challenge of ACME. [PKCS #12](https://datatracker.ietf.org/doc/html/rfc7292) certificates with a password. A
-   self-signed certificate for a listener with no certificate. PKCS #12 and the self-signed
-   certificate each need an ADR that supersedes the refusal.
+7. `07-web-service.md` - `tls_server_name` names the certificate that the server makes and the help
+   page of DoH, and a new zone keeps its explicit name server. HTTP/3 for the doors of the console,
+   with no 0-RTT, and the rules of a proxy of ADR-089. A help page for a browser on the path of DoH.
+   A watch that serves a new certificate file within about a minute. One port for plain DoH and the
+   HTTP-01 challenge of ACME. [PKCS #12](https://datatracker.ietf.org/doc/html/rfc7292)
+   certificates, read by a reader of our own over the parts of RustCrypto. The password is a secret
+   of the node, which a route and a command write. A self-signed certificate
+   for a node with no other source, from its first start. Its ADRs are ADR-343, ADR-344 and ADR-345.
 8. `08-outbound-proxy.md` - an HTTP or SOCKS5 proxy for outbound requests, with a bypass list,
    DNS over Tor and the hidden resolver of Cloudflare. This was feature 03 of ops polish.
 9. `09-update-check.md` - a check against the GitHub releases, off by default, that the console

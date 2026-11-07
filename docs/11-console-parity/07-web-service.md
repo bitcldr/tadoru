@@ -1,0 +1,959 @@
+# Web Service
+
+## What
+
+This feature adds the functions of the web service of the console of the reference server that
+Tadoru lacks.
+
+- `tls_server_name` becomes the name of the certificate that the server makes for itself, and of the
+  help page of DoH. A new zone keeps its explicit name server, as today.
+- `console_http3 = true` serves the console and the API over HTTP/3 too, on the UDP port of each
+  address of `console_listen`.
+- A browser that opens the path of DoH gets a help page, not a bare error.
+- A certificate file that changes serves the next handshake within about a minute, without a
+  restart.
+- One address can serve plain DoH from a reverse proxy and the HTTP-01 challenge of ACME, as port 80
+  of a host often must.
+- `tls_pkcs12_file` names a PKCS #12 file: a certificate and its key in one file, with a password.
+  The password is a secret of the node, which a route and a command write and nothing reads back.
+- `tls_self_signed = true` makes the server create and keep a certificate of its own, for a node
+  with no other source.
+
+## Why
+
+The Encryption, the Listening, and the Disk and API tabs of This node wait for this feature. The
+rows of `tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes", are:
+
+- "One domain name, a certificate reload, PKCS #12, self-signed certificates", on the Encryption tab
+- "One port for plain DoH and HTTP-01, and the help page of DoH", on the Encryption and Listening
+  tabs
+- "HTTP/3 for the console", on the Disk and API tab
+
+The row "A write of a secret setting: a PKCS #12 or a proxy password (11.07, 11.08)" of
+`tadoru-console/docs/99-reference/server-requests.md` names the route of a secret.
+
+An exit criterion of phase 11 says: "The console answers over HTTP/3. A new certificate file serves
+the next handshake without a restart. A PKCS #12 file and a self-signed certificate each serve a
+listener."
+
+Without it:
+
+- A certificate that certbot renews serves only at the next hourly read.
+- A person who pastes the DoH address into a browser gets a 400 with no word.
+- A host with one public port 80 cannot serve both the proxy of DoH and the challenge of ACME.
+- A certificate exported from Windows, or from a router, comes as a PKCS #12 file, and the server
+  reads PEM alone.
+- A node on a private network with no name in public DNS has no way to get a certificate, so its
+  console and its DoT need the socket or a hand-made certificate.
+
+## Spec
+
+- [RFC 7292](https://datatracker.ietf.org/doc/html/rfc7292): PKCS #12. A file holds bags of
+  certificates and keys, each bag can be encrypted with a password, and a MAC over the whole file
+  proves that nobody changed it. [RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018) gives
+  PBES2 and PBKDF2, which modern exports use. RFC 7292 appendix C gives the older schemes, such as
+  `pbeWithSHAAnd3-KeyTripleDES-CBC` and `pbeWithSHAAnd40BitRC2-CBC`, and the KDF of PKCS #12.
+- [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114): HTTP/3. Section 3.1 lets a server name
+  an HTTP/3 endpoint with `Alt-Svc` ([RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838)).
+- [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001) section 4.6: 0-RTT data can be replayed.
+  A server that takes it must accept that risk for each request.
+- [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000) section 9: a QUIC connection can move to
+  a new address of its client, unless the server turns migration off.
+- [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484) section 4.1: a DoH `GET` carries the
+  query in the variable `dns`.
+- [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) section 12.5.1: `Accept` lists media
+  ranges with weights, and a weight of 0 means "not acceptable".
+- [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555) section 8.3: the HTTP-01 challenge is
+  `GET /.well-known/acme-challenge/<token>` on port 80, from anywhere on the internet.
+- [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280): the certificate that the server makes
+  for itself carries its names in `subjectAltName`.
+
+## Design
+
+Crates: `config` for the settings, the certificate sources and the reader of PKCS #12. `server` for
+the help page and the shared HTTP listener. `api` for the routes of a secret and for HTTP/3 of the
+console. `state` for the backup of the new files. `tadoru` for the certificates, the watch, the
+secret store and the listeners.
+
+### The name of the server (decision 324)
+
+`tls_server_name` in `node.toml` stays the setting, with its rules of today: a host name of two
+labels or more, with no final dot, not an IP address and not a wildcard. Today it names the
+encrypted listeners in the answer of designated resolver discovery (`_dns.resolver.arpa`). It gains
+two readers:
+
+- **The certificate that the server makes.** Its first name in `subjectAltName` (below).
+- **The help page of DoH.** The page names `https://<tls_server_name>` with the port and the path.
+
+**A new zone keeps an explicit name server.** `POST /api/zones` keeps the order of today: the
+`name_server` of the request, then `zones.name_server` of `server.toml`, then a refusal. The check
+that a name inside the zone has addresses stays (`config/src/zone_defaults.rs`). A name that clients
+reach over HTTPS says nothing about authoritative DNS, so it is no default of an NS record. The
+console can offer `tls_server_name` as a suggestion that the person picks.
+
+**The check of the name widens.** Today the check refuses a name with no encrypted DNS listener
+(`config/src/node.rs`). With the change, an address in `console_listen` or `api_listen` also counts,
+because the name then names the certificate of those doors. A console-only node with
+`tls_self_signed` and a name loads.
+
+Discovery reads the name too. Today `tadoru/src/designation.rs` reports a problem in the health,
+"the local zones answer with no address". It does so where `tls_server_name` is set and
+`advertise_encrypted` is on, the default, even with no encrypted DNS listener. With the change, a
+node with no encrypted DNS listener advertises nothing and reports no problem of discovery, whatever
+its name.
+
+### A certificate reload on a change of its file (decision 326)
+
+Today the binary reads the certificate files at each revision and every hour (`reload_certificates`
+in `tadoru/src/main.rs`). A digest over both files stops a rebuild where nothing changed. A race is
+known (`Listeners::reload_certificate`): a revision whose preflight read the old files can store
+them at its commit, after a reload stored the new ones.
+
+**The watch.** Every 30 seconds, a task reads the metadata of each named file: the device, the
+inode, the size and the time of the last change, after symbolic links. It covers
+`tls_certificate_file`, `tls_private_key_file` and `tls_pkcs12_file`.
+
+**Two states.** The watch keeps what it saw apart from what serves.
+
+- `observed` is the metadata of the last read. It comes from `fstat` of the descriptors that the
+  read opened, not from a separate `stat` of the path. So a link that moves during a read is seen as
+  the file that the read took.
+- `published` is the digest of the content that serves.
+- Where the metadata of a path differs from `observed`, the watch runs the reload of today, with
+  every check of ADR-059 through the descriptors that it opens.
+- Where the reload fails, a `pending` flag stays set. The watch tries again at each period, and
+  writes its warning once for each new `observed`, not at each try. Take a key and a certificate
+  that certbot replaces one after the other. They fail once, as a pair that does not match, and
+  serve at the next period.
+
+**The race closes.** After the commit of a revision stores the certificate that its preflight read,
+it reads the metadata of the files again. Where they differ from what its preflight read, it sets
+`pending`. The watch then reloads at its next period, and the new content serves. A publish still
+checks that its revision and its source generation run (`Listeners::store_certificate`).
+
+- The hourly read stays, for a file system that does not move the time of a change.
+- A metadata read costs a `stat` of each file. It reads no key unless something changed.
+- The time to serve is the period, plus the time of one reload. The reload of a PKCS #12 file is
+  bounded (below), so a reload takes at most a few seconds on a small machine.
+
+### The help page of DoH (decision 326)
+
+**When it answers.** Today the reader of a request checks, in order: the trust of the plain listener
+of a proxy, the path, the method, `Accept` (406, `server/src/https/request.rs`), and then the
+variable `dns` (400). The page takes its place between the method and `Accept`:
+
+- The checks of trust, path and method come first, and keep their 403, 404 and 405.
+- A request with a variable `dns` in its query, under any spelling that decodes to `dns`, takes the
+  DoH path, even where the value is malformed or the variable repeats. The check of `Accept` then
+  runs as today, with its 406, and the DoH answer of today stands.
+- A `GET` with no variable `dns` takes the check of the page, before the check of `Accept`. It gets
+  the page where its `Accept` gives `text/html` a weight above 0, and a weight at least that of
+  `application/dns-message`. The server reads each `Accept` header and each media range of it, with
+  its weight, as RFC 9110 says. A range `*/*` counts for neither. A browser sends `text/html` first,
+  so it gets the page.
+- A `GET` with no `dns` that does not ask for HTML keeps the answer of today: 406 where its `Accept`
+  takes no `application/dns-message`, and 400 where it does.
+
+**What it says.** The page says that the address is a DNS over HTTPS endpoint of this server. At
+each revision, the binary builds one page for each listener of `https_listen`, `http3_listen` and
+`http_listen`. So each page names the port of its own listener.
+
+- Where `tls_server_name` is set, it gives the URL to set:
+  `https://<tls_server_name>[:<port>]<http_path>`, with the port where it is not 443. It also names
+  DoT and DoQ with the name and their ports where this node serves them.
+- On the plain listener of a proxy, the public port is not known. The page gives the URL with no
+  port, and says that it assumes the proxy serves port 443.
+- Where `tls_server_name` is absent, the page names no host and no port. It gives the path, and says
+  to use it with the address in the bar of the browser. The `Host` of a request is a claim that the
+  server does not repeat.
+- So the page holds nothing of the request.
+
+**Its headers.** `Content-Type: text/html; charset=utf-8`,
+`Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash>'` for its one inline style,
+`X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`. It holds no script and no form.
+Each name and path on the page is escaped for HTML.
+
+`http_help_page` in `node.toml`, `true` by default, turns it off.
+
+### One port for plain DoH and HTTP-01 (decision 326)
+
+Today the check refuses one address in `http_listen` and in `acme_http_listen`
+(`config/src/node.rs`, "one address serves one of them"). And the plain listener of DoH refuses a
+sender outside `http_trust` at the accept, before it reads any HTTP (`server/src/https.rs`). With
+the change, one address can be in both lists.
+
+**The sender.** Every check of trust below reads the HTTP sender, as `Peer::sender` reads it today:
+the source that a PROXY header named, where the peer is in `proxy_protocol_from`, or else the peer.
+A layer-4 load balancer relays the bytes unopened and writes no HTTP header, so the sender behind it
+is the proxy that wrote the request. A load balancer that is in `proxy_protocol_from` and not in
+`http_trust` never makes its relayed client trusted.
+
+**Three modes of one address.** An address in `http_listen` alone serves DoH alone, as today. An
+address in `acme_http_listen` alone serves the responder alone, as today. An address in both serves
+the shared mode below. The listener of an address reads its mode from the running snapshot at each
+accept. So a revision moves an address between the modes with no new bind, and a connection keeps
+the mode it was accepted in.
+
+**The responder lives in `acme`.** `server` does not depend on `acme` (`01-architecture.md`). So the
+binary hands `server` a lookup of the pending tokens, a closure over the table of challenges of
+`acme/src/responder.rs`. `server` serves the challenge path with it, and knows nothing else of ACME.
+
+**The shared mode.** At the accept, after the PROXY header where there is one, the listener reads
+the sender.
+
+- **A trusted sender**, in `http_trust`, is served as the plain listener serves it today: HTTP/1.1
+  and HTTP/2 with prior knowledge, exempt from the caps of each client. Its requests of DoH pass,
+  and its requests of the challenge path go to the responder. Each request of DoH reads the trust of
+  the snapshot that answers it (`Relays::trusted_by`). So a revision that removes the proxy refuses
+  its next request.
+- **Any other sender** is served under the bounds of the responder alone (`acme/src/responder.rs`).
+  That is HTTP/1.1 alone, which the ACME authority speaks, and at most 64 such connections at once.
+  A request has 10 seconds to arrive, and a body of at most 1 KiB. The challenge path is answered:
+  `GET` alone, a token of the right form, and 404 for a token that no order waits on. A request of
+  any other path gets 403 once its head is read, before any body, and the connection closes.
+- **The namespace.** An `http_path` under `/.well-known/acme-challenge/` is refused, so the two
+  paths cannot overlap.
+- Each mode keeps its bounds on the one socket. The 64 connections of the responder count the
+  untrusted senders of the shared mode.
+
+The schema says that the two lists can share an address. `manual/configuration.md` drops the refusal
+of today, and `manual/encrypted-dns.md` gives the example of port 80.
+
+### A certificate from a PKCS #12 file (decisions 325 and 329)
+
+`tls_pkcs12_file` in `node.toml` names an absolute path to a PKCS #12 file. It is a third source of
+the certificate, beside the two PEM files and ACME. One revision names one source, as today, so the
+check refuses `tls_pkcs12_file` beside `tls_certificate_file` or `acme_names`.
+
+**The file.** It holds the key, so it takes the checks of the key file of ADR-059:
+
+- The server reads it in place, and checks it through the descriptor that it opened.
+- The target of a link is a regular file, owned by root or the service account.
+- It has no bit for other users and no group write bit.
+- It is at most 64 KiB. A chain and its key take a few KiB.
+
+**Two halves.** The reader of PKCS #12 does the work of the container alone: the PFX, the MAC, the
+safes, their decryption, and the bags. It hands a list of certificates in DER and one key in PKCS #8
+to a judge. That is the judge of the PEM files today, in `tadoru/src/certificates.rs`. That judge
+checks that the key matches the leaf (`keys_match`), and that the key is of a kind that `ring`
+takes. It checks that an RSA key has at least 2048 bits, and the dates of the leaf, as it does for
+PEM. So rustls and that judge stay the only code that judges a certificate, and ADR-061 stands
+whole.
+
+**The rules of the reader**, each checked before the step that it guards:
+
+1. The file is DER, and parses as a PFX of version 3, with an authenticated safe of type `data`. A
+   file in BER, with lengths that it does not state, is refused, with the `openssl pkcs12` command
+   that writes it again in DER.
+2. It has a MAC. A file with no MAC is refused, because nothing then proves that the password is the
+   one that the file was written with.
+3. The MAC uses HMAC with SHA-1 or SHA-256, with at most 100,000 iterations and a salt of at most 64
+   bytes.
+4. The authenticated safe holds at most 4 safes, and no safe holds another safe.
+5. An encrypted safe uses PBES2 with PBKDF2, HMAC-SHA-1 or HMAC-SHA-256, and AES-128-CBC or
+   AES-256-CBC. Or it uses `pbeWithSHAAnd3-KeyTripleDES-CBC`, or `pbeWithSHAAnd40BitRC2-CBC`. Every
+   other scheme is refused, scrypt included.
+6. A safe holds at most 16 bags. A bag of a shrouded key uses one of the schemes of rule 5 but RC2.
+7. Each KDF has at most 100,000 iterations and a salt of at most 64 bytes. All the KDFs of one file,
+   the MAC included, share a budget of 400,000 iterations.
+8. A safe in RC2 holds no key: no `keyBag` and no shrouded key bag. RC2-40 is weak, so it guards
+   only certificates, which are public. OpenSSL 1.1 writes its certificates that way by default. A
+   key under RC2 is refused, with the `openssl pkcs12` command that writes the file again.
+9. The file holds exactly one key. Every key bag counts, before any filter by its attributes.
+10. The chain is ordered by the DER bytes of the names, with no check of a signature. The leaf is
+    the certificate whose subject is the issuer of no other certificate of the file. Each next one
+    is the certificate whose subject equals the issuer of the one before. The chain stops at a
+    certificate whose issuer is its own subject, a root, or whose issuer no certificate of the file
+    holds. Both stops come before the search for another link. A single certificate that signs
+    itself is a chain of one. Two leaves, two certificates that fit one place, or a cycle between
+    two distinct certificates, are refused. A certificate that is not on the chain is left out, with
+    a note in the log. The judge then checks that the key matches the leaf.
+11. A bag of another type, such as a secret bag or a CRL bag, is refused. So is a certificate bag
+    that is not X.509.
+
+**The budget of the KDFs.** The reader checks each value that the file holds in the clear before any
+KDF runs: the MAC, and the scheme of each encrypted safe. The bags of a shrouded key sit inside an
+encrypted safe, so their values are known only once that safe is decrypted. Each one is then checked
+against its own bound and against what is left of the budget, before its KDF runs. So the whole file
+costs at most 400,000 iterations of PBKDF2 or of the KDF of PKCS #12. That is a fraction of a second
+on a small machine. The reload runs on the blocking pool. One reload runs at a time, and a reload
+that asks while one runs waits for it, with at most one waiting.
+
+**The password.** A secret of the node, never in configuration (ADR-012 rule 5).
+
+- The reader keeps the password as text, apart from the bytes that each KDF takes from it.
+  - The KDF of PKCS #12, for the MAC and for the schemes of PBES1, takes the password as UTF-16BE
+    with a terminator of two NUL bytes (RFC 7292 appendix B.1).
+  - PBKDF2 of PBES2 takes the password as its UTF-8 bytes, with no terminator (RFC 8018).
+- Where no password is set, the reader uses the empty text. For the KDF of PKCS #12 alone, an empty
+  password has two forms, no bytes and the two NUL bytes of the terminator, and exporters write
+  both. The reader tries each against the MAC, and uses the form that passes for every KDF of PKCS
+  #12 of the file. PBES2 takes the empty text as no bytes.
+- A secret that is set but unreadable, such as a file with the wrong mode, is no empty password. The
+  source is refused with "the secret of this file is unreadable", and the health says why.
+
+**The reader (decision 329).** A reader of our own, in `config/src/pkcs12.rs`, over the parts of
+RustCrypto (ADR-001). It parses the file with the types of `pkcs12`. It checks the MAC with `hmac`
+and the KDF of `pkcs12`, which takes the password as bytes. It decrypts PBES2 with `pkcs5`, and the
+schemes of PBES1 with the KDF of `pkcs12` and `cbc`, `des` and `rc2`. It reads the names of a
+certificate with the types of `x509-cert`, which `pkcs12` uses, and parses no DER by hand. In a fuzz
+build (`cfg(fuzzing)`) the bounds of rule 7 are 16 iterations and a budget of 64, so a target runs
+fast.
+
+**The crates and their versions.** `cargo tree` on a scratch copy of the workspace, with the
+dependencies below in `config`, adds 22 packages:
+
+| Crate         | Version | Features                              | What the reader takes from it                         |
+| ------------- | ------- | ------------------------------------- | ----------------------------------------------------- |
+| `pkcs12`      | 0.1.0   | `kdf`                                 | The types of a PFX, its MAC and its bags, and the KDF |
+| `pkcs5`       | 0.7.1   | `pbes2`, `alloc`, `3des`, `sha1-insecure` | PBES2 with PBKDF2. `sha1-insecure` gives HMAC-SHA-1 of rule 5 |
+| `hmac`        | 0.12.1  | none                                  | The MAC                                               |
+| `sha1`        | 0.10.7  | none                                  | SHA-1 of the MAC and of the KDF                       |
+| `aes`, `cbc`  | 0.8.4, 0.1.2 | none                             | AES-CBC of PBES2                                      |
+| `des`, `rc2`  | 0.8.1, 0.8.1 | none                             | Triple DES and RC2 of PBES1                           |
+| `der`         | 0.7.10  | `alloc`, `oid`                        | `Decode` and the types of DER that the reader names   |
+| `x509-cert`   | 0.2.5   | default                               | The subject and the issuer of a certificate           |
+| `cms`         | 0.2.3   | default                               | The type of an encrypted safe                         |
+| `spki`        | 0.7.3   | default                               | The identifier of an algorithm                        |
+
+The reader names the types of the last four itself, and `pkcs12` does not export them, so `config`
+takes them as direct dependencies. `sha2` 0.10.9 is in the workspace already. Through `pkcs12` and
+`pkcs5`, they bring in the rest of the 22:
+
+- `const-oid` 0.9.6
+- `der_derive` 0.7.3, `pem-rfc7468` 0.7.0 and `flagset` 0.4.7
+- `pbkdf2` 0.12.2, `cipher` 0.4.4, `inout` 0.1.4 and `block-padding` 0.3.3 The feature `pbes2` of
+  `pkcs5` also builds `scrypt` 0.11.0 and `salsa20` 0.10.2, which the reader never calls, because
+  rule 5 refuses scrypt before it decrypts. Each is MIT or Apache-2.0.
+
+**Why not the pre-release.** `pkcs12` 0.2.0-pre.0 is the next line. It pulls in release candidates
+of `der`, `digest`, `spki` and `x509-cert`, and `cms` 0.3.0-pre.1. Both lines add a generation of
+the traits of the ciphers beside one that the workspace holds: 0.1 adds `cipher` 0.4 beside 0.5.2,
+and 0.2 adds candidates. The reader needs nothing that 0.2 adds, and 0.1 is made of releases. So it
+takes 0.1.0.
+
+**Where a crate changes.** The versions are pinned in `Cargo.lock`, as every dependency is. A move
+to a new line, such as 0.2 once it is released, is a task of its own. That task runs the tests of
+each rule and both fuzz targets again, and ADR-343 gets a line for the new versions. A crate that
+stops being kept is replaced the same way, because the reader uses only its types, its KDF and its
+ciphers.
+
+### The secrets of a node (decision 326)
+
+The password of a PKCS #12 file is the first secret of a node. The proxy of feature 08 adds the
+second.
+
+**Where it lives.** A file of mode 0600 under the state root: `secrets/node/<name>`, in a directory
+of mode 0700, owned by the service account.
+
+- It is not configuration, so no generation holds it, and no revision of `node.toml` changes it.
+- It is not an account, so `auth.sqlite` does not hold it. No command of any kind carries it to
+  another node: not a configuration command, and not a secret command of ADR-023. The storage layout
+  says "not replicated" in its row.
+- A start reads each file through its descriptor, and checks that it is a regular file of the
+  service account with mode 0600 in a directory of mode 0700. A file that fails is not read. The
+  secret then counts as unreadable, not as absent, and the health and a warning say why. A start
+  removes a temporary file that a stopped write left.
+
+**The backup.** The backup takes every directory that the storage layout marks secret, `secrets/`
+and `pki/` included, encrypted (`state/src/backup.rs`).
+
+- So once `secrets/node/` or `pki/self-signed/` exists, a backup with no passphrase is refused, as
+  it is today for the material of ACME.
+- A restore puts the secrets of its archive back only with the passphrase.
+- A restore of an older archive can put back an older password beside a PKCS #12 file that changed
+  since. The start then fails, as below, and `manual/troubleshooting.md` gives the way out.
+- `manual/backup.md` states each of these.
+
+**The value.** It is `tadoru_core::Secret`, the type that exists, whose `Debug` prints `<redacted>`.
+It gains a drop that overwrites its bytes, where it does not yet have one. No other type holds the
+value.
+
+**Who writes it.** An API handler never writes a file. A route sends the value to the secret task of
+the binary over a channel, as the cache routes reach the cache. The task is the one writer of
+`secrets/node/` while the server runs.
+
+**A value that a running source reads is tried first.** Take a source of the running revision that
+reads this secret. An example is `tls_pkcs12_file` for `tls_pkcs12_password`. The task opens that
+file with the new value before it writes anything. A clear tries the empty password the same way.
+
+- Where the file opens, the write goes on.
+- Where it does not, the route answers 422 with the rule token `secret-refused`, with the reason,
+  and the old value stays. So a route never writes a value that the file of the try, under the
+  revision of the try, does not open.
+
+**The order of a write.**
+
+1. The task writes the value to a temporary file of mode 0600, opened with `O_EXCL`, in the same
+   directory.
+2. It syncs the file.
+3. It renames the file over the name of the secret. That rename is the commit: from it on, the new
+   value is the value.
+4. It syncs the directory.
+5. It adds one to the secret epoch of the node, and runs the reload of the certificate.
+
+A clear removes the file and syncs the directory. The removal is its commit. Then it adds one to the
+epoch and runs the reload, as step 5 does. Step 5 runs after every commit, also where the sync of
+step 4 failed.
+
+**What a client learns.**
+
+- Where the commit and the sync pass, the route answers 200, with the result of the reload (below).
+- Where a step before the commit fails, the route answers 503 with the rule token
+  `secret-unwritten`, and the value of before stands.
+- Where the commit passes and the sync of the directory fails, the route answers 503 with the rule
+  token `secret-uncertain`. The new value is in place and serves, and a crash can still lose it. A
+  read of the list shows what is in place.
+- A write and a clear are idempotent: a retry of the same value, or of a clear, ends in the same
+  state. A `DELETE` of a secret that is not set answers 200 with `reload: none`, so a retry of a
+  clear whose reply was lost succeeds.
+- A request that the client drops does not stop the task. The task finishes the write that it began.
+- `changed_at` is the time of the last change of the file, from its metadata. A clear leaves none.
+
+**The reload and the epoch.** A reload records the secret epoch at its start, beside the revision
+and the source generation of today. A publish stores its certificate only where all three still run.
+So an hourly reload that read the old password before a write cannot publish after it. A write
+answers 200 with `reload`:
+
+| `reload`  | Meaning                                                                           |
+| --------- | --------------------------------------------------------------------------------- |
+| `served`  | The certificate of the file opened with the new value, and serves the next handshake |
+| `failed`  | The value is in place, and the reload after the commit failed. `reason` says why. The old certificate keeps serving, and the health names the failure (decision 331) |
+| `none`    | No source of this revision reads this secret                                      |
+
+A value that the file refuses at the try gets 422 `secret-refused` before the write, so it never
+reaches 200. A reload after the commit can still fail, because something can change between the try
+and the publish:
+
+- The file is replaced by another one, which the value does not open.
+- A revision lands, with another file or another source.
+- The guard of the publish finds the revision or the source generation moved, and drops the stale
+  result.
+
+Each case answers 200 with `reload: failed` and its reason. The value stays committed, the old
+certificate serves, and the watch or the next revision reloads again. The try proves only that the
+value opens the file and the revision that it tried.
+
+**When a start fails.** A start reads each source with no revision to fall back to. A source that
+does not open then stops the start (`08-encrypted-transports/01-dot.md`). A route cannot reach such
+a password, but a restore or a change of the file by hand can. So `tadoru secret set` also runs with
+the server stopped (below), and `manual/troubleshooting.md` gives the refusal of the start and the
+command that fixes it.
+
+**The routes.**
+
+| Method and path                         | Role                                     | Request             | Answer                                     |
+| --------------------------------------- | ---------------------------------------- | ------------------- | ------------------------------------------ |
+| `GET /api/node/secrets`                 | `operator`, `admin`, or the socket       | none                | `200`, each secret: `name`, `set`, `readable`, `changed_at` |
+| `PUT /api/node/secrets/{name}`          | `admin`, or the socket                   | `{"value": "..."}`  | `200`, `{"reload": ...}`                   |
+| `DELETE /api/node/secrets/{name}`       | `admin`, or the socket                   | none                | `200`, `{"reload": ...}`                   |
+
+- `name` is one of a closed set. This feature adds `tls_pkcs12_password`. Another name is `404`.
+- `value` is 1 to 1024 bytes of UTF-8, with no NUL and no line break. A longer one is `413`, and
+  another bad value `422`.
+- A value that the file of a running source does not open is 422 `secret-refused`. A failure of the
+  task is 503 `secret-unwritten` or `secret-uncertain`.
+- **No route returns the value**, and no log line, problem, trace field or command record holds it.
+- **A redacted error path.** These routes read their body with a fixed parser. A body that is not
+  `{"value": <string>}` gets a fixed problem, with no detail of the parser. The usual conversion of
+  JSON errors repeats parts of the input (`api/src/problem.rs`). A test sends a value with a marker,
+  in each bad form and in each failure of the task, and finds the marker nowhere.
+- A session needs the forgery token for a `PUT` and a `DELETE`, as every write does. A `GET` needs
+  none.
+- The log line of each change names the secret and the actor, never the value.
+
+**The socket (ADR-343).** ADR-025 point 3 says that the kernel word on the socket proves an
+operator, never an admin. ADR-343 amends that point for these three routes alone, as ADR-031,
+ADR-041 and ADR-087 granted it others. The reason: the users that the socket admits, root and the
+service account, can read and write `secrets/node/` on the disk already. A request on the socket can
+carry a bearer token or a session cookie. Then that credential decides, as today, and not the user
+of the socket.
+
+**The command.** `tadoru secret set tls_pkcs12_password` reads the value from standard input. On a
+terminal it turns off the echo. It removes one final line break, `\n` or `\r\n`, and refuses a value
+with another line break or a NUL. `tadoru secret clear <name>` and `tadoru secret list` match the
+routes. Each prints the result of the reload.
+
+- With the server running, each goes over the socket.
+- With the server stopped, `tadoru secret set` and `tadoru secret clear` write the file themselves,
+  under the lock of the state root, in the order of a write above. That is the way out of a start
+  that a password stops. `tadoru acme rotate-account-key` is the precedent. With the server stopped
+  there is no running source, so nothing is tried first. The next start reads the file.
+
+### A certificate that the server makes (decisions 326 and 330)
+
+`tls_self_signed = true` in `node.toml` is a fourth source. The check refuses it beside another
+source.
+
+**The certificate.** A key of ECDSA P-256 and a certificate that signs itself, made with `rcgen` and
+the `ring` provider (ADR-001). `rcgen` becomes a dependency of the binary, beside its use in tests.
+
+- Its `subjectAltName` holds `tls_server_name` where it is set, each IP address of the encrypted
+  listeners and of the doors of the console and the API, and `localhost`. The names are lowercase,
+  without duplicates and sorted, and each address is in its canonical form, so the set of names has
+  one spelling.
+- It is valid for 397 days, the most that a browser takes for a certificate of a public authority.
+
+**The first certificate (decision 330).** Take a revision that turns the source on. Its preflight
+makes the first certificate at once, before the commit. So the listeners have it at their start.
+
+- It is made even while the clock gate does not trust the clock (ADR-053). A Raspberry Pi with no
+  clock of its own starts that way. Its `notBefore` is then the clock floor, the earliest time that
+  the gate accepts. So a client with a true clock does not find it from the future.
+- Once the gate trusts the clock, the server makes it again, with dates from the true clock.
+- A revision whose set of names differs from the set of the certificate makes a new one in its
+  preflight too. So a change of names serves at once, not at the next hourly check.
+
+**The store: one generation at a time.** As ACME stores its certificates (`pki/acme/`):
+
+- `pki/self-signed/<serial>/key.pem` and `chain.pem`, each mode 0600, in a directory of mode 0700.
+- `pki/self-signed/current`, which names the directory that serves.
+- A new generation writes its directory, syncs both files and the directory, then writes `current`
+  to a temporary name, renames it into place, and syncs `pki/self-signed/`. The rename of `current`
+  is the commit.
+- `current` is written under the lock of the certificate slots of the listeners, with the guard of
+  the revision and the source generation, as the `current` of ACME is. So a stale renewal cannot
+  rename `current` after a newer one.
+- The store keeps exactly two generations: the one that `current` names and the one before it. A
+  start removes every other directory, such as one that a crash left before its commit.
+- A start reads `current`, and checks that its key matches its certificate. A pair that does not
+  match stops the start, as a bad key file does (`08-encrypted-transports/01-dot.md`).
+  `manual/troubleshooting.md` gives the way out: remove `pki/self-signed/`, and start again. The
+  server then makes a new certificate, with a new fingerprint.
+
+**Renewal keeps the key.** The server makes a new certificate 30 days before the end of the old one.
+It also makes one where the set of names of the revision differs from the set of the certificate.
+And it makes one where the clock becomes trusted after a first certificate from the clock floor. The
+new certificate keeps the key of the old one.
+
+- So a pin of the public key (SPKI), which a client of DoT or DoH can hold, survives a renewal.
+- A pin of the certificate, and the exception that a browser keeps, do not survive. The operator
+  checks the fingerprint again after each renewal, about once a year, and after a change of names.
+  The log line of each new certificate says so, and gives both fingerprints.
+- The check of the end runs at each start and every hour.
+- A renewal that fails, such as a state root that cannot be written, leaves the old certificate
+  serving, with a warning, and tries again at the next hour.
+
+**The fingerprints.** SHA-256 over the leaf, and SHA-256 over its public key, are in the full health
+and in `tadoru health`. The manual tells the operator to compare the first with what the browser
+shows at the first visit, and after each renewal.
+
+**What it does not do.** A browser that accepts the certificate makes no client of DoT or DoH trust
+it. Each client needs the certificate or the pin of its key set by hand. The manual says so.
+
+**Why the refusal goes.** ADR-088 rejected a certificate that the server makes, as an option, and
+its point 3 lists the sources of a certificate: the files of ADR-059 and ACME. So did
+`10-web-console/01-console-listener.md`: a browser warns at each visit, and an operator who accepts
+the warning once accepts it for an attacker too. Three things change that trade:
+
+- It is off by default, and an operator turns it on for a node that has no other way.
+- The certificate changes only at a renewal, a change of names, or the first trusted clock. The
+  server announces each with its new fingerprint. A change at any other time is the sign of an
+  attack.
+- The fingerprint reaches the operator over the socket, which no attacker on the network can touch.
+
+ADR-344 records it. It amends point 3 of ADR-088, and supersedes its rejected option and the line of
+`01-console-listener.md`. ACME keeps its rule of no placeholder
+(`08-encrypted-transports/06-acme.md`): `tls_self_signed` is a source of its own, not a stand-in
+while an order waits.
+
+### HTTP/3 for the console (decision 326)
+
+`console_http3` in `node.toml`, `false` by default. With `true`, each address of `console_listen`
+also answers HTTP/3 on its UDP port. `api_listen` takes no HTTP/3: its clients are scripts and the
+command line, which gain nothing from it.
+
+**Where it lives.** The `api` crate gains `quinn`, `h3` and `h3-quinn`, which the workspace holds
+for the DoH3 of `server`. That fits ADR-088, which puts the doors of the API in `api`. An adapter
+turns each request stream of `h3` into an `http::Request` with a body that streams, calls the
+router, and writes the response back.
+
+- Before the router, the adapter puts the address of the QUIC peer into the request, where a TCP
+  door puts its peer today. So the remote layer of today (`api/src/guard.rs`) runs before the role
+  guard, as on TCP: it reads the trust of the peer and the header of a proxy.
+
+- The same router serves both, and a request over HTTP/3 meets the same layers. They are the
+  session, the forgery token of a write, and the rate limits of a login. They are also the limit of
+  the body of each route, and the policy of the console files, its CSP included.
+- A stream that the client resets drops its request, as a TCP connection that closes does. A write
+  that a handler sent to a task of the binary still finishes there.
+
+**The client of a request.**
+
+- The address of a client is the address of the QUIC connection, which its handshake proved, in its
+  canonical form.
+- The server turns migration off, so the address of a connection stays the address that the
+  handshake proved. A rebuild of the configuration at a new certificate keeps it off, which is where
+  it came back on before in `server/src/quic.rs` (RM-002). A test holds it after a reload.
+- A connection from a peer in `api_trust` is a proxy, as over TCP (ADR-089). Its request names its
+  client in `api_client_header`. Such a peer that names no single client gets 400 with the type
+  `proxy-header`. A TCP door answers it the same way (`api/src/guard.rs`). So a proxy set up wrong
+  shows at once, and the failed logins of its users never count as its own address.
+- A header from any other peer is not read.
+
+**`Alt-Svc`.** A response over HTTP/1.1 or HTTP/2 carries `Alt-Svc: h3=":<port>"; ma=86400` only
+where both of these hold:
+
+- the UDP door of that address serves now, after the commit of its revision
+- the peer of the request is not in `api_trust`, because a browser behind a proxy reaches another
+  port, which only the proxy knows
+
+An operator behind a proxy sets `Alt-Svc` at the proxy. The manual says so.
+
+**The UDP port of a door is its own.** A browser keeps an `Alt-Svc` for a day. Take a later revision
+that gives the UDP address and port of a door to a DNS listener. A browser then sends its requests
+of the console there, and the DoH3 listener takes the handshake with the same certificate. So
+`Node::validate` refuses an address and port of `console_listen` that `listen`, `quic_listen` or
+`http3_listen` also holds. It does so whatever `console_http3` says, as it refuses two TCP doors on
+one port today.
+
+**The bounds.** The values of the DoH3 listener of `server/src/quic.rs` and of the TCP doors of the
+console (`10-web-console/01-console-listener.md`):
+
+| Bound                                         | Value                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------ |
+| Connections of HTTP/3, on all doors           | 256. A handshake past it gets a refusal of the connection          |
+| Connections of one peer                       | 16, as the TCP doors. Past it, the handshake is refused            |
+| Handshakes at once                            | 64. Past it, every new client gets a Retry first                    |
+| Streams of a request on one connection        | 100                                                                |
+| Requests of HTTP/3 that run at once, in all   | 1024. A stream past it gets `H3_REQUEST_REJECTED`                   |
+| Receive window of a stream, of a connection   | 64 KiB, 256 KiB, so 256 connections hold at most 64 MiB, as the TCP doors |
+| Decoded header section of a request           | 16 KiB                                                             |
+| Unidirectional streams that the peer opens    | 8, as `server::quic`: the control and QPACK streams, and room for the reserved types of RFC 9114 section 6.2.3 |
+| Idle timeout                                  | 30 seconds                                                         |
+
+- TLS 1.3 alone, which QUIC always is, so ADR-100 holds, with the certificate of the node.
+- No 0-RTT. A request in 0-RTT data can be replayed (RFC 9001 section 4.6), and a write of the API
+  must not run twice. With `max_early_data_size` at 0, a resumed client sends no early data that the
+  server reads, and its first request waits for the handshake.
+- A new certificate rebuilds the QUIC configuration of each door, and the endpoint takes it for the
+  next handshake, as the DoH3 listener does.
+- At a stop, each endpoint closes with `H3_NO_ERROR`, after the drain bound of the TCP doors.
+
+**Its life.** `console_http3` applies with its revision.
+
+- The preflight binds the UDP socket of each address of `console_listen`.
+- The commit serves the endpoint, and only then does `Alt-Svc` name it.
+- A revision that turns it off closes the endpoint, and `Alt-Svc` stops with it.
+
+### The routes and settings of this feature
+
+| Method and path                         | Role                                 | What changes                                         | Console page                         |
+| --------------------------------------- | ------------------------------------ | ---------------------------------------------------- | ------------------------------------ |
+| `GET /api/node/secrets`                 | `operator`, `admin`, the socket      | New: which secrets of the node are set and readable  | This node, Encryption tab            |
+| `PUT /api/node/secrets/{name}`          | `admin`, the socket                  | New: write a secret, tried first, with the result of the reload | This node, Encryption tab |
+| `DELETE /api/node/secrets/{name}`       | `admin`, the socket                  | New: clear a secret, with the result of the reload   | This node, Encryption tab            |
+| `GET`, `PATCH /api/node`, schema        | As today                             | `console_http3`, `http_help_page`, `tls_pkcs12_file`, `tls_self_signed`. `http_listen` beside `acme_http_listen`. The wider check of `tls_server_name`, and the refusal of a UDP port of a door that a DNS listener holds | This node, Encryption, Listening, and Disk and API tabs |
+| `GET /api/health` (full)                | As today                             | The two fingerprints of a certificate that the server made, and the state of a secret | This node |
+
+Each new setting applies with its revision.
+
+### What an operator sees
+
+- A renewed certificate that serves within about a minute.
+- A help page at the address of DoH, in a browser.
+- Port 80 that serves both the proxy of DoH and the challenge of ACME.
+- A PKCS #12 file that serves, with a password that the console sets, tries and never shows.
+- A certificate of the server's own from the first start, with its fingerprints, renewed with the
+  same key.
+- A console that a browser reaches over HTTP/3, where no proxy stands in front.
+- A backup that needs its passphrase once a secret of the node or a self-signed certificate exists.
+- The new refusals in `manual/troubleshooting.md`, in the task of each:
+  - of a PKCS #12 file: BER, no MAC, a wrong password, a scheme outside the set, a key under RC2, a
+    bound passed, no key or two keys, a chain that does not order, and an unreadable secret
+  - of a secret: too long, a bad value, refused by the file, not written, and not certain
+  - of a start: a password that does not open the file, and a self-signed pair that does not match
+  - of a listener: two sources of a certificate, an `http_path` under the challenge path, and a UDP
+    port of a door that a DNS listener holds
+
+### Failure and crash points
+
+1. A PKCS #12 file that the password does not open: the revision is refused where it names the file.
+   A new value that the file refuses gets 422 and lands nowhere. A change of the file between the
+   try and the publish answers `reload: failed`. A later change that the value of now does not open
+   leaves the old certificate serving.
+2. A start with a password that does not open the file, after a restore or a change by hand: the
+   start stops. `tadoru secret set` with the server stopped fixes it.
+3. A write of a secret that stops before its rename: the value of before stands. After its rename:
+   the new value stands and reloads, and the answer says whether its sync is certain.
+4. A crash after a secret was written and before the reload: the next start reads it.
+5. A crash in the middle of a new self-signed generation: `current` still names the old one, and the
+   start removes the new directory.
+6. A revision whose preflight read old certificate files: its commit sees the new metadata, and the
+   watch reloads at its next period.
+7. A file system that does not move the time of a change: the hourly read still finds it.
+8. A QUIC flood on the doors of the console: the Retry, the bounds of connections, of each peer and
+   of requests hold, and the TCP doors keep serving.
+
+### The ADRs this feature needs
+
+Task 2 writes three, after ADR-342 of feature 06:
+
+- **ADR-343.** "A certificate can come from a PKCS #12 file that a reader of our own opens, and a
+  node keeps its own secrets in files of mode 0600 that a route and the socket write". It extends
+  ADR-059 and ADR-012 rule 5, and amends point 3 of ADR-025 for the three routes of a secret. Its
+  points are the third source, the checks of a key file, and the rules and bounds of the reader. It
+  names the crates of RustCrypto with their versions, why it takes no pre-release, and what a change
+  of a crate takes. It gives the hand-off to the judge of `certificates.rs`, so ADR-061 stands. It
+  also gives the directory `secrets/node/`, the order of a write, the try before it, and the epoch.
+  Its last points are the routes, the grant to the socket, the command with the server stopped, and
+  that no route returns a value.
+- **ADR-344.** "A node can make a certificate of its own, from its first start, kept, renewed with
+  its key, with its fingerprints over the socket". It amends point 3 of ADR-088, and supersedes the
+  rejected option of ADR-088 and the line of `10-web-console/01-console-listener.md`. Its points are
+  that it is opt-in, and the first certificate from the clock floor. They are also its store, its
+  names, its renewal with the same key, and its fingerprints. ACME keeps no placeholder.
+- **ADR-345.** "The doors of the console can answer over HTTP/3". It extends ADR-088 and ADR-100.
+  Its points are `console_listen` alone, the same router, no 0-RTT and no migration. It also gives
+  the client of a proxy with ADR-089 whole, and `Alt-Svc` only for a direct peer and a door that
+  serves. Its last points are the UDP port of a door kept from the DNS listeners, and the bounds.
+
+The rest needs no ADR. The name, the watch, the help page and the shared port are settings and rules
+of a listener.
+
+### Decisions
+
+1. 324 (the maintainer): `tls_server_name` names the certificate that the server makes and the help
+   page. A new zone keeps no default name server.
+2. 325 and 329 (the maintainer): a reader of PKCS #12 of our own, over the parts of RustCrypto, with
+   its rules, its bounds, two fuzz targets and a test for each rule. Decision 329 replaces the part
+   of 325 that named a crate of PKCS #12.
+3. 326 (the maintainer): Q2 to Q4 and Q6 to Q8 take pick A, with the fixes of the plan pass.
+4. 330 (the maintainer): the first self-signed certificate is made at once in the preflight, from
+   the clock floor while the clock gate does not trust the clock. The server makes it again once the
+   clock is trusted. A preflight makes it again where the names change.
+5. 331 (Zeus): a write that commits and whose reload then fails answers 200 with `reload: failed`
+   and the reason. The old certificate keeps serving, and the health names the failure.
+6. Zeus, for WS-A-003: the reader does the work of the container alone, and hands the chain and the
+   key to the judge of `certificates.rs`. The chain is ordered by the names, with no check of a
+   signature. ADR-061 stands whole.
+
+## Tasks
+
+Each task that adds a route or a field writes `manual/api.md` again:
+`TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. A task that adds a setting gives it a
+rule in `Node::RULES` and a row in `manual/configuration.md`. It also writes fresh seeds of the fuzz
+targets `setting_write` (`config`) and `settings_body` (`api`). A setting lands with its whole
+behavior, and a helper lands dormant until the task that turns it on. Each task is one commit of
+about 400 changed lines of code and docs, with its tests on top. The estimate of each is in
+brackets.
+
+- [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
+- [ ] 2. Docs: ADR-343, ADR-344 and ADR-345 in `docs/00-project/02-decisions.md`, the rows of
+      `secrets/node/` and `pki/self-signed/` in `docs/00-project/05-storage-layout.md`, and the line
+      of `10-web-console/01-console-listener.md` that ADR-344 supersedes. [about 350]
+- [ ] 3. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
+      `published`, `pending`, and the check of the metadata after the commit of a revision.
+      `manual/encrypted-dns.md`. Tests:
+      - a new file at the path serves within one period
+      - a link moved to a new target is seen, and a move during the read is the file that the read
+        took
+      - a key and a certificate replaced one after the other: one warning, and the pair serves at
+        the next period
+      - a revision whose preflight read old files: the new files serve at the next period
+      - a file with the same content builds nothing [about 350]
+- [ ] 4. `server`, `config` and `tadoru`: the help page, its place before the check of `Accept`, its
+      choice of `Accept`, one page for each listener, its headers, and `http_help_page`.
+      `manual/encrypted-dns.md`. Tests:
+      - a `GET` with a browser `Accept` and no `dns`: 200 and the page, with its headers
+      - `text/html;q=0`, and `application/dns-message` with a higher weight: the answer of today
+      - an `Accept` with no `application/dns-message` and no `text/html`: 406, as today
+      - a malformed `dns`, a repeated `dns`, and `dn%73`: the DoH path
+      - two listeners on two ports: each page shows its own port, and the plain listener of a proxy
+        shows none
+      - no `tls_server_name`: no host on the page, whatever the `Host` of the request
+      - the checks of trust, path and method keep their answers
+      - off: the answer of today [about 350]
+- [ ] 5. `config`, `server` and `tadoru`: the shared mode of one address. The sender of
+      `Peer::sender`, the lookup of tokens that the binary hands `server`, the trusted and the
+      untrusted sender, and the reserved path. `manual/configuration.md`, `manual/encrypted-dns.md`
+      and `manual/troubleshooting.md`. Tests:
+      - a challenge from any address is answered, and DoH from it gets 403 before its body
+      - DoH from a sender of `http_trust`, over HTTP/1.1 and HTTP/2, is answered, and it is exempt
+        from the caps of a client
+      - a load balancer in `proxy_protocol_from` and not in `http_trust`: its relayed client is not
+        trusted
+      - the 65th untrusted connection, a request past 10 seconds, and a body past 1 KiB: refused
+      - a revision between each two of the three modes, on a served address, with no new bind
+      - a revision that removes a proxy: its next request gets 403
+      - an `http_path` under the challenge path: refused [about 400]
+- [ ] 6. `state` and `tadoru`: tests and docs for the backup of `secrets/node/` and
+      `pki/self-signed/`, before either exists in use. `manual/backup.md`. Tests: an archive carries
+      both, encrypted. A backup with no passphrase is refused once either exists. A restore puts
+      them back with their modes, and only with the passphrase. [about 150]
+- [ ] 7. `core` and `tadoru`: the secret task, its files and their checks at a start, and the order
+      of a write and of a clear. The epoch, the reload after every commit, the hook that tries a
+      value first, and the cleanup of a temporary file. `tadoru_core::Secret` gains its drop. No
+      route yet. Tests:
+      - a write, a read and a clear, with mode 0600 and the directory 0700
+      - a failure before the rename keeps the value of before, and a failure of the sync after it
+        reports uncertain and still reloads
+      - a clear adds one to the epoch
+      - a retry of the same write ends in the same state
+      - a file of the wrong owner or mode is unreadable, not absent, and the health says why
+      - a temporary file that a stopped write left is removed at a start [about 350]
+- [ ] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
+      reload, and the log line. `manual/api.md` and `manual/accounts.md`. Tests:
+      - a value with a marker, in each bad body and in each failure of the task: the marker is in no
+        answer, log line or trace
+      - a value of 1025 bytes: `413`. A name outside the set: `404`. A line break: `422`
+      - a `DELETE` of a secret that is not set: 200 and `reload: none`
+      - an operator reads the list and cannot write. A viewer reads nothing
+      - a session write with no forgery token is refused, and a `GET` needs none [about 400]
+- [ ] 9. `api` and `tadoru`: the grant of the socket for the three routes, and `tadoru secret set`,
+      `clear` and `list` over the socket. `manual/cli.md`. Tests:
+      - the socket writes and reads, and a bearer token or a cookie on the socket decides instead of
+        the user
+      - a value from standard input with one final line break, `\r\n`, and two lines
+      - no echo on a terminal [about 300]
+- [ ] 10. `tadoru`: `tadoru secret set` and `clear` with the server stopped, under the lock of the
+      state root. `manual/cli.md` and `manual/troubleshooting.md`, with the start that a password
+      stops. Tests: a write with the server stopped, the refusal while it runs, and a start after it
+      reads the new value. [about 200]
+- [ ] 11. `config`: the first part of the reader of our own. The PFX in DER, the MAC with both forms
+      of the empty password, rules 1 to 4, and the budget of the KDFs, with the bounds of a fuzz
+      build. The crates of the table, at their versions. The `description` of `config` names the
+      reader. Tests with files that OpenSSL 1.1 and 3 write, checked in as test files:
+      - a file in BER: refused, with the command
+      - no MAC, a wrong password, a changed byte, and a MAC past its bounds: refused
+      - a file with the empty password in each form opens, and an AES file of PBES2 with the empty
+        password opens
+      - a password outside ASCII opens a file of PBES1 and a file of PBES2
+      - a file past 64 KiB, and five safes: refused [about 350]
+- [ ] 12. `config`: the second part. The safes and their decryption, rules 5, 6, 7 and 8, with the
+      budget left checked before each KDF. Tests:
+      - a file of OpenSSL 3, and one of OpenSSL 1.1 with RC2 on its certificates
+      - a scheme outside the set, scrypt, a key under RC2, and an unencrypted key bag inside an RC2
+        safe: refused
+      - a sum of iterations past 400,000, with the KDF of a shrouded key past the budget left:
+        refused before that KDF runs [about 350]
+- [ ] 13. `config`: the third part. The bags, rules 9, 10 and 11, the order of the chain by the
+      names, and the hand-off of the chain and the key. Tests:
+      - two keys, a key with no attributes beside another, two leaves, two certificates for one
+        place, a cycle, and a CRL bag: refused
+      - a certificate off the chain is left out with a note
+      - one certificate that signs itself, a chain with its root, and a chain with no root: each
+        orders
+      - a test for each rule of the reader, which fails without that rule [about 300]
+- [ ] 14. `config`, `.github/workflows` and docs: the fuzz targets `pkcs12_read`, of the whole file,
+      and `pkcs12_inside`, which starts after a valid MAC and reaches the bags. Their seeds come
+      from the encoder of the tests, with the MAC computed again:
+      `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds`. Their names go in `ci.yml`,
+      `nightly-fuzz.yml`, `01-wire-format-and-transports/08-fuzzing.md`,
+      `crates/config/tests/regressions.rs`, and the lists of targets and seeds of `AGENTS.md`. A
+      bounded run of each, 60 seconds. [about 250]
+- [ ] 15. `config` and `tadoru`: `tls_pkcs12_file` as a source, its checks of a key file, and the
+      secret as its password. The judge of `certificates.rs` for its chain and key. The epoch in the
+      guard of a publish, and one reload at a time. The try of a new value, and the file in the
+      watch of task 3. `manual/configuration.md`, `manual/encrypted-dns.md` and
+      `manual/troubleshooting.md`. Tests:
+      - a DoT handshake with the certificate of the file
+      - an RSA key of 1024 bits, and a key that does not match the leaf: refused by the judge
+      - two sources in one revision: refused
+      - a new secret reloads the certificate, and the route answers `served`
+      - a wrong secret answers 422 `secret-refused`, and the old value and certificate stay
+      - an unreadable secret: refused, with no try of the empty password
+      - an hourly reload that read the old password before a write: it does not publish
+      - a file replaced, and a revision changed, between the try and the publish: 200 with
+        `reload: failed`, the old certificate serves, and the health names it [about 400]
+- [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
+      the order of a commit, the two generations kept, and the checks at a start, with no source
+      yet. `manual/troubleshooting.md`. Tests:
+      - a crash before the rename of `current`: the start serves the old one and removes the new
+        directory
+      - a stale renewal after a newer one: `current` keeps the newer one
+      - a key that does not match its certificate: the start stops, and the way out works
+      - exactly two generations stay [about 350]
+- [ ] 17. `config` and `tadoru`: the wider check of `tls_server_name`, and no discovery and no
+      problem of discovery without an encrypted DNS listener. `manual/configuration.md`. Tests: a
+      console-only node with a name loads, and its health holds no problem of discovery. [about 150]
+- [ ] 18. `config`, `api` and `tadoru`: `tls_self_signed` as a source. The first certificate in the
+      preflight, from the clock floor. A new one once the clock is trusted, and a new one at a
+      change of names. Renewal with the same key, and the fingerprints in the health and in
+      `tadoru health`. `manual/configuration.md`, `manual/encrypted-dns.md` and `manual/console.md`.
+      Tests:
+      - the names of `subjectAltName`, in one spelling, and 397 days
+      - a first start with a clock that the gate does not trust: a certificate from the clock floor,
+        and a new one once it trusts the clock
+      - a revision with new names: a new certificate in its preflight
+      - a restart serves the same certificate
+      - a renewal 30 days before the end keeps the public key
+      - the fingerprints of the health match the leaf and its key [about 400]
+- [ ] 19. `api`: the adapter of HTTP/3 to the router, with a body that streams and a reset that
+      drops the request, and no listener yet. The peer goes into each request before the router, so
+      the remote layer of today reads it, with the header of a trusted proxy. Tests with a client of
+      `h3`:
+      - a `GET` of a page with its CSP, and a `POST` with a body under its limit and one over it
+      - a write with no forgery token: refused
+      - a failed login counts the address of the connection
+      - a proxy of `api_trust` with a header counts its client, a forged header from another peer is
+        not read, and a proxy with no header gets 400 `proxy-header` [about 400]
+- [ ] 20. `config`, `api` and `tadoru`: the UDP door of `console_http3`, the refusal of a UDP port
+      that a DNS listener holds, its rules of QUIC and its bounds, the reload of its certificate,
+      and its stop. `manual/configuration.md` and `manual/console.md`. Tests:
+      - a request over HTTP/3 to a door of `console_listen`
+      - a `console_listen` port that `listen`, `quic_listen` or `http3_listen` holds: refused, with
+        `console_http3` on and off
+      - a resumed client that tries 0-RTT: its early data is rejected, and no request runs before
+        the handshake
+      - past the bound of connections, of one peer, and of requests: refused
+      - a new certificate serves the next handshake, and migration stays off after it
+      - `api_listen` answers no QUIC [about 400]
+- [ ] 21. `api` and `tadoru`: `Alt-Svc` alone, for a door that serves and a direct peer. Tests:
+      - `Alt-Svc` on a response over HTTP/2 from a direct peer, and none from a peer of `api_trust`
+      - no `Alt-Svc` before the commit, and none after `console_http3` goes off [about 150]
+
+Notes for Zeus:
+
+- 21 tasks: 1 of docs, 1 of ADRs, 19 of code and tests. Of high risk: 2 (ADRs), 3, 4, 5 and 7 to 21.
+  They change certificates, secrets, the doors of the API, DoH answers to untrusted clients, or
+  which client a listener answers. Of medium risk: 1 and 6.
+- Tasks 11 to 13 are the reader of our own, in three parts, each with its own rules.
+- The console needs tasks 8 and 15 for the secret and the file, 18 for the self-signed source, 20
+  and 21 for HTTP/3, and 3 to 5 and 17 for the rest.
+- Feature 08 adds its proxy password to the closed set of task 8.
+- Task 6 lands before task 7, so that the backup of a secret is held by a test before a secret
+  exists.
+
+## Testing
+
+- **The name feeds the certificate and the help page**, a new zone still needs its name server, and
+  a console-only node loads with no problem of discovery.
+- **A renewed file serves within about a minute**, also after a revision that read it before.
+- **A browser gets a page, and a resolver gets DoH**, by the weights of `Accept`, before its 406.
+- **One port serves both paths, each by its own rule**, through each change of mode, with the sender
+  that a PROXY header names.
+- **A PKCS #12 file opens only with its MAC and its password**, within its bounds, and a key under
+  RC2 is refused. The judge of the PEM files judges its chain and key.
+- **A secret is tried first, written once, never read back, and never repeated in an error.** A
+  start that a password stops has a way out with the server stopped.
+- **A self-signed certificate serves from the first start, is kept, renewed with its key, and named
+  by its fingerprints.**
+- **The console answers over HTTP/3 with the same rules**, without 0-RTT, with the rule of a proxy
+  of ADR-089, and advertises it only where a browser can reach it.
+- **Controls.** With the new settings at their defaults, each listener and certificate behaves as
+  today, with two changes. The watch reads the metadata of each named file every 30 seconds. And a
+  browser that opens the path of DoH gets the help page, where today it gets 406.
+
+Two new fuzz targets, `pkcs12_read` and `pkcs12_inside`, hold the reader of a PKCS #12 file. A
+random change of a file fails its MAC, so the second target starts after the MAC, to reach the bags.
+
+## References
+
+- `08-encrypted-transports/01-dot.md` - the certificate files and their reload.
+- `08-encrypted-transports/02-doh.md` - DoH, `http_listen` and `http_trust`.
+- `08-encrypted-transports/06-acme.md` - ACME, its store, and the responder of HTTP-01.
+- `10-web-console/01-console-listener.md` - the doors of the console.
+- ADR-001, ADR-012, ADR-023, ADR-025, ADR-053, ADR-059, ADR-061, ADR-088, ADR-089 and ADR-100 in
+  `00-project/02-decisions.md`.
+- `tadoru-console/docs/07-parity/00-phase.md` - the tabs of This node.
+- [RFC 5280](https://datatracker.ietf.org/doc/html/rfc5280),
+  [RFC 7292](https://datatracker.ietf.org/doc/html/rfc7292),
+  [RFC 7838](https://datatracker.ietf.org/doc/html/rfc7838),
+  [RFC 8018](https://datatracker.ietf.org/doc/html/rfc8018) and
+  [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484).
+- [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555),
+  [RFC 9000](https://datatracker.ietf.org/doc/html/rfc9000),
+  [RFC 9001](https://datatracker.ietf.org/doc/html/rfc9001),
+  [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) and
+  [RFC 9114](https://datatracker.ietf.org/doc/html/rfc9114).
