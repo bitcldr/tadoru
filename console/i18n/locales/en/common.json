@@ -2836,6 +2836,12 @@
     "keys": "Ctrl K",
     "keysMac": "⌘K",
     "trailSeparator": ", ",
-    "userMenu": "User menu"
+    "userMenu": "User menu",
+    "openPage": "Open the page",
+    "openTab": "Open the tab",
+    "openSetting": "Open the setting",
+    "openZone": "Open the zone",
+    "escape": "Esc",
+    "escapeHint": "to close"
   }
 }

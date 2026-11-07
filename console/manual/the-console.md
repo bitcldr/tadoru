@@ -127,9 +127,14 @@ whose line says "Serve". A setting also shows its name in the file at the right 
 screen, that name is hidden. With no text, the box lists the pages of the sidebar and Your
 account.
 
+Each result starts with an icon of its kind: an arrow for a page or a tab, a gear for a setting,
+and the icon of Zones for a zone. The result that Enter opens has a gray background. The bar at
+the bottom of the box says what Enter does for that result, such as "Open the setting", and that
+Esc closes the box.
+
 - To open a result, click it, or move to it with Arrow Down and Arrow Up and press Enter.
-- To close the box with no choice, press Escape, click "Close the search", or click outside the
-  box. The focus goes back to where it was.
+- To close the box with no choice, press Escape, click the cross at the end of the field ("Close
+  the search"), or click outside the box. The focus goes back to where it was.
 
 The box lists only the pages that your role can open. If you are not an administrator, Accounts is
 not in it.

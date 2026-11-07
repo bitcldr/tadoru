@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { fold, noneKey, type PlaceGroup, searchPlaces, zonesNote } from "../../../lib/places/match.ts"
+import { enterKey, fold, noneKey, type PlaceGroup, searchPlaces, zonesNote } from "../../../lib/places/match.ts"
 import { type Place, placesFor, zonePlaces } from "../../../lib/places/table.ts"
 import { ROOT } from "../../helpers.ts"
 
@@ -224,4 +224,16 @@ test("the line of no result names the zones only where the box searched them", (
   assert.equal(noneKey("failed"), "searchBox.noneWithoutZones")
   // While the zones read, the note takes the place of the line.
   assert.equal(noneKey("reading"), null)
+})
+
+test("the footer of the box says what Enter opens, by the kind of the result", () => {
+  const words = {
+    page: "Open the page",
+    tab: "Open the tab",
+    setting: "Open the setting",
+    zone: "Open the zone",
+  } satisfies Record<Place["kind"], string>
+  for (const kind of Object.keys(words) as Place["kind"][]) {
+    assert.equal(t(enterKey(kind)), words[kind], kind)
+  }
 })
