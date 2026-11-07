@@ -1832,6 +1832,12 @@ fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) 
 }
 
 /// Turn the forwarder list and its policy into what the pipeline takes.
+///
+/// The wait and the retries are those of a forwarder, `forwarder_timeout_ms` and
+/// `forwarder_retries`, which fall back to `upstream_timeout_ms` and `max_retries` where the file
+/// names none. The pipeline gives this `Resolution` to the ordinary list and to each `[[forward]]`.
+/// The walk keeps `upstream_timeout_ms`, through [`outbound_client`]
+/// (`11-console-parity/05-resolver-and-forwarders.md`).
 fn build_forwarding(
     settings: &config::Server,
     node: &config::Node,
@@ -1849,7 +1855,7 @@ fn build_forwarding(
 
     let policy = RetryPolicy {
         deadline: settings.resolution_deadline(),
-        max_retries: settings.max_retries(),
+        max_retries: settings.forwarder_retries(),
         ..RetryPolicy::default()
     };
     // The case of each query's name and the source ports it may use are both RFC 5452's
@@ -1857,7 +1863,7 @@ fn build_forwarding(
     // (`05-recursive-resolver/04-case-randomization.md`).
     let client = randomising(
         UpstreamClient::new()
-            .with_timeout(settings.upstream_timeout())
+            .with_timeout(settings.forwarder_timeout())
             .with_excluded_ports(node.exclude_ports())
             .with_sources(node.outbound_addresses())
             .with_budget(walking.sockets.clone()),
@@ -4152,6 +4158,141 @@ mod tests {
         assert_eq!(upstreams[6].addresses()[0].socket().port(), 443);
         assert_eq!(upstreams[7].protocol(), resolver::UpstreamProtocol::Quic);
         assert_eq!(upstreams[7].addresses()[0].socket().port(), 8853);
+    }
+
+    /// The forwarding and the client of the walk of a `server.toml` of `text`, with the run values
+    /// of a fresh run.
+    fn forwarding_and_walk(text: &str) -> (Forwarding, UpstreamClient) {
+        let raw: config::raw::Server = toml::from_str(text).unwrap();
+        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let walking = Walking::default();
+        let node = config::Node::default();
+        let walk = outbound_client(&server, &node, &walking.sockets, &walking.case_marks);
+        (build_forwarding(&server, &node, &walking), walk)
+    }
+
+    /// A forwarder on loopback that answers each query with SERVFAIL and counts them. A failure
+    /// code is no answer, so the resolution goes on to its next attempt at once.
+    struct Failing {
+        socket: SocketAddr,
+        asked: Arc<std::sync::atomic::AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Failing {
+        async fn bind() -> Self {
+            let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let socket = udp.local_addr().unwrap();
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&asked);
+            let task = tokio::spawn(async move {
+                let mut buffer = [0u8; 1500];
+                while let Ok((len, from)) = udp.recv_from(&mut buffer).await {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // The query back, with QR set and the code SERVFAIL (2): its ID, its question
+                    // and the case of its name stay, so the client takes it as the reply.
+                    let mut reply = buffer[..len].to_vec();
+                    if reply.len() >= 4 {
+                        reply[2] |= 0x80;
+                        reply[3] = (reply[3] & 0xf0) | 2;
+                    }
+                    let _ = udp.send_to(&reply, from).await;
+                }
+            });
+            Self {
+                socket,
+                asked,
+                task,
+            }
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// Ask one question of `count` forwarders that all fail, with the settings of `text`, and give
+    /// the count of queries that each one got, from the fewest up. The order of the attempts is the
+    /// choice of the health of the upstreams, so the counts are sorted.
+    async fn asked_of(text: &str, count: usize) -> Vec<usize> {
+        let mut failing = Vec::with_capacity(count);
+        for _ in 0..count {
+            failing.push(Failing::bind().await);
+        }
+        let list: Vec<String> = failing
+            .iter()
+            .map(|one| format!("\"{}\"", one.socket))
+            .collect();
+        let (forwarding, _) =
+            forwarding_and_walk(&format!("forwarders = [{}]\n{text}", list.join(", ")));
+        let request = resolver::Request::new(dns_proto::Question {
+            name: dns_proto::Name::from_text("www.example.net").unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        });
+        let health = resolver::UpstreamHealth::new(&forwarding.upstreams);
+        let failed = forwarding
+            .resolution
+            .resolve(&request, &forwarding.upstreams, &health)
+            .await;
+        // Every forwarder failed, so the resolution gives the code of the last of them.
+        assert_eq!(
+            failed.map(|reply| reply.rcode()).ok(),
+            Some(dns_proto::Rcode::SERVFAIL)
+        );
+        let mut asked: Vec<usize> = failing.iter().map(Failing::asked).collect();
+        asked.sort_unstable();
+        asked
+    }
+
+    /// Where the file names neither key, a forwarder waits `upstream_timeout_ms` and takes
+    /// `max_retries`, as before the keys existed: two forwarders and three retries make four
+    /// queries, two to each.
+    #[tokio::test]
+    async fn without_its_keys_a_forwarder_keeps_the_timeout_and_the_retries_of_today() {
+        let (forwarding, walk) =
+            forwarding_and_walk("upstream_timeout_ms = 1500\nmax_retries = 3\n");
+        assert_eq!(
+            forwarding.resolution.upstream_timeout(),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(walk.timeout(), Duration::from_millis(1500));
+        assert_eq!(
+            asked_of("upstream_timeout_ms = 1500\nmax_retries = 3\n", 2).await,
+            [2, 2]
+        );
+    }
+
+    /// Where the file names both keys, a forwarder takes them, and the walk keeps
+    /// `upstream_timeout_ms`. Two retries make three queries over two forwarders, where
+    /// `max_retries = 5` would make six.
+    #[tokio::test]
+    async fn a_forwarder_takes_its_own_keys_and_the_walk_keeps_the_old_ones() {
+        let text = "upstream_timeout_ms = 1500\nmax_retries = 5\n\
+                    forwarder_timeout_ms = 700\nforwarder_retries = 2\n";
+        let (forwarding, walk) = forwarding_and_walk(text);
+        assert_eq!(
+            forwarding.resolution.upstream_timeout(),
+            Duration::from_millis(700)
+        );
+        assert_eq!(walk.timeout(), Duration::from_millis(1500));
+        assert_eq!(asked_of(text, 2).await, [1, 2]);
+    }
+
+    /// `forwarder_retries = 0` still asks each forwarder of the list once, and no more, whatever
+    /// `max_retries` says.
+    #[tokio::test]
+    async fn no_forwarder_retries_asks_each_upstream_once() {
+        assert_eq!(
+            asked_of("max_retries = 10\nforwarder_retries = 0\n", 3).await,
+            [1, 1, 1]
+        );
     }
 
     /// The forwarding of each revision sends on the connections of the run, so a revision that

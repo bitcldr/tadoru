@@ -97,8 +97,11 @@ wiring.
 - Absent, a forwarder keeps `upstream_timeout_ms` and `max_retries`, so a file of today runs as it
   does. The schema gives the default as the text "the value of `upstream_timeout_ms`", as feature 01
   did for `ns_ttl`.
-- `upstream_timeout_ms` and `max_retries` keep their meaning for the walk of the recursive mode, and
-  for forwarders where the new keys are absent. Their rows in `manual/configuration.md` say so.
+- The walk of the recursive mode keeps `upstream_timeout_ms`. `upstream_timeout_ms` and
+  `max_retries` act on a forwarder where the new keys are absent. `max_retries` never acted on the
+  walk, which takes no count of retries from `server.toml`. Their rows in `manual/configuration.md`
+  say so. The first plan said that both keep their meaning for the walk, and review found the
+  retries wrong.
 - The check refuses a `forwarder_timeout_ms` past `resolution_deadline_ms`, as it refuses
   `upstream_timeout_ms` there today.
 - The keys apply to the ordinary list and to each `[[forward]]`. A `[[forward]]` takes no key of its
@@ -818,7 +821,7 @@ top. The estimate of each is in brackets.
       `02-forwarder-and-cache/05-latency-based-selection.md` names this file,
       `02-forwarder-and-cache/03-negative-caching.md` names the setting, and
       `05-recursive-resolver/08-ecs.md` names `ecs_network`. [about 200]
-- [ ] 3. `config`, `pipeline` and `tadoru`: `forwarder_timeout_ms` and `forwarder_retries`, with
+- [x] 3. `config`, `pipeline` and `tadoru`: `forwarder_timeout_ms` and `forwarder_retries`, with
       their rules, their inherited defaults, and `build_forwarding`. `manual/configuration.md`, and
       the refusal in `manual/troubleshooting.md`. Tests:
       - absent keys: a forwarder keeps `upstream_timeout_ms` and `max_retries`, against a literal

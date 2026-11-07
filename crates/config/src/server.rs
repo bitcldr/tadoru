@@ -54,6 +54,11 @@ pub struct Server {
     resolution_deadline: Duration,
     upstream_timeout: Duration,
     max_retries: usize,
+    /// `None` where the file names none: a forwarder then waits `upstream_timeout`, and a change of
+    /// that setting reaches it.
+    forwarder_timeout: Option<Duration>,
+    /// `None` where the file names none: a forwarder then takes `max_retries`.
+    forwarder_retries: Option<usize>,
     latency_alpha: u32,
     cache_bytes: usize,
     minimum_ttl: u32,
@@ -284,15 +289,32 @@ impl Server {
         self.resolution_deadline
     }
 
-    /// How long to wait for one upstream before trying somewhere else.
+    /// How long to wait for one upstream before trying somewhere else. The walk of the recursive
+    /// mode waits this long for each name server, and so does a forwarder where the file names no
+    /// `forwarder_timeout_ms`.
     pub fn upstream_timeout(&self) -> Duration {
         self.upstream_timeout
     }
 
-    /// How many times to try again after the first attempt fails. Every
-    /// configured upstream is tried at least once whatever this says.
+    /// How many times to try again after the first attempt fails, for a forwarder where the file
+    /// names no `forwarder_retries`. Every configured upstream is tried at least once whatever this
+    /// says.
     pub fn max_retries(&self) -> usize {
         self.max_retries
+    }
+
+    /// How long to wait for one forwarder before trying the next: `forwarder_timeout_ms`, or
+    /// `upstream_timeout_ms` where the file names none. An entry of `forwarders` and of the `to`
+    /// of a `[[forward]]` alike.
+    pub fn forwarder_timeout(&self) -> Duration {
+        self.forwarder_timeout.unwrap_or(self.upstream_timeout)
+    }
+
+    /// How many times to try a forwarder again after the first attempt fails: `forwarder_retries`,
+    /// or `max_retries` where the file names none. Every forwarder of a route is still tried at
+    /// least once whatever this says.
+    pub fn forwarder_retries(&self) -> usize {
+        self.forwarder_retries.unwrap_or(self.max_retries)
     }
 
     /// How far one measurement moves an upstream's average round-trip time, in
@@ -634,6 +656,8 @@ impl Server {
         Rule::of("resolution_deadline_ms", &[between_u64(Self::DEADLINE_MS)]),
         Rule::of("upstream_timeout_ms", &[between_u64(Self::DEADLINE_MS)]),
         Rule::of("max_retries", &[between(Self::RETRIES)]),
+        Rule::of("forwarder_timeout_ms", &[between_u64(Self::DEADLINE_MS)]),
+        Rule::of("forwarder_retries", &[between(Self::RETRIES)]),
         Rule::of("latency_alpha", &[between(Self::ALPHA)]),
         Rule::of(
             "cache_bytes",
@@ -865,6 +889,38 @@ impl Server {
         let max_retries = match raw.max_retries {
             None => u32::try_from(defaults.max_retries).unwrap_or(u32::MAX),
             Some(n) => check::in_range(file, "max_retries", n, Self::RETRIES, "")?,
+        };
+
+        // A forwarder of its own wait and retries. Absent, each stays `None`, so a forwarder takes
+        // the two settings above, as before the keys existed, and a change of them reaches it.
+        let forwarder_timeout = match raw.forwarder_timeout_ms {
+            None => None,
+            Some(ms) => {
+                let ms = check::in_range(
+                    file,
+                    "forwarder_timeout_ms",
+                    ms,
+                    Self::DEADLINE_MS,
+                    " milliseconds",
+                )?;
+                // The rule of `upstream_timeout_ms`, for the same reason: a wait past the deadline
+                // never ends, so the next forwarder is never asked.
+                check::not_larger_than(
+                    file,
+                    "forwarder_timeout_ms",
+                    ms,
+                    deadline_ms,
+                    "resolution_deadline_ms",
+                    " milliseconds",
+                )?;
+                Some(Duration::from_millis(ms))
+            }
+        };
+        let forwarder_retries = match raw.forwarder_retries {
+            None => None,
+            Some(n) => {
+                Some(check::in_range(file, "forwarder_retries", n, Self::RETRIES, "")? as usize)
+            }
         };
 
         let latency_alpha = match raw.latency_alpha {
@@ -1375,6 +1431,8 @@ impl Server {
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
             max_retries: max_retries as usize,
+            forwarder_timeout,
+            forwarder_retries,
             latency_alpha,
             cache_bytes,
             minimum_ttl,
@@ -2027,6 +2085,9 @@ impl Default for Server {
             resolution_deadline: Duration::from_millis(3000),
             upstream_timeout: Duration::from_millis(2000),
             max_retries: 2,
+            // No value of their own: a forwarder takes the two above.
+            forwarder_timeout: None,
+            forwarder_retries: None,
             latency_alpha: 20,
             cache_bytes: 64 * 1024 * 1024,
             minimum_ttl: 0,
@@ -2206,6 +2267,12 @@ impl From<&Server> for raw::Server {
             resolution_deadline_ms: Some(as_millis(server.resolution_deadline)),
             upstream_timeout_ms: Some(as_millis(server.upstream_timeout)),
             max_retries: Some(u32::try_from(server.max_retries).unwrap_or(u32::MAX)),
+            // Written only where the file named them, as `root_hints` is, so a file that leaves
+            // them to `upstream_timeout_ms` and `max_retries` reads back the same.
+            forwarder_timeout_ms: server.forwarder_timeout.map(as_millis),
+            forwarder_retries: server
+                .forwarder_retries
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             latency_alpha: Some(server.latency_alpha),
             cache_bytes: Some(server.cache_bytes as u64),
             minimum_ttl: Some(server.minimum_ttl),
@@ -2811,6 +2878,16 @@ mod tests {
             // other rule while looking like it asserted this one.
             case("max_retries", "10", Some("11"), ""),
             case("max_retries", "0", None, ""),
+            case(
+                "forwarder_timeout_ms",
+                "100",
+                Some("99"),
+                "resolution_deadline_ms = 10000",
+            ),
+            // No case past the top of forwarder_timeout_ms, for the reason of upstream_timeout_ms:
+            // the deadline's ceiling refuses 10001 first.
+            case("forwarder_retries", "10", Some("11"), ""),
+            case("forwarder_retries", "0", None, ""),
             case("latency_alpha", "1", Some("0"), ""),
             case("latency_alpha", "100", Some("101"), ""),
             // Zero is the smallest a count can be, so there is nothing below it
@@ -2884,6 +2961,81 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("upstream_timeout_ms"), "{text}");
         assert!(text.contains("resolution_deadline_ms"), "{text}");
+    }
+
+    /// A wait of a forwarder past the deadline never ends, so the next forwarder is never asked.
+    /// It is refused as `upstream_timeout_ms` is, and a wait equal to the deadline passes. Break:
+    /// drop the check, and 1001 under a deadline of 1000 passes.
+    #[test]
+    fn a_forwarder_timeout_longer_than_the_deadline_is_refused() {
+        for (text, deadline) in [
+            (
+                "resolution_deadline_ms = 1000\nupstream_timeout_ms = 500\nforwarder_timeout_ms = 1001",
+                "1000",
+            ),
+            ("forwarder_timeout_ms = 3001", "3000"),
+        ] {
+            let error = parse(text).expect_err("the wait outlives the deadline");
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("forwarder_timeout_ms"),
+                "{error}"
+            );
+            let message = error.to_string();
+            assert!(message.contains("resolution_deadline_ms"), "{message}");
+            assert!(message.contains(deadline), "{message}");
+        }
+        // The control: at the deadline, each passes.
+        for text in [
+            "resolution_deadline_ms = 1000\nupstream_timeout_ms = 500\nforwarder_timeout_ms = 1000",
+            "forwarder_timeout_ms = 3000",
+        ] {
+            let server = parse(text).unwrap_or_else(|error| panic!("{text:?}: {error}"));
+            assert_eq!(server.forwarder_timeout(), server.resolution_deadline());
+        }
+    }
+
+    /// Without its keys, a forwarder waits `upstream_timeout_ms` and takes `max_retries`, and the
+    /// shape of the file names neither key, so a later change of the two reaches the forwarder.
+    /// Breaks: a fixed default of 2000 and 2, or `Some` in the shape of the file.
+    #[test]
+    fn without_its_keys_a_forwarder_takes_the_timeout_and_the_retries_of_today() {
+        let server = parse("upstream_timeout_ms = 1500\nmax_retries = 4").unwrap();
+        assert_eq!(server.forwarder_timeout(), Duration::from_millis(1500));
+        assert_eq!(server.forwarder_retries(), 4);
+        let shape = raw::Server::from(&server);
+        assert_eq!(
+            (shape.forwarder_timeout_ms, shape.forwarder_retries),
+            (None, None)
+        );
+        let text = toml::to_string(&shape).unwrap();
+        assert!(!text.contains("forwarder_"), "{text}");
+        let fresh = parse("").unwrap();
+        assert_eq!(
+            (fresh.forwarder_timeout(), fresh.forwarder_retries()),
+            (Duration::from_millis(2000), 2)
+        );
+    }
+
+    /// With its keys, a forwarder takes them, and `upstream_timeout_ms` and `max_retries` keep
+    /// their own values. The shape of the file names both keys. Break: read the old pair in the
+    /// accessors.
+    #[test]
+    fn a_forwarder_takes_its_own_keys_and_the_others_keep_their_values() {
+        let server = parse(
+            "upstream_timeout_ms = 1500\nmax_retries = 4\n\
+             forwarder_timeout_ms = 700\nforwarder_retries = 0",
+        )
+        .unwrap();
+        assert_eq!(server.forwarder_timeout(), Duration::from_millis(700));
+        assert_eq!(server.forwarder_retries(), 0);
+        assert_eq!(server.upstream_timeout(), Duration::from_millis(1500));
+        assert_eq!(server.max_retries(), 4);
+        let shape = raw::Server::from(&server);
+        assert_eq!(
+            (shape.forwarder_timeout_ms, shape.forwarder_retries),
+            (Some(700), Some(0))
+        );
     }
 
     /// A floor above the ceiling is two rules that cannot both hold.
@@ -3742,6 +3894,8 @@ mod tests {
             resolution_deadline_ms = 10000
             upstream_timeout_ms = 100
             max_retries = 0
+            forwarder_timeout_ms = 10000
+            forwarder_retries = 10
             latency_alpha = 100
             cache_bytes = 32768
             minimum_ttl = 300

@@ -2332,6 +2332,12 @@ says it beside the setting.
 exceed `maximum_ttl`. A floor above a ceiling is refused as a pair. Choosing one of the two
 silently serves a configuration nobody asked for.
 
+`forwarder_timeout_ms` must not outlive `resolution_deadline_ms` either. A wait past the deadline
+never ends, so the next forwarder is never asked. The refusal names the setting
+`forwarder_timeout_ms`, and says `5000 milliseconds is more than resolution_deadline_ms, which is
+3000 milliseconds`. Lower `forwarder_timeout_ms`, or raise `resolution_deadline_ms`. Without
+`forwarder_timeout_ms`, a forwarder waits `upstream_timeout_ms`, which has the same rule.
+
 ## A change that seems to do nothing
 
 Four changes take effect at the next start: moving the metrics endpoint, turning it off,

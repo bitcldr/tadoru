@@ -90,7 +90,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: 1 to 63 characters, of ASCII letters, digits, a hyphen, an underscore and a
 #: dot, such as dns1 or dns1.example.net. None by default, so this file has no
 #: line for it, and the console shows the host name of the machine. A first
-#: change through the API writes the key at the top of the file. To set it by
+#: change through the API writes the key under this paragraph. To set it by
 #: hand, add a line like this one:
 #:
 #:     name = "dns1"
@@ -668,19 +668,34 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # resolution_deadline_ms = 3000
 
-#: How long to wait for one upstream before trying somewhere else.
+#: How long to wait for one upstream before trying somewhere else. The walk of
+#: the recursive mode waits this long for each name server, and so does a
+#: forwarder where forwarder_timeout_ms below is not set.
 #:
 #: Between 100 and 10000 milliseconds, and never more than the deadline above.
 
 # upstream_timeout_ms = 2000
 
-#: How many times to try again after the first attempt fails. Every configured
-#: upstream is tried at least once whatever this says, so a longer list is not
-#: cut short by a small number here.
+#: How many times to try a forwarder again after the first attempt fails,
+#: where forwarder_retries below is not set. Every configured upstream is tried
+#: at least once whatever this says, so a longer list is not cut short by a
+#: small number here.
 #:
 #: Between 0 and 10.
 
 # max_retries = 2
+
+#: How long to wait for one forwarder before trying the next: an entry of
+#: forwarders, or of the to of a [[forward]]. Set it apart from the walk, as in
+#: forwarder_timeout_ms = 500, for forwarders near by and name servers far away.
+#: Between 100 and 10000 milliseconds, and never more than the deadline above.
+#: No default of its own: without it, a forwarder waits upstream_timeout_ms, as
+#: before.
+
+#: How many times to try a forwarder again after the first attempt fails, as in
+#: forwarder_retries = 1. Between 0 and 10. Every forwarder of a list is still
+#: tried at least once. No default of its own: without it, a forwarder takes
+#: max_retries, as before.
 
 #: How far one measurement moves an upstream's average round-trip time, in
 #: hundredths. A fifth of the way is a long way: a single two second timeout
@@ -1857,11 +1872,13 @@ mod tests {
         ];
 
         // A setting with no default of its own has no line, so its prose names it with an example
-        // value, as `ns_ttl = 86400`, and that paragraph is the one to read.
+        // value, as `ns_ttl = 86400` and `forwarder_retries = 1`, and that paragraph is the one to
+        // read.
         let without_line = |file: ConfigFile, setting: &str| {
-            (matches!(file, ConfigFile::Server) && setting == "ns_ttl")
-                .then(|| prose_naming(file.default_text(), setting))
-                .flatten()
+            (matches!(file, ConfigFile::Server)
+                && ["ns_ttl", "forwarder_timeout_ms", "forwarder_retries"].contains(&setting))
+            .then(|| prose_naming(file.default_text(), setting))
+            .flatten()
         };
         for (file, ranges) in files {
             for (setting, low, high) in ranges {
@@ -1882,19 +1899,25 @@ mod tests {
         }
     }
 
-    /// The `#:` block above a setting, or `None` when the setting is not there.
+    /// The `#:` paragraph right above a setting, or `None` when the setting is not there. The
+    /// blank lines under the paragraph are skipped, and the paragraph ends at the first blank line
+    /// above it, so a paragraph of a setting with no line of its own, such as
+    /// `forwarder_retries`, is not read as the prose of the setting below it. A paragraph of one
+    /// setting is one run of `#:` lines, `#:` alone between its parts. Review found the prose of
+    /// `latency_alpha` holding the ranges of the two paragraphs above it (FT-A-005).
     fn prose_above(text: &str, setting: &str) -> Option<String> {
         let lines: Vec<&str> = text.lines().collect();
         let at = lines
             .iter()
             .position(|line| is_setting(line) && line.starts_with(&format!("# {setting} =")))?;
-        let block: Vec<&str> = lines[..at]
+        let mut block: Vec<&str> = lines[..at]
             .iter()
             .rev()
-            .take_while(|above| above.trim().is_empty() || above.starts_with("#:"))
-            .filter(|above| above.starts_with("#:"))
+            .skip_while(|above| above.trim().is_empty())
+            .take_while(|above| above.starts_with("#:"))
             .copied()
             .collect();
+        block.reverse();
         Some(block.join(" "))
     }
 

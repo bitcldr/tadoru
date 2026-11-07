@@ -10,7 +10,7 @@
 #: 1 to 63 characters, of ASCII letters, digits, a hyphen, an underscore and a
 #: dot, such as dns1 or dns1.example.net. None by default, so this file has no
 #: line for it, and the console shows the host name of the machine. A first
-#: change through the API writes the key at the top of the file. To set it by
+#: change through the API writes the key under this paragraph. To set it by
 #: hand, add a line like this one:
 #:
 #:     name = "dns1"

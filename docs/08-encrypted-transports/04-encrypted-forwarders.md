@@ -475,7 +475,8 @@ Only the writer task writes to the TLS stream, and it writes each frame whole. A
 waiting cannot stop a write in the middle, so no part of a frame reaches the stream on its own.
 The channel to the writer holds at most 100 frames, the bound of the pending map.
 
-A write of one frame has a limit of `upstream_timeout_ms`. The write is `write_all` and then
+A write of one frame has a limit of the wait of a forwarder: `forwarder_timeout_ms`, or
+`upstream_timeout_ms` where that is absent (`11-console-parity/05-resolver-and-forwarders.md`). The write is `write_all` and then
 `flush`, under one deadline. `write_all` can return while the ciphertext still waits in `rustls`,
 so a deadline on it alone misses a blocked last frame. A write past that limit closes the
 connection. Every waiting query then fails with `ConnectionLost`. The entry that a caller
@@ -586,8 +587,9 @@ documentation of `quinn`, and the task holds it with a test.
 
 ### Timeouts
 
-One deadline covers the whole attempt, as `resolve_until` says today. That is `upstream_timeout_ms`,
-2000 by default. On a new connection it covers the TCP connect, the TLS handshake, the HTTP/2 or
+One deadline covers the whole attempt, as `resolve_until` says today. That is the wait of a
+forwarder: `forwarder_timeout_ms`, or `upstream_timeout_ms` where that is absent, 2000 by default
+(`11-console-parity/05-resolver-and-forwarders.md`). On a new connection it covers the TCP connect, the TLS handshake, the HTTP/2 or
 QUIC setup, and the answer. At 30 ms to a public operator, DoH needs about four round trips. That is
 120 ms, inside the budget.
 

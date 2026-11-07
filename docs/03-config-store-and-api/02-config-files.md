@@ -79,7 +79,9 @@ so in words before anybody reaches the validation.
 
 Some rules span two settings, and those are checked after both are read:
 `upstream_timeout_ms` must not outlive `resolution_deadline_ms`, or the timeout
-never fires and the second upstream is never tried, and `minimum_ttl` must not
+never fires and the second upstream is never tried. `forwarder_timeout_ms` must not
+outlive it either, for the same reason (`11-console-parity/05-resolver-and-forwarders.md`).
+`minimum_ttl` must not
 exceed `maximum_ttl`, because a floor above a ceiling is two rules that cannot
 both hold. A cross-field rule also means a setting cannot be tested alone: the
 test that walks each range holds the companion value, or it measures the wrong
