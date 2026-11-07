@@ -79,9 +79,11 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
 
 ### Words on the screen
 
-The label and the help of each field are not in this table. Each field has
-`settingsFields.node.<key>.label` and `settingsFields.node.<key>.help`. The words test makes sure
-that each field has both keys, and that neither is empty. Each help says in plain words what the
+The label, the short text and the help of each field are not in this table. Each field has
+`settingsFields.node.<key>.label`, `settingsFields.node.<key>.short` and
+`settingsFields.node.<key>.help`. The words test makes sure that each field has the three keys,
+and that none is empty. The short text is one sentence of at most 16 words that says what the
+setting does, with no fact that the help does not hold (decision 318). Each help says in plain words what the
 setting does, defines each term at its first use, such as DoT, the PROXY protocol, ACME and a time
 client, and ends with an example that starts with "For example" where that helps, such as an
 Android phone with "Private DNS" for "DNS over TLS addresses" (decision 241). An example names a
@@ -126,7 +128,7 @@ feature of a device or an app, and never another DNS server (decision 242).
   `readOnly` holds `console_listen` and `api_listen`. `tests/lib/drafts/rules.test.ts`: the
   restart mark is on `metrics_listen`, `udp_workers` and `clock_grace_minutes` only.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
-  that each `node.toml` field has a label and a help that are not empty.
+  that each `node.toml` field has a label, a short text and a help that are not empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
   `udp_workers` in the review list, and the read-only `api_listen`. The page at 360 px and wide,
   in both themes, and with the keyboard only.

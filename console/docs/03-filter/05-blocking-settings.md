@@ -93,8 +93,10 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 | `settings.list.file`                   | File                                                                                                                                                            |
 | `settings.list.setting`                | Setting                                                                                                                                                         |
 
-The label and the help of each setting are keys of `settingsFields.blocking.<key>.label` and
-`.help`, written from the descriptions of the server. Each help defines each term at its first
+The label, the short text and the help of each setting are keys of
+`settingsFields.blocking.<key>.label`, `.short` and `.help`, written from the descriptions of the
+server. The short text is one sentence of at most 16 words that says what the setting does, with
+no fact that the help does not hold (decision 318). Each help defines each term at its first
 use, such as the canary name and Private Relay, and ends with an example that starts with "For
 example" where that helps (decision 241). An example names a feature of a browser or a phone,
 and never another DNS server (decision 242).

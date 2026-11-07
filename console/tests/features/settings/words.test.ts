@@ -4,13 +4,13 @@ import { readFileSync } from "node:fs"
 // docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
 // (the This node page), and to the keys of the settings in the table of
 // docs/06-serve/04-zone-replication.md (the transfers of the DNS page). Each field of server.toml and node.toml in
-// lib/drafts/fields.ts has a label and a help in common.json. The tables
-// do not hold the label and the help, so the test checks them by key.
+// lib/drafts/fields.ts has a label, a short text and a help in common.json.
+// The tables do not hold them, so the test checks them by key.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { families, keys } from "../../../lib/api/keys.ts"
-import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { FIELDS, fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -108,11 +108,11 @@ for (const file of ["server", "node", "blocking"] as const) {
     }
   })
 
-  test(`each field of ${file}.toml has a label and a help that are not empty`, () => {
+  test(`each field of ${file}.toml has a label, a short text and a help that are not empty`, () => {
     const fields = fieldsOf(file)
     assert.equal(fields.length, COUNTS[file])
     for (const field of fields) {
-      for (const part of ["label", "help"]) {
+      for (const part of ["label", "short", "help"]) {
         const text = english(`settingsFields.${file}.${field.key}.${part}`)
         assert.equal(typeof text, "string", `${field.key}.${part}`)
         assert.notEqual((text as string).trim(), "", `${field.key}.${part}`)
@@ -120,6 +120,27 @@ for (const file of ["server", "node", "blocking"] as const) {
     }
   })
 }
+
+// Decision 318: the short text under the label of a setting is one sentence
+// of at most 16 words, and the whole help opens from the button beside the
+// label. The short text says no more than the help, so it is never longer.
+// Where the help is that one sentence, the two are the same, and the row has
+// no button (features/settings/field.tsx).
+const SHORT_WORDS = 16
+
+test("the short text of each field is one sentence of at most 16 words, no longer than its help", () => {
+  for (const field of FIELDS) {
+    const names = `settingsFields.${field.file}.${field.key}`
+    const short = english(`${names}.short`)
+    const help = english(`${names}.help`)
+    assert.equal(typeof short, "string", names)
+    assert.equal(typeof help, "string", names)
+    const text = short as string
+    assert.ok(text.split(/\s+/).length <= SHORT_WORDS, `${names}.short has more than ${SHORT_WORDS} words`)
+    assert.match(text, /^[^.!?]*(\.[^\s.!?][^.!?]*)*\.$/, `${names}.short is not one sentence`)
+    assert.ok(text.length <= (help as string).length, `${names}.short is longer than its help`)
+  }
+})
 
 test("the empty pages of the DNS and This node settings are gone", () => {
   assert.equal(english("emptyPage.dns"), undefined)

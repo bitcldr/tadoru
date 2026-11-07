@@ -148,11 +148,13 @@ rows.
 
 ### Words on the screen
 
-The label and the help of each field are not in this table. Each field has
-`settingsFields.server.<key>.label` and `settingsFields.server.<key>.help`, such as
-`settingsFields.server.zones.retry.label`. A member of an entry of a list of tables has
-`settingsTableMembers.<table>.<member>.label` and `.help`. The words test makes sure that each
-field and each member has both keys, and that neither is empty. Each help says in plain words what
+The label, the short text and the help of each field are not in this table. Each field has
+`settingsFields.server.<key>.label`, `settingsFields.server.<key>.short` and
+`settingsFields.server.<key>.help`, such as `settingsFields.server.zones.retry.label`. A member of
+an entry of a list of tables has `settingsTableMembers.<table>.<member>.label` and `.help`. The
+words test makes sure that each field has the three keys and each member has both of its keys, and
+that none is empty. The short text is one sentence of at most 16 words that says what the setting
+does, with no fact that the help does not hold (decision 318). Each help says in plain words what
 the setting does, defines each term at its first use, such as upstream, time to live (TTL) and
 secondary server, and ends with an example that starts with "For example" where that helps
 (decision 241). Each fact comes from the manual of the server, or from its code where the manual
@@ -236,7 +238,8 @@ is silent.
   limits and the error across both columns under the label and the input, up to 64rem, and keeps
   the order of the parts (ADR-065).
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
-  that each `server.toml` field has a label and a help that are not empty.
+  that each `server.toml` field has a label, a short text and a help that are not empty. For each
+  field of `FIELDS`, the short text is one sentence of at most 16 words, no longer than its help.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned
   off `store_names` with its `info` toast, and a `viewer` with no inputs. The page at 360 px and
   wide, in both themes, and with the keyboard only.
