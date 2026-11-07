@@ -1873,6 +1873,10 @@ Decided 2026-10-03, before the first release and with no install outside the mai
   - `tadoru` is free on crates.io, and short for a command line: `tadoru reload`, `tadoru cache`.
   - Nobody ran a build under the old name but the maintainer, so no migration of paths or units
     ships. A machine that ran Ariadne moves its files by hand.
+- **Superseded in part by ADR-347:** the sentence that names the GitHub repository. The public
+  repository of the project is `TadoruDNS/tadoru`, and `bitcldr/tadoru` redirects to it. The
+  sentence on the redirect of the old URL of Ariadne is outside ADR-347, which did not check it
+  again.
 
 ## ADR-064: quinn pads every datagram of a DoQ connection (extends ADR-001)
 
@@ -10915,4 +10919,128 @@ landing fixes the number.
   - `00-project/01-architecture.md` gains the row of `outbound`. The glossary gains SOCKS5, the
     onion service and the outbound proxy, and the RFC index gains RFC 1929 and RFC 7617.
     `04-encrypted-forwarders.md` notes the change of its rule.
+  - The pages of `manual/` that the tasks of the feature file name change with those tasks.
+
+## ADR-347: The server can ask GitHub about once a day for a newer release, off by default, and never installs one (supersedes a line of ADR-063)
+
+Decided 2026-11-07 by Zeus (decisions 340, 355, 356 and 357) and by the maintainer (decision 351),
+for `11-console-parity/09-update-check.md`. Zeus chose the answers to the five questions of the
+feature and to the points of the review. The maintainer was away, and Zeus listed them for the
+maintainer's review. The maintainer named the public repository. The reviews are UC-P-001 to
+UC-P-013, UC-A-001 to UC-A-016, UC-C-001 to UC-C-003 and A347-A-001 to A347-A-011. The landing
+fixes the number.
+
+- **Context:**
+  - The status icon of the console and the Disk and API tab of This node wait for this check to
+    name a newer release. Today an operator learns of a release with a fix of security only by
+    watching the project.
+  - The REST API of GitHub lists the releases of a repository, newest first, in pages. An anonymous
+    client gets 60 requests an hour for each address. A public repository needs no token.
+  - The check asks a third party. GitHub learns the address of the node, or of its proxy, and the
+    version of the server.
+  - The tree names the repository under three owners. ADR-063 and the units of `packaging/` say
+    `bitcldr/tadoru`. The CI badge of `README.md` and the links of phase 10 say
+    `Tadoru-DNS/tadoru`. The remote of the checkout says `TadoruDNS/tadoru`.
+  - The API of GitHub, read with the credentials of the maintainer, gives one full name for all
+    three: `TadoruDNS/tadoru`, the repository with the id 1350953204. The two old names redirect to
+    it. The owner `Tadoru-DNS` was renamed `TadoruDNS`, and the rename freed the old name.
+  - The repository is private today, so the anonymous feed answers 404. A 404 does not tell a
+    private repository from a missing one.
+  - The release of the console that the server pins is in `TadoruDNS/tadoru-console`
+    (`crates/console-files/console.toml`).
+  - ADR-346 gives each request of the server a route, and puts the kind `updates` among those that
+    go through the proxy by default. Each request selects its own route, and the next request takes
+    a new password.
+  - The server has no release yet: the repository holds no tag `v...`.
+- **Decision:**
+  1. `update_check` in `node.toml`, `false` by default, turns the check on. Each node has its own
+     switch, because each node runs its own binary. `update_prereleases`, `false` by default, lets
+     a pre-release count. A node that runs a pre-release counts pre-releases whatever it says.
+  2. The check reads one fixed feed: the releases of the public repository of the project,
+     `TadoruDNS/tadoru`, at `api.github.com`. That is the full name that GitHub gives. The feed is a
+     constant of the binary, and no setting changes it. A test holds the owner and the name of the
+     constant to the `repository` of `Cargo.toml`. A test hands the task another feed through its
+     constructor.
+  3. Each page takes the route of the kind `updates` of ADR-346. Before each page, the task reads
+     `Routes` and the credential of the proxy again, and selects the route. The check reads at most
+     5 pages of 30 releases. It builds the address of each page from the constant, and never reads
+     the `Link` header. So it gives the newest eligible release among the 150 most recent, and an
+     older one is not seen. A page has a bound of 4 MiB and 30 seconds, and the whole check has 2
+     minutes.
+  4. The check follows no redirect and sends no token. So a moved repository fails the check with
+     `unavailable`, but only while nobody holds the old name. The project keeps every old owner
+     name held after a move, so that nobody else can take it.
+  5. GitHub learns the address of the node or of the proxy, and the version in the `User-Agent`.
+     Direct, the network path sees the address of GitHub and the name `api.github.com` in the TLS
+     handshake. The resolver of this machine learns the name too. Through a proxy, the request to
+     the proxy crosses the network in the clear, and the proxy learns the name. Nothing else goes to
+     GitHub: no name of the node, no setting and no token. Through a proxy with a user, the user and
+     the password go to the proxy in the clear (ADR-346).
+  6. A release's version comes from its tag alone: `v`, then a version of the grammar of Semantic
+     Versioning 2.0.0, with bounds on its length and its digits. A tag with build metadata is
+     refused. A release counts unless it is a draft. It is a pre-release where its tag has a
+     pre-release part, or where the feed says `prerelease: true`. The link of a release is built
+     from its tag. The check never reads `html_url`, the name or the notes of a release.
+  7. One task owns the schedule, each request and its connection. `ReleaseCheck` starts and stops
+     it through the handle of the runtime. The epoch and the report are one value under one mutex,
+     so a stopped task cannot publish. `ReleaseCheck::apply` runs inside `Reload::commit`, in the
+     order of the revisions. It does no IO, no asynchronous wait and no join, and it never fails.
+  8. Every deadline is on the monotonic clock. The first check runs 1 to 10 minutes after the
+     start. The next one runs 24 hours later, plus up to 1 hour. After a failure, the back-off runs
+     from 1 to 24 hours, with a random part of up to a quarter of it. After `limit`, the wait is the
+     larger of the back-off and the wait that GitHub names. The named wait is clamped to 24 hours,
+     and the same random part comes on top. The clamp belongs to the check, not to the shared
+     reader of `Retry-After`.
+  9. Any role with a session or a token reads the result in the field `update` of `GET /api/info`.
+     This is a choice: a viewer of the console also learns of a release. The field is present only
+     while the check is on.
+  10. The server names a release, and never downloads or installs one. The operator decides.
+- **What it changes of older rules:** the line of ADR-063 that names the GitHub repository
+  `bitcldr/tadoru`. The public repository of the project is `TadoruDNS/tadoru`. The rest of ADR-063
+  stands.
+- **Rejected:**
+  - The check on by default: GitHub then learns the address of each node whose operator never
+    asked for it.
+  - One switch in `server.toml` for every node: a node then cannot opt out, and each node runs its
+    own binary.
+  - A setting that names the feed, such as `update_check_url`: the reader of the answer then faces
+    any server that the setting names. A setting can also point the request at any address.
+  - Stable releases alone: a node on a pre-release then learns of nothing until the first stable
+    release. Every release: a node on a stable release is then told of each test build.
+  - A check every hour: it makes more requests, and many nodes behind one address reach the limit
+    of GitHub sooner.
+  - A route of its own for an operator or an admin: a viewer of the console is then never told.
+  - A redirect or a token: a moved or private repository then reaches the check by another way.
+  - A request by the id of the repository, `/repositories/{id}/releases`: the id survives a move,
+    but GitHub does not document that path (decision 356).
+  - One route for a whole check: a revision that adds a proxy during a check then still sends the
+    later pages direct (decision 357).
+  - A conditional request with an entity tag: a check costs a few requests a day, so it saves
+    nothing. An answer of 304 can also keep a release that new settings exclude (UC-P-004).
+  - The link of `html_url`: the feed then chooses the link that the console shows (UC-P-003).
+  - A `watch` of the revisions to drive the task: it can skip a value, so a quick off and on can be
+    lost (UC-P-005).
+  - `bitcldr/tadoru` or `Tadoru-DNS/tadoru` as the feed: each is an old name that only redirects,
+    and the check follows no redirect.
+- **Consequences:**
+  - The check finds nothing until the first release of the server. The pre-releases of today are
+    of the console, in another repository, which the check does not read.
+  - Until the repository is public, a check fails with `unavailable`. The check is off by default,
+    so that costs a failed check and nothing more.
+  - A move of the repository needs a new binary, because the feed is a constant. A binary of
+    before the move asks the old name. It gets `unavailable` while the old name redirects. If
+    somebody else takes the old name, that party can serve a false release to it. So the project
+    holds each old name. Today that is `bitcldr`, and `Tadoru-DNS`, which the rename freed.
+  - A viewer learns whether the check is on, and what it found. That is new to a viewer.
+  - While the feed holds fewer than 30 releases, some checks get a 403 past about 60 nodes behind
+    one address. Once a check reads 5 pages, that happens past about 12 nodes. The back-off takes
+    them.
+  - `Cargo.toml`, the CI badge of `README.md`, the clone commands of the manual and the
+    `Documentation=` lines of the units of `packaging/` name `TadoruDNS/tadoru`.
+  - The issues and the milestones live in `TadoruDNS/tadoru`. The old links of the feature files,
+    under `bitcldr` and `Tadoru-DNS`, work by redirect. An open task of the feature file aligns
+    them and the template of `00-project/04-doc-style.md`.
+  - `retry_after`, `http_date` and `days_from_civil` move from `acme` to `tadoru-core`, and `acme`
+    calls them. `acme` already depends on `tadoru-core`, so the crate map gains no edge.
+  - The binary gains `tokio-rustls`, with the feature `ring`, and `rand` as dependencies.
   - The pages of `manual/` that the tasks of the feature file name change with those tasks.

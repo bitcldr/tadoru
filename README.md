@@ -1,6 +1,6 @@
 # Tadoru
 
-[![CI](https://github.com/Tadoru-DNS/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/Tadoru-DNS/tadoru/actions/workflows/ci.yml)
+[![CI](https://github.com/TadoruDNS/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/TadoruDNS/tadoru/actions/workflows/ci.yml)
 
 A DNS (Domain Name System) server for a home network, written in Rust. 辿る (tadoru) is Japanese for following a path
 step by step, which is what a recursive resolver does from the root down to the answer.

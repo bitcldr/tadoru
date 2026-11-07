@@ -19,7 +19,7 @@ newer. Nothing else: the binary is static apart from the system C library, and S
 built in.
 
 ```bash
-git clone https://github.com/bitcldr/tadoru.git
+git clone https://github.com/TadoruDNS/tadoru.git
 cd tadoru
 cargo build --release
 ```

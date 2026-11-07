@@ -62,11 +62,18 @@ Two settings of `node.toml`, because each node runs its own binary:
 The feed is a constant of the binary: the owner and the name of the public repository of the
 project, and the host `api.github.com`. No setting changes it.
 
-**The identity of the repository is open.** `Cargo.toml` names `https://github.com/bitcldr/tadoru`,
-and the remote of the checkout names `TadoruDNS/tadoru`. The plan pass got a 404 from the anonymous
-feed. A 404 does not tell a private repository from a missing one. Task 2 gets the public identity
-from the maintainer, and ADR-347 names it. The check follows no redirect and sends no token, so a
-moved or private repository fails the check rather than reaching it by another way.
+**The identity of the repository.** The public repository is `TadoruDNS/tadoru`, the remote of the
+checkout (decision 351). The tree also names `bitcldr/tadoru` and `Tadoru-DNS/tadoru`. The API of
+GitHub gives `TadoruDNS/tadoru`, the repository with the id 1350953204, as the full name of all
+three. The two old names redirect to it (decision 355). ADR-347 names `TadoruDNS/tadoru`, and
+`Cargo.toml` names it as the home of the project. The repository is private today, so the
+anonymous feed answers 404, and the check fails with `unavailable` until it is public. A 404 does
+not tell a private repository from a missing one.
+
+The check follows no redirect and sends no token. So a moved repository fails the check with
+`unavailable`, but only while nobody holds the old name. A party that takes a freed old name can
+serve a false release to a binary of before the move. So the project keeps every old owner name
+held after a move (decision 356).
 
 The server has no release yet: the repository holds no tag `v...`. The console publishes its own
 pre-releases in its own repository, which this check does not read. So the check finds nothing until
@@ -77,11 +84,12 @@ of a test authority. No setting can do that.
 
 ### The path of a request (decision 340)
 
-1. At the start of each check, the task reads the `Routes` of the running revision, and the password
-   of the proxy with its generation (feature 08, "A change of the password"). So a password that
-   changes, or a proxy that a revision adds, applies to the next check.
+1. Before each page, the task reads the `Routes` of the running revision. It also reads the
+   password of the proxy with its generation (feature 08, "A change of the password"). So a
+   password that changes, or a proxy that a revision adds, applies to the next page (decision 357).
 2. The task builds the target: the name `api.github.com`, port 443, and its identity, the same name.
-3. It calls `Routes::select(updates, &target)` of feature 08.
+3. It calls `Routes::select(updates, &target)` of feature 08, for each page, as feature 08 does for
+   each request.
 4. Through a proxy, it calls `outbound::connect` with the name. The proxy resolves it, and this
    machine looks up nothing. It hands the credential for the tunnel alone. Where
    `outbound_proxy_user` is set, it follows feature 08 (review UC-C-003). With no password stored,
@@ -112,7 +120,8 @@ dependencies of the binary today.
   in the clear, as feature 08 says. Through SOCKS5, the name crosses it in the clear too. The proxy
   learns that the node reaches `api.github.com`.
 - Direct, the resolver of this machine learns the name `api.github.com`.
-- Nothing else goes: no name of the node, no setting, no token.
+- Nothing else goes to GitHub: no name of the node, no setting, no token. Through a proxy with a
+  user, the user and the password go to the proxy in the clear, as feature 08 says.
 
 ### The request and the answer
 
@@ -241,8 +250,8 @@ read then can find the old snapshot, with the check on, and no report. It then s
 `state: "waiting"` for that moment. The next read is right. `GET /api/info` shows `update` only
 where `update_check` is on in the snapshot that it reads.
 
-**The route.** Each check reads the `Routes` and the credential of now at its start, as above. A
-revision that changes the proxy applies to the next check.
+**The route.** Each page reads the `Routes` and the credential of now before it starts, as above. A
+revision that changes the proxy applies to the next page.
 
 ### When it runs (decision 340, Q4)
 
@@ -278,8 +287,9 @@ it, and the tests of it need no runtime.
 - The result lives in memory alone. A restart starts again with no result.
 
 The random parts spread the checks of one node over time. They do not keep many nodes behind one
-address under the limit of GitHub: past about 60 such nodes, some checks get a 403, and the back-off
-takes them. The manual says so.
+address under the limit of GitHub. While the feed holds fewer than 30 releases, a check is one
+request, and some checks get a 403 past about 60 such nodes. Once a check reads 5 pages, that
+happens past about 12 nodes. The back-off takes them. The manual says so.
 
 ### What the console reads (decision 340, Q5)
 
@@ -340,9 +350,9 @@ ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub abou
 newer release, off by default, and never installs one". Its points:
 
 1. Off by default, a setting of each node.
-2. One fixed feed, the releases of the public repository of the project, whose identity task 2 gets
-   from the maintainer. Through the route of `updates`, with bounded pages and bodies, no redirect
-   and no token.
+2. One fixed feed, the releases of the public repository of the project, `TadoruDNS/tadoru`, which
+   the maintainer named (decision 351). Through the route of `updates`, with bounded pages and
+   bodies, no redirect and no token.
 3. What the request tells GitHub, a proxy, the resolver of this machine and the network path: the
    name in the TLS handshake, and the request to the proxy in the clear. Nothing else goes.
 4. A release counts by a tag of a bounded grammar, its flags of pre-release are both read, and its
@@ -361,6 +371,12 @@ newer release, off by default, and never installs one". Its points:
    claim that the delay at a start saves many nodes behind one address. The field of `GET /api/info`
    is recorded as a chosen permission. The maintainer gives the identity of the public repository
    before ADR-347.
+2. 351 (the maintainer, 2026-11-07): the check reads the public repository `TadoruDNS/tadoru`, the
+   name of the remote of the checkout. `Cargo.toml` and the docs change to match it in task 2.
+3. 355 to 357 (Zeus, on autopilot, for the review of the maintainer, review A347-A-001, A347-A-002
+   and A347-A-007): GitHub gives `TadoruDNS/tadoru` for the three names of the tree. The project
+   keeps every old owner name held, and a request by the id of the repository is rejected. The
+   check selects its route before each page.
 
 ## Tasks
 
@@ -372,10 +388,12 @@ of about 400 changed lines of code and docs, with its tests on top. The estimate
 brackets.
 
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
-- [ ] 2. Docs: the identity of the public repository, from the maintainer, and ADR-347 in
-      `docs/00-project/02-decisions.md` with that identity. [about 100] (needs the answer of the
-      maintainer: the owner and the name of the repository, `bitcldr/tadoru` or
-      `TadoruDNS/tadoru`, review UC-P-010)
+- [x] 2. Docs: the identity of the public repository, from the maintainer, and ADR-347 in
+      `docs/00-project/02-decisions.md` with that identity. [about 100] The maintainer named
+      `TadoruDNS/tadoru` (decision 351, review UC-P-010). `Cargo.toml`, the CI badge of
+      `README.md`, the clone commands of `manual/building.md` and `manual/install.md`, and the
+      `Documentation=` lines of `packaging/tadoru.service` and
+      `packaging/tadoru-clock-chrony.service` name it too.
 - [ ] 3. `tadoru-core`: the version, its grammar and its bounds, the order of section 11, and the
       choice of the newest release from a set with its flags and the running version. No IO. Tests:
       - the tables of section 11, and the pairs that are equal
@@ -401,9 +419,9 @@ brackets.
       - the back-off, its random part, and the larger of it and a named wait [about 300]
 - [ ] 5. `tadoru`: the request of the pages through the route of `updates`, with the bounds of a
       page, of a body and of the time, the reading of the answer, the reasons, and the link built
-      from the tag. The credential read at the start of each check. `tokio-rustls` with `ring` moves
-      to the dependencies of the binary. No task runs it yet. Needs the connector of feature 08 (its
-      tasks 3 to 6). Tests against a fake feed:
+      from the tag. The route and the credential read before each page. `tokio-rustls` with `ring`
+      moves to the dependencies of the binary. No task runs it yet. Needs the connector of feature
+      08 (its tasks 3 to 6). Tests against a fake feed:
       - through a fake proxy of each kind, with the feed under a name of `.invalid` that the proxy
         maps to it: the check reads it, and the lookup fixture and the direct connect are never
         called.
@@ -421,7 +439,9 @@ brackets.
         the page reads, and the entry is skipped
       - an eligible release on page 2, and a stop at page 5
       - a redirect: not followed
-      - the request carries the `User-Agent` and nothing of the node beyond it [about 400]
+      - the request carries the `User-Agent` and nothing of the node beyond it
+      - the owner and the name of the feed constant match those of `env!("CARGO_PKG_REPOSITORY")`
+        [about 400]
 - [ ] 6. `tadoru` and `api`: `ReleaseCheck` with its runtime handle, and the task that owns the
       check and its connection. The epoch and the report under one lock, the deadlines as `Instant`,
       the kept set, and the types of the report in `api`. `rand` joins the dependencies of the
@@ -450,17 +470,23 @@ brackets.
         the direct connect are never called
       - `updates` taken out of `outbound_proxy_for`: the check goes direct
       - a revision that adds the proxy: the next check takes it
+      - a revision that adds a proxy between page 1 and page 2: page 2 goes through it
       - each state of the table, with a viewer, an operator and an admin, and a 401 with no
         credential [about 400]
+- [ ] 8. Docs: the issue and milestone links of the feature files, under `bitcldr/tadoru` and
+      `Tadoru-DNS/tadoru`, and the template of `docs/00-project/04-doc-style.md` name
+      `TadoruDNS/tadoru`. The old links work by redirect until then (review A347-A-004). The
+      "Tracking on GitHub" part of `AGENTS.md` is for Zeus and the maintainer. [about 100]
 
 Notes for Zeus:
 
-- 7 tasks: 1 of docs, 1 of an ADR, 5 of code and tests. Of high risk: 2 (an ADR), 4 (a reader of
+- 8 tasks: 2 of docs, 1 of an ADR, 5 of code and tests. Of high risk: 2 (an ADR), 4 (a reader of
   network input moved), 5, 6 and 7 (a request to a third party from a setting, its route, its
-  cancellation, and what each role reads). Of medium risk: 1 and 3.
-- Task 2 needs an answer of the maintainer: the public identity of the repository. The check is off
-  by default, so a wrong identity costs a failed check, `unavailable`, and nothing more. That is the
-  safe default while the answer waits.
+  cancellation, and what each role reads). Of medium risk: 1 and 3. Of low risk: 8, a change of
+  links.
+- The maintainer named the public repository for task 2: `TadoruDNS/tadoru` (decision 351). The
+  check is off by default, so a private repository costs a failed check, `unavailable`, and nothing
+  more. An old owner name that somebody else takes costs more, so the project holds each one.
 - Tasks 3 to 6 land dormant. Task 7 turns them on with the settings, and alone calls `apply`.
 
 ## Testing
