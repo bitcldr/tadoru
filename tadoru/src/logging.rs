@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use config::{LogFormat, LogLevel};
+use tracing::level_filters::LevelFilter;
 use tracing::span;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::Layered;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
@@ -48,6 +51,116 @@ pub(crate) fn env_filter(value: Option<&str>) -> (Option<EnvFilter>, Option<Stri
             )),
         ),
     }
+}
+
+/// The roots of the targets of the HTTP and QUIC libraries, which the log keeps at `info` where the
+/// level asks for more (ADR-348). A directive matches each target that starts with its name, so
+/// `quinn` covers `quinn_proto` and `quinn_udp`, `hyper` covers `hyper_util`, and `tower` covers
+/// `tower_http`. At `debug` and `trace` these libraries write each frame and each packet, which
+/// hides the lines of the server. The input and output libraries `mio` and `notify` are outside
+/// the list.
+const QUIET_LIBRARIES: [&str; 7] = [
+    "h2",
+    "h3",
+    "hyper",
+    "quinn",
+    "rustls",
+    "tokio_rustls",
+    "tower",
+];
+
+/// The targets that a filter names, as the filter itself reads them. `EnvFilter` writes the
+/// directives it parsed (`Display`) as `target=level`, `target[span]=level`, `[span]=level`, or a
+/// bare level. The text is cut at every comma, because a span name can hold a `[` that the
+/// display does not escape, so that counting brackets loses a separator. A piece names a target
+/// where it holds a `=` and has text before its first `[` or `=`. A piece that a comma cut from
+/// inside a span or a field can only add a name, and a name only lifts the cap of a root.
+fn named_targets(filter: &EnvFilter) -> Vec<String> {
+    filter
+        .to_string()
+        .split(',')
+        .filter(|piece| piece.contains('='))
+        .map(|piece| {
+            piece
+                .split(['[', '='])
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        })
+        .filter(|target| !target.is_empty())
+        .collect()
+}
+
+/// The cap as a layer. It acts on events alone: a span always passes, because the `EnvFilter` needs
+/// the spans that its directives name, and a span that the cap disabled would hide the `warn` and
+/// `error` events inside it.
+struct Cap {
+    targets: Targets,
+    /// The most that the `EnvFilter` shows, which is the level hint of the cap.
+    most: LevelFilter,
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Cap {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
+        metadata.is_span()
+            || self
+                .targets
+                .would_enable(metadata.target(), metadata.level())
+    }
+
+    fn register_callsite(
+        &self,
+        metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        match metadata.is_span()
+            || self
+                .targets
+                .would_enable(metadata.target(), metadata.level())
+        {
+            true => tracing::subscriber::Interest::always(),
+            false => tracing::subscriber::Interest::never(),
+        }
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Some(self.most)
+    }
+}
+
+/// The cap of [`QUIET_LIBRARIES`], to be anded with the `EnvFilter`: each root is held at `info`,
+/// and every other target is allowed up to `most`, the most that the `EnvFilter` shows, so that
+/// the cap never shows what the `EnvFilter` hides and adds nothing to the level hint. A directive
+/// of a span cannot lift it, because the `EnvFilter` checks the span scope and the cap does not.
+/// Only a target of the operator in the same family lifts a root, whichever way the prefix goes:
+/// `quinn=debug` would otherwise leave a more specific `quinn_proto=info` in force, and so the
+/// root is left out.
+fn cap(named: &[String], most: LevelFilter) -> Cap {
+    let held = most.min(LevelFilter::INFO);
+    let targets = QUIET_LIBRARIES
+        .into_iter()
+        .filter(|library| {
+            !named
+                .iter()
+                .any(|target| library.starts_with(target.as_str()) || target.starts_with(library))
+        })
+        .fold(Targets::new().with_default(most), |targets, library| {
+            targets.with_target(library, held)
+        });
+    Cap { targets, most }
+}
+
+/// The cap that goes with a filter that the environment wrote.
+fn cap_of(filter: &EnvFilter) -> Cap {
+    cap(
+        &named_targets(filter),
+        filter.max_level_hint().unwrap_or(LevelFilter::TRACE),
+    )
+}
+
+/// The filter of a `log_level`. Its cap is made from it, by [`cap_of`], wherever the filter is set.
+fn level_filter(level: LogLevel) -> EnvFilter {
+    EnvFilter::new(level.word())
 }
 
 /// The format for a value of [`FORMAT_ENV`]: the format where the value reads, and `None` where the
@@ -145,6 +258,8 @@ where
 /// The handles that change the log after it starts.
 pub(crate) struct Log {
     filter: reload::Handle<EnvFilter, Registry>,
+    /// The cap of the HTTP and QUIC libraries, which reloads with the filter (ADR-348).
+    cap: reload::Handle<Cap, Layered<reload::Layer<EnvFilter, Registry>, Registry>>,
     /// Whether the JSON form writes events, shared with the layer.
     json_on: Arc<AtomicBool>,
     /// Whether the environment chose the level, and so the file does not.
@@ -239,8 +354,10 @@ where
 {
     let level_fixed = level.is_some();
     let format_fixed = format.is_some();
-    let (filter_layer, filter) =
-        reload::Layer::new(level.unwrap_or_else(|| EnvFilter::new(found.0.word())));
+    let env = level.unwrap_or_else(|| level_filter(found.0));
+    let held = cap_of(&env);
+    let (filter_layer, filter) = reload::Layer::new(env);
+    let (cap_layer, cap) = reload::Layer::new(held);
     let json_on = Arc::new(AtomicBool::new(
         format.unwrap_or(found.1) == LogFormat::Json,
     ));
@@ -255,9 +372,13 @@ where
     // The filter is the inner layer, so that the level hint of the subscriber is the level of the
     // filter and not the unknown one of the forms. A level that no layer shows is then dropped
     // before it reaches the forms, and the `log` bridge drops it before it reaches the subscriber.
-    let subscriber = Registry::default().with(filter_layer).with(forms);
+    let subscriber = Registry::default()
+        .with(filter_layer)
+        .with(cap_layer)
+        .with(forms);
     let log = Log {
         filter,
+        cap,
         json_on,
         level_fixed,
         format_fixed,
@@ -280,6 +401,14 @@ where
 }
 
 impl Log {
+    /// Set the filter and, with it, the cap that its level allows. The cap follows the filter, so
+    /// a filter is never set without it.
+    pub(crate) fn reload(&self, filter: EnvFilter) -> Result<(), reload::Error> {
+        let held = cap_of(&filter);
+        self.filter.reload(filter)?;
+        self.cap.reload(held)
+    }
+
     /// Take the level and the format that a revision names. A value that the environment fixed is
     /// left alone, and the log says so, as a warning, once for each change of the file.
     pub(crate) fn apply(&self, node: &config::Node) {
@@ -304,7 +433,7 @@ impl Log {
                 }
                 // The new level is recorded only where it took effect, so that the next revision
                 // with the same value tries again.
-                match self.filter.reload(EnvFilter::new(level.word())) {
+                match self.reload(level_filter(level)) {
                     Ok(()) => {
                         applied.0 = level;
                         if !quieter {
@@ -568,6 +697,433 @@ mod tests {
         assert!(written.contains("changes nothing"), "{written}");
     }
 
+    /// One event of each real root target, as the libraries write them.
+    const ROOT_TARGETS: [&str; 9] = [
+        "h2::codec::framed_read",
+        "hyper_util::client::legacy",
+        "quinn::connection",
+        "quinn_proto::connection",
+        "quinn_udp",
+        "rustls::client::hs",
+        "tokio_rustls::common",
+        "tower::buffer",
+        "tower_http::trace",
+    ];
+
+    /// Write one debug event of each of [`ROOT_TARGETS`] and one of the server through `filter`,
+    /// and give back what the log wrote.
+    fn written_through(filter: Option<EnvFilter>, found: (LogLevel, LogFormat)) -> String {
+        let sink = Captured::default();
+        let (subscriber, _log) = build_from(filter, None, found, sink.writer());
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "tadoru", "server detail");
+            for_each_root(|target| match target {
+                "h2::codec::framed_read" => {
+                    tracing::debug!(target: "h2::codec::framed_read", "from {}", "h2::codec::framed_read")
+                }
+                "hyper_util::client::legacy" => {
+                    tracing::debug!(target: "hyper_util::client::legacy", "from {}", "hyper_util::client::legacy")
+                }
+                "quinn::connection" => {
+                    tracing::debug!(target: "quinn::connection", "from {}", "quinn::connection")
+                }
+                "quinn_proto::connection" => {
+                    tracing::debug!(target: "quinn_proto::connection", "from {}", "quinn_proto::connection")
+                }
+                "quinn_udp" => tracing::debug!(target: "quinn_udp", "from {}", "quinn_udp"),
+                "rustls::client::hs" => {
+                    tracing::debug!(target: "rustls::client::hs", "from {}", "rustls::client::hs")
+                }
+                "tokio_rustls::common" => {
+                    tracing::debug!(target: "tokio_rustls::common", "from {}", "tokio_rustls::common")
+                }
+                "tower::buffer" => {
+                    tracing::debug!(target: "tower::buffer", "from {}", "tower::buffer")
+                }
+                _ => tracing::debug!(target: "tower_http::trace", "from {}", "tower_http::trace"),
+            });
+        });
+        sink.lines().join("\n")
+    }
+
+    fn for_each_root(mut write: impl FnMut(&str)) {
+        for target in ROOT_TARGETS {
+            write(target);
+        }
+    }
+
+    /// An event of an HTTP or QUIC library at `debug` is dropped under `log_level`, and one of the
+    /// server is kept. Each real root target is quiet, and `info` of a library still shows.
+    #[test]
+    fn log_level_keeps_the_libraries_at_info() {
+        for level in [LogLevel::Debug, LogLevel::Trace] {
+            let written = written_through(None, (level, LogFormat::Text));
+            assert!(written.contains("server detail"), "{written}");
+            for target in ROOT_TARGETS {
+                assert!(
+                    !written.contains(&format!("from {target}")),
+                    "{target}: {written}"
+                );
+            }
+        }
+        let sink = Captured::default();
+        let (subscriber, _log) = build_from(
+            None,
+            None,
+            (LogLevel::Debug, LogFormat::Text),
+            sink.writer(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "h2", "h2 notice");
+        });
+        assert!(sink.lines().join("\n").contains("h2 notice"));
+    }
+
+    /// The cap never shows what the filter hides: at `warn` and `error` a library shows no `info`,
+    /// and its `warn` and `error` lines show at every level.
+    #[test]
+    fn the_cap_never_raises_a_level() {
+        for level in [LogLevel::Error, LogLevel::Warn] {
+            let sink = Captured::default();
+            let (subscriber, _log) =
+                build_from(None, None, (level, LogFormat::Text), sink.writer());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(target: "h2", "h2 notice");
+                tracing::warn!(target: "h2", "h2 warning");
+                tracing::error!(target: "h2", "h2 failure");
+            });
+            let written = sink.lines().join("\n");
+            assert!(!written.contains("h2 notice"), "{written}");
+            assert_eq!(
+                written.contains("h2 warning"),
+                level == LogLevel::Warn,
+                "{written}"
+            );
+            assert!(written.contains("h2 failure"), "{written}");
+        }
+        // The same holds for a value of the operator, whatever it says for every target.
+        let sink = Captured::default();
+        let (subscriber, _log) = build_from(
+            env_filter(Some("warn,debug ")).0,
+            None,
+            Default::default(),
+            sink.writer(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "h2", "h2 notice");
+            tracing::warn!(target: "h2", "h2 warning");
+        });
+        let written = sink.lines().join("\n");
+        assert!(!written.contains("h2 notice"), "{written}");
+        assert!(written.contains("h2 warning"), "{written}");
+    }
+
+    /// The cap holds in the log of `log_level` and of `TADORU_LOG` against a span directive, which
+    /// the filter checks before its targets, in both forms of a directive of a span (QL-C-003).
+    /// Only a name of the library lifts it. `warn` and `error` pass inside the span too.
+    #[test]
+    fn a_span_directive_cannot_lift_the_cap() {
+        for value in ["debug,[request]=trace", "debug,tadoru[request]=trace"] {
+            let sink = Captured::default();
+            let (subscriber, _log) = build_from(
+                env_filter(Some(value)).0,
+                None,
+                Default::default(),
+                sink.writer(),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::trace_span!("request");
+                let _entered = span.enter();
+                tracing::debug!(target: "h2::codec", "frame in a span");
+                tracing::trace!(target: "tower::buffer", "tower trace in a span");
+                tracing::warn!(target: "h2::codec", "warning in a span");
+                tracing::error!(target: "h2::codec", "error in a span");
+                tracing::debug!(target: "tadoru", "server in a span");
+                // Only the directive of the span enables this: a bare `debug` cannot.
+                tracing::trace!(target: "tadoru", "server trace in a span");
+                assert!(span.metadata().is_some(), "the span is enabled");
+            });
+            let written = sink.lines().join("\n");
+            assert!(!written.contains("frame in a span"), "{value}: {written}");
+            assert!(
+                !written.contains("tower trace in a span"),
+                "{value}: {written}"
+            );
+            assert!(written.contains("warning in a span"), "{value}: {written}");
+            assert!(written.contains("error in a span"), "{value}: {written}");
+            assert!(written.contains("server in a span"), "{value}: {written}");
+            assert!(
+                written.contains("server trace in a span"),
+                "{value}: {written}"
+            );
+        }
+        // A literal bracket in a span name, and a field pattern, before a name of the library.
+        for value in [
+            "debug,tadoru[[]=trace,h2[request]=trace",
+            "debug,tadoru[request{a=2}]=trace,h2=debug",
+        ] {
+            let written = written_through(env_filter(Some(value)).0, Default::default());
+            assert!(
+                written.contains("from h2::codec::framed_read"),
+                "{value}: {written}"
+            );
+        }
+        // Naming the library lifts the cap inside a span too.
+        let sink = Captured::default();
+        let (subscriber, _log) = build_from(
+            env_filter(Some("debug,h2=debug,[request]=trace")).0,
+            None,
+            Default::default(),
+            sink.writer(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::trace_span!("request");
+            let _entered = span.enter();
+            tracing::debug!(target: "h2::codec", "frame in a span");
+        });
+        assert!(sink.lines().join("\n").contains("frame in a span"));
+    }
+
+    /// The cap acts on events and never on spans (QL-C3-001): a span of a library that the filter
+    /// needs stays enabled, so its `warn` and `error` events show, and its `debug` and `trace`
+    /// events stay hidden. A `debug` span and a `trace` span of target `h2`, under a filter that is
+    /// off for every target and names the span alone.
+    #[test]
+    fn a_span_of_a_library_stays_enabled_for_the_events_in_it() {
+        for value in [
+            "off,[request]=trace",
+            "off,[request{id=1}]=trace",
+            "debug,[request]=trace",
+        ] {
+            let sink = Captured::default();
+            let (subscriber, _log) = build_from(
+                env_filter(Some(value)).0,
+                None,
+                Default::default(),
+                sink.writer(),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                let debug_span = tracing::debug_span!(target: "h2::proto", "request", id = 1);
+                let trace_span = tracing::trace_span!(target: "h2::proto", "request", id = 1);
+                for span in [debug_span, trace_span] {
+                    assert!(!span.is_disabled(), "{value}: the span is enabled");
+                    let _entered = span.enter();
+                    tracing::trace!(target: "h2::proto", "library trace in a span");
+                    tracing::debug!(target: "h2::proto", "library debug in a span");
+                    tracing::warn!(target: "h2::proto", "library warning in a span");
+                    tracing::error!(target: "h2::proto", "library error in a span");
+                }
+            });
+            let written = sink.lines().join("\n");
+            assert!(
+                !written.contains("library trace in a span"),
+                "{value}: {written}"
+            );
+            assert!(
+                !written.contains("library debug in a span"),
+                "{value}: {written}"
+            );
+            assert!(
+                written.contains("library warning in a span"),
+                "{value}: {written}"
+            );
+            assert!(
+                written.contains("library error in a span"),
+                "{value}: {written}"
+            );
+        }
+    }
+
+    /// The same, for the log of `log_level`: a revision to `debug` caps the libraries inside a span.
+    #[test]
+    fn the_cap_holds_in_a_span_under_log_level() {
+        let sink = Captured::default();
+        let (subscriber, log) =
+            build_from(None, None, (LogLevel::Info, LogFormat::Json), sink.writer());
+        tracing::subscriber::with_default(subscriber, || {
+            log.apply(&node("trace", "json"));
+            let span = tracing::trace_span!("request");
+            let _entered = span.enter();
+            tracing::debug!(target: "h2::codec", "frame in a span");
+            tracing::warn!(target: "h2::codec", "warning in a span");
+        });
+        let written = sink.lines().join("\n");
+        assert!(!written.contains("frame in a span"), "{written}");
+        assert!(written.contains("warning in a span"), "{written}");
+    }
+
+    /// What the filter reads from a value of the operator decides the cap, so a stray comma or a
+    /// space does not lift it (QL-C-001 and QL-C-002). A part that is empty is not a level, and a
+    /// target with a space in it names no library.
+    #[test]
+    fn a_value_with_stray_parts_keeps_the_cap() {
+        for value in [
+            "debug,",
+            ",debug",
+            "debug,,resolver=trace",
+            "trace,,",
+            "debug, info",
+            "debug,   ",
+            "debug, ,resolver=trace",
+            "warn,debug ",
+        ] {
+            let written = written_through(env_filter(Some(value)).0, Default::default());
+            for target in ROOT_TARGETS {
+                assert!(
+                    !written.contains(&format!("from {target}")),
+                    "{value:?}: {target}: {written}"
+                );
+            }
+        }
+        // A value that is only parts that are empty reads as the filter reads it, and so does a
+        // value that does not read.
+        assert!(env_filter(Some("debug,")).0.is_some());
+        assert!(env_filter(Some("resolver=loud")).0.is_none());
+    }
+
+    /// The names that a filter reads, as the cap sees them.
+    #[test]
+    fn the_cap_reads_the_targets_of_the_filter() {
+        let named = |value: &str| {
+            let mut targets = named_targets(&EnvFilter::try_new(value).unwrap());
+            targets.sort();
+            targets
+        };
+        assert_eq!(named("debug"), Vec::<String>::new());
+        assert_eq!(named("h2=debug"), ["h2"]);
+        assert_eq!(named("[request]=trace"), Vec::<String>::new());
+        assert_eq!(named("tadoru[request]=trace"), ["tadoru"]);
+        assert_eq!(named("h2[request{a=2}]=trace"), ["h2"]);
+        assert_eq!(named("debug,resolver"), ["resolver"]);
+        // A `[` in the name of a span does not hide the directive after it (QL-C3-002).
+        assert_eq!(
+            named("debug,tadoru[[]=trace,h2[request]=trace"),
+            ["h2", "tadoru"]
+        );
+        assert_eq!(
+            named("debug,tadoru[request{a=2}]=trace,h2=debug"),
+            ["h2", "tadoru"]
+        );
+    }
+
+    /// `TADORU_LOG` composes with the cap (ADR-348): the libraries stay at `info` under a level for
+    /// every target, and a name of the operator brings the library back.
+    #[test]
+    fn tadoru_log_composes_with_the_cap() {
+        let through = |value: &str| written_through(env_filter(Some(value)).0, Default::default());
+        let kept = |written: &str, target: &str| written.contains(&format!("from {target}"));
+        // A bare `debug` is capped.
+        let plain = through("debug");
+        assert!(plain.contains("server detail"), "{plain}");
+        assert!(!kept(&plain, "h2::codec::framed_read"), "{plain}");
+        // A name brings the library back, and only that family.
+        let named = through("debug,h2=debug");
+        assert!(kept(&named, "h2::codec::framed_read"), "{named}");
+        assert!(!kept(&named, "quinn::connection"), "{named}");
+        // `quinn` covers `quinn_proto` and `quinn_udp`, whichever way the prefix goes.
+        let quinn = through("debug,quinn=debug");
+        for target in ["quinn::connection", "quinn_proto::connection", "quinn_udp"] {
+            assert!(kept(&quinn, target), "{target}: {quinn}");
+        }
+        let proto = through("debug,quinn_proto=debug");
+        assert!(kept(&proto, "quinn_proto::connection"), "{proto}");
+        assert!(!kept(&proto, "tower::buffer"), "{proto}");
+        // The family is the operator's: a longer name leaves the root cap out.
+        assert!(kept(&proto, "quinn::connection"), "{proto}");
+        // A level of `warn` shows nothing of the server at debug.
+        let warn = through("warn");
+        assert!(!warn.contains("server detail"), "{warn}");
+        // A value with no level for every target is taken as written.
+        let only = through("resolver=debug");
+        assert!(!only.contains("server detail"), "{only}");
+        let info = through("info,h2=debug");
+        assert!(
+            kept(&info, "h2::codec::framed_read") && !info.contains("server detail"),
+            "{info}"
+        );
+        // A trailing level for every target is read too.
+        let late = through("h2=debug,trace");
+        assert!(kept(&late, "h2::codec::framed_read"), "{late}");
+        assert!(!kept(&late, "tower::buffer"), "{late}");
+    }
+
+    /// A revision that changes `log_level` keeps the libraries at `info`, to a louder level and
+    /// back to a quieter one.
+    #[test]
+    fn a_revision_keeps_the_quiet_directives() {
+        let sink = Captured::default();
+        let (subscriber, log) =
+            build_from(None, None, (LogLevel::Info, LogFormat::Text), sink.writer());
+        tracing::subscriber::with_default(subscriber, || {
+            log.apply(&node("debug", "text"));
+            tracing::debug!(target: "h2", "frame=Headers");
+            tracing::debug!(target: "tadoru", "server detail");
+            log.apply(&node("trace", "text"));
+            tracing::debug!(target: "h2", "frame=Data");
+            tracing::trace!(target: "tadoru", "server trace");
+            log.apply(&node("warn", "text"));
+            tracing::info!(target: "h2", "h2 notice after warn");
+            tracing::warn!(target: "h2", "h2 warning after warn");
+        });
+        let written = sink.lines().join("\n");
+        assert!(written.contains("server detail"), "{written}");
+        assert!(written.contains("server trace"), "{written}");
+        assert!(!written.contains("frame="), "{written}");
+        assert!(!written.contains("h2 notice after warn"), "{written}");
+        assert!(written.contains("h2 warning after warn"), "{written}");
+    }
+
+    /// A revision that raises the level also lets the records of the `log` crate through, such as
+    /// those of `notify`, which the start at `info` dropped (review QL-A-008). The `reload` of the
+    /// filter calls `log::set_max_level` itself, in `reload::Handle::modify` of tracing-subscriber
+    /// 0.3.23, after it rebuilds the interest of the callsites, so `apply` needs no call of its
+    /// own. It runs in a process of its own, because the bridge is global. The child prints a
+    /// marker after its assertions, and the parent needs it, because the harness exits with success
+    /// where `--exact` matches no test.
+    #[test]
+    fn a_louder_revision_reaches_the_records_of_the_log_crate() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "logging::tests::the_child_that_raises_the_level",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&status.stdout);
+        assert!(
+            status.status.success() && stdout.contains(CHILD_RAN),
+            "{stdout}{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
+
+    /// What the child prints after its assertions.
+    const CHILD_RAN: &str = "the child that raises the level ran to its end";
+
+    /// The child of the test above: the start at `info`, a revision at `debug`, and a `log::debug!`
+    /// record of `notify` that must reach the log.
+    #[test]
+    #[ignore = "a child of a_louder_revision_reaches_the_records_of_the_log_crate"]
+    fn the_child_that_raises_the_level() {
+        let sink = Captured::default();
+        let (subscriber, log) =
+            build_from(None, None, (LogLevel::Info, LogFormat::Text), sink.writer());
+        tracing_subscriber::util::SubscriberInitExt::try_init(subscriber).unwrap();
+        log::debug!(target: "notify", "before the revision");
+        log.apply(&node("debug", "text"));
+        log::debug!(target: "notify", "after the revision");
+        log::debug!(target: "h2::codec", "frame from the log crate");
+        let written = sink.lines().join("\n");
+        assert!(!written.contains("before the revision"), "{written}");
+        assert!(written.contains("after the revision"), "{written}");
+        assert!(!written.contains("frame from the log crate"), "{written}");
+        println!("{CHILD_RAN}");
+    }
+
     /// A variable that is set still wins over the file found on disk.
     #[test]
     fn the_environment_wins_over_the_file_on_disk() {
@@ -593,7 +1149,7 @@ mod tests {
         assert_eq!(LEVEL_ENV, "TADORU_LOG");
         let filter = |value| env_filter(value).0.map(|filter| filter.to_string());
         assert_eq!(filter(None), None);
-        assert_eq!(filter(Some("debug")).as_deref(), Some("debug"));
+        assert_eq!(filter(Some("info")).as_deref(), Some("info"));
         assert_eq!(
             filter(Some("resolver=debug")).as_deref(),
             Some("resolver=debug")

@@ -163,7 +163,20 @@ The server does not read `RUST_LOG`, which many programs written in Rust read, s
 another program of the host changes nothing here. Where `RUST_LOG` is set and `TADORU_LOG` is not,
 the server logs one warning at the start that says so.
 
-`log_level` takes one level for everything. `TADORU_LOG` takes one level for everything, a level per
+The HTTP and QUIC libraries stay at `INFO` where the level for every part is louder. This holds for
+`log_level` and for `TADORU_LOG` alike: at `"debug"` and `"trace"`, the log leaves out their debug
+and trace lines. Those lines dump each frame and each packet, and they hide the lines of the
+server. The names are `h2`, `h3`, `hyper`, `quinn`, `rustls`, `tokio_rustls` and `tower`, and a
+name covers each target that starts with it: `quinn` covers `quinn_proto` and `quinn_udp`, `hyper`
+covers `hyper_util`, and `tower` covers `tower_http`. Their `WARN` and `ERROR` lines still show.
+The rule leaves out `mio` and `notify`, which are not HTTP or QUIC libraries.
+
+To get the lines of a library back, name it in `TADORU_LOG`, such as `TADORU_LOG=debug,h2=debug`.
+A name also brings back its family: `quinn=debug` brings back `quinn_proto`, and `quinn_proto=debug`
+brings back `quinn` as well. Only a name of the library does it. A level for one span, such as
+`[request]=trace`, does not. `log_level` has no such name, so it cannot bring a library back.
+
+`log_level` takes one level for everything else. `TADORU_LOG` takes one level for everything, a level per
 target, or both, in the syntax of `RUST_LOG`. A comma separates the parts, and the most specific
 part wins:
 
@@ -172,6 +185,7 @@ part wins:
 | `info`                              | The default                                                       |
 | `warn`                              | Only what went wrong                                              |
 | `info,pipeline=debug`               | The default, and every detail of the query path                   |
+| `debug,h2=debug`                    | Every detail of the server, and the frames of `h2` too            |
 | `info,resolver=debug`               | The default, and the detail of each upstream question and walk    |
 | `info,server=trace,pipeline=trace`  | Each query, from its transport through to its answer              |
 

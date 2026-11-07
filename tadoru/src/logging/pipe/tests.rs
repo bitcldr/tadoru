@@ -484,7 +484,7 @@ fn a_hidden_warning_keeps_its_count() {
     // this thread has none of its own.
     let reload = |filter: &str| {
         tracing::dispatcher::with_default(&dispatch, || {
-            log.filter.reload(EnvFilter::new(filter)).unwrap();
+            log.reload(EnvFilter::new(filter)).unwrap();
         });
     };
     reload("warn,tadoru::logging=off");
