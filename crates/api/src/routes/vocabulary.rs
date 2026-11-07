@@ -131,6 +131,24 @@ pub enum SourceReportState {
     Empty,
 }
 
+/// What the rules of one blocklist source do: `block` or `allow`, the words of `action` on a
+/// pattern rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceAction {
+    Block,
+    Allow,
+}
+
+impl From<blocklist::Action> for SourceAction {
+    fn from(action: blocklist::Action) -> Self {
+        match action {
+            blocklist::Action::Block => Self::Block,
+            blocklist::Action::Allow => Self::Allow,
+        }
+    }
+}
+
 /// Whether blocking is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -478,6 +496,16 @@ mod tests {
             assert_eq!(state.label(), literal);
         }
         assert_eq!(listed("RevisionState"), commands.map(|(_, w)| w));
+
+        let actions = [
+            (blocklist::Action::Block, "block"),
+            (blocklist::Action::Allow, "allow"),
+        ];
+        for (action, literal) in actions {
+            assert_eq!(word(SourceAction::from(action)), literal);
+            assert_eq!(action.word(), literal);
+        }
+        assert_eq!(listed("SourceAction"), actions.map(|(_, w)| w));
     }
 
     /// Each word that the schema lists reads back to the value of the source type whose label is

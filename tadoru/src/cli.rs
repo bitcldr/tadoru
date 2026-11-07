@@ -5204,7 +5204,10 @@ fn duration_as_words(seconds: u64) -> String {
 struct Reported {
     id: String,
     origin: String,
+    /// What its rules do, `block` or `allow`. `None` where the answer did not say.
+    action: Option<String>,
     state: String,
+    /// The rules of its action that it serves.
     rules: Option<u64>,
     bytes: Option<u64>,
     fetched_at: Option<i64>,
@@ -5265,41 +5268,59 @@ fn status(roots: &Roots, only: Option<&str>) -> Result<(), String> {
 /// A row would need the widest URL and the longest refusal in it, and a refusal is a sentence. What
 /// an operator reads first is the state, so it is on the first line beside the id.
 fn say_source(row: &Reported) {
-    println!("{}  {}", row.id, row.state);
-    println!("  from     {}", row.origin);
-    match (row.rules, row.bytes) {
+    print!("{}", source_block(row));
+}
+
+/// The lines of `say_source`, each with its end of line.
+///
+/// The action is its own line under the origin, so every line of a block source of before reads as
+/// it did, and the count beside `serving` is a count of the rules of that action.
+fn source_block(row: &Reported) -> String {
+    let mut lines = vec![
+        format!("{}  {}", row.id, row.state),
+        format!("  from     {}", row.origin),
+    ];
+    if let Some(action) = &row.action {
+        lines.push(format!("  action   {action}"));
+    }
+    lines.push(match (row.rules, row.bytes) {
         (Some(rules), Some(bytes)) => {
-            println!("  serving  {rules} rules, {}", bytes_as_words(bytes))
+            format!("  serving  {rules} rules, {}", bytes_as_words(bytes))
         }
-        _ => println!("  serving  nothing"),
-    }
+        _ => String::from("  serving  nothing"),
+    });
     if let Some(at) = row.fetched_at {
-        println!("  body     arrived {}", when(at));
+        lines.push(format!("  body     arrived {}", when(at)));
     }
-    match (&row.last_state, row.checked_at) {
-        (Some(state), Some(at)) => println!("  last     {state}, {}", when(at)),
-        _ => println!("  last     nothing has read it yet"),
-    }
+    lines.push(match (&row.last_state, row.checked_at) {
+        (Some(state), Some(at)) => format!("  last     {state}, {}", when(at)),
+        _ => String::from("  last     nothing has read it yet"),
+    });
     if let Some(at) = row.succeeded_at {
-        println!("  answered {}", when(at));
+        lines.push(format!("  answered {}", when(at)));
     }
     if let Some(every) = row.interval_minutes {
-        println!("  read     every {every} minutes");
+        lines.push(format!("  read     every {every} minutes"));
     }
     if let Some(problem) = &row.problem {
-        println!("  problem  {problem}");
+        lines.push(format!("  problem  {problem}"));
     }
     if let Some(refused) = &row.refused {
-        println!("  refused  {refused}");
-        println!(
+        lines.push(format!("  refused  {refused}"));
+        lines.push(format!(
             "           accept it with: blocklist accept {} --checksum {refused}",
             row.id
-        );
-        println!("           (with the same roots you gave this command)");
+        ));
+        lines.push(String::from(
+            "           (with the same roots you gave this command)",
+        ));
     }
     if row.stored == Some(false) {
-        println!("  note     the content is not on disk, so a start will read it again");
+        lines.push(String::from(
+            "  note     the content is not on disk, so a start will read it again",
+        ));
     }
+    lines.into_iter().map(|line| line + "\n").collect()
 }
 
 /// Bytes as a person reads them, with the exact number where it is small.
@@ -5419,6 +5440,7 @@ fn reported_from(row: &serde_json::Value) -> Result<Reported, String> {
     Ok(Reported {
         id,
         origin: text("origin").unwrap_or_default(),
+        action: text("action"),
         state,
         rules: number(under("serving", "rules")),
         bytes: number(under("serving", "bytes")),
@@ -5471,11 +5493,11 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
         let stored = blocklist_sources::stored(&roots.state.path, source.id())
             .filter(|artifact| artifact.inputs == source.inputs())
             .filter(|artifact| {
-                let compiled = artifact.clone().compiled(source.exceptions());
+                let compiled = artifact.clone().compiled(source.scope());
                 blocklist::gate::admissible_stored(
                     &artifact.counts,
                     &compiled,
-                    blocklist::Action::Block,
+                    source.action(),
                     artifact.record.declared,
                     &blocking.limits_for(source),
                 )
@@ -5489,13 +5511,15 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
         rows.push(Reported {
             id: String::from(source.id().as_str()),
             origin,
+            action: Some(String::from(source.action().word())),
             state: String::from(state),
-            // Block rules, which is what the route answers under this name as well. The count of
-            // every rule includes the allow rules, and "4 rules" beside a list of five names is a
+            // The rules of the action of the source, which is what the route answers under this
+            // name as well: the block rules of a block source. The count of every rule includes
+            // the allow rules of a block source, and "4 rules" beside a list of five names is a
             // number nobody can place.
             rules: stored
                 .as_ref()
-                .map(|artifact| artifact.rules.block_rules() as u64),
+                .map(|artifact| artifact.rules.rules_of(source.action()) as u64),
             bytes: stored
                 .as_ref()
                 .map(|artifact| artifact.rules.bytes() as u64),
@@ -10853,6 +10877,79 @@ mod tests {
     fn submitted(roots: &Roots, name: &str, text: &str) {
         let manager = open(roots).unwrap();
         submit(&manager, name, text.to_string()).unwrap();
+    }
+
+    /// `tadoru blocklist status` with the server stopped counts the block rules of a block source,
+    /// as before a source had an action, and prints the action on a line of its own. The body holds
+    /// two block rules and one allow rule, so a count of every rule shows, and a floor of two that
+    /// counted the allow rule would refuse it. Break: count every rule of the artifact, pass
+    /// `Action::Allow` to the gate, or leave the action out of the row or of the lines.
+    #[test]
+    fn the_status_of_a_stopped_server_counts_the_rules_of_the_action() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"mixed\"\npath = \"blocklists/mixed.txt\"\nmin_rules = 2\n",
+        );
+        // After the revision, because its projection of the checkout keeps the files it holds.
+        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
+        std::fs::write(
+            roots.config.path.join("blocklists/mixed.txt"),
+            "ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n",
+        )
+        .unwrap();
+        let id = blocklist::SourceId::new("mixed").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+
+        let rows = status_offline(&roots).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "ok");
+        assert_eq!(rows[0].action.as_deref(), Some("block"));
+        assert_eq!(rows[0].rules, Some(2));
+        let lines = source_block(&rows[0]);
+        assert!(
+            lines.starts_with(
+                "mixed  ok\n  from     blocklists/mixed.txt\n  action   block\n  serving  2 rules, "
+            ),
+            "{lines}"
+        );
+    }
+
+    /// A row of the running server carries its action into the lines, and a row without one, from
+    /// a server of before, prints no action line. Break: read the action from another field, or
+    /// print the line where the row has none.
+    #[test]
+    fn a_row_of_the_server_carries_its_action() {
+        let row = serde_json::json!({
+            "id": "fixes",
+            "origin": "https://lists.example.com/a",
+            "action": "allow",
+            "state": "ok",
+            "serving": {"rules": 5, "bytes": 10},
+        });
+        let reported = reported_from(&row).unwrap();
+        assert_eq!(reported.action.as_deref(), Some("allow"));
+        assert_eq!(reported.rules, Some(5));
+        assert!(
+            source_block(&reported).contains(
+                "  from     https://lists.example.com/a\n  action   allow\n  serving  5 rules, \
+                 10 bytes\n"
+            ),
+            "{}",
+            source_block(&reported)
+        );
+
+        let mut older = row;
+        older.as_object_mut().unwrap().remove("action");
+        let reported = reported_from(&older).unwrap();
+        assert_eq!(reported.action, None);
+        assert!(
+            source_block(&reported)
+                .contains("  from     https://lists.example.com/a\n  serving  5 rules, 10 bytes\n"),
+            "{}",
+            source_block(&reported)
+        );
     }
 
     /// An export reads back in, which is the round trip an operator relies on.

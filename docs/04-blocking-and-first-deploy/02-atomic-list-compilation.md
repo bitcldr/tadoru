@@ -470,7 +470,9 @@ every other metric in the server follows that. The outcome label is the record's
 the four listed here, because `blocklist::record::State` gained `recompiled` and `failed` after this
 section was written.
 
-- `dns_blocklist_rules{source}` - rules in the current set, a gauge.
+- `dns_blocklist_rules{source}` - rules in the current set, a gauge. Note of 2026-11-06: the
+  gauge is now `dns_blocklist_rules{source, action}`, and it counts the rules of the action of the
+  source, with 0 for the other action (`11-console-parity/02-allow-and-block-lists.md`, task 4).
 - `dns_blocklist_bytes{source}` - compiled bytes, a gauge, so the total is visible.
 - `dns_blocklist_check_age_seconds{source}` - how long since a pass over the source worked, a
   gauge. This is the one to alert on. It was written here as the content's age, and what this build

@@ -173,6 +173,30 @@ an allow source with the action `allow` and the origin `source`, as it names a g
 today. `dns_blocked_total` is unchanged: a query that an allow source answers is not a blocked
 answer.
 
+As built in task 4:
+
+- `config::blocking::Source` holds `action`, which the check sets to `block` for every source
+  until task 5 reads the key. `Source::scope()` gives `exceptions` for a block source and
+  `Exceptions::Global` for an allow source. `Source::reading()` takes the action from it.
+  `Source::inputs()` does not change yet.
+- `load`, the two places of the pass and the offline status build each `Compiled` with
+  `scope()`, and the three gates and the offline status pass `action()`.
+- The row of `GET /api/blocking/sources` has `action`, the enum `SourceAction` of the schema,
+  with the words `block` and `allow`.
+- The sampler of the binary is `sample_sets`. It writes `dns_blocklist_rules` with the labels
+  `source` and `action`. It writes 0 for the other action of each source that the running
+  revision names, from the action that the configuration gives, before it looks for a set (review
+  LC-A-001). It writes the count of the action and `dns_blocklist_bytes` only where a set is held
+  under the key of the source. So a source with no set under its key keeps the count of its own
+  action of before, and a source that a revision removed keeps every value until the process
+  ends, as `manual/blocking.md` says. `dns_blocklist_bytes` keeps its one label.
+- `tadoru blocklist status` prints the action on a line `action` under `from`, so each line of
+  today stays as it was for a block source. A row of a server that sends no `action` prints no
+  such line.
+- The test of the fast path is in `pipeline`, beside `tests_nothing`, and changes no code there.
+  The fast path is not seen from outside that crate: a group that takes it answers as one that
+  tests and finds no block.
+
 ### The setting and the switch
 
 `enabled = false` in `blocking.toml` turns blocking off for every client, as a revision. Absent,
@@ -1002,7 +1026,7 @@ AB-A-021).
         source with `@@` lines gets the numbers of `Shrank` of today
       - mutations that the tests must catch: an allow compile that drops every rule, and one that
         keeps the block sets
-- [ ] 4. `config`, `blocklist-sources`, `api` and `tadoru`: the counts by action, with no key yet.
+- [x] 4. `config`, `blocklist-sources`, `api` and `tadoru`: the counts by action, with no key yet.
       `Source::action()`, `block` for every source until task 5, and `Source::scope()`. The four
       callers of `exceptions()` that build a `Compiled` take `scope()`. Each count of the table "The
       count of rules" reads the action: `serving.rules`, the health, `dns_blocklist_rules` with its

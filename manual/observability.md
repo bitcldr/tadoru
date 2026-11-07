@@ -554,11 +554,22 @@ These count the work of the recursive mode, which asks the authoritative servers
 | Metric                            | Type    | Labels              | What it counts                                         |
 | --------------------------------- | ------- | ------------------- | ------------------------------------------------------ |
 | `dns_blocked_total`               | counter | `group`, `source`   | Answers blocked, by client group and by the source that held the rule. `source` is `(entries)` for a name you wrote and `(regex)` for a pattern |
-| `dns_blocklist_rules`             | gauge   | `source`            | Rules that a source serves now                         |
+| `dns_blocklist_rules`             | gauge   | `source`, `action`  | Rules of its action that a source serves now. `action` is `block` or `allow`, and the series of the other action reads 0 |
 | `dns_blocklist_bytes`             | gauge   | `source`            | The memory the compiled list of a source takes         |
 | `dns_blocklist_check_age_seconds` | gauge   | `source`            | How long since a read of the source last worked        |
 | `dns_blocklist_passes_total`      | counter | `source`, `outcome` | Reads of a source, by how each one ended               |
 | `dns_blocking_disabled`           | gauge   |                     | 1 while blocking is turned off, and 0 while it is on   |
+
+`dns_blocklist_rules` counts the rules of the action of a source: the block rules of a list that
+blocks, which is every list today. The `@@` lines of a list that blocks are not in it. A list that
+the server serves has two series, one per action, and the series of the other action reads 0. A
+list that the configuration names reads 0 for the other action from the first sample, before any
+read of it. So when the action of a list changes, its old count reads 0 within ten seconds.
+
+A list keeps its last count in two cases: a list that you take out of the file, and a list whose
+settings changed while the set compiled under the new settings is not ready yet. The value stays
+until the next read of the list, or until the server restarts for a list that you took out. So a
+sum over the lists can count rules that no longer serve. The health line says which lists serve.
 
 ### DNSSEC and the clock
 

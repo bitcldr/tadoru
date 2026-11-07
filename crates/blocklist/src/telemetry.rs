@@ -11,7 +11,9 @@
 //! `02-atomic-list-compilation.md` wrote them with an `tadoru_` prefix, which is the older
 //! spelling from before that convention. The convention won, and the design file says so now.
 
-/// Rules in the set a source is serving, a gauge. Labelled by source.
+/// Rules of the action of a source in the set it is serving, a gauge. Labelled by source and by
+/// action, `block` or `allow`, and the series of the other action reads 0
+/// (`11-console-parity/02-allow-and-block-lists.md`).
 pub const RULES: &str = "dns_blocklist_rules";
 
 /// Bytes the compiled set of a source takes, a gauge. Labelled by source.

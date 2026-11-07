@@ -175,7 +175,7 @@ pub(crate) fn register() {
         cache::SPAN_BYTES => "Bytes accounted for by cached proofs of denial, excluding allocator overhead and dns_cache_accounted_bytes.",
         cache::SNAPSHOT_BYTES => "Size of the last written cache snapshot, in bytes.",
         cache::SNAPSHOT_LAST_WRITE => "Last successful cache snapshot write, as Unix time in seconds.",
-        blocklist::RULES => "Rules in the compiled set that each source serves now, by source.",
+        blocklist::RULES => "Rules of its action in the compiled set that each source serves now, by source and action. The other action reads 0.",
         blocklist::BYTES => "Bytes held by each source's compiled set, by source.",
         blocklist::CHECK_AGE => "Time since the last successful source check, in seconds, by source. This is not the age of the source content.",
         pipeline::BLOCKING_DISABLED => "Blocking state: 1 while blocking is off, and 0 while it is on.",

@@ -18295,6 +18295,36 @@ mod tests {
         assert!(matches!(judge("x.ads.test"), Judged::Blocked(Hit::Name(_))));
     }
 
+    /// A group whose source holds allow rules alone takes the fast path, because the fast path
+    /// counts block rules and not the rules of the action of a source
+    /// (`11-console-parity/02-allow-and-block-lists.md`). The control: one block rule in the same
+    /// source makes the group test. Break: count every rule of a set in `tests_nothing`.
+    #[test]
+    fn a_group_whose_sources_block_nothing_tests_nothing() {
+        let group_over = |block: &[&str]| {
+            let (rules, counts) = rules_of(block, &["ok.example.test", "fine.example.test"]);
+            let compiled = Arc::new(blocklist::Compiled {
+                id: blocklist::SourceId::new("fixes").expect("an id"),
+                rules,
+                scope: blocklist::Exceptions::Global,
+                counts,
+                inputs: blocklist::Checksum::new([5u8; 32]),
+            });
+            let group = Group {
+                sources: vec![blocklist::SourceKey::of(&compiled)],
+                ..Group::default()
+            };
+            let held = blocklist::Sources::empty().with(compiled);
+            (group, held)
+        };
+        let blocking = Blocking::default();
+
+        let (group, held) = group_over(&[]);
+        assert!(tests_nothing(&group, &blocking, &held, RecordType::A));
+        let (group, held) = group_over(&["ads.example.test"]);
+        assert!(!tests_nothing(&group, &blocking, &held, RecordType::A));
+    }
+
     /// A service whose blocklists hold these names, as one source and the operator's own
     /// entries, with these addresses and subnets bypassing every rule.
     fn blocking(

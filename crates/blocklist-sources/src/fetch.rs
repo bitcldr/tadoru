@@ -800,7 +800,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn status(status: u16) -> Self {
+        pub(crate) fn status(status: u16) -> Self {
             Self {
                 status,
                 headers: Vec::new(),
@@ -815,7 +815,7 @@ pub(crate) mod tests {
             self
         }
 
-        fn with(mut self, name: &str, value: &str) -> Self {
+        pub(crate) fn with(mut self, name: &str, value: &str) -> Self {
             self.headers.push((String::from(name), String::from(value)));
             self
         }
