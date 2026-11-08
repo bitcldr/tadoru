@@ -18,8 +18,10 @@ export type SettingsFile = "server" | "node" | "blocking"
 // `whole` is a whole number. `list` is a list of text, one entry on each
 // line. `ports` is exclude_ports: a number for one port, or text such as
 // 8000-8100 for a range. `table` is an array of tables, which the form shows
-// a list of entries, each edited in a dialog (C3).
-export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table"
+// a list of entries, each edited in a dialog (C3). `access` is a list of
+// addresses and subnets with deny entries that start with `!`, which the
+// form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts).
+export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access"
 
 export type FieldUnit = "bytes" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
@@ -123,6 +125,10 @@ function table(key: string): Entry {
   return { key, kind: "table" }
 }
 
+function access(key: string): Entry {
+  return { key, kind: "access" }
+}
+
 // The entries in the order of the page, so the review list keeps that order.
 export const FIELDS: readonly Field[] = [
   ...section("server", "resolution", [
@@ -212,8 +218,8 @@ export const FIELDS: readonly Field[] = [
     { key: "exclude_ports", kind: "ports" },
   ]),
   ...section("node", "whoCanAsk", [
-    list("allow_recursion"),
-    list("encrypted_allow_recursion"),
+    access("allow_recursion"),
+    access("encrypted_allow_recursion"),
     list("rate_bypass"),
     list("proxy_protocol_from"),
     list("ecs_trust"),
@@ -315,7 +321,13 @@ export function limitsPhrase(field: Field): Phrase[] {
   return parts
 }
 
-const COUNTED: Partial<Record<FieldKind, string>> = { list: "items", ports: "items", table: "items", text: "chars" }
+const COUNTED: Partial<Record<FieldKind, string>> = {
+  list: "items",
+  ports: "items",
+  table: "items",
+  access: "items",
+  text: "chars",
+}
 
 function wholePhrase({ least, most, unit }: Field): Phrase | null {
   const withUnit = unit === undefined ? "" : "Unit"

@@ -4,7 +4,7 @@
 // a conflict".
 
 import type { Notice } from "../feedback/toast.ts"
-import { editDraft, newDraft } from "./draft.ts"
+import { editDraft, newDraft, withoutLayoutEdits } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
 import { type Input, sameValue } from "./values.ts"
 
@@ -27,10 +27,17 @@ export function mergeAfterConflict(
   theirs: Readonly<Record<string, unknown>>,
   edits: Readonly<Record<string, Input>>,
 ): Merged {
-  // editDraft drops an edit that gives the value of theirs, with the same
-  // rule as an edit of the user.
+  // Where the other revision changed a setting, an edit of the layout alone
+  // changed nothing of base, so it is no edit of the user, and theirs wins.
+  // Where it did not, the edit stays, so a new empty row stays on the
+  // screen (decision 395). editDraft drops an edit that gives the value of
+  // theirs, with the same rule as an edit of the user, and the second pass
+  // drops a layout of rows that gives theirs.
+  const changed = Object.keys(edits).filter((key) => !sameValue(base[key] ?? null, theirs[key] ?? null))
+  const own = withoutLayoutEdits({ ...newDraft(base, undefined), edits }, changed).edits
   let draft = newDraft(theirs, undefined)
-  for (const [key, input] of Object.entries(edits)) draft = editDraft(draft, key, input)
+  for (const [key, input] of Object.entries(own)) draft = editDraft(draft, key, input)
+  draft = withoutLayoutEdits(draft, changed)
   const conflicts = FIELDS.filter(
     (field) => Object.hasOwn(draft.edits, field.key) && !sameValue(base[field.key] ?? null, theirs[field.key] ?? null),
   ).map((field) => field.key)

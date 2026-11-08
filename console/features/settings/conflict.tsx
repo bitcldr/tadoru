@@ -3,9 +3,8 @@ import { useTranslation } from "react-i18next"
 import { ValueView } from "@/features/settings/value"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import type { Choice, Conflict } from "@/lib/drafts/conflicts"
+import { type Choice, type Conflict, mineShown, type Shown } from "@/lib/drafts/conflicts"
 import type { Field } from "@/lib/drafts/fields"
-import { valueOf } from "@/lib/drafts/values"
 
 type ConflictChoiceProps = {
   // The id of the group, for the focus after a merge.
@@ -28,15 +27,13 @@ export function conflictId(settingId: string): string {
 // (01-forms.md).
 export function ConflictChoice({ id, field, conflict, theirs, onPick }: ConflictChoiceProps) {
   const { t } = useTranslation()
-  // The value of the user, as the save would send it. An input that does
-  // not parse shows as it was typed.
-  const parsed = valueOf(field, conflict.mine)
-  const choices: { pick: Choice; label: string; value: unknown; sent: boolean }[] = [
-    { pick: "mine", label: t("settings.yourValue"), value: parsed.ok ? parsed.value : conflict.mine, sent: true },
+  // The value of the user, as the save would send it, or as it was typed.
+  const choices: { pick: Choice; label: string; shown: Shown; sent: boolean }[] = [
+    { pick: "mine", label: t("settings.yourValue"), shown: mineShown(field, conflict.mine), sent: true },
     {
       pick: "theirs",
       label: t("settings.theirValue", { revision: conflict.revision ?? "" }),
-      value: theirs,
+      shown: { value: theirs },
       sent: false,
     },
   ]
@@ -54,7 +51,7 @@ export function ConflictChoice({ id, field, conflict, theirs, onPick }: Conflict
           <RadioGroupItem value={choice.pick} className="mt-0.5" />
           <span className="flex min-w-0 flex-col items-start gap-1">
             <span>{choice.label}</span>
-            <ValueView value={choice.value} field={field} sent={choice.sent} />
+            <ValueView value={choice.shown.value} shape={choice.shown.shape} field={field} sent={choice.sent} />
           </span>
         </Label>
       ))}

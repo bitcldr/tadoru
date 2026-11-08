@@ -88,3 +88,37 @@ test("a newer read keeps the edits on top of it, as after a 409", () => {
   assert.deepEqual(merged.edits, { forwarders: "8.8.8.8", "zones.retry": "600" })
   assert.deepEqual(merged.conflicts, ["zones.retry"])
 })
+
+// docs/07-parity/01-new-settings.md, "The access list": the rows of base and
+// an empty row give the value of base. Where the other revision changed the
+// list, the edit goes and theirs wins, with no conflict (CA-A-001). Where it
+// did not, the edit stays, so the row stays on the screen (decision 395).
+test("an access edit of the layout alone goes where theirs changed the list, and gives no conflict", () => {
+  const base = { allow_recursion: ["10.0.0.0/8"] }
+  const rows = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]'
+  assert.deepEqual(mergeAfterConflict(base, { allow_recursion: ["192.168.0.0/16"] }, { allow_recursion: rows }), {
+    edits: {},
+    conflicts: [],
+  })
+  // The second pass: rows that give the new value of theirs go too.
+  const theirsRows = '[{"deny":false,"entry":"192.168.0.0/16"},{"deny":false,"entry":""}]'
+  assert.deepEqual(mergeAfterConflict(base, { allow_recursion: ["192.168.0.0/16"] }, { allow_recursion: theirsRows }), {
+    edits: {},
+    conflicts: [],
+  })
+  // A real edit of the rows still gives a conflict.
+  const deny = '[{"deny":true,"entry":"10.0.0.0/8"}]'
+  assert.deepEqual(mergeAfterConflict(base, { allow_recursion: ["192.168.0.0/16"] }, { allow_recursion: deny }), {
+    edits: { allow_recursion: deny },
+    conflicts: ["allow_recursion"],
+  })
+})
+
+test("an access edit of the layout alone stays where theirs did not change the list", () => {
+  const base = { allow_recursion: ["10.0.0.0/8"], max_retries: 2 }
+  const rows = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]'
+  assert.deepEqual(mergeAfterConflict(base, { ...base, max_retries: 3 }, { allow_recursion: rows }), {
+    edits: { allow_recursion: rows },
+    conflicts: [],
+  })
+})

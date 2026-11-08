@@ -124,6 +124,9 @@ number.
 Some settings are a list of entries, such as "Forwarding by name". Each entry is a row with its
 suffix and one line that says what it does. See "Lists of entries" below.
 
+Some lists of clients have rows of "Allow" and "Deny", such as "Who can use the resolver". See
+"Allow and deny rows" under the This node page.
+
 If the server sends a setting that the console does not know, the form shows it in the last
 tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
 there. A newer server can add a setting before the console knows it.
@@ -517,6 +520,53 @@ or a range, such as 8000-8100.
 
 You can only read "Console address" and "API address" here, because a wrong address can cut the
 console off. The server refuses every address in "Console address" until it serves the console.
+
+### Allow and deny rows
+
+"Who can use the resolver" and "Who can use the encrypted resolver" hold one row for each entry.
+A row has a choice of "Allow" or "Deny", and an address or a subnet, such as `192.168.1.0/24`. A
+deny row takes a range out of a wider allow row. For each client, the row with the longest prefix
+that holds the client decides. So the order of the rows does not count, and you cannot move a row.
+
+For example, these rows answer `10.1.2.1` and refuse `10.1.5.1`:
+
+- Allow `10.0.0.0/8`
+- Deny `10.1.0.0/16`
+- Allow `10.1.2.0/24`
+
+To change the rows:
+
+1. To add a row, click "Add an entry". A new "Allow" row comes at the end, and the cursor goes to
+   its address.
+2. To make a row a deny row, pick "Deny" in its choice. Do not type a `!` before the address. The
+   console writes it. If you type one, the field says "Pick Deny in place of a ! before the
+   address.", and the form cannot save.
+3. To remove a row, click "Remove". On a phone, the button shows a cross. The cursor goes to the
+   next row, or to "Add an entry" after the last row.
+4. Save the changes as usual. A row with no address does not go into the save. The review list
+   shows each entry with "Allow" or "Deny" before it, and an empty list as "Nobody can use the
+   resolver." or "Nobody can use the encrypted resolver.".
+
+A new row with no address, or a space after an address, changes nothing. Alone, it counts no
+change, and the field and its tab get no mark. The row stays on the screen until a save sends that
+list, or until "Read again" or another change gives a newer value of that list.
+
+With no row, the field says "No entries.". An empty list lets nobody resolve, and the server
+answers only its own zones. "Use the default" puts back the loopback and the private networks.
+
+The server refuses rows that cannot mean what they say, and its words show under the field. The
+words name the entry, and every row has a red border, because the server names the list but not
+the row. A later server can name the row, and then only that row has the red border. The server
+refuses these lists:
+
+- The same range in an allow row and in a deny row.
+- Deny rows alone. To let nobody resolve, remove every row.
+- A deny row that no allow row holds, so it denies nothing.
+- A deny row inside another deny row, which denies it already.
+- A deny row whose whole range longer allow rows give back.
+
+A viewer sees each entry on its own line, with "Allow" or "Deny" before it. An empty list says
+"Nobody can use the resolver." or "Nobody can use the encrypted resolver.".
 
 ### The settings that apply after a restart
 

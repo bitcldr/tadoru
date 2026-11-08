@@ -193,9 +193,10 @@ export function Review(props: ReviewProps) {
   )
 }
 
-// The field of a change that is a list of tables, so its entries show in the
-// words of the field, such as "The rule from 192.0.2.53". The review shows
-// every other value as the server holds it, with no unit.
+// The field of a change that is a list of tables or an access list, so its
+// entries show in the words of the field, such as "The rule from
+// 192.0.2.53" or "Deny 10.1.0.0/16". The review shows every other value as
+// the server holds it, with no unit.
 function tableOf(file: SettingsFile, key: string) {
-  return fieldsOf(file).find((field) => field.key === key && field.kind === "table")
+  return fieldsOf(file).find((field) => field.key === key && (field.kind === "table" || field.kind === "access"))
 }

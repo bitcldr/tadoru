@@ -5,7 +5,7 @@
 
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
-import { type Changes, type Draft, newDraft } from "./draft.ts"
+import { type Changes, type Draft, newDraft, withoutLayoutEdits } from "./draft.ts"
 import { fieldsOf, type SettingsFile } from "./fields.ts"
 import { mergeAfterConflict, mergeNotice } from "./merge.ts"
 import type { StillStored } from "./save.ts"
@@ -53,10 +53,17 @@ export function afterRead(draft: Draft | null, answer: Answer, etag: string | un
   }
 }
 
-// The count of the save bar and of the leave guard: each edit, also one that
-// does not parse yet, because a leave would lose it too.
+// The keys of the settings that the draft changes: each edit, also one that
+// does not parse yet, because a leave would lose it too. An edit of the
+// layout of an access list alone changes nothing, so it is not here. The
+// count of the save bar and of the leave guard, the marks of the tabs and
+// the mark of a field all read it.
+export function changedKeys(draft: Draft): string[] {
+  return Object.keys(withoutLayoutEdits(draft).edits)
+}
+
 export function changeCount(draft: Draft): number {
-  return Object.keys(draft.edits).length
+  return changedKeys(draft).length
 }
 
 const OTHER_PAGES: Partial<Record<SettingsFile, readonly string[]>> = {

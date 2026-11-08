@@ -112,3 +112,48 @@ test("the line of an inherited value is under the limits, in the description of 
   const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
   assert.match(form, /inherited=\{inheritedPhrase\(field, draft, props\.fields\)\}/)
 })
+
+// docs/07-parity/01-new-settings.md, "The access list": a writer gets the
+// rows of AccessField, and a viewer the lines of ValueView. The names of the
+// parts of a row come from rowNames, and the focus after "Add an entry" and
+// "Remove" from addRow and removeRow of lib/drafts/access.ts, which
+// tests/lib/drafts/access.test.ts holds to the design.
+const ACCESS = readFileSync(join(ROOT, "features/settings/access-field.tsx"), "utf8")
+
+test("an access list gives a writer its rows, and a viewer the value as lines", () => {
+  const writer = SOURCE.indexOf('editable && field.kind === "access" ? (')
+  const viewer = SOURCE.indexOf("<ValueView value={value} field={field} />")
+  assert.ok(writer > 0 && viewer > writer, "the rows are for a writer, the lines for the rest")
+  assert.match(SOURCE, /invalid=\{invalidRows\(rows, refusal !== undefined, refusedAt\)\}/)
+  assert.match(ACCESS, /aria-invalid=\{invalid\[index\] === true \|\| undefined\}/)
+  const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
+  assert.match(form, /refusedAt=\{refusal\?\.field === field\.key \? refusal\.problem\.setting : undefined\}/)
+  // The label names the group of rows, not one input.
+  assert.match(SOURCE, /const GROUPS: readonly SettingField\["kind"\]\[\] = \["table", "access"\]/)
+})
+
+test("each part of a row takes its name from rowNames", () => {
+  assert.match(ACCESS, /const names = rowNames\(index\)/)
+  assert.match(ACCESS, /aria-label=\{t\(names\.action\.key, names\.action\.values\)\}/)
+  assert.match(ACCESS, /aria-label=\{t\(names\.entry\.key, names\.entry\.values\)\}/)
+  assert.match(ACCESS, /aria-label=\{t\(names\.remove\.key, names\.remove\.values\)\}/)
+  assert.match(ACCESS, /<span className="@max-sm:hidden">\{t\("settings\.access\.remove"\)\}<\/span>/)
+})
+
+test("Add an entry and Remove move the focus where addRow and removeRow say", () => {
+  assert.match(ACCESS, /onClick=\{\(\) => change\(addRow\(rows\)\)\}/)
+  assert.match(ACCESS, /onClick=\{\(\) => change\(removeRow\(rows, index\)\)\}/)
+  assert.match(ACCESS, /focus\.current = target/)
+  assert.match(ACCESS, /target === "add" \? addId : entryId\(id, target\)/)
+  assert.match(ACCESS, /<Button id=\{addId\}/)
+  assert.match(ACCESS, /id=\{entryId\(id, index\)\}/)
+})
+
+// CA-A2-002: the mark of a changed field reads changedKeys, as the save bar
+// and the tabs do, so an empty access row alone gives no mark.
+test("the mark of a changed field comes from changedKeys", () => {
+  const form = readFileSync(join(ROOT, "features/settings/form.tsx"), "utf8")
+  assert.match(form, /const changed = changedKeys\(draft\)/)
+  assert.match(form, /changed=\{changed\.includes\(field\.key\)\}/)
+  assert.doesNotMatch(form, /changed=\{edited !== undefined\}/)
+})

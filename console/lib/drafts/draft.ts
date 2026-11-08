@@ -73,6 +73,33 @@ export function editDraft(draft: Draft, key: string, input: Input): Draft {
   return { ...draft, edits, pending }
 }
 
+// The draft with no edit of the layout alone: an edit of an access list
+// whose value is the value of base, such as a new row with no address or a
+// space after an entry. editDraft keeps such an edit, so the row stays on
+// the screen while the user types. The count of the save bar leaves it out,
+// because it changes nothing. A save drops it for the keys that it sent, and
+// a merge for the keys that the newer revision changed, so `keys` names the
+// settings to look at, and every setting where it is absent (decision 395).
+// An edit that does not parse, such as a typed !, stays. When no edit is
+// left, the pending save goes too.
+export function withoutLayoutEdits(draft: Draft, keys?: readonly string[]): Draft {
+  const edits = Object.fromEntries(
+    Object.entries(draft.edits).filter(
+      ([key, input]) => (keys !== undefined && !keys.includes(key)) || !layoutOnly(key, draft.base[key], input),
+    ),
+  )
+  if (Object.keys(edits).length === Object.keys(draft.edits).length) return draft
+  const pending = Object.keys(edits).length === 0 ? null : draft.pending
+  return { ...draft, edits, pending }
+}
+
+function layoutOnly(key: string, old: unknown, input: Input): boolean {
+  const field = EDITABLE.get(key)
+  if (field?.kind !== "access" || input === null) return false
+  const parsed = valueOf(field, input)
+  return parsed.ok && sameValue(parsed.value, old ?? null)
+}
+
 // One change for each edit, in the order of the table. An input that does
 // not parse gives a field error and no change. The rules of the schema mark
 // the settings whose change can wait for a restart.
@@ -142,6 +169,9 @@ export function revisionOf(etag: string | undefined): number | null {
 }
 
 function isNoChange(field: Field, old: unknown, input: Input): boolean {
+  // The rows of an access list stay as the user left them: a new row with
+  // no address gives the value of the read, but it is still an edit.
+  if (field.kind === "access") return input === inputOf(field, old)
   if (old === null || old === undefined) {
     if (input === null) return true
     return typeof input === "string" ? input.trim() === "" : input === inputOf(field, old)

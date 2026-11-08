@@ -6,6 +6,7 @@
 
 import type { SettingValue } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
+import { accessInput, accessLine, accessRows, accessValue } from "./access.ts"
 import type { Field } from "./fields.ts"
 import { entriesOf, entryName } from "./tables.ts"
 
@@ -52,10 +53,12 @@ function transferKeys(transfer: unknown): Record<string, unknown> {
 
 // The input of a value. A list joins its entries with a line break. A null
 // gives an empty input, or an off switch. A table, a list of tables, keeps
-// its entries as JSON text, and the dialog of an entry writes it (C3).
+// its entries as JSON text, and the dialog of an entry writes it (C3). An
+// access list keeps its rows as JSON text too.
 export function inputOf(field: Field, value: unknown): string | boolean {
   if (field.kind === "switch") return value === true
   if (field.kind === "table") return JSON.stringify(entriesOf(value))
+  if (field.kind === "access") return accessInput(accessRows(value))
   if (value === null || value === undefined) return ""
   if (Array.isArray(value)) return value.map(String).join("\n")
   return String(value)
@@ -82,6 +85,8 @@ export function valueOf(field: Field, input: Input): Parsed {
       return { ok: true, value: linesOf(text).map((line) => (DIGITS.test(line) ? Number(line) : line)) }
     case "table":
       return { ok: true, value: tableValue(text) }
+    case "access":
+      return accessValue(text)
     default:
       return { ok: true, value: text }
   }
@@ -214,6 +219,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // metrics_listen = "", turns the setting off. A list shows its entries, one
 // on each line. With its field, the rules of who can transfer a zone give
 // the networks of each rule, and no rule says "Nobody can transfer a zone."
+// An access list gives the line of each entry, "Allow 10.0.0.0/8", and an
+// empty one says what no entry means, such as "Nobody can use the resolver."
 export type ValueShape =
   | { kind: "switch"; on: boolean }
   | { kind: "notSet" }
@@ -221,11 +228,18 @@ export type ValueShape =
   | { kind: "text"; text: string }
   | { kind: "rules"; networks: string[] }
   | { kind: "nobody" }
+  | { kind: "access"; lines: Phrase[] }
+  | { kind: "noEntry"; phrase: Phrase }
 
-export function valueShape(value: unknown, field?: Pick<Field, "key">): ValueShape {
+export function valueShape(value: unknown, field?: Pick<Field, "key" | "kind">): ValueShape {
   if (field?.key === "zones.transfer.allow" && Array.isArray(value)) {
     if (value.length === 0) return { kind: "nobody" }
     return { kind: "rules", networks: entriesOf(value).map((rule) => entryName("zones.transfer.allow", rule)) }
+  }
+  if (field?.kind === "access" && Array.isArray(value)) {
+    if (value.length === 0)
+      return { kind: "noEntry", phrase: { key: `settings.access.nobody.${field.key}`, values: {} } }
+    return { kind: "access", lines: value.map((entry) => accessLine(String(entry))) }
   }
   if (typeof value === "boolean") return { kind: "switch", on: value }
   if (value === null || value === undefined || value === "") return { kind: "notSet" }

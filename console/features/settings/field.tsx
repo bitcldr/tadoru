@@ -1,6 +1,7 @@
 import { RiInformationLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
+import { AccessField } from "@/features/settings/access-field"
 import { ConflictChoice, conflictId } from "@/features/settings/conflict"
 import { settingId, settingRowId } from "@/features/settings/find"
 import { TableField, tableInput } from "@/features/settings/table-field"
@@ -15,6 +16,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
+import { invalidRows } from "@/lib/drafts/access"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import { type Field as SettingField, limitsPhrase } from "@/lib/drafts/fields"
 import { canReset, type Input, inputOf, resetLine, shownInput, showsNotSet } from "@/lib/drafts/values"
@@ -30,6 +32,9 @@ type SettingProps = {
   error: Phrase | undefined
   // The words of the server after it refused the value of this field.
   refusal?: string
+  // The setting that the refusal names, such as allow_recursion[1], so an
+  // access list marks the refused row.
+  refusedAt?: string
   // Both the user and a newer revision changed this setting.
   conflict?: Conflict
   // The value that the setting takes from another setting while it has
@@ -55,7 +60,8 @@ type SettingProps = {
 // both values above its input, and its mark is ochre until the user picks
 // one.
 export function Setting(props: SettingProps) {
-  const { field, value, input, changed, error, refusal, conflict, inherited, writer, onInput, onPick } = props
+  const { field, value, input, changed, error, refusal, refusedAt, conflict, inherited, writer, onInput, onPick } =
+    props
   const { t } = useTranslation()
   const id = settingId(field)
   const names = `settingsFields.${field.file}.${field.key}`
@@ -67,6 +73,8 @@ export function Setting(props: SettingProps) {
   const describedBy = `${id}-help`
   const waits = conflict !== undefined && conflict.pick === null
   const mark = waits ? "border-l-ochre" : changed ? "border-l-primary" : "border-l-transparent"
+  // The JSON text of the entries of a table or of the rows of an access list.
+  const rows = tableInput(field, value, shownInput(field, input))
   return (
     // The row takes the focus where the search box opens a setting with no
     // input (features/settings/use-find.ts), and its mark. Its label names it.
@@ -75,7 +83,7 @@ export function Setting(props: SettingProps) {
           focuses the input. Where the help is the short text alone, the row
           has no button. */}
       <div className={cn(LABEL, editable && field.kind !== "switch" && LABEL_BESIDE_INPUT)}>
-        <FieldLabel id={`${id}-label`} htmlFor={editable && field.kind !== "table" ? id : undefined}>
+        <FieldLabel id={`${id}-label`} htmlFor={editable && !GROUPS.includes(field.kind) ? id : undefined}>
           {label}
           {changed ? <span className="sr-only">{`, ${t("settings.changed")}`}</span> : null}
         </FieldLabel>
@@ -86,14 +94,18 @@ export function Setting(props: SettingProps) {
           <ConflictChoice id={conflictId(id)} field={field} conflict={conflict} theirs={value} onPick={onPick} />
         ) : null}
         {field.kind === "table" ? (
-          <TableField
-            id={id}
-            field={field}
-            value={value}
-            input={tableInput(field, value, shownInput(field, input))}
-            writer={editable}
-            onInput={onInput}
-          />
+          <TableField id={id} field={field} value={value} input={rows} writer={editable} onInput={onInput} />
+        ) : editable && field.kind === "access" ? (
+          <>
+            <AccessField
+              id={id}
+              fieldKey={field.key}
+              input={rows}
+              invalid={invalidRows(rows, refusal !== undefined, refusedAt)}
+              onInput={onInput}
+            />
+            <UseDefault field={field} value={value} input={input} onInput={onInput} />
+          </>
         ) : editable ? (
           <>
             <SettingInput
@@ -215,6 +227,8 @@ const ROW =
 // Beside a tall input, the label stays at the top.
 const LABEL = "flex min-h-6 items-center gap-1 @4xl:col-start-1 @4xl:row-start-1 @4xl:self-start"
 const LABEL_BESIDE_INPUT = "@4xl:pt-1"
+// The kinds whose input is a group of parts, named by the label of the row.
+const GROUPS: readonly SettingField["kind"][] = ["table", "access"]
 const CONTROL = "flex min-w-0 flex-col items-start gap-2 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1"
 // A switch is 18 px high, and the line of the label 24 px. The switch starts
 // 3 px lower, so the middles of the two meet.

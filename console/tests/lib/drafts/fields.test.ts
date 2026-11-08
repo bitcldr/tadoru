@@ -64,6 +64,7 @@ const TYPE_OF_KIND: Record<Field["kind"], string> = {
   list: "array of string",
   ports: "array of PortEntry",
   table: "array of objects",
+  access: "array of string",
 }
 
 const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
@@ -282,6 +283,25 @@ test("the rules of who can transfer a zone are a list of tables of ServerPatch",
   assert.equal(propertyOf(field).items?.$ref, "#/components/schemas/TransferAllow")
 })
 
+// The lists that take deny entries, an entry that starts with `!`, are access
+// lists (docs/07-parity/01-new-settings.md, "The access list"). Each
+// description of the server names the deny entry, so a list that the server
+// gives deny entries fails here until its kind follows. The other lists of
+// client addresses keep the kind list.
+const ACCESS = ["allow_recursion", "encrypted_allow_recursion"]
+
+test("an access list is a list whose description names a deny entry", () => {
+  const keys = FIELDS.filter((field) => field.kind === "access").map((field) => field.key)
+  assert.deepEqual(keys, ACCESS)
+  for (const field of FIELDS.filter((entry) => entry.kind === "list" || entry.kind === "access")) {
+    const deny = /starts with `!`|deny entries/.test(propertyOf(field).description ?? "")
+    assert.equal(deny, field.kind === "access", field.key)
+  }
+  for (const key of ["rate_bypass", "proxy_protocol_from", "ecs_trust"]) {
+    assert.equal(FIELDS.find((field) => field.key === key)?.kind, "list", key)
+  }
+})
+
 test("each table field is a list of tables of lib/drafts/tables.ts", () => {
   const keys = FIELDS.filter((field) => field.kind === "table").map((field) => field.key)
   assert.deepEqual(keys.sort(), Object.keys(TABLE_MEMBERS).sort())
@@ -395,6 +415,13 @@ test("limitsPhrase counts the characters of a text field, then the default", () 
 
 test("limitsPhrase counts the entries of a list of tables", () => {
   assert.deepEqual(limitsPhrase(fieldOf("forward")), [{ key: "settings.limits.items.most", values: { count: 32 } }])
+})
+
+// A deny entry counts too: the limit of 64 counts both kinds.
+test("limitsPhrase counts the entries of an access list", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("allow_recursion")), [
+    { key: "settings.limits.items.most", values: { count: 64 } },
+  ])
 })
 
 test("limitsPhrase leaves out a lower limit of 0 entries", () => {

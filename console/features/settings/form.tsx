@@ -22,7 +22,7 @@ import { canWrite } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
 import type { Field as SettingField, SettingsFile } from "@/lib/drafts/fields"
-import { historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
+import { changedKeys, historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
 import type { Refusal } from "@/lib/drafts/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
 import { inheritedPhrase, type Input, inputOf } from "@/lib/drafts/values"
@@ -172,6 +172,9 @@ function FormTabs(props: FormTabsProps) {
   // only with the mode address. A field in conflict or refused always shows.
   const shownAnyway = [...conflicts.map((conflict) => conflict.key), ...(refusal?.field ? [refusal.field] : [])]
   const fields = fieldsInDraft(file, props.fields, draft, shownAnyway)
+  // An edit of the layout of an access list alone, such as a new empty row,
+  // gives no mark.
+  const changed = changedKeys(draft)
   const { t } = useTranslation()
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)
@@ -240,9 +243,10 @@ function FormTabs(props: FormTabsProps) {
                         field={field}
                         value={value}
                         input={edited !== undefined ? edited : inputOf(field, value)}
-                        changed={edited !== undefined}
+                        changed={changed.includes(field.key)}
                         error={changes.errors[field.key]}
                         refusal={refusal?.field === field.key ? problemText(refusal.problem, t) : undefined}
+                        refusedAt={refusal?.field === field.key ? refusal.problem.setting : undefined}
                         conflict={conflicts.find((conflict) => conflict.key === field.key)}
                         inherited={inheritedPhrase(field, draft, props.fields)}
                         writer={writer}
