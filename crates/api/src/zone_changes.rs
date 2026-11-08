@@ -750,7 +750,7 @@ fn unlisted(why: &str) -> axum::response::Response {
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`, and so is every turn off of `record_expiry` in this build. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
@@ -1772,15 +1772,16 @@ mod tests {
             serde_json::json!(false),
             "another zone keeps its own key"
         );
+        // This build refuses a turn off other than a rollback, until the next commit judges it.
         let (status, _, answer) = call(
             &router,
             patch("static-zone", r#"{"record_expiry": null}"#, &[]),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
         assert_eq!(
             key(&row(&router, "static-zone").await),
-            serde_json::json!(false)
+            serde_json::json!(true)
         );
 
         let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
@@ -1795,6 +1796,72 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
+
+    /// The type of the problem of a `PATCH` of `record_expiry` of `static-zone` to `value`, with its
+    /// `setting` and its `detail`, where it is refused, and `None` where it is taken.
+    async fn expiry_refusal(router: &Router, value: &str) -> Option<(String, String, String)> {
+        let (status, _, answer) = call(
+            router,
+            patch(
+                "static-zone",
+                &format!(r#"{{"record_expiry": {value}}}"#),
+                &[],
+            ),
+        )
+        .await;
+        match status {
+            StatusCode::OK => None,
+            status => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+                let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+                let field = |name: &str| problem[name].as_str().unwrap_or_default().to_owned();
+                Some((field("type"), field("setting"), field("detail")))
+            }
+        }
+    }
+
+    /// A `PATCH` that turns `record_expiry` on over a mark that has passed is a 422 of its own type,
+    /// `/problems/expiry-past-on`, which names the key, so the console tells it from the other
+    /// refusals of the key (decision 388). The read stays `false`. The control: the refusal of the
+    /// key on a stub keeps `invalid-configuration`. Break: give every refusal of the configuration
+    /// the type `invalid-configuration` in `Problem::invalid`.
+    #[tokio::test]
+    async fn a_turn_on_over_a_mark_that_has_passed_is_its_own_problem() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        // A mark of the year 2000, the text of a comment while the key is off.
+        written(
+            &manager,
+            "past-mark",
+            "zones/static-zone/records.zone",
+            "$TTL 300\n@ IN SOA ns admin ( 8 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\nwww IN A 192.0.2.8 ;expires=2000-01-01T00:00:00Z\n",
+        );
+        let (kind, setting, detail) = expiry_refusal(&router, "true").await.expect("refused");
+        assert_eq!(kind, "/problems/expiry-past-on");
+        assert_eq!(setting, "record_expiry");
+        assert!(
+            detail.contains("www.static.test. 300 IN A 192.0.2.8 expires at 2000-01-01T00:00:00Z"),
+            "{detail}"
+        );
+        assert_eq!(
+            row(&router, "static-zone").await["record_expiry"],
+            serde_json::json!(false)
+        );
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (status, _, answer) = call(
+            &router,
+            patch("corp-example", r#"{"record_expiry": true}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(
+            answer.contains("/problems/invalid-configuration"),
+            "{answer}"
+        );
     }
 
     /// A stub with `primaries` gets a `zone.toml` alone, with its primaries, in one revision, and

@@ -1578,12 +1578,28 @@ comment, and nothing refuses it.
 ## A `record_expiry` that is refused
 
 The message names the `zone.toml` of the zone and the key `record_expiry`, and the API answers `422`
-with `"setting": "record_expiry"`.
+with `"setting": "record_expiry"`. A turn on over a past time has the type
+`/problems/expiry-past-on`. Every other refusal of the key has the type
+`/problems/invalid-configuration`. The server judges a change of the key against the zone with the
+changes of its journal. A change through the API stays in the journal until the checkpoint. The
+first five records go in the message, each with its time.
 
-| The refusal says                      | What to change                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------ |
-| `an $INCLUDE line splits the records` | Move the included records into `records.zone`, or delete `record_expiry` |
-| `is a key of a primary zone`          | Delete `record_expiry` from the `zone.toml` of the stub                  |
+```
+tadoru config: ./data/config/zones/home-arpa/zone.toml, setting record_expiry: turns the expiry times of zone home-arpa on, and the zone, with the changes of its journal, holds an expiry time that has passed: test.home.arpa. 60 IN A 192.168.1.90 expires at 2026-01-01T00:00:00Z. ...
+```
+
+| The refusal says                           | What to change                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `an $INCLUDE line splits the records`      | Move the included records into `records.zone`, or delete `record_expiry`                                     |
+| `is a key of a primary zone`               | Delete `record_expiry` from the `zone.toml` of the stub                                                      |
+| `that has passed` or `that have passed`    | Delete each such mark, or give it a later time, then turn the key on                                         |
+| `the clock of this machine is`             | Wait until a time client sets the clock, then turn the key on. `tadoru health` names the state of the clock  |
+| `this build does not judge a turn off yet` | Roll back to a revision without the key                                                                      |
+| `is stopped for its journal`               | Bring the zone back first ([A zone that answers SERVFAIL](#a-zone-that-answers-servfail-or-takes-no-update)) |
+
+A rollback to a revision with the key meets the refusals of `that has passed` and of the clock too.
+A rollback to a revision without the key is never refused for its expiry times: it clears every one
+of them. A start and a restore take the files that they find, and the server does not judge them.
 
 ## A target that is an alias
 

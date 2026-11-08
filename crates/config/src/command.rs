@@ -455,6 +455,7 @@ mod lists;
 mod prune_rounds;
 pub mod record_answer;
 pub mod record_change;
+mod record_expiry;
 mod record_prune;
 mod record_recovery;
 pub mod record_submit;
@@ -2211,6 +2212,7 @@ impl ConfigManager {
             replay,
             marks,
             unmoved,
+            expiring,
             gate,
         } = match judged {
             Ok(judged) => judged,
@@ -2291,6 +2293,9 @@ impl ConfigManager {
                 "the records of the zone changed and its serial did not move forward, so a \
                  secondary keeps the old records. Raise the serial in the SOA record"
             );
+        }
+        for zone in &expiring {
+            zone.log();
         }
         Ok(Flipped {
             generation,
@@ -2494,6 +2499,9 @@ impl ConfigManager {
         // (ADR-173, ADR-174); the files that it writes met the check before the reader. A file that
         // runs keeps loading.
         self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
+        // The zones whose `record_expiry` the command turns on or off, judged at their heads once
+        // the journals replay below (ADR-334 point 2).
+        let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal
@@ -2644,6 +2652,17 @@ impl ConfigManager {
         // the files break and a journal mends refuses nothing.
         let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
+        // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
+        // check of the negative trust anchors above reads it (decision 388).
+        let clock = self.clock.as_ref().map(|gate| {
+            let wall = std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(
+                    u64::try_from(now).unwrap_or(0),
+                ))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            gate.clock(wall, std::time::Instant::now())
+        });
+        let expiring = self.judge_expiry_turns(expiry_turns, &snapshot, (now, clock))?;
         // The serve gate of the generation: each zone that it brings to serving with new content,
         // judged against the row of its apex, before anything is staged (ADR-194).
         let gate = self.judge_generation(
@@ -2691,6 +2710,7 @@ impl ConfigManager {
             replay,
             marks,
             unmoved,
+            expiring,
             gate,
         })
     }
@@ -3579,6 +3599,9 @@ struct Judged {
     /// Each zone of a hand edit whose records changed and whose serial is not ahead, with the
     /// serial before and after, warned of once the generation is active.
     unmoved: Vec<(zone::ZoneId, u32, u32)>,
+    /// Each zone that the generation turns `record_expiry` on for, with the records that then
+    /// leave it at their expiry times, warned of once the generation is active.
+    expiring: Vec<record_expiry::Expiring>,
     /// What the serve gate of the generation judged (ADR-194).
     gate: witness::GenerationGate,
 }

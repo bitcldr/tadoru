@@ -155,14 +155,26 @@ impl Problem {
 
     /// A configuration that will not do, with the setting and the line it names.
     pub fn invalid(error: &ConfigError) -> Self {
+        // A rule with a name of its own gives its own type, so a client tells it from the other
+        // refusals of the same setting without reading `detail` (decision 388).
+        let (kind, title) = match error.rule {
+            None => (
+                "invalid-configuration",
+                "The configuration would not be valid",
+            ),
+            Some(rule @ config::Rule::ExpiryPastOn) => (
+                rule.token(),
+                "The zone holds an expiry time that has passed",
+            ),
+        };
         Self {
             file: Some(error.file.display().to_string()),
             setting: error.setting.clone(),
             line: error.line,
             ..Self::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "invalid-configuration",
-                "The configuration would not be valid",
+                kind,
+                title,
                 error.problem.clone(),
             )
         }

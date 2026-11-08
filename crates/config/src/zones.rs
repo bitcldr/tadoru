@@ -1382,6 +1382,7 @@ pub(crate) fn refused(file: &Path, error: &ZoneError) -> ConfigError {
             setting: None,
             line: Some(*line),
             problem: problem.to_string(),
+            rule: None,
         },
         other => ConfigError::invalid(file, "zones", other.to_string()),
     }
@@ -1395,6 +1396,7 @@ fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
             setting: None,
             line: Some(line),
             problem: error.without_line(),
+            rule: None,
         },
         None => ConfigError::invalid(file, "zones", error.to_string()),
     }

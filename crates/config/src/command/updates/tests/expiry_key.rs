@@ -1,12 +1,16 @@
-//! The key `record_expiry` through the checkpoint (ADR-334 point 2, task 10 of
-//! `11-console-parity/01-zone-editing.md`). No writer of this build writes a note through the API
-//! yet, so the tests write a frame of notes alone into the journal by hand with
-//! `Transaction::change`, as `notes_chains` does.
+//! The key `record_expiry` judged at the head of its zone, the files with the journal replayed
+//! (ADR-334 point 2, task 10 of `11-console-parity/01-zone-editing.md`, reviews ZE-A-001 and
+//! ZE-A-002). No writer of this build writes a note through the API yet, so the tests write a frame
+//! of notes alone into the journal by hand with `Transaction::change`, as `notes_chains` does.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{checkpointed_text, files, frames_of, host, rewrite};
 use super::*;
+use crate::error::Rule;
 use zone::journal::Noted;
+
+/// 2027-01-15T08:00:00Z, the time of the checks of these tests.
+const NOW: i64 = 1_800_000_000;
 
 /// The `zone.toml` of `example.test` with `record_expiry` set to `on`, before its update rules.
 fn meta(on: bool) -> String {
@@ -15,6 +19,50 @@ fn meta(on: bool) -> String {
         &format!("kind = \"primary\"\nrecord_expiry = {on}\n"),
         1,
     )
+}
+
+/// The `zone.toml` of `example.test` with `record_expiry` set to `on`, and no update rule, so a
+/// revision can change its records.
+fn static_meta(on: bool) -> String {
+    format!("name = \"example.test\"\nkind = \"primary\"\nrecord_expiry = {on}\n")
+}
+
+/// The records of `example.test` with `www` at 60, whose comment opens with `;expires=` and the
+/// time `mark`, and `web` with a comment of its own.
+fn records(mark: &str) -> String {
+    format!(
+        "{ZONE_RECORDS}www 60 IN A 192.0.2.80 ;expires={mark} the web\n\
+         web IN A 192.0.2.81 ; the old site\n"
+    )
+}
+
+/// The command that sets `record_expiry` of `example.test` to `value`, as a `PATCH` does.
+fn turn(name: &str, value: &str) -> crate::command::Command {
+    crate::command::tests::command(
+        name,
+        Payload::Set {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            setting: String::from("record_expiry"),
+            value: String::from(value),
+        },
+    )
+}
+
+/// The refusal of the configuration in `refused`, which must name `record_expiry` and the rule
+/// `rule`, or no rule.
+fn refusal(refused: Result<impl std::fmt::Debug, CommandError>, rule: Option<Rule>) -> String {
+    match refused {
+        Err(CommandError::Invalid(error)) => {
+            assert_eq!(error.setting.as_deref(), Some("record_expiry"), "{error}");
+            assert_eq!(error.rule, rule, "{error}");
+            assert!(
+                error.file.ends_with("zones/example-test/zone.toml"),
+                "{error}"
+            );
+            error.problem
+        }
+        other => panic!("not a refusal of the configuration: {other:?}"),
+    }
 }
 
 /// The zone `example.test` that `live` serves.
@@ -52,12 +100,24 @@ fn serving_manager() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 /// the zone for its journal.
 #[cfg(debug_assertions)]
 fn noted_zone(records: &str, notes: Option<zone::Notes>, damaged: bool) -> tempfile::TempDir {
+    journal_zone(&meta(true), records, host("www", 80, 60), notes, damaged)
+}
+
+/// [`noted_zone`] with the `zone.toml` `meta`, and the frame of notes on `record`.
+#[cfg(debug_assertions)]
+fn journal_zone(
+    meta: &str,
+    records: &str,
+    record: dns_proto::Record<'static>,
+    notes: Option<zone::Notes>,
+    damaged: bool,
+) -> tempfile::TempDir {
     let (dir, manager, _live) = serving_manager();
     generation(
         &manager,
         "add-zone",
         Payload::Batch(vec![
-            files("zone.toml", &meta(true)),
+            files("zone.toml", meta),
             files("records.zone", records),
         ]),
         100,
@@ -68,10 +128,7 @@ fn noted_zone(records: &str, notes: Option<zone::Notes>, damaged: bool) -> tempf
     generation(&manager, "note-1", note_at("one"), 210);
     drop(manager);
     let change = zone::Change::default()
-        .with_notes(vec![Noted {
-            record: host("www", 80, 60),
-            notes,
-        }])
+        .with_notes(vec![Noted { record, notes }])
         .unwrap();
     let frame = Transaction::change(1, (1, 1), 220, [1; 16], &change).unwrap();
     rewrite(&dir, std::slice::from_ref(&frame), damaged);
@@ -84,6 +141,196 @@ fn notes(comment: &str, expiry: Option<u64>) -> Option<zone::Notes> {
         zone::RecordComment::new(comment),
         expiry.and_then(zone::Expiry::new),
     )
+}
+
+/// The key turned on over a mark of the files at the time of the check is refused, and the refusal
+/// names the record and its time. A second earlier, the same mark is still to come: the key turns
+/// on, the zone then holds the expiry time, and a warning names the record. Breaks: `<` in place of
+/// `<=` in `judge_expiry_turns`, and the first turn passes; read the files without the key in
+/// `read_entry`, and the second turn leaves no expiry time.
+#[test]
+fn the_key_turned_on_over_a_mark_that_has_passed_is_refused() {
+    let (_dir, manager, live) = serving_manager();
+    generation(
+        &manager,
+        "add-zone",
+        Payload::Batch(vec![
+            files("zone.toml", ZONE_META),
+            files("records.zone", &records("2027-01-15T08:00:00Z")),
+        ]),
+        100,
+    );
+    assert_eq!(
+        www_in(&live),
+        (
+            None,
+            Some(String::from("expires=2027-01-15T08:00:00Z the web"))
+        ),
+        "without the key, the mark is the text of a comment"
+    );
+    let refused = refusal(
+        manager.submit(turn("on-at-the-time", "true"), NOW),
+        Some(Rule::ExpiryPastOn),
+    );
+    assert!(
+        refused.contains(
+            "holds an expiry time that has passed: www.example.test. 60 IN A 192.0.2.80 expires \
+             at 2027-01-15T08:00:00Z"
+        ),
+        "{refused}"
+    );
+    assert!(
+        !served(&live).record_expiry(),
+        "the refusal changes nothing"
+    );
+
+    let logged = crate::zones::tests::logged(|| {
+        manager
+            .submit(turn("on-a-second-before", "true"), NOW - 1)
+            .unwrap();
+    });
+    assert!(served(&live).record_expiry());
+    assert_eq!(
+        www_in(&live),
+        (Some(1_800_000_000), Some(String::from("the web")))
+    );
+    assert!(logged.contains("record_expiry is on"), "{logged}");
+    assert!(
+        logged.contains("www.example.test. 60 IN A 192.0.2.80 at 2027-01-15T08:00:00Z"),
+        "{logged}"
+    );
+}
+
+/// A zone made with the key over a mark that has passed is refused too: a zone new to the revision
+/// had the key off, both where no generation runs and where the running one holds no such zone.
+/// The control: the same zone without the key is taken, with the mark as a comment. Breaks: take
+/// a zone that the parent does not hold as one with the key on in `expiry_key_in`, or a revision
+/// with no parent in `expiry_turns`.
+#[test]
+fn a_new_zone_with_the_key_over_a_mark_that_has_passed_is_refused() {
+    for parent in [false, true] {
+        let (_dir, manager, live) = serving_manager();
+        if parent {
+            generation(&manager, "first", note_at("first"), 50);
+        }
+        let made = |name: &str, meta: &str| {
+            manager.submit(
+                crate::command::tests::command(
+                    name,
+                    Payload::Batch(vec![
+                        files("zone.toml", meta),
+                        files("records.zone", &records("2026-01-01T00:00:00Z")),
+                    ]),
+                ),
+                NOW,
+            )
+        };
+        let refused = refusal(made("with-the-key", &meta(true)), Some(Rule::ExpiryPastOn));
+        assert!(
+            refused.contains("expires at 2026-01-01T00:00:00Z"),
+            "{parent}: {refused}"
+        );
+        made("without-the-key", &meta(false)).unwrap();
+        assert!(!served(&live).record_expiry());
+        assert_eq!(www_in(&live).0, None);
+    }
+}
+
+/// A static zone without the key, then a revision that turns the key on over the records
+/// `marked` with their marks, then a rollback to the first revision, which turns it off and is
+/// never refused for its times. Gives the revision with the key.
+fn keyed_then_off(manager: &ConfigManager, marked: &str) -> u64 {
+    let plain = marked.replace(";expires=", "; expires=");
+    generation(
+        manager,
+        "add-zone",
+        Payload::Batch(vec![
+            files("zone.toml", &static_meta(false)),
+            files("records.zone", &plain),
+        ]),
+        100,
+    );
+    let off = manager.generations.current().unwrap().unwrap();
+    generation(
+        manager,
+        "keyed",
+        Payload::Batch(vec![
+            crate::command::tests::replace("zones/example-test/zone.toml", &static_meta(true)),
+            crate::command::tests::replace("zones/example-test/records.zone", marked),
+        ]),
+        150,
+    );
+    let keyed = manager.generations.current().unwrap().unwrap();
+    generation(manager, "back-off", Payload::Rollback { to: off }, 200);
+    keyed
+}
+
+/// A rollback to a revision with the key, after a revision without it, is a revision that turns
+/// the key on, and meets the same refusal over a mark that has passed by then (review ZE-A-002).
+/// A second before the time, the rollback is taken. Break: take `Payload::Rollback` out of the
+/// turns in `expiry_turns`, and the first rollback passes.
+#[test]
+fn a_rollback_that_turns_the_key_on_over_a_time_that_has_passed_is_refused() {
+    let (_dir, manager, live) = serving_manager();
+    let marked = records("2027-01-15T08:00:00Z");
+    let keyed = keyed_then_off(&manager, &marked);
+    assert!(!served(&live).record_expiry());
+    let back = |name: &str, now: i64| {
+        manager.submit(
+            crate::command::tests::command(name, Payload::Rollback { to: keyed }),
+            now,
+        )
+    };
+    let refused = refusal(back("back-at-the-time", NOW), Some(Rule::ExpiryPastOn));
+    assert!(
+        refused.contains("www.example.test. 60 IN A 192.0.2.80 expires at 2027-01-15T08:00:00Z"),
+        "{refused}"
+    );
+    assert!(!served(&live).record_expiry());
+    back("back-a-second-before", NOW - 1).unwrap();
+    assert!(served(&live).record_expiry());
+    assert_eq!(www_in(&live).0, Some(1_800_000_000));
+}
+
+/// A `PATCH` that turns the key off, with `false` or with `null`, over an expiry time that a frame
+/// of the journal gave `www`, is refused, and the key and the time stay: no expiry time of the
+/// journal waits in a zone without the key, after a restart too (review RE-C2-001). Break: take
+/// the refusal of a turn off out of `expiry_turns`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_turn_off_over_a_time_of_the_journal_leaves_no_time_in_a_zone_without_the_key() {
+    let plain = format!("{ZONE_RECORDS}www 60 IN A 192.0.2.80 ; the web\n");
+    let dir = noted_zone(&plain, notes("the web", Some(1_900_000_000)), false);
+    let (manager, live, _) = restarted(&dir);
+    let unset = crate::command::tests::command(
+        "unset",
+        Payload::Unset {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            setting: String::from("record_expiry"),
+        },
+    );
+    for (refused, what) in [
+        (manager.submit(turn("off", "false"), NOW), "false"),
+        (manager.submit(unset, NOW), "null"),
+    ] {
+        match refused {
+            Err(CommandError::Invalid(error)) => {
+                assert_eq!(
+                    error.setting.as_deref(),
+                    Some("record_expiry"),
+                    "{what}: {error}"
+                );
+                assert!(error.problem.contains("off"), "{what}: {error}");
+            }
+            other => panic!("{what}: not a refusal of the configuration: {other:?}"),
+        }
+        assert!(served(&live).record_expiry(), "{what}");
+        assert_eq!(www_in(&live).0, Some(1_900_000_000), "{what}");
+    }
+    drop(manager);
+    let (_manager, live, _) = restarted(&dir);
+    assert!(served(&live).record_expiry());
+    assert_eq!(www_in(&live).0, Some(1_900_000_000), "after a restart");
 }
 
 /// The checkpoint of a zone with the key reads its text back with the key (task 10), so it writes
@@ -137,6 +384,99 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
         (Some(1_900_000_000), Some(String::from("the web"))),
         "after a restart, from the file"
     );
+}
+
+/// A key-off zone whose journal gives `www` an expiry time before now, by a frame written with
+/// `Transaction::change`: the replay keeps the time whatever the key, so the turn on is refused
+/// over the head, though the files hold no mark (RE-A-007). The control: a frame with a later
+/// time, and the turn on is taken with it. Break: judge the turn on over the zone at its files.
+#[cfg(debug_assertions)]
+#[test]
+fn the_key_turned_on_over_an_expiry_time_of_the_journal_is_refused() {
+    let plain = format!("{ZONE_RECORDS}www 60 IN A 192.0.2.80 ; the web\n");
+    let www = || host("www", 80, 60);
+    let dir = journal_zone(
+        &meta(false),
+        &plain,
+        www(),
+        notes("the web", Some(1_700_000_000)),
+        false,
+    );
+    let (manager, live, _) = restarted(&dir);
+    let refused = refusal(
+        manager.submit(turn("on", "true"), NOW),
+        Some(Rule::ExpiryPastOn),
+    );
+    assert!(
+        refused.contains("www.example.test. 60 IN A 192.0.2.80 expires at 2023-11-14T22:13:20Z"),
+        "{refused}"
+    );
+    assert!(!served(&live).record_expiry());
+    drop(manager);
+
+    let dir = journal_zone(
+        &meta(false),
+        &plain,
+        www(),
+        notes("the web", Some(1_900_000_000)),
+        false,
+    );
+    let (manager, live, _) = restarted(&dir);
+    manager.submit(turn("on", "true"), NOW).unwrap();
+    assert!(served(&live).record_expiry());
+    assert_eq!(www_in(&live).0, Some(1_900_000_000));
+}
+
+/// A turn on over a zone stopped for its journal is refused as a turn off is: nothing reads the
+/// times at its head. Break: take no stop for a turn on in `judge_expiry_turns`.
+#[cfg(debug_assertions)]
+#[test]
+fn a_turn_on_over_a_zone_stopped_for_its_journal_is_refused() {
+    let plain = format!("{ZONE_RECORDS}www 60 IN A 192.0.2.80 ; the web\n");
+    let dir = journal_zone(
+        &meta(false),
+        &plain,
+        host("www", 80, 60),
+        notes("the web", None),
+        true,
+    );
+    let (manager, live, replayed) = restarted(&dir);
+    assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
+    let refused = refusal(manager.submit(turn("on", "true"), NOW), None);
+    assert!(refused.contains("is stopped for its journal"), "{refused}");
+    assert!(!served(&live).record_expiry());
+}
+
+/// While the clock gate does not trust the clock, a turn on is refused, a rollback to a revision
+/// with the key included, because a clock far behind would take a mark that has passed for one to
+/// come (decision 388). Once a time client sets the clock, the same turn is taken. Break: take
+/// no verdict of the clock in `judge_expiry_turns`.
+#[test]
+fn a_turn_on_waits_for_a_clock_that_the_gate_trusts() {
+    let (_dir, manager, live) = serving_manager();
+    let marked = records("2030-01-01T00:00:00Z");
+    let keyed = keyed_then_off(&manager, &marked);
+    let gate = Arc::new(tadoru_core::ClockGate::new(
+        std::time::UNIX_EPOCH,
+        std::time::Instant::now(),
+        std::time::Duration::from_secs(3_600),
+    ));
+    let manager = manager.with_clock(Arc::clone(&gate));
+    let back = |name: &str| crate::command::tests::command(name, Payload::Rollback { to: keyed });
+    for (refused, what) in [
+        (manager.submit(turn("on", "true"), NOW), "a PATCH"),
+        (manager.submit(back("back-held"), NOW), "a rollback"),
+    ] {
+        let refused = refusal(refused, None);
+        assert!(
+            refused.contains("the clock of this machine is unconfirmed"),
+            "{what}: {refused}"
+        );
+    }
+    assert!(!served(&live).record_expiry());
+    gate.witness();
+    manager.submit(back("back"), NOW).unwrap();
+    assert!(served(&live).record_expiry());
 }
 
 /// A zone of ten records whose comments open with `;expires=2030-01-01T00:00:00Z the web`, with
