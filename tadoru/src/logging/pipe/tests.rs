@@ -267,6 +267,26 @@ fn handed(pipe: &Pipe, sink: &Sink) {
     });
 }
 
+/// Wait, with the deadline, until `probe` holds of the pipe.
+fn until(pipe: &Pipe, sink: &Sink, what: &str, probe: impl Fn(&Shared) -> bool + Send + 'static) {
+    let probing = pipe.clone();
+    bounded(sink, what, move || {
+        while !probe(probing.shared()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+}
+
+/// A drain for at most `bound` on a thread of its own, whose answer the test reads.
+fn draining_for(pipe: &Pipe, bound: Duration) -> Receiver<Drained> {
+    let (done, answer) = mpsc::channel();
+    let pipe = pipe.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(pipe.drain(bound));
+    });
+    answer
+}
+
 /// The lines lost for every reason.
 fn lost_in_all(pipe: &Pipe) -> usize {
     let lost: u64 = Loss::ALL.into_iter().map(|loss| lost(pipe, loss)).sum();
@@ -283,12 +303,7 @@ fn waiting(pipe: &Pipe, loss: Loss) -> u64 {
 
 /// A drain on a thread of its own, whose answer the test reads.
 fn draining(pipe: &Pipe) -> Receiver<Drained> {
-    let (done, answer) = mpsc::channel();
-    let pipe = pipe.clone();
-    std::thread::spawn(move || {
-        let _ = done.send(pipe.drain(DEADLINE));
-    });
-    answer
+    draining_for(pipe, DEADLINE)
 }
 
 /// A log of the form `format` at `level` that writes into `pipe`, whose subscriber the thread of
@@ -562,10 +577,10 @@ fn a_hidden_warning_keeps_its_count() {
 
 /// With one line of room, the room for a warning never comes before the drain, so the drain writes
 /// it, on the thread `log-out` and outside the queue, before it answers. The queue of `log-out` is
-/// full when the barrier comes, so the barrier waits in `log` and passes once a line is written.
-/// The sink holds the write of the warning, and the drain does not answer meanwhile. Breaks: the
-/// warning sent through the queue, or written after the answer, and the drain answers while the
-/// warning is held; a barrier that a full queue drops, and the drain says the writer is gone.
+/// full when the barrier comes, so the barrier takes a slot of its own there. The sink holds the
+/// write of the warning, and the drain does not answer meanwhile. Breaks: the warning sent through
+/// the queue, or written after the answer, and the drain answers while the warning is held; a
+/// queue of `log-out` with no slot for a barrier, and the barrier never passes.
 #[test]
 fn a_drain_writes_the_warning_before_it_answers() {
     let sink = Sink::shut();
@@ -578,11 +593,15 @@ fn a_drain_writes_the_warning_before_it_answers() {
     assert_eq!(lost(&pipe, Loss::StdoutFull), 2);
     let answer = draining(&pipe);
     let probing = pipe.clone();
-    bounded(&sink, "the barrier held in the thread log", move || {
-        while probing.shared().held_barriers.load(Ordering::Relaxed) == 0 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
+    bounded(
+        &sink,
+        "the barrier in the full queue of log-out",
+        move || {
+            while probing.shared().passed.load(Ordering::Relaxed) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        },
+    );
     // The two lines, and then the sink holds the warning.
     sink.allow(2);
     sink.entered();
@@ -1446,9 +1465,10 @@ fn the_setup_token_goes_to_standard_output_alone() {
 /// of one line is held right after its release, and the buffers that are alive then fit in what the
 /// two budgets hold: after the write, no buffer is alive and the queue of `log-out` holds nothing;
 /// at a refusal by the full queue of `log-out`, and at one by its bytes, the two lines that
-/// `log-out` holds are alive and reserved, and the refused line is gone. Breaks: the claim of
-/// `log-out` that gives back its bytes before its handle of the line drops; a line refused by the
-/// bytes whose buffer outlives the release of the pipe.
+/// `log-out` holds are alive and reserved, and the refused line is gone; at a write that panics,
+/// no buffer is alive. Breaks: the claim of `log-out` that gives back its bytes before its handle
+/// of the line drops; a line refused by the bytes whose buffer outlives the release of the pipe; a
+/// `write_line` that holds the line and the claim apart, so the unwind drops the claim first.
 #[test]
 fn a_buffer_is_freed_before_its_bytes_go_back() {
     let long = format!("{}\n", "x".repeat(999));
@@ -1523,7 +1543,8 @@ fn a_buffer_is_freed_before_its_bytes_go_back() {
     handed(&pipe, &sink);
     pipe.shared().pause.arm(Side::Pipe, long.len());
     let putting = pipe.clone();
-    bounded(&sink, "a producer", move || put(&putting, &long));
+    let line = long.clone();
+    bounded(&sink, "a producer", move || put(&putting, &line));
     let pausing = pipe.clone();
     assert!(
         bounded(&sink, "the held refusal", move || pausing
@@ -1545,6 +1566,27 @@ fn a_buffer_is_freed_before_its_bytes_go_back() {
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(pipe.shared().live(), 0);
+
+    // A write that panics: the unwind of `log-out` frees the buffer of the line before its claim
+    // gives back the bytes (review LS-C2-001).
+    let sink = Sink::new(true, Mode::Panics);
+    let pipe = queues(16, 1 << 20, &sink);
+    pipe.shared().pause.arm(Side::Out, long.len());
+    put(&pipe, &long);
+    let pausing = pipe.clone();
+    assert!(
+        bounded(&sink, "the held unwind", move || pausing
+            .shared()
+            .pause
+            .held()),
+        "no release was held"
+    );
+    assert_eq!(
+        pipe.shared().live(),
+        0,
+        "a line whose write panicked outlives its bytes"
+    );
+    pipe.shared().pause.resume();
 }
 
 /// A line stays inside the two budgets through its hand-over: before the queue of `log-out`
@@ -1560,4 +1602,335 @@ fn a_line_stays_reserved_through_its_hand_over() {
     }
     assert_eq!(sink.lines().len(), 5);
     assert_eq!(pipe.shared().uncovered.load(Ordering::Relaxed), 0);
+}
+
+/// The barriers alive now.
+fn barriers(pipe: &Pipe) -> usize {
+    pipe.shared().control.load(Ordering::SeqCst)
+}
+
+/// A stop at full queues (ADR-339 point 3). The pipe, full of lines that `log` does not take yet,
+/// takes the barrier in a slot of its own, and refuses the next line all the same. Once `log` runs,
+/// the drain answers with the lines before it written. Then the queue of `log-out`, full of lines
+/// at a held standard output, takes a barrier too, and its drain answers once standard output
+/// takes the lines, well before its deadline. Each slot goes back. Breaks: a pipe with no slot for
+/// a barrier, and the barrier never enters the full pipe; the same for the queue of `log-out`,
+/// and the barrier never passes.
+#[test]
+fn a_stop_with_full_queues_passes_each_barrier() {
+    let sink = Sink::new(true, Mode::Fine);
+    let lines = Bounds {
+        lines: 4,
+        bytes: 1 << 20,
+    };
+    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    put_all(&pipe, &sink, (0..4).map(|i| format!("{i}\n")).collect());
+    let answer = draining(&pipe);
+    until(&pipe, &sink, "the barrier in the full pipe", |shared| {
+        shared.entered.load(Ordering::Relaxed) == 1
+    });
+    put(&pipe, "refused\n");
+    assert_eq!(lost(&pipe, Loss::QueueFull), 1);
+    pipe.spawn(receiver, sink.clone()).unwrap();
+    assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
+    assert_eq!(sink.text(), "0\n1\n2\n3\n");
+
+    let sink = Sink::shut();
+    let pipe = outlet(2, 1 << 20, &sink);
+    put(&pipe, "0\n");
+    sink.entered();
+    put_all(&pipe, &sink, (1..6).map(|i| format!("{i}\n")).collect());
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 3);
+    let began = Instant::now();
+    let answer = draining(&pipe);
+    until(
+        &pipe,
+        &sink,
+        "the barrier in the full queue of log-out",
+        |shared| shared.passed.load(Ordering::Relaxed) == 1,
+    );
+    sink.set(true);
+    assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(sink.text(), "0\n1\n2\n");
+    until(&pipe, &sink, "the slots back", |shared| {
+        shared.control.load(Ordering::SeqCst) == 0
+    });
+}
+
+/// A stop at a standard output that never takes its write, with both queues full: the drain says
+/// `TimedOut` at its deadline, not before it and not long after, and joins no thread, so
+/// `log-out` stays in its write. The pipe still takes a line meanwhile. Once standard output reads
+/// again, the late barrier gives its slot back. Break: a wait for the answer with no deadline, and
+/// the drain misses the deadline of the test.
+#[test]
+fn a_stop_at_a_held_standard_output_ends_at_its_deadline() {
+    let sink = Sink::shut();
+    let pipe = outlet(2, 1 << 20, &sink);
+    put(&pipe, "held\n");
+    sink.entered();
+    put_all(&pipe, &sink, (0..4).map(|i| format!("{i}\n")).collect());
+    handed(&pipe, &sink);
+    let draining = pipe.clone();
+    let began = Instant::now();
+    let drained = bounded(&sink, "the drain", move || {
+        draining.drain(Duration::from_millis(300))
+    });
+    let took = began.elapsed();
+    assert_eq!(drained, Drained::TimedOut);
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(1),
+        "{took:?}"
+    );
+    assert_eq!(sink.text(), "", "log-out left its write");
+    assert_eq!(barriers(&pipe), 1, "the barrier is still in the queue");
+    put(&pipe, "after\n");
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 3);
+    sink.set(true);
+    until(&pipe, &sink, "the slot back", |shared| {
+        shared.control.load(Ordering::SeqCst) == 0
+    });
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+}
+
+/// A second signal drains again with half a second while the drain of the stop still waits at a
+/// held standard output. Both barriers are in, the second drain ends at its own deadline whatever
+/// the first one waits for, and the first answers once standard output reads. Break: one slot for
+/// barriers, and the second barrier never enters.
+#[test]
+fn a_second_drain_ends_at_its_own_deadline() {
+    let sink = Sink::shut();
+    let pipe = queues(16, 1 << 20, &sink);
+    put(&pipe, "held\n");
+    sink.entered();
+    let first = draining(&pipe);
+    until(&pipe, &sink, "the first barrier", |shared| {
+        shared.entered.load(Ordering::Relaxed) == 1
+    });
+    let began = Instant::now();
+    let second = draining_for(&pipe, DRAIN_AGAIN);
+    until(&pipe, &sink, "the second barrier", |shared| {
+        shared.entered.load(Ordering::Relaxed) == 2
+    });
+    assert_eq!(second.recv_timeout(DEADLINE), Ok(Drained::TimedOut));
+    let took = began.elapsed();
+    assert!(
+        took >= DRAIN_AGAIN && took < DRAIN_AGAIN + Duration::from_millis(700),
+        "{took:?}"
+    );
+    assert!(first.try_recv().is_err(), "the first drain ended too");
+    sink.set(true);
+    assert_eq!(first.recv_timeout(DEADLINE), Ok(Drained::Written));
+    assert_eq!(sink.text(), "held\n");
+}
+
+/// The slots of the barriers are few: with each of them held at a held standard output, one more
+/// drain waits for a slot until its deadline, and the pipe still takes lines. Once standard output
+/// reads, each held drain answers and each slot goes back. Break: no bound on the barriers, and a
+/// fifth enters the queue.
+#[test]
+fn the_slots_of_the_barriers_are_bounded() {
+    let sink = Sink::shut();
+    let pipe = queues(16, 1 << 20, &sink);
+    put(&pipe, "held\n");
+    sink.entered();
+    let held: Vec<_> = (0..CONTROL).map(|_| draining(&pipe)).collect();
+    until(&pipe, &sink, "every slot taken", |shared| {
+        shared.entered.load(Ordering::Relaxed) == CONTROL
+    });
+    let draining = pipe.clone();
+    let began = Instant::now();
+    let drained = bounded(&sink, "the drain with no slot", move || {
+        draining.drain(Duration::from_millis(200))
+    });
+    assert_eq!(drained, Drained::TimedOut);
+    assert!(began.elapsed() < Duration::from_secs(1));
+    assert_eq!(pipe.shared().entered.load(Ordering::Relaxed), CONTROL);
+    put(&pipe, "more\n");
+    sink.set(true);
+    for answer in held {
+        assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
+    }
+    until(&pipe, &sink, "the slots back", |shared| {
+        shared.control.load(Ordering::SeqCst) == 0
+    });
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(sink.text(), "held\nmore\n");
+}
+
+/// A thread `log` that panics with a barrier in the pipe: the drain hears at once that the writer
+/// is gone, and does not wait for its deadline. The lines in the pipe count as `writer_gone`, every
+/// reservation and every slot goes back, and each later drain, more than there are slots, says
+/// the same at once. Break: a drain that waits on where the barrier dropped with no answer, and it
+/// says `TimedOut` at its deadline.
+#[test]
+fn a_dead_distributor_is_not_waited_for() {
+    let sink = Sink::new(true, Mode::Fine);
+    let lines = Bounds {
+        lines: 16,
+        bytes: 1 << 20,
+    };
+    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    put(&pipe, "a\n");
+    put(&pipe, "b\n");
+    let answer = draining_for(&pipe, Duration::from_secs(3));
+    until(&pipe, &sink, "the barrier in the pipe", |shared| {
+        shared.entered.load(Ordering::Relaxed) == 1
+    });
+    pipe.shared().crash.store(true, Ordering::Relaxed);
+    let began = Instant::now();
+    pipe.spawn(receiver, sink.clone()).unwrap();
+    assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::WriterGone));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    until(&pipe, &sink, "the release of the pipe", |shared| {
+        shared.reserved() == 0 && shared.control.load(Ordering::SeqCst) == 0
+    });
+    assert_eq!(lost(&pipe, Loss::WriterGone), 2);
+    put(&pipe, "after\n");
+    assert_eq!(lost(&pipe, Loss::WriterGone), 3);
+    for _ in 0..=CONTROL {
+        let draining = pipe.clone();
+        let drained = bounded(&sink, "a later drain", move || {
+            draining.drain(Duration::from_secs(3))
+        });
+        assert_eq!(drained, Drained::WriterGone);
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(sink.text(), "");
+}
+
+/// A thread `log-out` that panics with a barrier in its queue: the drain hears at once that the
+/// writer is gone, not at its deadline, and the slot goes back. A later drain, which `log` cannot
+/// pass to `log-out`, says the same at once. Break: a drain that waits on where the barrier dropped
+/// with no answer, and it says `TimedOut` at its deadline.
+#[test]
+fn a_dead_sink_is_not_waited_for() {
+    let sink = Sink::new(false, Mode::Panics);
+    let pipe = queues(16, 1 << 20, &sink);
+    put(&pipe, "boom\n");
+    sink.entered();
+    put(&pipe, "b\n");
+    let answer = draining_for(&pipe, Duration::from_secs(3));
+    until(
+        &pipe,
+        &sink,
+        "the barrier in the queue of log-out",
+        |shared| shared.passed.load(Ordering::Relaxed) == 1,
+    );
+    let began = Instant::now();
+    sink.set(true);
+    assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::WriterGone));
+    until(&pipe, &sink, "the slot back", |shared| {
+        shared.control.load(Ordering::SeqCst) == 0
+    });
+    let draining = pipe.clone();
+    let drained = bounded(&sink, "a later drain", move || {
+        draining.drain(Duration::from_secs(3))
+    });
+    assert_eq!(drained, Drained::WriterGone);
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(barriers(&pipe), 0);
+}
+
+/// The lines that the queue `side` counts now.
+fn queued(pipe: &Pipe, side: Side) -> usize {
+    pipe.shared().budget(side).queued.load(Ordering::SeqCst)
+}
+
+/// A thread `log-out` that panics with its queue full leaves no count of a line in that queue: the
+/// line in its write and the 2 lines that the channel throws away count as `writer_gone`, the queue
+/// counts 0 lines, and a later line is lost as `writer_gone` too, not as `stdout_full` (review
+/// LS-C-001). Break: a permit that drops in an unwind keeps its count, and the later line counts
+/// as `stdout_full`.
+#[test]
+fn a_dead_sink_leaves_no_count_in_its_queue() {
+    let sink = Sink::new(false, Mode::Panics);
+    let pipe = outlet(2, 1 << 20, &sink);
+    put(&pipe, "boom\n");
+    sink.entered();
+    put_all(&pipe, &sink, vec!["b\n".into(), "c\n".into(), "d\n".into()]);
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
+    assert_eq!(queued(&pipe, Side::Out), 2);
+    sink.set(true);
+    until(&pipe, &sink, "the losses of the gone sink", |shared| {
+        shared.total[Loss::WriterGone.index()].load(Ordering::Relaxed) >= 3
+            && shared.reserved() == 0
+            && shared.out.queued.load(Ordering::SeqCst) == 0
+    });
+    put(&pipe, "after\n");
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::WriterGone), 4);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
+    assert_eq!(
+        (queued(&pipe, Side::Pipe), queued(&pipe, Side::Out)),
+        (0, 0)
+    );
+}
+
+/// A thread `log` that panics with the pipe full leaves no count of a line in the pipe: the 4 lines
+/// count as `writer_gone`, the pipe counts 0 lines, and a later line is lost as `writer_gone` too,
+/// not as `queue_full` (review LS-C-001). Break: a permit that drops in an unwind keeps its count,
+/// and the later line counts as `queue_full`.
+#[test]
+fn a_dead_distributor_leaves_no_count_in_the_pipe() {
+    let sink = Sink::new(true, Mode::Fine);
+    let lines = Bounds {
+        lines: 4,
+        bytes: 1 << 20,
+    };
+    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    put_all(&pipe, &sink, (0..4).map(|i| format!("{i}\n")).collect());
+    assert_eq!(queued(&pipe, Side::Pipe), 4);
+    pipe.shared().crash.store(true, Ordering::Relaxed);
+    pipe.spawn(receiver, sink.clone()).unwrap();
+    until(
+        &pipe,
+        &sink,
+        "the losses of the gone distributor",
+        |shared| {
+            shared.total[Loss::WriterGone.index()].load(Ordering::Relaxed) >= 4
+                && shared.reserved() == 0
+                && shared.pipe.queued.load(Ordering::SeqCst) == 0
+        },
+    );
+    put(&pipe, "after\n");
+    assert_eq!(lost(&pipe, Loss::WriterGone), 5);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 0);
+    assert_eq!(
+        (queued(&pipe, Side::Pipe), queued(&pipe, Side::Out)),
+        (0, 0)
+    );
+    assert_eq!(sink.text(), "");
+}
+
+/// The slot of a barrier is back before its drain ends, even where the slot is slow to go back,
+/// so a drain right after it finds every slot free (review LS-A-002). Break: the end of the channel
+/// of answers before the slot in `Barrier`, and the drain ends while the slot is still taken.
+#[test]
+fn a_slot_is_back_before_its_drain_ends() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(16, 1 << 20, &sink);
+    pipe.shared().slow_slot.store(true, Ordering::Relaxed);
+    put(&pipe, "one\n");
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(barriers(&pipe), 0);
 }

@@ -210,9 +210,31 @@ The exit status of a second signal, as built in the first commit of task 6 (`mai
 - Two signals that come before the thread reads its stream are still seen as one. Task 6c fixes
   that (review LS-C2-002).
 
-Until task 6 brings the control slots, a barrier that the full queue of `log-out` refuses waits in
-the thread `log`, ahead of the later items, which that queue then drops as `stdout_full`. The
-thread tries the barrier again every 10 ms and at each new item, so it never waits for the sink.
+As built in task 6 (`pipe.rs`):
+
+- Each queue keeps 4 slots for barriers beside its lines. Its channel holds its lines and 4 more,
+  and a count of its lines, not the size of the channel, bounds the lines. So a queue full of lines
+  still takes a barrier, and a line never takes a slot of a barrier.
+- At most 4 barriers are alive at once. A drain takes a slot first, and gives it back when its
+  barrier drops, after the answer of the sink. A barrier that a stalled sink holds past the
+  deadline of its drain keeps its slot until the sink lets go of it. A drain that finds no slot
+  waits for one under the same deadline. The server drains twice at most, at the stop and at a
+  second signal.
+- The deadline is fixed once, as the drain starts, and covers the wait for a slot, for room in the
+  pipe and for each answer.
+- "Whichever comes first" holds through two drains, each with its own deadline. The drain of the
+  stop has 2 seconds. A second signal starts a drain of its own, with 500 milliseconds, behind the
+  barrier of the first where there is one, and the process exits with status 1 at its end. The
+  second drain does not shorten the first one, and does not have to. Where the stop ends first,
+  the exit status is still 1, as the list above says.
+- Each line in a queue holds a permit of the count of its lines, which goes back when it drops: at
+  its receipt, after a failed send, or where the channel throws the line away after a panic of
+  its reader. So a queue whose reader is gone holds no count, and a later line is lost as
+  `writer_gone` (review LS-C-001).
+- Each sink answers, then lets go of the barrier. A thread that ends in a panic lets go of it with
+  no answer, and the drain ends when every holder has let go. So the drain does not wait for a
+  thread that is gone. With no answer at all, it says that the writer is gone. Today `log-out` is
+  the one sink that answers, and a sink with a queue of a later task gets a copy of the barrier.
 
 ### The ring (review LG-P-002)
 
@@ -910,7 +932,7 @@ top. The estimate of each is in brackets.
         not wait, and the pipe keeps taking lines
       - the high marks of each budget with standard output stalled and a sink that panics
       - the setup token, still to standard output alone [about 350]
-- [ ] 6. `tadoru`: the stop through barriers, under one absolute deadline, with the control slots.
+- [x] 6. `tadoru`: the stop through barriers, under one absolute deadline, with the control slots.
       Tests:
       - a stop with full queues: each barrier passes, and the stop ends by its deadline
       - a stop with standard output blocked: the process exits at the deadline, and no thread is

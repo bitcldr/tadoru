@@ -186,9 +186,11 @@ fn errors(dir: &Path) -> String {
 
 /// A server whose standard output is a full pipe, at `debug`, starts and serves, takes an update
 /// that a query and the journal then show, and stops with status 0 within the bound of a stop.
-/// Its lines are lost, and the pipe holds the bytes of the test alone. Control: a pipe that the
-/// test reads all along gets the lines of the start and of the stop. Break: the log written on the
-/// thread of each line, as before, and the start never serves.
+/// Its lines are lost, and the pipe holds the bytes of the test alone. The thread `log-out` stays
+/// in its write to the end, so the drain of the stop waits for its whole deadline, 2 seconds, and
+/// then the process exits without a join of that thread. Control: a pipe that the test reads all
+/// along gets the lines of the start and of the stop. Breaks: the log written on the thread of each
+/// line, as before, and the start never serves; a stop that does not drain, and it ends sooner.
 #[test]
 fn a_full_standard_output_holds_neither_the_start_nor_the_stop() {
     for full in [true, false] {
@@ -212,6 +214,9 @@ fn a_full_standard_output_holds_neither_the_start_nor_the_stop() {
             std::fs::metadata(&journal).is_ok_and(|file| file.len() > 0),
             "full {full}: the journal"
         );
+        // Before the signal, so no wait of the test between the two shortens what it measures
+        // (review LS-C-003).
+        let sent = Instant::now();
         terminated(&server);
         let status = ended(&mut server, STOP);
         assert!(
@@ -219,6 +224,10 @@ fn a_full_standard_output_holds_neither_the_start_nor_the_stop() {
             "full {full}: the stop: {status:?} {}",
             errors(dir.path())
         );
+        if full {
+            let took = sent.elapsed();
+            assert!(took >= Duration::from_secs(2), "the stop took {took:?}");
+        }
         let text = match reading {
             Some(reading) => reading.recv_timeout(Duration::from_secs(10)),
             None => read_all(read).recv_timeout(Duration::from_secs(10)),
@@ -302,22 +311,42 @@ fn a_paused_terminal_holds_neither_the_start_nor_its_token() {
 ///
 /// The third case gives standard error a full pipe too: the second signal still ends the process
 /// with status 1 within 3 seconds, because nothing on that way writes standard error (ADR-327).
+///
+/// The fourth case holds no step of the stop. Its second signal comes once the drain of the stop
+/// began, which the mark `TADORU_TEST_MARK_DRAIN` says, and which the full pipe keeps waiting. The
+/// process ends with status 1, and the marks of `TADORU_TEST_MARK_BARRIERS` show that the barrier
+/// of the second signal entered the pipe before the drain of the stop ended: the two drains wait
+/// at once, each to its own deadline (ADR-339 point 3, reviews LS-C-004 and LS-C2-004). Break:
+/// drains that wait for each other, and the second barrier enters after the first drain ends.
 #[cfg(debug_assertions)]
 #[test]
 fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
-    for (read_after, errors_full) in [
-        (None, false),
-        (Some(Duration::from_millis(200)), false),
-        (None, true),
+    for (read_after, errors_full, held) in [
+        (None, false, true),
+        (Some(Duration::from_millis(200)), false, true),
+        (None, true, true),
+        (None, false, false),
     ] {
         let (dir, _) = data_dir();
         let hold = dir.path().join("hold-stop");
         let (read, write, _) = piped(true);
         let (_errors_read, errors_write, _) = piped(true);
-        let env = [
-            ("TADORU_LOG", "info"),
-            ("TADORU_TEST_HOLD_IN_STOP", hold.to_str().expect("a path")),
-        ];
+        let mark = dir.path().join("drain-mark");
+        let barriers = dir.path().join("barriers");
+        let env = match held {
+            true => vec![
+                ("TADORU_LOG", "info"),
+                ("TADORU_TEST_HOLD_IN_STOP", hold.to_str().expect("a path")),
+            ],
+            false => vec![
+                ("TADORU_LOG", "info"),
+                ("TADORU_TEST_MARK_DRAIN", mark.to_str().expect("a path")),
+                (
+                    "TADORU_TEST_MARK_BARRIERS",
+                    barriers.to_str().expect("a path"),
+                ),
+            ],
+        };
         let mut server = if errors_full {
             spawned_with(
                 dir.path(),
@@ -331,17 +360,15 @@ fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
         };
         assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
         terminated(&server);
-        let until = Instant::now() + Duration::from_secs(30);
-        while !hold.exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let reached = if held { &hold } else { &mark };
         assert!(
-            hold.exists(),
+            appeared(reached),
             "the stop was not reached: {}",
             errors(dir.path())
         );
-        terminated(&server);
+        // Before the signal, so no wait of the test shortens what the message measures.
         let sent = Instant::now();
+        terminated(&server);
         let text = read_after.map(|wait| {
             let (sent, received) = mpsc::channel();
             let read = read.try_clone().expect("the read end again");
@@ -351,14 +378,33 @@ fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
             });
             received
         });
-        let status = ended(&mut server, Duration::from_secs(3));
+        // A bound for a loaded machine, apart from the deadlines of the drains.
+        let bound = match held {
+            true => Duration::from_secs(3),
+            false => STOP,
+        };
+        let status = ended(&mut server, bound);
         assert_eq!(
             status.and_then(|status| status.code()),
             Some(1),
-            "{read_after:?} {errors_full}: after {:?}: {}",
+            "{read_after:?} {errors_full} {held}: after {:?}: {}",
             sent.elapsed(),
             errors(dir.path())
         );
+        if !held {
+            let marks = std::fs::read_to_string(&barriers).expect("the marks of the barriers");
+            let marks: Vec<_> = marks.lines().collect();
+            let second_in = marks
+                .iter()
+                .enumerate()
+                .filter(|(_, mark)| **mark == "in")
+                .nth(1);
+            let first_out = marks.iter().position(|mark| *mark == "out");
+            assert!(
+                second_in.is_some_and(|(at, _)| first_out.is_none_or(|out| at < out)),
+                "the second barrier did not enter while the drain of the stop waited: {marks:?}"
+            );
+        }
         let Some(text) = text else {
             continue;
         };

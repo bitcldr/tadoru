@@ -29,10 +29,12 @@ log collector, holds `log-out` alone. The thread `log` and the pipe go on, the s
 answering, and a stop still ends. Where the queue of standard output is full, a new line is dropped
 whole for standard output, and is not written later. When that queue has room again, the log says
 how many lines it dropped, with the line `the log dropped lines, because standard output did not
-take them`. A stop gives the queues 2 seconds, and a second signal gives them half a second, and
-then the exit status is 1. Lines that still wait then are lost, and no counter counts them. The
-users and the changes of the configuration are not log lines: `auth.sqlite` and the command ledger
-keep them whatever happens to the log.
+take them`. A stop waits, for 2 seconds at most, until standard output took each line still in its
+queue when the stop came. A full queue does not keep the stop out. A second signal ends the stop
+half a second after it at most, where that comes first, and then the exit status is 1. Lines that
+still wait then are lost, and no counter counts them. The users and the changes of the
+configuration are not log lines: `auth.sqlite` and the command ledger keep them whatever happens
+to the log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
 to it through a thread of their own, `errors`, and wait 1 second at most for it. A reader that
