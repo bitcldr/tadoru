@@ -29,6 +29,8 @@ pub struct ConfigError {
 pub enum Rule {
     /// `record_expiry` turned on where the zone at its head holds an expiry time at or before now.
     ExpiryPastOn,
+    /// `record_expiry` turned off while the zone at its head holds an expiry time.
+    ExpiryHeld,
 }
 
 impl Rule {
@@ -36,6 +38,7 @@ impl Rule {
     pub const fn token(self) -> &'static str {
         match self {
             Self::ExpiryPastOn => "expiry-past-on",
+            Self::ExpiryHeld => "expiry-held",
         }
     }
 }

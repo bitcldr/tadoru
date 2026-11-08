@@ -584,7 +584,19 @@ fn spelled_exactly(parent: &crate::walk::Directory, name: &str) -> Result<bool, 
 
 /// One zone, from the text of its files.
 pub(crate) fn one(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<Zone, ConfigError> {
-    one_read(root, id, parts, false, Logging::Warn).map(|(zone, _)| zone)
+    one_read(root, id, parts, false, Logging::Warn, Key::Written).map(|(zone, _)| zone)
+}
+
+/// [`one`], with the key `record_expiry` on whatever `zone.toml` writes, and no warning in the log:
+/// for the check of a revision that turns the key off, which judges each `;expires=` mark of the
+/// files as the zone read it with the key (ADR-334 point 2). Files whose marks do not read with
+/// the key are refused.
+pub(crate) fn one_with_expiry(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+) -> Result<Zone, ConfigError> {
+    one_read(root, id, parts, false, Logging::Quiet, Key::On).map(|(zone, _)| zone)
 }
 
 /// [`one`], with no warning in the log: for a comparison with the zone of the running generation,
@@ -595,7 +607,7 @@ pub(crate) fn one_quietly(
     id: &ZoneId,
     parts: &Parts<'_>,
 ) -> Result<Zone, ConfigError> {
-    one_read(root, id, parts, false, Logging::Quiet).map(|(zone, _)| zone)
+    one_read(root, id, parts, false, Logging::Quiet, Key::Written).map(|(zone, _)| zone)
 }
 
 /// Whether `parts` read as a stub zone, with every check of a stub, and no warning in the log: for a
@@ -609,7 +621,7 @@ pub(crate) fn reads_as_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> bool
         .and_then(|meta| toml::from_str::<raw::Zone>(meta).ok())
         .is_some_and(|raw| raw.kind.as_deref() == Some("stub"));
     stub && matches!(
-        read_entry(root, id, parts, false, Logging::Quiet),
+        read_entry(root, id, parts, false, Logging::Quiet, Key::Written),
         Ok(Entry::Stub(..))
     )
 }
@@ -623,6 +635,15 @@ enum Logging {
     Quiet,
 }
 
+/// Which key `record_expiry` a read of a zone takes (ADR-334 point 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    /// The key that `zone.toml` writes, off where it writes none.
+    Written,
+    /// The key on, so each `;expires=` mark of the files reads as an expiry time.
+    On,
+}
+
 /// [`one`], with the [`zone::Document`] of its `records.zone` beside it, for the checkpoint of a
 /// zone, which writes a change back into that text (`04-zone-files.md`).
 pub(crate) fn document_of(
@@ -630,7 +651,7 @@ pub(crate) fn document_of(
     id: &ZoneId,
     parts: &Parts<'_>,
 ) -> Result<(Zone, zone::Document), ConfigError> {
-    let (zone, document) = one_read(root, id, parts, true, Logging::Warn)?;
+    let (zone, document) = one_read(root, id, parts, true, Logging::Warn, Key::Written)?;
     let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
     let document = document.ok_or_else(|| {
         ConfigError::invalid(&records_path, "zones", "gave no document of its text")
@@ -645,7 +666,7 @@ pub(crate) fn document_quietly(
     id: &ZoneId,
     parts: &Parts<'_>,
 ) -> Result<(Zone, zone::Document), ConfigError> {
-    let (zone, document) = one_read(root, id, parts, true, Logging::Quiet)?;
+    let (zone, document) = one_read(root, id, parts, true, Logging::Quiet, Key::Written)?;
     let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
     let document = document.ok_or_else(|| {
         ConfigError::invalid(&records_path, "zones", "gave no document of its text")
@@ -661,8 +682,9 @@ fn one_read(
     parts: &Parts<'_>,
     document: bool,
     logging: Logging,
+    key: Key,
 ) -> Result<(Zone, Option<zone::Document>), ConfigError> {
-    match read_entry(root, id, parts, document, logging)? {
+    match read_entry(root, id, parts, document, logging, key)? {
         Entry::Zone(read) => Ok(*read),
         Entry::Stub(..) => Err(stub_refusal(&root.join(DIR).join(id.as_str()).join(META))),
     }
@@ -682,6 +704,7 @@ fn read_entry(
     parts: &Parts<'_>,
     document: bool,
     logging: Logging,
+    key: Key,
 ) -> Result<Entry, ConfigError> {
     let directory = root.join(DIR).join(id.as_str());
     let meta_path = directory.join(META);
@@ -799,7 +822,11 @@ fn read_entry(
     let apex = checked.apex().clone();
     // Only a zone with `record_expiry` reads the mark `;expires=`. In any other zone it is the
     // text of a comment, so a file of a build before the key deletes no record (ADR-334 point 2).
-    let mut files = Files::one(records).with_record_expiry(raw.record_expiry.unwrap_or(false));
+    let expiry = match key {
+        Key::Written => raw.record_expiry.unwrap_or(false),
+        Key::On => true,
+    };
+    let mut files = Files::one(records).with_record_expiry(expiry);
     for (name, text) in &parts.included {
         files.insert(name, text);
     }
@@ -850,7 +877,9 @@ pub fn stubs_in(
         if !is_a_stub(root, id, parts)? {
             continue;
         }
-        if let Entry::Stub(stub, rule) = read_entry(root, id, parts, false, Logging::Warn)? {
+        if let Entry::Stub(stub, rule) =
+            read_entry(root, id, parts, false, Logging::Warn, Key::Written)?
+        {
             stubs.push(stub);
             rules.push(rule);
         }
@@ -1706,7 +1735,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         Zone::check_new_text(&id, file, text)
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
-    let entry = read_entry(root, &id, &parts, false, Logging::Warn)?;
+    let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
     let Entry::Zone(read) = entry else {
         // A stub zone, read and checked with its servers. It holds no records to check.
         return Ok(());

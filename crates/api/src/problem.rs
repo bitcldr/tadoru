@@ -166,6 +166,9 @@ impl Problem {
                 rule.token(),
                 "The zone holds an expiry time that has passed",
             ),
+            Some(rule @ config::Rule::ExpiryHeld) => {
+                (rule.token(), "The zone still holds an expiry time")
+            }
         };
         Self {
             file: Some(error.file.display().to_string()),
