@@ -1208,6 +1208,12 @@ it skips a delete of the last NS record of the apex. Today no rule of an update 
 NS set of the apex, so an update that names it is refused (`REFUSED`) before that rule is
 reached.
 
+A change of records through `POST /api/zones/{id}/records` that removes or turns off the last such
+NS record is refused whole: nothing of the request applies. The answer is `422` with the type
+`/problems/apex-ns-expiry` and `"rule": "apex-ns-expiry"`, and no `list`, `index`, `file` or
+`setting`, because no one line breaks the rule. Add an NS record without a mark in the same
+request, or remove the mark of another NS record first.
+
 The server keeps each expiry time through the journal and the checkpoint. `tadoru zone export`
 writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the
 line of its record, in place. An expiry time is no data of the record: it goes into no answer and

@@ -228,9 +228,16 @@ impl Zone {
         let mut listed = Off::of(self.turned_off());
         Zone::onto(&transaction, &mut replaying, &mut listed).map_err(unreplayable)?;
         let (records, times) = replaying.into_parts();
+        // The planner refuses a change that leaves no NS of the apex without an expiry time, so
+        // the refusal of the builder for it is a guard with the same rule (ADR-334 point 5).
         let zone = self
             .with_records_and_off(records, listed.into_records(), times)
-            .map_err(|error| EditError::Refused(EditRefusal::Broken(error)))?;
+            .map_err(|error| match error {
+                crate::ZoneError::ApexNsExpiry { .. } => {
+                    EditError::Refused(EditRefusal::ApexNsExpiry)
+                }
+                error => EditError::Refused(EditRefusal::Broken(error)),
+            })?;
         if zone.soa().serial != serial_after {
             return Err(unmoved);
         }

@@ -1029,13 +1029,31 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       with their times. `GET /api/zones/{id}` gives `record_expiry` for a primary alone.
       `manual/zones.md` gains "The expiry time of a record", and `manual/troubleshooting.md` the
       refusals of the mark and of the key.
-- [ ] 11. `zone`: the rule of the NS record with no expiry time, in the rules of a zone that every
+- [x] 11. `zone`: the rule of the NS record with no expiry time, in the rules of a zone that every
       writer and every check share. The update path ignores the delete of the last such record.
       Tests:
       - an RFC 2136 update that deletes the NS record with no expiry time, and keeps a timed one
       - the same rule in a rollback and a hand edit. The record change tests it in task 14, and
         the import in task 24.
       - control: the same update in a zone without `record_expiry`
+
+      What it built, in two commits (the plan pass of task 11, decision 391):
+      `ZoneError::ApexNsExpiry`, judged at the end of the read of files and of the rebuild after a
+      change, with the notes of the frame or of the run (`NotesAfter`), so the replay judges each
+      frame and the fold the end of its run. `config::Rule::ApexNsExpiry` gives a refusal of a
+      revision the type `/problems/apex-ns-expiry`. The working sets of an update ignore the
+      delete as `Ignored::LastApexNsWithoutExpiry`. No rule of an update policy covers the NS set of
+      the apex, so the test of the update is a test of `Zone::update`. The planner of a record
+      change refuses `apex-ns-expiry` after `last-apex-ns` and before the rules of the engine, and
+      the engine maps the refusal of the zone to it as a guard. A turn off of the key whose files
+      read with the key meet the rule is `expiry-held` (decision 396).
+      `zone::testing::without_apex_ns_expiry` lets a test of another crate
+      make a revision as the build before took it. The tests of `config` hold the hand edit, the
+      turn on of the key, the rollback, the start over bad files, which fails for the whole server
+      until a rollback with the server stopped, and the start over a bad frame, which stops that
+      zone alone until a cut. The fuzz targets `zone_update`, `zone_edit`, `zone_read` and
+      `replay_fold` read the rule, and the first two read a zone with the key where its text holds
+      a line `;record_expiry`.
 - [ ] 12. `zone`: `zone::Edit` gains `replace` and `notes`, with the rules of "The record change
       gains `replace` and `notes`": the planner, the lifetime of a replaced set, the order of the
       steps and each refusal. The fuzz target `zone_edit` covers both lists. Tests:

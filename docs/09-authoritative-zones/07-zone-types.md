@@ -824,8 +824,9 @@ first.
 `Zone::edit` plans the request against the zone before it and then runs the engine. A zone serves
 a record where it holds it, glue and the records of a cut included, and the record is not turned
 off. The planner judges each line by the table of ADR-095, refuses `outside-zone`, `turned-off`,
-`absent`, `two-lifetimes`, `lifetime-differs` and `last-apex-ns`, the last on the NS set of the apex
-that the request leaves, and gives the outcome of each line in the order of the fingerprint. A
+`absent`, `two-lifetimes`, `lifetime-differs`, `last-apex-ns` and `apex-ns-expiry`, the last two
+on the NS set of the apex that the request leaves: empty, or with no record without an expiry
+time (ADR-334 point 5, `11-console-parity/01-zone-editing.md`). It gives the outcome of each line in the order of the fingerprint. A
 request whose every line is in effect is `unchanged`, with no engine and the serial before. Two
 readings where ADR-095 is silent, which the main agent chose on 2026-10-21: a `set_ttl` item of a
 set that the zone did not serve acts, because the set had no lifetime, so the same request again
@@ -842,7 +843,7 @@ two ways on: more requests, or, for a `set_ttl` of a set of more than about 5,00
 an edit of the file and a thaw. Each refusal of the zone gives its rule token and its line where one line
 caused it (`EditRefusal::rule`, `EditRefusal::line`). The tokens that ADR-095 does not name are
 `cname-beside-data`, `data-at-cname` and, for the stored `500`, `unreplayable`, which the
-maintainer accepted on 2026-10-21. A zone that the change leaves breaking one of its rules, data
+maintainer accepted on 2026-10-21, and `apex-ns-expiry` of ADR-334 point 5. A zone that the change leaves breaking one of its rules, data
 below a DNAME, a DNAME at a cut or at a wildcard, a loop of DNAMEs, or an MX that names an alias,
 is `broken`, with no line. An alias into another zone of the set is the `cross-file` check of
 `config`.

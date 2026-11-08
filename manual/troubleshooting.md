@@ -1622,6 +1622,11 @@ Delete the `;expires=` mark of one NS record of the apex, or add an NS record wi
 record turned off does not count, because it serves nothing. A turn off of `record_expiry` in the
 same edit is `expiry-held` instead, because the files hold those expiry times: clear them first.
 
+A change of records through the API that leaves no such NS record is refused whole, with `422`,
+the type `/problems/apex-ns-expiry`, `"rule": "apex-ns-expiry"`, and no `list`, `index`, `file` or
+`setting`. The key of the request keeps the refusal. Send a new request under a new key that adds
+an NS record without a mark, or that leaves one.
+
 A dynamic update (RFC 2136) that deletes the last NS record of the apex with no expiry time is not
 refused. The server skips that delete, applies the rest of the update, answers `NOERROR`, and
 logs nothing. Today no rule of an update policy covers the NS set of the apex, so such an update is

@@ -445,6 +445,11 @@ impl Zone {
         }
     }
 
+    /// The expiry time of the record of `key`, served or turned off, by its identity.
+    pub(crate) fn expiry_of_key(&self, key: &RecordKey) -> Option<Expiry> {
+        self.notes.get(key).and_then(Notes::expiry)
+    }
+
     /// The canonical data of each NS record that the apex serves with an expiry time, which the
     /// working sets of an update read (ADR-334 point 5). Empty in a zone with no note.
     pub(crate) fn timed_apex_ns(&self) -> HashSet<Vec<u8>> {
