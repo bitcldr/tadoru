@@ -112,7 +112,9 @@ The RFC sets these rules for the second pass:
 - An add of a SOA with a larger serial, by RFC 1982 arithmetic, replaces the SOA. An add with another
   serial is ignored.
 - The SOA is never deleted. The NS set of the apex is never deleted whole, and its last record stays
-  (sections 3.4.2.3 and 3.4.2.4). A deletion of all sets at the apex leaves the SOA and the NS set.
+  (sections 3.4.2.3 and 3.4.2.4). In a zone with expiry times, its last record with no expiry time
+  stays too (ADR-334 point 5, `11-console-parity/01-zone-editing.md`). A deletion of all sets at
+  the apex leaves the SOA and the NS set.
 - The whole update is one transaction. If any prerequisite fails, or any record of the first pass,
   nothing changes (section 3.7).
 - A change that alters the zone moves the serial of the SOA forward (section 3.6), unless the update

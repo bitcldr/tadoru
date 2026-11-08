@@ -169,6 +169,10 @@ impl Problem {
             Some(rule @ config::Rule::ExpiryHeld) => {
                 (rule.token(), "The zone still holds an expiry time")
             }
+            Some(rule @ config::Rule::ApexNsExpiry) => (
+                rule.token(),
+                "The apex keeps one NS record with no expiry time",
+            ),
         };
         Self {
             file: Some(error.file.display().to_string()),

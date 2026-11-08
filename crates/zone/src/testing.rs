@@ -18,6 +18,10 @@ use crate::{RecordKey, Zone, record_key};
 #[cfg(test)]
 pub(crate) use drawn::*;
 
+/// The hook that lets a test take a zone that breaks the rule of the NS of the apex with no expiry
+/// time, as a build before the rule took it (ADR-334 point 5).
+pub use crate::notes::without_apex_ns_expiry;
+
 thread_local! {
     /// How many times this thread called [`Zones::differences`](crate::Zones::differences), the
     /// one accessor of a list, so a test holds that a path reads no list at all.

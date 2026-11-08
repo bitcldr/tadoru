@@ -150,7 +150,9 @@ build of today. So a file of today never deletes a record by itself after the up
 - A turn on, a rollback included, is refused too while the clock gate says `Wrong` or
   `Unconfirmed`, as the check of a negative trust anchor is, because a clock far behind takes a
   time that has passed for one to come (decision 388, review RE-A-006). That refusal stays
-  `invalid-configuration`. A start and a restore take what they find and are not judged.
+  `invalid-configuration`. A start and a restore take what they find, and these rules of the key
+  do not judge them. Every rule of a zone still runs on the files that they read, the rule of the
+  NS of the apex below included (review NE-A-004).
 - The revision that turns the key off, by a `PATCH` or by a hand edit, is refused while the zone at
   its head holds an expiry time (`expiry-held`, a `422` of the type `/problems/expiry-held`). The
   check replays the journal a second time, over the files read with the key on, so each note keeps
@@ -196,6 +198,34 @@ the range of `;refreshed=` (ADR-156 point 5): UTC, whole seconds, from `1970-01-
   expiry time ignores that delete. `Ignored::LastApexNs` ignores the delete of the last NS record in
   the same way today. A replay of a frame that breaks the rule is damage, because no writer of this build writes
   one.
+
+  As built in task 11: the rule counts the NS records that the apex serves, so a record turned off
+  does not count. It reads the expiry times of the zone, whatever its key, and the rules of task 10
+  keep a zone without the key free of them. It runs at the end of the two builders of a zone: the
+  read of its files, after their notes, and the rebuild after a change of records, after the notes
+  of the frame or of the run. So the replay judges each frame with its notes, and the fold judges
+  the end of the run, as it judges every rule of a zone. The refusal of a revision has the type
+  `/problems/apex-ns-expiry`, with `setting` `zones` and the file `records.zone`. A zone with no
+  expiry time on an NS of the apex is the zone of today. A revision that turns the key off reads
+  its files once more with the key on. Where that read meets this rule, the files hold the expiry
+  times of every NS of the apex, so the turn off is `expiry-held` (decision 396).
+- The update. The working sets of an update know which NS records of the apex have an expiry
+  time, by their identity, so a delete and an add of one of them keeps its time. A delete of the
+  last NS of the apex with no expiry time is `Ignored::LastApexNsWithoutExpiry`, judged in the
+  order of the section, after the rule of the last NS of all. The update answers `NOERROR`, and
+  where it changes nothing else it moves no serial and writes no frame. This is a deviation from
+  RFC 2136 section 3.4.2.4, which keeps the last NS record alone. Today no rule of an update policy
+  covers the NS set of the apex, so an update over the network that names it is refused before the
+  zone reads it (`policy.rs`). A rule by key name can cover the apex later, so the zone keeps the
+  rule and its tests.
+- The recovery (decision 391). The server repairs nothing by itself. A build before this rule could
+  leave a zone that breaks it. Files that break it stop the start of the whole server, and the
+  start refuses a hand edit over them, because the running revision does not read. A rollback with
+  the server stopped, to a revision before, mends them. A frame that breaks it stops its zone alone
+  for its journal, and `tadoru zone journal cut` drops it and each frame after it. A cut and a
+  remake read the files of the revision, so they do not work while those break the rule. The way
+  that loses nothing is to repair the zone with the build before, and checkpoint it, before the
+  upgrade. `manual/troubleshooting.md` gives each case.
 - An expiry time in the past, from a hand edit of a zone with the key, removes the record at the
   next sweep. That edit is an act of the operator. The API refuses an expiry time that is not after
   the time of the change (`422 expiry-time`).

@@ -7,6 +7,7 @@ use dns_proto::{Name, RData, Record, RecordType};
 use crate::journal::Transaction;
 use crate::{Change, Refreshed, Zone, ZoneId};
 
+mod apex_ns;
 mod expiry;
 mod expiry_mark;
 mod rewrite;

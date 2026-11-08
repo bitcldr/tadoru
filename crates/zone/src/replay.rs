@@ -18,6 +18,7 @@ use dns_proto::{Class, Name, Record, RecordType};
 
 use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
+use crate::notes::NotesAfter;
 use crate::serial::is_ahead;
 use crate::update::Replaying;
 use crate::{Notes, Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_signer, record_key};
@@ -278,10 +279,16 @@ impl Zone {
         Self::onto(transaction, &mut replaying, &mut off)?;
         let sequence = transaction.sequence;
         let (records, times) = replaying.into_parts();
-        let mut zone = self
-            .with_records_and_off(records, off.into_records(), times)
+        // The notes of the frame apply before the rule of the NS of the apex with no expiry time,
+        // which reads them (ADR-334 point 5).
+        let zone = self
+            .with_records_off_and_notes(
+                records,
+                off.into_records(),
+                times,
+                NotesAfter::Frame(&transaction.noted),
+            )
             .map_err(|error| ReplayError::Broken { sequence, error })?;
-        zone.take_noted(&transaction.noted);
         let after = zone.soa().serial;
         if after != transaction.serial_after {
             return Err(ReplayError::SerialAfter {
@@ -369,12 +376,16 @@ impl Zone {
             return Some(self.clone());
         };
         let (records, times) = replaying.into_parts();
-        let mut zone = self
-            .with_records_and_off(records, off.into_records(), times)
-            .ok()
-            .filter(|zone| zone.soa().serial == serial)?;
-        zone.take_changed_notes(changed);
-        Some(zone)
+        // The rule of the NS of the apex with no expiry time reads the notes at the end of the run,
+        // as every rule of a zone runs on the zone at the end (ADR-334 point 5).
+        self.with_records_off_and_notes(
+            records,
+            off.into_records(),
+            times,
+            NotesAfter::Run(changed),
+        )
+        .ok()
+        .filter(|zone| zone.soa().serial == serial)
     }
 
     /// Put `notes` as the notes of `key` in `changed`, the notes that a fold changed in this zone,

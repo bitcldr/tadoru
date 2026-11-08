@@ -1602,7 +1602,44 @@ tadoru config: ./data/config/zones/home-arpa/zone.toml, setting record_expiry: t
 
 A rollback to a revision with the key meets the refusals of `that has passed` and of the clock too.
 A rollback to a revision without the key is never refused for its expiry times: it clears every one
-of them. A start and a restore take the files that they find, and the server does not judge them.
+of them. A start and a restore take the files that they find, and the rules of the key do not judge
+them. The other rules of a zone do: see the next section for files that leave no NS record of the
+apex without an expiry time.
+
+## No NS record of the apex without an expiry time
+
+A zone with `record_expiry = true` keeps one NS record at its apex with no expiry time, so that no
+expiry time takes the last name server of the zone. [The expiry time of a
+record](zones.md#the-expiry-time-of-a-record) has the rule. The server refuses a change of the
+files that marks every NS record that the apex serves. The API answers `422` with the type
+`/problems/apex-ns-expiry` and `"setting": "zones"`, and the message names `records.zone`:
+
+```
+tadoru config: ./data/config/zones/home-arpa/records.zone, setting zones: zone home-arpa serves no NS record at home.arpa. without an expiry time, and the apex keeps one, so that no expiry time takes the last name server of the zone
+```
+
+Delete the `;expires=` mark of one NS record of the apex, or add an NS record without one. An NS
+record turned off does not count, because it serves nothing. A turn off of `record_expiry` in the
+same edit is `expiry-held` instead, because the files hold those expiry times: clear them first.
+
+A dynamic update (RFC 2136) that deletes the last NS record of the apex with no expiry time is not
+refused. The server skips that delete, applies the rest of the update, answers `NOERROR`, and
+logs nothing. Today no rule of an update policy covers the NS set of the apex, so such an update is
+refused (`REFUSED`) before the rule is reached.
+
+A build before this rule read `;expires=` with no such rule, so it could leave a zone that breaks
+it. The server repairs nothing by itself. The way that loses nothing is to repair each such zone
+with that build before the upgrade: give one NS record of the apex no mark, or turn the key off,
+and then run `tadoru zone checkpoint <zone-id>`, so that no note of the journal gives the record its
+time back. After the upgrade, two cases differ in what they stop:
+
+| Where the zone breaks the rule | What stops | The way out |
+| ------------------------------ | ---------- | ----------- |
+| In the files of the running revision | The start of the whole server, with the message above. No zone answers and no management listener runs | With the server stopped, run `tadoru config rollback <revision>` to the last revision whose files keep the rule, then start it. The changes of the later revisions are lost. A hand edit of the files does not help, because the start refuses an edit over a revision that does not read. Or install the build before, repair the zone there, and upgrade again |
+| In a frame of the journal | That zone alone: it answers SERVFAIL, and the message of a zone stopped for its journal names the rule. The other zones answer | With the server stopped, run `tadoru zone journal cut <zone-id>`. It keeps the frames before the first one that breaks the rule, and drops that frame and each frame after it, with their updates. A cut and a remake read the files of the running revision, so they do not work while those files break the rule too |
+
+A run of the journal whose later frame mends the rule replays whole, so the server serves that
+zone, and a cut is refused for it.
 
 ## A target that is an alias
 

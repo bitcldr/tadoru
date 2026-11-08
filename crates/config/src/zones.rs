@@ -34,7 +34,7 @@ use zone::{
     ZoneId, Zones,
 };
 
-use crate::error::ConfigError;
+use crate::error::{ConfigError, Rule};
 use crate::raw;
 
 /// The directory under the config root that holds every zone.
@@ -1413,6 +1413,11 @@ pub(crate) fn refused(file: &Path, error: &ZoneError) -> ConfigError {
             problem: problem.to_string(),
             rule: None,
         },
+        // A rule with a name of its own, so a client tells it from the other rules of a zone
+        // (ADR-334 point 5).
+        ZoneError::ApexNsExpiry { .. } => {
+            ConfigError::invalid(file, "zones", error.to_string()).with_rule(Rule::ApexNsExpiry)
+        }
         other => ConfigError::invalid(file, "zones", other.to_string()),
     }
 }

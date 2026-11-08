@@ -378,6 +378,15 @@ pub enum ZoneError {
     #[error("zone {id} holds no NS record for {apex}, and a zone apex holds one")]
     NoApexNs { id: ZoneId, apex: Name<'static> },
 
+    /// Every NS record that the apex serves has an expiry time, so the expiry sweep would take the
+    /// last name server of the zone. The apex keeps one NS record with no expiry time (ADR-334
+    /// point 5). A record turned off serves nothing, so it does not count.
+    #[error(
+        "zone {id} serves no NS record at {apex} without an expiry time, and the apex keeps one, \
+         so that no expiry time takes the last name server of the zone"
+    )]
+    ApexNsExpiry { id: ZoneId, apex: Name<'static> },
+
     /// Two CNAME records at one name, so two answers to what the name is an alias for. RFC
     /// 2181 section 10.1 allows one.
     #[error("zone {id} holds two CNAME records at {name}, and one name is one alias")]
@@ -1680,6 +1689,7 @@ impl Zone {
         let mut zone = Self::compile(id, apex, file.records, file.anames)?.with_off(file.off)?;
         zone.keep_times(times);
         zone.keep_notes(notes, soa);
+        zone.check_apex_ns_expiry()?;
         zone.split = file.split;
         zone.record_expiry = file.record_expiry;
         let unread = file.unread.into_iter().map(|file| ZoneWarning::Unread {

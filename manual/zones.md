@@ -1186,7 +1186,27 @@ The key holds these rules:
   because the zone takes the files of that revision, and they hold no time. A mark that those
   files hold stays there as the text of a comment. A later change that turns the key on judges it
   as any turn on does: a past time is refused, and a later one is taken.
-- A start and a restore take the files that they find, and are not judged.
+- A start and a restore take the files that they find, and the rules of the key above do not
+  judge them. Every other rule of a zone still does: files that leave no NS record of the apex
+  without an expiry time stop the start
+  ([No NS record of the apex without an expiry time](troubleshooting.md#no-ns-record-of-the-apex-without-an-expiry-time)).
+
+The apex keeps one NS record with no expiry time, so that no expiry time takes the last name
+server of the zone. Only the NS records that the apex serves count: a record turned off does not.
+The server refuses a change of the files that marks every NS record of the apex, a change that
+turns the key on over such files, and a rollback to them. The refusal has the type
+`/problems/apex-ns-expiry`. Give one NS record of the apex no mark, or add one without a mark.
+
+```
+@  IN NS ns1.home.arpa. ;expires=2026-12-01T00:00:00Z the old server
+@  IN NS ns2.home.arpa.
+```
+
+Here `ns2` is the NS record with no expiry time. A dynamic update (RFC 2136) that deletes `ns2`
+keeps it: the server skips that delete, applies the rest of the update, and answers `NOERROR`, as
+it skips a delete of the last NS record of the apex. Today no rule of an update policy covers the
+NS set of the apex, so an update that names it is refused (`REFUSED`) before that rule is
+reached.
 
 The server keeps each expiry time through the journal and the checkpoint. `tadoru zone export`
 writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the

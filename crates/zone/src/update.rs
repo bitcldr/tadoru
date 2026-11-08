@@ -16,6 +16,7 @@ use dns_proto::{
 use crate::expire::{GroupKey, group_of};
 use crate::export::TIME_SLACK;
 use crate::journal::Noted;
+use crate::notes::NotesAfter;
 use crate::serial::is_ahead;
 use crate::{
     Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, UpdatePolicy, Zone,
@@ -526,6 +527,11 @@ pub enum Ignored {
     /// A deletion of the last NS record of the apex.
     #[error("the last NS record of the apex stays")]
     LastApexNs,
+    /// A deletion of the last NS record of the apex with no expiry time, in a zone whose other NS
+    /// records of the apex have one, so no sweep takes the last name server (ADR-334 point 5).
+    /// RFC 2136 section 3.4.2.4 keeps the last NS record alone, so this is a rule of this server.
+    #[error("the last NS record of the apex with no expiry time stays")]
+    LastApexNsWithoutExpiry,
     /// An add of a record that the zone holds turned off, which only turning it on brings back.
     #[error("the zone holds the record turned off, and only turning it on brings it back")]
     TurnedOff,
@@ -864,7 +870,8 @@ impl Zone {
             self.holds(),
             self.anames.keys().cloned().collect(),
             self.soa().serial,
-        );
+        )
+        .with_timed_apex_ns(self.timed_apex_ns());
         self.check(update.prerequisites(), &working)?;
 
         // Every name and every add first, before any change (section 3.4.1).
@@ -1066,6 +1073,19 @@ impl Zone {
         off: Vec<Record<'static>>,
         times: HashMap<RecordKey, Refreshed>,
     ) -> Result<Zone, ZoneError> {
+        self.with_records_off_and_notes(records, off, times, NotesAfter::Carried)
+    }
+
+    /// The same, with `notes` as what the change states of the notes after those carried. Every
+    /// rule of a zone runs on the zone after, and the rule of the NS of the apex with no expiry
+    /// time runs on its notes as they end (ADR-334 point 5).
+    pub(crate) fn with_records_off_and_notes(
+        &self,
+        records: Vec<Record<'static>>,
+        off: Vec<Record<'static>>,
+        times: HashMap<RecordKey, Refreshed>,
+        notes: NotesAfter<'_>,
+    ) -> Result<Zone, ZoneError> {
         if self.stopped.is_some() {
             return Ok(self.clone());
         }
@@ -1109,6 +1129,12 @@ impl Zone {
         // leaves the zone loses them. The comment of the SOA follows the SOA to its new serial
         // (ADR-334 point 1).
         zone.keep_notes(self.notes.clone(), self.soa_comment.clone());
+        match notes {
+            NotesAfter::Carried => {}
+            NotesAfter::Frame(noted) => zone.take_noted(noted),
+            NotesAfter::Run(changed) => zone.take_changed_notes(changed),
+        }
+        zone.check_apex_ns_expiry()?;
         zone.policy = self.policy.clone();
         zone.stopped = self.stopped.clone();
         zone.frozen = self.frozen;
@@ -1228,6 +1254,11 @@ pub(crate) struct Working {
     /// [`Working::add`] ignores is not here, nor one that the update decides is held off before it
     /// reaches the add, nor a SOA, which never ages.
     trace: HashMap<RecordKey, Record<'static>>,
+    /// The canonical data of each NS record of the apex that the zone before serves with an expiry
+    /// time. The notes follow the identity of a record, so a delete and an add of one of them in
+    /// an update keeps its time, and the set does not move while the update runs. Empty for the
+    /// working sets of a record change, whose planner owns the rule (ADR-334 point 5).
+    timed_apex_ns: HashSet<Vec<u8>>,
 }
 
 /// One set while an update changes it: its records in order, each found by its canonical data at
@@ -1367,7 +1398,15 @@ impl Working {
             serial,
             before: BTreeMap::new(),
             trace: HashMap::new(),
+            timed_apex_ns: HashSet::new(),
         }
+    }
+
+    /// These working sets, with `timed` as the canonical data of each NS record of the apex that
+    /// has an expiry time, which a deletion of the last one without keeps (ADR-334 point 5).
+    pub(crate) fn with_timed_apex_ns(mut self, timed: HashSet<Vec<u8>>) -> Self {
+        self.timed_apex_ns = timed;
+        self
     }
 
     /// Keep the records of the owner of `name` as they are, before the first change that reaches
@@ -1516,10 +1555,29 @@ impl Working {
                 if rtype == RecordType::NS && record.name == *apex && set.index.len() <= 1 {
                     return Some(Ignored::LastApexNs);
                 }
-                set.remove(&data);
+                if rtype == RecordType::NS && record.name == *apex && self.last_untimed(apex, &data)
+                {
+                    return Some(Ignored::LastApexNsWithoutExpiry);
+                }
+                self.set_mut(&record.name, rtype).remove(&data);
                 None
             }
         }
+    }
+
+    /// Whether `data` is the last NS record of the apex with no expiry time in the working sets,
+    /// in a zone whose other NS records of the apex have one (ADR-334 point 5). A zone with no
+    /// timed NS record of the apex has no such record, so the rule of RFC 2136 alone holds there.
+    fn last_untimed(&self, apex: &Name<'_>, data: &[u8]) -> bool {
+        let timed = &self.timed_apex_ns;
+        if timed.is_empty() || timed.contains(data) {
+            return false;
+        }
+        self.get(apex, RecordType::NS).is_some_and(|set| {
+            set.index
+                .keys()
+                .all(|held| held.as_slice() == data || timed.contains(held))
+        })
     }
 
     /// Move the serial of the SOA at `apex` by `scheme` at `now`, where the changes changed the zone,
@@ -1957,6 +2015,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     mod aging;
+    mod apex_ns;
     mod times;
 
     const ZONE: &str = "$TTL 300
@@ -3972,6 +4031,38 @@ a.b.deep A     192.0.2.60
                         data("g.dhcp", IN, 300, a(32)),
                     ],
                 ),
+            ),
+        ]);
+        // The zone with `record_expiry`, its NS `ns` with an expiry time, so the deletion of `ns2`
+        // is the deletion of the last NS of the apex without one (ADR-334 point 5).
+        let timed = |updates: &[Vec<u8>]| {
+            let text = ZONE.replacen(
+                "@        NS    ns\n",
+                ";record_expiry\n@        NS    ns ;expires=2027-01-15T08:00:00Z\n",
+                1,
+            );
+            let mut out = text.into_bytes();
+            out.extend_from_slice(&[0, 0, u8::try_from(updates.len()).unwrap()]);
+            for record in updates {
+                out.extend_from_slice(record);
+            }
+            out
+        };
+        seeds.extend([
+            (
+                "expiry-last-untimed-ns",
+                timed(&[data("@", NONE, 0, RData::Ns(at("ns2")))]),
+            ),
+            (
+                "expiry-add-then-delete-ns",
+                timed(&[
+                    data("@", IN, 300, RData::Ns(at("ns3"))),
+                    data("@", NONE, 0, RData::Ns(at("ns2"))),
+                ]),
+            ),
+            (
+                "expiry-delete-timed-ns",
+                timed(&[data("@", NONE, 0, RData::Ns(at("ns")))]),
             ),
         ]);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_update");

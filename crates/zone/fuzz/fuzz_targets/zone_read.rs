@@ -49,7 +49,9 @@
 //!   time that this target reads from its word, and no record has another, the SOA none. The text
 //!   reads as the same records without the key, where no record has an expiry time. A refusal of
 //!   an `;expires=` mark comes only with the key, and names a line that holds `;expires=`. Any other
-//!   refusal with the key is the refusal of the same text without it.
+//!   refusal with the key is the refusal of the same text without it. A zone that reads serves an
+//!   NS of the apex with no expiry time, and a text refused for that rule reads without the key
+//!   (ADR-334 point 5).
 //! - No record is served and turned off at once, by its owner without case, its type and its data
 //!   (ADR-069).
 //! - A `;refreshed=` mark changes no record (ADR-156). In a zone of one file, an entry has a mark
@@ -222,9 +224,11 @@ fn identity(record: &Record<'_>) -> (Vec<u8>, RecordType, Vec<u8>) {
     )
 }
 
-/// Whether `error` refuses an `;expires=` mark.
+/// Whether `error` refuses an `;expires=` mark, or a zone whose marks leave no NS of the apex
+/// without an expiry time (ADR-334 point 5).
 fn about_an_expiry(error: &ZoneError) -> bool {
-    matches!(
+    matches!(error, ZoneError::ApexNsExpiry { .. })
+        || matches!(
         error,
         ZoneError::Line {
             problem: Problem::ExpiresForm { .. }
@@ -722,6 +726,17 @@ fuzz_target!(|data: &[u8]| {
     let zone = match Zone::read_files(id, apex.clone(), &files) {
         Ok(zone) => zone,
         Err(error) => {
+            // The rule of the NS of the apex with no expiry time reads the expiry times, so only
+            // the key refuses for it, and the same text reads without the key (ADR-334 point 5).
+            if matches!(error, ZoneError::ApexNsExpiry { .. }) {
+                assert!(expiry, "the rule of the NS of the apex without the key");
+                let plain = Zone::read_files(
+                    ZoneId::new("fuzzed").expect("an id this target writes"),
+                    apex.clone(),
+                    &files_of(&text).0,
+                );
+                assert!(plain.is_ok(), "the text refused for the rule does not read without the key: {plain:?}");
+            }
             // The key adds the refusals of an expiry mark alone: any other refusal with the key is
             // the refusal without it.
             if expiry && !about_an_expiry(&error) {
@@ -819,6 +834,13 @@ fuzz_target!(|data: &[u8]| {
             return;
         }
     };
+    // The apex keeps one NS record that it serves with no expiry time (ADR-334 point 5).
+    assert!(
+        zone.holds().any(|record| record.name == apex
+            && record.record_type() == RecordType::NS
+            && zone.expiry_of(record).is_none()),
+        "the zone serves no NS of the apex without an expiry time"
+    );
 
     marks_hold(&text, &apex, &zone, expiry);
     comments_hold(&text, &apex, &zone, expiry);

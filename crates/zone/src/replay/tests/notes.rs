@@ -567,7 +567,9 @@ fn a_fold_copies_the_notes_once() {
 }
 
 /// Drawn notes on the records that `zone` holds, served or off: up to three, each a comment, an
-/// expiry time, both, or a clear.
+/// expiry time, both, or a clear. An NS record of the apex takes no expiry time, so a drawn frame
+/// never breaks the rule of the NS of the apex with no expiry time, which `notes/tests/apex_ns.rs`
+/// holds (ADR-334 point 5).
 fn drawn_notes(draw: &mut Draw, zone: &Zone) -> Vec<Noted> {
     let mut held: Vec<Record<'static>> = zone
         .holds()
@@ -595,6 +597,8 @@ fn drawn_notes(draw: &mut Draw, zone: &Zone) -> Vec<Noted> {
             2 => (Some(comment), Some(LATER)),
             _ => (None, None),
         };
+        let expiry = expiry
+            .filter(|_| record.record_type() != RecordType::NS || record.name != *zone.apex());
         noted.push(Noted {
             record,
             notes: Notes::new(
