@@ -11,6 +11,7 @@
 
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use tadoru_core::retry::days_from_civil;
 
 /// Why a structure could not be written or read.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -468,7 +469,8 @@ fn instant(year: i64, rest: &[u8]) -> Result<i64, DerError> {
     {
         return Err(DerError::BadTime);
     }
-    Ok(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+    let days = days_from_civil(year, month, day).ok_or(DerError::BadTime)?;
+    Ok(days * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
 /// ASCII digits as a number.
@@ -486,18 +488,6 @@ fn days_in_month(year: i64, month: i64) -> i64 {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
-}
-
-/// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, by the algorithm of Howard
-/// Hinnant's `days_from_civil`.
-pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }
 
 /// The date of a day since 1970-01-01, the inverse of [`days_from_civil`].

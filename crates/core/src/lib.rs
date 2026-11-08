@@ -26,6 +26,7 @@ pub mod rates;
 pub mod rebinding;
 pub mod recursion;
 pub mod release;
+pub mod retry;
 pub mod route;
 pub mod secret;
 pub mod serving;

@@ -693,7 +693,7 @@ pub fn rfc3339(text: &str) -> Option<i64> {
         }
         _ => return None,
     };
-    let days = crate::der::days_from_civil(year, month, day);
+    let days = tadoru_core::retry::days_from_civil(year, month, day)?;
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
