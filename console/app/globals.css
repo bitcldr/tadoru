@@ -12,7 +12,7 @@
 :root {
   --brand: #e0452b;
   --pine: #2e7a57;
-  --ochre: #a86f12;
+  --ochre: #976100;
   --crimson: #b0263b;
 
   /*
@@ -48,7 +48,8 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* Darker than the oklch(0.556 0 0) of shadcn, which gives gray text 4.34:1 on muted. */
+  --muted-foreground: #707070;
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);

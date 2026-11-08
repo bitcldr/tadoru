@@ -219,7 +219,7 @@ export function BlocklistTable({
             <tbody
               key={row.id}
               aria-busy={waits}
-              className={`border-b border-l-2 last:border-b-0 max-md:block ${mark} ${waits ? "opacity-60" : ""}`}
+              className={`border-b border-l-2 last:border-b-0 max-md:block ${mark}`}
             >
               <tr
                 className={`align-top max-md:flex max-md:flex-wrap max-md:gap-x-4 max-md:gap-y-1 max-md:px-3 max-md:pt-2.5 ${under ? "" : "max-md:pb-2.5"}`}
