@@ -3876,6 +3876,7 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     for generation in generations_in(&staged.directory.path().join("state"))? {
         let files = config::command::read_set(&generation.path)
             .map_err(|error| refuse(error.to_string()))?;
+        let history = active.as_ref() != Some(&generation.name);
         let mut pairs: Vec<(&str, &str)> = Vec::new();
         for (inside, (bytes, _)) in files.iter() {
             // Where the path sits, first, and for every file whatever is in it. This is the
@@ -3911,11 +3912,23 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             // and the write path reads a top-level `zone.toml` as an ordinary note. The files
             // inside a zone are checked by the set, which knows where they sit. Review found
             // both.
+            //
+            // A generation of the history is not refused for a list of proxies that trusts a whole
+            // family, which a build before decision 321 took in `http_trust`. A rollback to it
+            // refuses it (decision 402). The refusal names the generation, so an operator knows
+            // which of the history it is.
             if config::ConfigFile::ALL
                 .iter()
                 .any(|file| file.name() == key)
             {
-                config::check_file(inside, text).map_err(|error| refuse(error.to_string()))?;
+                let checked = match history {
+                    true => config::check_file_of_history(inside, text),
+                    false => config::check_file(inside, text),
+                };
+                checked.map_err(|mut error| {
+                    error.file = generation.name.join(&error.file);
+                    refuse(error.to_string())
+                })?;
             }
             pairs.push((key, text));
         }
@@ -3933,9 +3946,9 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
                 )));
             }
         }
-        let checked = match active.as_ref() == Some(&generation.name) {
-            true => config::check_set(&generation.name, &pairs),
-            false => config::check_set_of_history(&generation.name, &pairs),
+        let checked = match history {
+            false => config::check_set(&generation.name, &pairs),
+            true => config::check_set_of_history(&generation.name, &pairs),
         };
         checked.map_err(|error| refuse(error.to_string()))?;
     }
@@ -13084,6 +13097,85 @@ mod tests {
         let manager = open(&roots).unwrap();
         assert_eq!(manager.generations().current().unwrap(), Some(next));
         assert!(!empty.exists());
+    }
+
+    /// A restore takes an archive whose earlier generation trusts a whole family in `http_trust`,
+    /// which a build before decision 321 took, where the generation that it makes active names the
+    /// proxies. A rollback to the earlier one is refused with the message of a whole family, as a
+    /// change to that list is (decision 402, review HF-A-001). A refusal of a generation of the
+    /// history names that generation.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let trust = |id: &str, list: &str| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Set {
+                path: PathBuf::from(config::node::FILE),
+                setting: String::from("http_trust"),
+                value: String::from(list),
+            },
+        };
+        let wide = {
+            let manager = open(&roots).unwrap();
+            let wide = config::without_whole_family_refusal(|| {
+                manager.submit(trust("wide", r#"["0.0.0.0/0"]"#), 100)
+            })
+            .unwrap()
+            .revision;
+            manager
+                .submit(trust("named", r#"["192.0.2.1"]"#), 200)
+                .unwrap();
+            wide
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+        // A generation of the history that fails another check of `node.toml` is still refused,
+        // and the refusal names it.
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let earlier = Path::new("generations").join(wide.to_string());
+        std::fs::write(
+            staged
+                .directory
+                .path()
+                .join("state")
+                .join(&earlier)
+                .join(config::node::FILE),
+            "http_trust = [\"0.0.0.0/0\", \"proxy.lan\"]\n",
+        )
+        .unwrap();
+        let refused = usable(&staged).expect_err("a node.toml that does not read");
+        let named = earlier.join(config::node::FILE);
+        assert!(refused.contains(&named.display().to_string()), "{refused}");
+        drop(staged);
+
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let refused = rollback(&roots, wide).expect_err("the rollback of a whole family");
+        assert!(
+            refused.contains("http_trust")
+                && refused.contains("the allow entries together hold every IPv4 address"),
+            "{refused}"
+        );
+        let manager = open(&roots).unwrap();
+        let running = manager.generations().current().unwrap().unwrap();
+        let shown = config::setting_value_of(
+            config::node::FILE,
+            &String::from_utf8(
+                manager
+                    .file_of(running, Path::new(config::node::FILE))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap(),
+            "http_trust",
+        )
+        .unwrap();
+        assert_eq!(shown, Some(toml::Value::Array(vec!["192.0.2.1".into()])));
     }
 
     /// A restore takes an archive whose history holds a stub at a cut that an update added: the

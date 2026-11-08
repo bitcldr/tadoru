@@ -74,6 +74,8 @@ pub use command::{
 pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use node::without_whole_family_refusal;
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
 pub use blocking::Blocking;
@@ -292,6 +294,18 @@ pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
 /// nothing (ADR-173). The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
+    check_file_as(path, text, Held::Active)
+}
+
+/// [`check_file`] for a file of a generation of the history, which a rollback can make active
+/// again. A list of proxies whose allow entries hold every address of a family is not refused: a
+/// build before decision 321 took such an `http_trust`, and a rollback to that generation refuses
+/// it (decision 402). Every other check of the file runs.
+pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
+    check_file_as(path, text, Held::History)
+}
+
+fn check_file_as(path: &Path, text: &str, held: Held) -> Result<(), ConfigError> {
     if let Ok(zones::Placement::Part(id, part)) = zones::placement_of(path) {
         let file = match part {
             zones::Part::Records => Some(zones::RECORDS.to_owned()),
@@ -310,7 +324,7 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
         node::FILE => {
             let raw: raw::Node = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            Node::validate(raw, path)?;
+            Node::validate_held(raw, path, held)?;
         }
         server::FILE => {
             let raw: raw::Server = toml::from_str(text)
@@ -378,13 +392,16 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// refused. Every other check of the zones runs on every zone at its files
 /// ([`cross_file::check_history`]). A rollback to the generation can still refuse it, because the
 /// archive of a restore carries no journal.
+///
+/// A list of proxies whose allow entries hold every address of a family passes too, as in
+/// [`check_file_of_history`], and a rollback refuses it (decision 402).
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History)
 }
 
-/// Which generation of a set [`check_set_as`] checks.
+/// Which generation of a set [`check_set_as`] and [`check_file_as`] check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
+pub(crate) enum Held {
     /// The generation that the caller makes active.
     Active,
     /// A generation of the history.
@@ -415,7 +432,7 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
                 let path = root.join(name);
                 let raw: raw::Node = toml::from_str(text)
                     .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
-                node = Node::validate(raw, &path)?;
+                node = Node::validate_held(raw, &path, held)?;
             }
             // Every other name, because a zone is a path rather than a name and the two
             // files of one are found by where they are. A path under `zones/` that is

@@ -3598,23 +3598,45 @@ tadoru: ./data/config/node.toml, setting api_trust: the allow entries together h
 An entry that starts with `!` is a deny entry ([Configuration](configuration.md#the-doors-of-the-api)
 for `api_trust`, [DNS over HTTPS](configuration.md#dns-over-https) for `http_trust`). Each list
 takes the refusals of [a recursion list](#a-recursion-list-the-server-will-not-take), with its own
-limit. `api_trust` has one more refusal, of a whole family. Fix each refusal so that the list
-trusts no more machines than before:
+limit, and one more: a list whose allow entries hold every address of a family. Fix each refusal so
+that the list trusts no more machines than before:
 
-| The refusal says                                     | What to change                                                            |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| `holds 17 entries, and it takes 16 at most`          | `api_trust`: name fewer proxies. The limit counts allow and deny entries  |
-| `holds 65 entries, and this file carries 64`         | `http_trust`: name fewer proxies. The limit counts allow and deny entries |
-| `the allow entries together hold every IPv4 address` | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0`        |
-| `the allow entries together hold every IPv6 address` | Name the reverse proxies. A deny entry does not narrow `::/0`             |
-| `is both allowed and denied`                         | Delete one of the two. Keep the allow entry only for a proxy you trust    |
-| `every entry is a deny entry`                        | Name the proxies to trust, or write `[]` to trust none                    |
-| `lies inside no allow entry`                         | Fix the range of the deny entry, or delete it: it denies nothing          |
-| `which denies it already`                            | Delete the inner deny entry                                               |
-| `longer entries decide every address of`             | Delete the deny entry, or the longer allow entries that fill it           |
+| The refusal says                                      | What to change                                                            |
+| ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `holds 17 entries, and it takes 16 at most`           | `api_trust`: name fewer proxies. The limit counts allow and deny entries  |
+| `holds 65 entries, and this file carries 64`          | `http_trust`: name fewer proxies. The limit counts allow and deny entries |
+| `the allow entries together hold every IPv4 address`  | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0`        |
+| `the allow entries together hold every IPv6 address`  | Name the reverse proxies. A deny entry does not narrow `::/0`             |
+| `setting http_trust: the allow entries together hold` | Since this build. An older build took the list. Name the reverse proxies  |
+| `is both allowed and denied`                          | Delete one of the two. Keep the allow entry only for a proxy you trust    |
+| `every entry is a deny entry`                         | Name the proxies to trust, or write `[]` to trust none                    |
+| `lies inside no allow entry`                          | Fix the range of the deny entry, or delete it: it denies nothing          |
+| `which denies it already`                             | Delete the inner deny entry                                               |
+| `longer entries decide every address of`              | Delete the deny entry, or the longer allow entries that fill it           |
 
 The other messages, such as `is named twice` and `is not an address or a subnet`, are those of the
 recursion list.
+
+`http_trust` refuses a whole family since this build. A `node.toml` with `http_trust =
+["0.0.0.0/0"]`, two `/1` entries or `["::/0"]` loaded on a build before it, and stops the start
+after the upgrade:
+
+```
+tadoru: ./data/config/node.toml, setting http_trust: the allow entries together hold every IPv4 address, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
+```
+
+Such a list let any machine that reaches a DoH listener name a client of your network. Write the
+addresses of the reverse proxies in front of the DoH listeners. Where you do not know them yet,
+write `[]`: `https_listen` and `http3_listen` then answer each client as itself, and `http_listen`
+gives 403 to every peer. A proxy that stays in front of `https_listen` is then the client of every
+query that it carries. It meets the cap of connections of one client and the rate limits, and
+`encrypted_allow_recursion` must allow it, so name the proxies soon.
+
+An archive of a build before this one can hold such a list in an earlier generation, which a
+rollback can make active again. The restore takes it, and checks the generation that it makes
+active in full. A rollback to the earlier generation is refused with the message above. Roll
+back to another revision, or write the settings of that revision again by hand, with the reverse
+proxies in `http_trust`.
 
 ## A client this server does not resolve for
 
