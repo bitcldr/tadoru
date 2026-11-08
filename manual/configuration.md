@@ -102,6 +102,37 @@ addresses and subnets, up to 16. A list that holds every address of a family, su
 `0.0.0.0/0`, is refused, because any machine could then choose the address that its failed logins
 count under.
 
+An entry that starts with `!` is a deny entry, as in [Who gets recursion](#who-gets-recursion). It
+takes one peer or a subnet out of a wider entry, and the entry with the longest prefix that holds
+the peer decides:
+
+```toml
+api_trust = ["192.168.1.0/28", "!192.168.1.6"]
+```
+
+Here the doors believe the header of each machine of `192.168.1.0/28` but `192.168.1.6`, which
+counts as a client itself. The limit of 16 counts deny entries too, and the list meets the refusals
+of a recursion list. The refusal of a whole family reads the allow entries alone, with no deny entry
+applied. So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused: it trusts every machine of the internet
+but one range. [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
+gives each message.
+
+That refusal catches a list that names a whole family, and nothing narrower. It does not keep a
+wide list out: `["2000::/3"]` holds every global unicast IPv6 address, and `["0.0.0.0/1",
+"128.0.0.0/2", "192.0.0.0/3"]` every unicast IPv4 address, and both load. Name the reverse
+proxies alone, by address or by their own small subnet.
+
+A build older than this one takes no deny entry here, and refuses `node.toml` at the start. Do not
+just delete the deny entries before you install one: the machine that a deny entry left out would
+then be a trusted proxy, and could choose the address that its failed logins count under. Write
+the same set with allow entries alone instead. The example above becomes:
+
+```toml
+api_trust = ["192.168.1.0/30", "192.168.1.4/31", "192.168.1.7", "192.168.1.8/29"]
+```
+
+Where that takes more than 16 entries, name fewer proxies, or write `[]` to trust none.
+
 The doors count failed logins per address. Behind a proxy that is not in `api_trust`, every user
 has the address of the proxy, so one stranger behind it can lock out every user. With the proxy in
 `api_trust`, each request counts under the last address of `api_client_header`, which is the
@@ -463,8 +494,22 @@ A wrong range is the usual cause of each of them.
 [Troubleshooting](troubleshooting.md#a-recursion-list-the-server-will-not-take) gives each message.
 
 A build older than this one takes no deny entry. It reads `!10.1.0.0/16` as text that is not an
-address, so it refuses `node.toml` and does not start. Before you install an older build, remove
-every entry that starts with `!` from both lists, for example with `tadoru config edit`.
+address, so it refuses `node.toml` and does not start. Do not just delete the deny entries before
+you install one: the clients that a deny entry left out would then get recursion. Write the same
+set with allow entries alone in both lists instead, for example with `tadoru config edit`. The
+example above becomes:
+
+```toml
+allow_recursion = [
+  "10.0.0.0/16", "10.1.2.0/24", "10.2.0.0/15", "10.4.0.0/14", "10.8.0.0/13",
+  "10.16.0.0/12", "10.32.0.0/11", "10.64.0.0/10", "10.128.0.0/9",
+]
+```
+
+Where that takes more than 64 entries in either list, use fewer allow entries whose ranges all
+stay inside the set that the list allowed, so that no client gets recursion it did not have. Or
+write `[]` for that list, which resolves for nobody. This holds for `allow_recursion` and
+`encrypted_allow_recursion` alike.
 
 An ANAME whose target a `[[forward]]` or a stub zone answers needs the `query_from` of its zone
 inside this list. That check reads the list with its deny entries applied, so a denied subnet

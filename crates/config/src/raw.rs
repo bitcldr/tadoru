@@ -185,8 +185,10 @@ pub struct Node {
     #[schema(value_type = Option<Vec<String>>)]
     pub api_listen: Option<AddressList>,
     /// The reverse proxies whose client header `console_listen` and `api_listen` believe. An
-    /// address or a subnet per entry, up to 16, and empty by default. Entries that together hold
-    /// every address of a family, such as `0.0.0.0/0`, are refused.
+    /// address or a subnet per entry, up to 16, and empty by default. An entry that starts with
+    /// `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the
+    /// longest prefix that holds a peer decides. Allow entries that together hold every address of
+    /// a family, such as `0.0.0.0/0`, are refused, whatever the deny entries beside them.
     pub api_trust: Option<Vec<String>>,
     /// The header a proxy of `api_trust` names the client in. The default is
     /// `"X-Forwarded-For"`.

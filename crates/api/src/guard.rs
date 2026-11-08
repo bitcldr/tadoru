@@ -111,7 +111,10 @@ fn no_peer() -> Problem {
     )
 }
 
-/// Whether `peer` is a proxy of `api_trust` in `node`.
+/// Whether `peer` is a proxy of `api_trust` in `node`: whether the list allows it, where the entry
+/// with the longest prefix that holds it decides, so a deny entry takes a peer out of a wider
+/// entry (ADR-342). [`tadoru_core::AccessList::allows`] reads the peer in its canonical form, so
+/// `::ffff:<a denied proxy>` is denied too.
 ///
 /// The one reader of the trust: this layer calls it, and so does the test of an exempt peer that
 /// the binary gives the accept loop of a door. Both read the same `Live`, but each takes its own
@@ -119,8 +122,7 @@ fn no_peer() -> Problem {
 /// reads the new one. The plan had the binary store a copy of the list at each commit, a second
 /// copy that could disagree with this layer for longer. Found by review.
 pub fn trusts(node: &config::Node, peer: std::net::IpAddr) -> bool {
-    let peer = peer.to_canonical();
-    node.api_trust().iter().any(|range| range.contains(peer))
+    node.api_trust().allows(peer)
 }
 
 /// The layer of a TCP door that makes the [`Remote`] of each request, outside the guard of the
@@ -1202,6 +1204,38 @@ mod tests {
         let node = config::Node::read(&path).unwrap();
         assert!(super::trusts(&node, "::ffff:192.0.2.9".parse().unwrap()));
         assert!(!super::trusts(&node, "198.51.100.1".parse().unwrap()));
+    }
+
+    /// A deny entry inside the range of the proxies takes one peer out: its header is not
+    /// believed, in either form of its address, and a proxy beside it is still trusted (ADR-342).
+    /// An address that no entry holds stays outside, as before.
+    #[test]
+    fn a_denied_peer_is_no_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        std::fs::write(
+            &path,
+            "api_trust = [\"192.0.2.0/24\", \"!192.0.2.8/30\", \"192.0.2.10\", \"fd00::/64\"]\n",
+        )
+        .unwrap();
+        let node = config::Node::read(&path).unwrap();
+        for (peer, trusted) in [
+            ("192.0.2.1", true),
+            ("::ffff:192.0.2.1", true),
+            ("192.0.2.9", false),
+            ("::ffff:192.0.2.9", false),
+            ("192.0.2.10", true),
+            ("192.0.2.11", false),
+            ("192.0.2.12", true),
+            ("fd00::1", true),
+            ("198.51.100.1", false),
+        ] {
+            assert_eq!(
+                super::trusts(&node, peer.parse().unwrap()),
+                trusted,
+                "{peer}"
+            );
+        }
     }
 
     /// The client of a request: none on the socket, the client of `Remote` on a TCP door, and a

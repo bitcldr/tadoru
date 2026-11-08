@@ -384,8 +384,10 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # api_listen = []
 
 #: The reverse proxies whose client header console_listen and api_listen
-#: believe. An address or a subnet per entry. Up to 16 entries. Empty by
-#: default, and a list that holds every address is refused.
+#: believe. An address or a subnet per entry, and an entry that starts with !
+#: denies its range inside a wider entry. Up to 16 entries, deny entries
+#: counted. Empty by default, and a list whose allow entries hold every address
+#: is refused.
 
 # api_trust = []
 

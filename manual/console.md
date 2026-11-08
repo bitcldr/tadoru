@@ -124,7 +124,8 @@ The door reads one proxy. Behind a chain of two proxies, every user counts under
 reads no PROXY protocol header.
 
 A change of `api_trust` counts from the next request. A proxy that a revision removes from `api_trust` loses its open
-connections at their next request.
+connections at their next request. A deny entry that holds the proxy, such as `"!192.168.1.10"` beside
+`"192.168.1.0/24"`, takes it out of `api_trust` the same way.
 
 A login over `api_listen` sets the session cookie with `Secure`. [Logging in](accounts.md#logging-in) says what to set on
 a TLS proxy in front of the socket.

@@ -3579,6 +3579,34 @@ An entry that starts with `!` is a deny entry ([Configuration](configuration.md#
 | `which denies it already`                           | Delete the inner deny entry                                          |
 | `longer entries decide every address of`            | Delete the deny entry, or the longer allow entries that fill it      |
 
+## A list of proxies the server will not take
+
+`api_trust` in `node.toml` is checked when the file is read, by `tadoru config validate`, and by a
+`PATCH` of `/api/node`. A refusal names the setting. A change that the running server refuses leaves
+the last good configuration serving. At the start, a refused `node.toml` stops the start:
+
+```
+tadoru: ./data/config/node.toml, setting api_trust: the allow entries together hold every IPv4 address, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
+```
+
+An entry that starts with `!` is a deny entry
+([Configuration](configuration.md#the-doors-of-the-api)). The list takes the refusals of [a
+recursion list](#a-recursion-list-the-server-will-not-take), with one more, and a lower limit:
+
+| The refusal says                                     | What to change                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------------ |
+| `holds 17 entries, and it takes 16 at most`          | Name fewer proxies. The limit counts allow and deny entries        |
+| `the allow entries together hold every IPv4 address` | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0` |
+| `the allow entries together hold every IPv6 address` | Name the reverse proxies. A deny entry does not narrow `::/0`      |
+| `is both allowed and denied`                         | Keep the allow entry or the deny entry of that range, not both     |
+| `every entry is a deny entry`                        | Name the proxies to trust, or write `[]` to trust none             |
+| `lies inside no allow entry`                         | Fix the range of the deny entry, or name a range that holds it     |
+| `which denies it already`                            | Delete the inner deny entry                                        |
+| `longer entries decide every address of`             | Delete the deny entry, or the longer allow entries that fill it    |
+
+The other messages, such as `is named twice` and `is not an address or a subnet`, are those of the
+recursion list.
+
 ## A client this server does not resolve for
 
 A client outside `allow_recursion` gets REFUSED for every name this server does not hold
