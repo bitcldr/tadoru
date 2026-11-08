@@ -169,8 +169,10 @@ fn service(fixture: &Fixture, tight: bool) -> DnsService {
         });
     }
     let service = service.with_zones(Arc::clone(&fixture.zones));
+    // No ceiling of the policy, so the limit of the input alone decides the size of an answer.
     let settings = Settings {
         ixfr: Ixfr::Incremental,
+        edns_answer_payload: u16::MAX,
         ..service.settings()
     };
     service.built_with(settings)

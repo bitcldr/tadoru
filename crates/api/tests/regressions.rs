@@ -78,8 +78,14 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 38] = [
+const SEEDS: [Seed; 39] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
+    seed(
+        "edns-answer",
+        SERVER,
+        r#"{"edns_answer_payload": 1400}"#,
+        None,
+    ),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
     seed(

@@ -192,7 +192,11 @@ fuzz_target!(|data: &[u8]| {
     // and the SERVFAIL path clears what it is given, so anything already there
     // would be lost rather than kept.
     let mut out = Vec::new();
-    let service = DnsService::new().with_zones(zones_of(frozen));
+    // No ceiling of the policy, so the limit of the input alone decides the size of an answer,
+    // as it did before `edns_answer_payload`.
+    let service = DnsService::new()
+        .with_zones(zones_of(frozen))
+        .with_answer_payload(u16::MAX);
     let outcome = runtime().block_on(async { service.handle(query, ctx, &mut out).await });
 
     if let Some(header) = update {

@@ -194,7 +194,11 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         ..
     } = input;
     let fixture = zones();
-    let service = DnsService::new().with_zones(Arc::clone(&fixture));
+    // No ceiling of the policy, so the limit of the input alone decides, as before
+    // `edns_answer_payload`.
+    let service = DnsService::new()
+        .with_zones(Arc::clone(&fixture))
+        .with_answer_payload(u16::MAX);
     let sender = if named { NAMED } else { STRANGER };
     let mut out = Vec::new();
     let streamed = entered(
@@ -207,7 +211,9 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
     let outside = match named {
         true => None,
         false => {
-            let fresh = DnsService::new().with_zones(zones());
+            let fresh = DnsService::new()
+                .with_zones(zones())
+                .with_answer_payload(u16::MAX);
             outside_answer(&fresh, query, transport, server_limit).await
         }
     };

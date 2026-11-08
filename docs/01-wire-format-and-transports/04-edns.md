@@ -126,7 +126,7 @@ RFC index, at `partial`.
 | --- | ---------------------------------------------------------------- | --------------------------------------------------------- |
 | R1  | A server does not use IPv6 fragmentation.                         | Not done. No socket sets a "don't fragment" option.        |
 | R2  | A server stops its kernel from fragmenting a reply, where safe.   | Not done, for the same reason.                            |
-| R3  | A reply fits the smallest of the client size, the MTU, and 1400. | Done. The binary caps a UDP reply at 1232 (`MAX_UDP_PAYLOAD`). |
+| R3  | A reply fits the smallest of the client size, the MTU, and 1400. | Done at the default. `edns_answer_payload` (512 to 4096, 1232 by default) caps a UDP reply. A value above 1400 departs from R3 by the operator's choice, and the server does not enforce the path MTU. |
 | R4  | A server that sees a reply exceed the path MTU writes it again.   | Not done.                                                 |
 | R5  | A client advertises at most the MTU and 1400.                    | Done. The upstream client advertises 1232, and only tests change it. |
 | R6  | A client drops a fragmented reply without reassembly.            | Not done. The kernel reassembles before the server reads the datagram. |

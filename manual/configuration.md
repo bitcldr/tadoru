@@ -635,6 +635,7 @@ it is about one machine.
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
+| `edns_answer_payload`         | `1232`             | 512 to 4096 bytes                        | The largest answer over UDP that this server sends, and the size its answers offer. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
 | `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
 | `ecs_exclude`                 | `[]`               | Up to 64 names                           | Zones whose servers never hear part of a client's address                                                                       |
@@ -686,6 +687,22 @@ Two more entries are refused. `0.0.0.0` and `::` mean every address, and as a de
 they mean this machine, so a query sent there comes back here. A port of zero is nowhere
 at all. An entry that is one of this machine's own listening addresses is refused as the
 change is applied. That is the same check a forward's destination goes through below.
+
+### The size of an answer over UDP
+
+`edns_answer_payload` is the largest answer over UDP that this server sends to a client, 1232
+bytes by default. The OPT record of each answer offers the same size, over every transport, and
+never more than the 4096 bytes that the server reads. A client that offers less in its own OPT
+record gets that much, and never less than 512. A client with no OPT record gets 512, the size of
+RFC 1035 section 4.2.1. An answer that does not fit is cut, with the TC bit set, and the client
+asks again over TCP. An answer over TCP, TLS, HTTPS or QUIC is never cut for this size. A change
+applies to the next query, with no restart.
+
+1232 is the size that avoids fragmentation on most paths. A larger value, up to 4096, can carry a
+signed answer over UDP on a network you know, such as a LAN with no tunnel. On a path that
+fragments, a larger answer can be lost, so the client waits and retries, or a fragment can be
+forged. A larger value also lets a forged query bring back a larger answer to its victim, so raise
+it only where the clients are known.
 
 ### Encrypted forwarders
 

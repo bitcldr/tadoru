@@ -51,8 +51,10 @@ use pipeline::{DnsService, Forwarding, telemetry};
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
 use state::telemetry::Retention;
 
-/// The largest UDP answer we send. 1232 is the DNS Flag Day 2020 value.
-const MAX_UDP_PAYLOAD: u16 = 1232;
+/// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
+/// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it
+/// (`11-console-parity/06-transport-settings.md`).
+const MAX_UDP_PAYLOAD: u16 = server::udp::MAX_DATAGRAM;
 
 /// What the whole query gets on top of the resolution it is waiting for.
 ///
@@ -2256,6 +2258,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.rate_resolutions_in_flight(),
         )
         .with_connections(settings.rate_connections()),
+        // The largest answer over UDP, and the size that each answer offers, which `handle` takes
+        // under the cap of the listener (`11-console-parity/06-transport-settings.md`).
+        edns_answer_payload: settings.edns_answer_payload(),
         // Both directions of the client subnet option: the bits sent and whether a trusted
         // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
         // (`05-recursive-resolver/08-ecs.md`).
@@ -4647,6 +4652,33 @@ mod tests {
         // A gate this process never built leaves it off too, which is what a test harness gets.
         let nothing = build_settings(&snapshot(""), &Walking::default());
         assert!(nothing.dnssec.is_none());
+    }
+
+    /// `edns_answer_payload` of `server.toml` reaches the policy of each revision, and the cap that
+    /// the listeners pass holds its largest value, so the setting alone decides the size of an
+    /// answer over UDP (`11-console-parity/06-transport-settings.md`).
+    #[test]
+    fn the_answer_size_reaches_the_policy_under_the_cap() {
+        let settings = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            build_settings(&snapshot, &Walking::default()).edns_answer_payload
+        };
+        assert_eq!(settings(""), 1232);
+        assert_eq!(settings("edns_answer_payload = 1400\n"), 1400);
+        let largest = settings("edns_answer_payload = 4096\n");
+        assert_eq!(largest, 4096);
+        assert!(MAX_UDP_PAYLOAD >= largest, "the cap cuts the setting");
     }
 
     /// A server of one node answers IXFR with the differences that it published, and keeps the

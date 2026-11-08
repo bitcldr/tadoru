@@ -45,6 +45,7 @@ pub struct Server {
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
+    edns_answer_payload: u16,
     ecs_send: Option<tadoru_core::SendBits>,
     ecs_accept: bool,
     ecs_exclude: Vec<dns_proto::Name<'static>>,
@@ -219,6 +220,13 @@ impl Server {
     /// How many TCP connections one client address can hold open at once, where zero is off.
     pub fn rate_connections(&self) -> u16 {
         self.rate_connections
+    }
+
+    /// The largest answer over UDP that this server sends to a client, and the size that the OPT
+    /// record of each answer offers (RFC 6891 section 6.2.5,
+    /// `11-console-parity/06-transport-settings.md`).
+    pub fn edns_answer_payload(&self) -> u16 {
+        self.edns_answer_payload
     }
 
     /// The bits of a client's address queries carry, or `None` where no option is sent
@@ -483,6 +491,9 @@ impl Server {
     /// Connections open at once. The TCP listener holds a thousand, which is the most one
     /// client can fill.
     const RATE_CONNECTIONS: (u32, u32) = (0, 1000);
+    /// Bytes of an EDNS payload size. 512 is the floor of RFC 6891 section 6.2.5, and 4096 is the
+    /// largest datagram that a socket of this server reads.
+    const EDNS_PAYLOAD: (u32, u32) = (512, 4096);
     /// Resolutions at once. At least one, or nothing resolves, and at most the 1024 query sockets
     /// this server holds.
     const MAX_RESOLUTIONS: (u32, u32) = (1, 1024);
@@ -632,6 +643,7 @@ impl Server {
             &[between(Self::RATE_IN_FLIGHT)],
         ),
         Rule::of("rate_connections", &[between(Self::RATE_CONNECTIONS)]),
+        Rule::of("edns_answer_payload", &[between(Self::EDNS_PAYLOAD)]),
         // `off` or a pair of prefix lengths, which is open text.
         Rule::of("ecs_send", &[]),
         Rule::of("ecs_accept", &[Limit::Choices(&["off", "trusted"])]),
@@ -1427,6 +1439,19 @@ impl Server {
                     u16::try_from(count).unwrap_or(u16::MAX)
                 }
             },
+            edns_answer_payload: match raw.edns_answer_payload {
+                None => defaults.edns_answer_payload,
+                Some(bytes) => {
+                    let bytes = check::in_range(
+                        file,
+                        "edns_answer_payload",
+                        bytes,
+                        Self::EDNS_PAYLOAD,
+                        " bytes",
+                    )?;
+                    u16::try_from(bytes).unwrap_or(u16::MAX)
+                }
+            },
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -2076,6 +2101,8 @@ impl Default for Server {
             rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
+            // The value of DNS Flag Day 2020, which avoids IP fragmentation on most paths.
+            edns_answer_payload: dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
             ecs_send: None,
             ecs_accept: false,
             ecs_exclude: Vec::new(),
@@ -2251,6 +2278,7 @@ impl From<&Server> for raw::Server {
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
+            edns_answer_payload: Some(u32::from(server.edns_answer_payload)),
             ecs_send: Some(match server.ecs_send {
                 None => String::from("off"),
                 Some(bits) => format!("{}/{}", bits.v4, bits.v6),
@@ -2923,6 +2951,8 @@ mod tests {
             case("rate_resolutions_per_minute", "100000", Some("100001"), ""),
             case("rate_resolutions_in_flight", "1000", Some("1001"), ""),
             case("rate_connections", "1000", Some("1001"), ""),
+            case("edns_answer_payload", "512", Some("511"), ""),
+            case("edns_answer_payload", "4096", Some("4097"), ""),
             case("max_concurrent_resolutions", "1", Some("0"), ""),
             case("max_concurrent_resolutions", "1024", Some("1025"), ""),
             case("cache_bytes", "32768", Some("32767"), ""),

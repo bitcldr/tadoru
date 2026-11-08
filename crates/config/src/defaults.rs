@@ -608,6 +608,18 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # rate_connections = 20
 
+#: The largest answer over UDP that this server sends to a client, in bytes,
+#: and the size that its answers offer. A client that offers less gets that
+#: much, and never less than 512, and one with no EDNS gets 512. An answer that
+#: does not fit is cut, and the client asks again over TCP. Above 1232, an
+#: answer can be fragmented on the way, and a fragment can be lost or forged. A
+#: larger value also lets a forged query bring back a larger answer to its
+#: victim, so raise it only where the clients are known.
+#:
+#: Between 512 and 4096.
+
+# edns_answer_payload = 1232
+
 #: Whether queries this server sends carry part of the client's address, so a
 #: content network can answer from a server near that client. "off", or two
 #: prefix lengths such as "24/56": the bits of an IPv4 client and of an IPv6
@@ -1705,15 +1717,15 @@ mod tests {
         // 40, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 40);
-        // `root_hints` is not among the 44. Its default is the list built into the server, which
+        // `root_hints` is not among the 45. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 44, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 45, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            44
+            45
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

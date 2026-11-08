@@ -114,6 +114,30 @@ to `Listeners::new`, for the life of the process. It reaches each query in
   stream answer does too, and a stream answer is never cut for the UDP size.
 - A revision applies it at the next query, with no new socket.
 
+What task 8 built:
+
+- `config::Server::edns_answer_payload`, 512 to 4096 and 1232 by default, with its rule in
+  `Server::RULES` and its block in the default `server.toml`. `pipeline::Settings` carries it, and
+  the binary sets it from each revision.
+- `MAX_UDP_PAYLOAD` of `tadoru/src/main.rs` is 4096 now, the largest datagram that a socket of this
+  server reads (`MAX_DATAGRAM` of `server/src/udp.rs`). The binary passes it to `Listeners::new`,
+  and each listener passes it as before.
+- The fold is in `DnsService::answer`, the body that `handle` and `handle_stream` share, right
+  after the one read of the policy: `ctx.max_udp_payload` becomes the smaller of the cap and the
+  setting. It comes before the check of the claims, the rate limit, an UPDATE and the parse, so
+  each reader of the field reads the folded value. The readers of the field do not change.
+- The default keeps the bytes of every answer: at 1232 under the cap of 4096, an answer is the
+  answer of the cap of 1232 of before. A test holds that, over UDP and TCP.
+- Where the client offers less, the answer is cut to that size, and its OPT record still offers
+  the setting, which is this server's own size, by the choice of this design (RFC 6891 section
+  6.2.4), and never more than the 4096 that the server reads. The design left this open, and this
+  is the rule of `Message::response_to` today. A client with no OPT record gets 512, the size of
+  RFC 1035 section 4.2.1.
+- The cap is `server::udp::MAX_DATAGRAM`, now a public `u16`, so the cap of the listener and the
+  size that a socket reads cannot drift apart (review EP-A-006). A fuzz target and its replays
+  build their service with `DnsService::with_answer_payload(u16::MAX)`, so the limit of the input
+  alone decides, as before the setting (review EP-A-002).
+
 **Upstream.** `UpstreamClient::with_payload_size` exists, and clamps its value to 512 and 4096. The
 builder of the forwarding client and the builder of the walking client in the binary call it with
 `edns_upstream_payload`. A revision builds a new client, so it applies there. The fallback without
@@ -839,7 +863,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       `manual/configuration.md`, and the row of `manual/troubleshooting.md` with the effect of the
       upgrade. Tests: `0.0.0.0/0`, two `/1` entries, and `::/0` are refused, and a list of named
       proxies is read. [about 100]
-- [ ] 8. `config`, `pipeline` and `tadoru`: `edns_answer_payload`. The listener passes its cap of
+- [x] 8. `config`, `pipeline` and `tadoru`: `edns_answer_payload`. The listener passes its cap of
       4096, and `handle` and `handle_stream` fold the setting into `max_udp_payload`. Tests:
       - with 1400, an answer of 1300 bytes goes over UDP, and with 1232 it is cut with TC
       - a client with no OPT record gets 512, and an offer of 300 is read as 512
