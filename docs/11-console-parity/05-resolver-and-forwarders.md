@@ -859,7 +859,7 @@ top. The estimate of each is in brackets.
       outlives the chase included; a leader that heard nothing lets its flight go at once; a
       reload keeps or leaves the flights with the store. Control: the test of the chain steps of
       two chases passes 100 times of 100 under load.
-- [ ] 4e. `resolver`: a child link ends no later than the parent keys that proved it. Today a
+- [x] 4e. `resolver`: a child link ends no later than the parent keys that proved it. Today a
       child that a chase proved with parent keys whose evidence ends at T1 is inserted under the
       parent link that the store holds at the time of the write, which another chase may have
       replaced with other keys that end later; the child can then live past T1 (review CR-C-001,

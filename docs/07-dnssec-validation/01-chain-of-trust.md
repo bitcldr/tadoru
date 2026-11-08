@@ -418,7 +418,9 @@ Each link carries its own lifetime:
 | `Inside`   | The TTL of the proof that no cut is there                                                                                     |
 
 A link never outlives the link above it. A parent whose keys roll therefore takes the proofs of its
-children with it.
+children with it. Nor does a link outlive the parent state that its chase used. Another chase can
+store the parent again, with other keys that end later, between the proof of the child and its
+write. The child still ends with the proof that checked it (11.05 task 4e).
 
 The store has the shard-and-evict shape of `Delegations`, with a byte bound of its own. The bound
 is 4 mebibytes for the ordinary route and 512 kibibytes for each `[[forward]]`. A root DNSKEY set is
@@ -441,7 +443,9 @@ What was built, in `crates/resolver/src/chain.rs`:
   `Above::Anchor`, or `Above::Zone` with the parent whose DS set or denial the chase read. The link
   ends no later than the link of that parent. A link whose parent is not held live, or is not above
   `apex`, is refused, because nothing bounds it. The store holds the rule "a link never outlives
-  the link above it", so a chase cannot forget it.
+  the link above it", so a chase cannot forget it. The chase adds its own bound: it keeps, for each
+  zone it knows, when the proof of that zone ends (`Kept` and `Basis` in `chase.rs`). A child ends
+  by that end too, in the store and in the state that judges the answers (11.05 task 4e).
 - The store also holds the order of the chain, which review asked for. A Secure link, and an
   `Inside` link, need a Secure parent, because the parent's keys signed the proof. An Insecure link
   needs a parent that is not Bogus. Nothing hangs under an `Inside` link, because its name is not
