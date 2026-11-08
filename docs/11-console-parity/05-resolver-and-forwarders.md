@@ -831,6 +831,10 @@ top. The estimate of each is in brackets.
 - [x] 4. `resolver`: one attempt of the loop of `Resolution` moves into a step of its own, with no
       change of behavior. Each rule of the loop of today stays in it, from the backoff to
       `rejected`. Tests: the tests of `Resolution` pass with no change. [about 300]
+- [x] 4b. `pipeline`: a chase that leads a chain question reads the chain store again before it
+      asks, so it asks nothing that another chase stored after its step read the store (the race
+      found at the landing of task 4, decision 377). Tests: a chase held between its step and its
+      join, until the other chase ended, asks nothing that the other chase stored.
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
       scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
       exchange, and the path of a race. Tests with fake upstreams:

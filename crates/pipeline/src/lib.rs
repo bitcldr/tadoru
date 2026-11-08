@@ -9284,6 +9284,8 @@ impl Forwarder {
         path: &mut resolver::Path,
     ) -> (Result<resolver::Verdict, Unjudged>, Option<resolver::Chase>) {
         use resolver::{Chased, Joined};
+        #[cfg(test)]
+        let _ended = tests::Ended;
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
         let anchors = validator.anchors.load();
@@ -9317,6 +9319,22 @@ impl Forwarder {
         };
         // A step the leader already took, so it stored its links before it handed the reply on.
         let mut taken: Option<Chased> = None;
+        // Whether the store holds the link that `question` asks for now: a live link at the zone
+        // that a DS or DNSKEY question is about, in the store where the next step reads it. Another
+        // chase can store it after this chase's step read the store and before this chase joins
+        // the flight, because a leader stores before it finishes, and the flight is gone then. An
+        // SOA question finds an apex, and the store holds nothing that answers it.
+        let stored = |question: &Question<'_>| {
+            matches!(question.qtype, RecordType::DS | RecordType::DNSKEY)
+                && policy
+                    .chain_store(&question.name, &validator.chain)
+                    .get(&question.name, Instant::now())
+                    .is_some()
+        };
+        // The question this chase did not ask because the store held its link. The step after
+        // reads that link. Where it asks the same question again, the link went in between, so the
+        // question goes out rather than the store being read in a loop.
+        let mut skipped: Option<Question<'static>> = None;
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return (Err(Unjudged::Unknown), Some(chase));
@@ -9360,8 +9378,19 @@ impl Forwarder {
             // on its own. So one failed leader does not send every waiter to the upstream.
             let mut heard = Err(Unjudged::Unknown);
             let mut led = None;
+            // A chase that would send the question reads the store again first, once per question.
+            let mut moot = false;
+            let read_again = skipped.as_ref() != Some(&question);
+            #[cfg(test)]
+            tests::hold_before_join(&question).await;
             for _ in 0..3 {
                 match store.ask(&question) {
+                    // Dropping the leader forgets the question, so a chase that joined in the
+                    // meantime reads nothing, joins again and reads the store as this one did.
+                    Joined::Leader(_) if read_again && stored(&question) => {
+                        moot = true;
+                        break;
+                    }
                     Joined::Leader(leader) => {
                         heard = route.ask_chain_until(&question, deadline, &mut child).await;
                         led = Some(leader);
@@ -9390,6 +9419,13 @@ impl Forwarder {
                     // The flights are full. The question goes out on this resolution alone.
                     Joined::Refused => break,
                 }
+            }
+            if heard.is_err() && led.is_none() && !moot && read_again && stored(&question) {
+                moot = true;
+            }
+            if moot {
+                skipped = Some(question);
+                continue;
             }
             if heard.is_err() && led.is_none() {
                 heard = route.ask_chain_until(&question, deadline, &mut child).await;
@@ -23588,6 +23624,159 @@ mod tests {
             3,
             "each chain question went out once: {heard:?}"
         );
+        assert_eq!(chained, heard);
+    }
+
+    /// What a chase held at the join of a chain question waits for.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Until {
+        /// The other chase comes to the join of the same question. The other chase joins first, so
+        /// the two share one flight.
+        Arrives,
+        /// A chase ended, after the flights it led were gone.
+        Ended,
+    }
+
+    /// A chain question at whose join the first chase to reach it waits, on this thread. A test
+    /// arms it with [`hold_at`]. Each test of tokio runs its runtime on a thread of its own, so a
+    /// hold reaches the test that set it alone.
+    struct Hold {
+        question: Question<'static>,
+        until: Until,
+        held: bool,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    thread_local! {
+        static HOLDS: std::cell::RefCell<Vec<Hold>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Hold the first chase that is about to join the flight of `question`, `until` the other
+    /// chase does what it says.
+    fn hold_at(question: Question<'static>, until: Until) {
+        HOLDS.with(|holds| {
+            holds.borrow_mut().push(Hold {
+                question,
+                until,
+                held: false,
+                release: Arc::new(tokio::sync::Notify::new()),
+            });
+        });
+    }
+
+    /// Whether a chase was held at the join of `question`.
+    fn was_held(question: &Question<'_>) -> bool {
+        HOLDS.with(|holds| {
+            holds
+                .borrow()
+                .iter()
+                .any(|hold| hold.held && hold.question == *question)
+        })
+    }
+
+    /// Called by the chain loop between the step of a chase and its join of the flight of
+    /// `question`.
+    pub(super) async fn hold_before_join(question: &Question<'_>) {
+        let release = HOLDS.with(|holds| {
+            let mut holds = holds.borrow_mut();
+            let hold = holds.iter_mut().find(|hold| hold.question == *question)?;
+            match (hold.held, hold.until) {
+                (false, _) => {
+                    hold.held = true;
+                    Some(Arc::clone(&hold.release))
+                }
+                (true, Until::Arrives) => {
+                    hold.release.notify_one();
+                    None
+                }
+                (true, Until::Ended) => None,
+            }
+        });
+        if let Some(release) = release {
+            release.notified().await;
+        }
+    }
+
+    /// Held by the chain loop for the whole of a chase. It is its first local, so it drops last,
+    /// after the flights that the chase led were gone, and it releases each chase held `Until`
+    /// a chase `Ended`.
+    pub(super) struct Ended;
+
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            HOLDS.with(|holds| {
+                for hold in holds.borrow().iter() {
+                    if hold.held && hold.until == Until::Ended {
+                        hold.release.notify_one();
+                    }
+                }
+            });
+        }
+    }
+
+    /// The race found at the landing of 11.05 task 4 (decision 377). Chase B's step read the store
+    /// before chase A stored the root keys, and B joins the flight of `. DNSKEY` only after A's
+    /// whole chase ended. Every flight of A is gone then, so B leads again. It reads the store
+    /// first, finds the link, and asks nothing. The upstream hears each chain question once, and
+    /// the chain steps of the two paths are those questions. The two chases meet at the join of
+    /// `example. DS`, so they share it whatever the load. Break: drop the second read of the
+    /// store, and `. DNSKEY` goes out twice.
+    #[tokio::test]
+    async fn a_chase_held_before_its_join_asks_nothing_the_other_chase_stored() {
+        use resolver::path::Purpose::Chain;
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let (service, asked) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let question = |name: &str, qtype| Question {
+            name: Name::from_text(name).unwrap(),
+            qtype,
+            qclass: Class::IN,
+        };
+        // The two chases share the flight of the DS set, so the test holds the one race it is
+        // about: the root keys.
+        hold_at(question("example", RecordType::DS), Until::Arrives);
+        hold_at(question(".", RecordType::DNSKEY), Until::Ended);
+        let (first, second) = tokio::join!(
+            forwarder.forward(&request, &policy, None, None, true),
+            forwarder.forward(&request, &policy, None, None, true),
+        );
+        assert!(
+            was_held(&question(".", RecordType::DNSKEY)),
+            "a chase was held before its join"
+        );
+        for answer in [&first, &second] {
+            assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
+        }
+        let mut heard: Vec<(String, RecordType)> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, qtype)| !(name == "www.example." && *qtype == RecordType::A))
+            .cloned()
+            .collect();
+        heard.sort();
+        assert_eq!(
+            heard,
+            [
+                (".".to_string(), RecordType::DNSKEY),
+                ("example.".to_string(), RecordType::DS),
+                ("example.".to_string(), RecordType::DNSKEY),
+            ],
+            "each chain question went out once"
+        );
+        let mut chained: Vec<(String, RecordType)> = [&first, &second]
+            .into_iter()
+            .flat_map(path_of)
+            .filter(|(_, _, purpose)| *purpose == Chain)
+            .map(|(name, qtype, _)| (name, qtype))
+            .collect();
+        chained.sort();
         assert_eq!(chained, heard);
     }
 
