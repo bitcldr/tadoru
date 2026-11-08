@@ -9,7 +9,8 @@
 //! The bytes of a line are reserved before they are copied, so the lines in the queue, the line
 //! that the thread writes and the copies being made stay inside [`BYTES`] together. The buffer in
 //! which `tracing-subscriber` formats an event, one for each thread, is outside that bound, and so
-//! are the slots of the queue, about 1 MiB.
+//! are the slots of the queue, about 1.5 MiB. The target of an event, cut to [`TARGET`] bytes, is
+//! reserved with its line.
 //!
 //! The thread writes a descriptor of its own, with no buffer in front of it, and never
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
@@ -18,10 +19,13 @@
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
 /// The lines that the queue holds.
@@ -97,11 +101,47 @@ pub(crate) enum Drained {
     WriterGone,
 }
 
-/// One piece of the queue.
+/// The longest target of an event that the queue keeps, in bytes. A longer one is cut at a
+/// character boundary, because the `log` crate lets a library name any target. The target of a
+/// record of the `log` crate is its own, which the form hands over through [`with_log_target`].
+const TARGET: usize = 128;
+
+/// One item of the queue, of one of three kinds (ADR-339 point 1).
 enum Piece {
-    Bytes(Held),
+    /// A line of the log, with the metadata of its event.
+    Event(Event),
+    /// Text that is no line of the log: the setup token. It has no level, no time and no target.
+    Plain(Held),
     /// Write the warning of a loss, flush the sink, then answer whether all of it was written.
-    Flush(mpsc::Sender<bool>),
+    Barrier(mpsc::Sender<bool>),
+}
+
+/// What a form knows of an event when it asks for a writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Meta {
+    /// The moment the writer was made, in milliseconds since 1970.
+    pub(super) time: u64,
+    pub(super) level: Level,
+    /// The target, cut to [`TARGET`] bytes.
+    pub(super) target: Box<str>,
+}
+
+/// A line of the log and the metadata of its event.
+struct Event {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the distributor of task 5 reads the metadata")
+    )]
+    meta: Meta,
+    line: Held,
+}
+
+/// What the thread of the log took from the queue, for a test to read.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Seen {
+    Event(Meta),
+    Plain,
 }
 
 /// What the producers and the thread of the log share.
@@ -118,6 +158,9 @@ pub(super) struct Shared {
     /// The subscriber of a test, which runs no global one.
     #[cfg(test)]
     pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
+    /// The items that the thread of the log took, in order.
+    #[cfg(test)]
+    pub(super) seen: Mutex<Vec<Seen>>,
     /// The most bytes ever reserved at once.
     #[cfg(test)]
     pub(super) high: AtomicUsize,
@@ -136,6 +179,8 @@ impl Shared {
             total: Default::default(),
             #[cfg(test)]
             dispatch: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            seen: Mutex::new(Vec::new()),
             #[cfg(test)]
             high: AtomicUsize::new(0),
             #[cfg(test)]
@@ -211,6 +256,8 @@ struct Held {
     bytes: Vec<u8>,
     /// The bytes reserved for the buffer, which is its whole capacity.
     reserved: usize,
+    /// The bytes reserved for the target of the event, which stay until this drops.
+    target: usize,
     /// Whether the line was written or counted as lost. A line that drops unsettled was in the
     /// queue or in a write when the thread of the log ended in a panic.
     settled: bool,
@@ -222,9 +269,40 @@ impl Held {
         Self {
             bytes: Vec::new(),
             reserved: 0,
+            target: 0,
             settled: false,
             shared: Arc::clone(shared),
         }
+    }
+
+    /// A line of an event of `metadata`: its target is reserved first, so the metadata is inside
+    /// the bound with the bytes. A refusal is counted here, and no line is made.
+    fn of_event(
+        shared: &Arc<Shared>,
+        metadata: &Metadata<'_>,
+        target: &str,
+    ) -> Result<(Self, Meta), Loss> {
+        let mut end = target.len().min(TARGET);
+        while !target.is_char_boundary(end) {
+            end -= 1;
+        }
+        let target = target.get(..end).unwrap_or_default();
+        shared
+            .reserve(target.len(), 0)
+            .inspect_err(|&loss| shared.lose(loss))?;
+        let mut held = Self::new(shared);
+        held.target = target.len();
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        let meta = Meta {
+            time,
+            level: *metadata.level(),
+            target: target.into(),
+        };
+        Ok((held, meta))
     }
 
     /// Add `more` to the line. The bytes are reserved before the copy. A buffer that grows can
@@ -233,7 +311,7 @@ impl Held {
     fn extend(&mut self, more: &[u8]) -> Result<(), Loss> {
         let need = self.bytes.len().saturating_add(more.len());
         if need > self.bytes.capacity() {
-            self.shared.reserve(need, self.reserved)?;
+            self.shared.reserve(need, self.reserved + self.target)?;
             let old = self.reserved;
             self.reserved += need;
             self.bytes.reserve_exact(need - self.bytes.len());
@@ -241,7 +319,8 @@ impl Held {
             // reserved too, or the line is refused.
             let capacity = self.bytes.capacity();
             if capacity > need {
-                self.shared.reserve(capacity - need, self.reserved)?;
+                self.shared
+                    .reserve(capacity - need, self.reserved + self.target)?;
                 self.reserved += capacity - need;
             }
             self.shared.release(old);
@@ -262,7 +341,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.shared.release(self.reserved);
+        self.shared.release(self.reserved + self.target);
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
         }
@@ -270,9 +349,25 @@ impl Drop for Held {
 }
 
 thread_local! {
+    /// The target that a record of the `log` crate names, for the writer of the event being
+    /// formatted on this thread. The event of the bridge has the target `log`.
+    static LOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
+
     /// On the thread of the log, while it writes the warning of a loss: the bytes of that warning.
     /// A line made there goes here rather than into the queue, so the warning needs no room in it.
     static DIRECT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+/// Run `format` with `target` as the target of the event that it writes, and clear it after, whether
+/// or not a writer asked for it.
+pub(super) fn with_log_target<T>(target: Option<String>, format: impl FnOnce() -> T) -> T {
+    if target.is_none() {
+        return format();
+    }
+    LOG_TARGET.with(|own| *own.borrow_mut() = target);
+    let done = format();
+    LOG_TARGET.with(|own| *own.borrow_mut() = None);
+    done
 }
 
 /// The queue to standard output, which both forms of the log write to. A clone is another handle
@@ -355,7 +450,7 @@ impl Pipe {
     pub(crate) fn drain(&self, bound: Duration) -> Drained {
         let deadline = Instant::now() + bound;
         let (ack, acked) = mpsc::channel();
-        let mut piece = Piece::Flush(ack);
+        let mut piece = Piece::Barrier(ack);
         loop {
             match self.sender.try_send(piece) {
                 Ok(()) => break,
@@ -377,19 +472,24 @@ impl Pipe {
         }
     }
 
-    /// Hand the line in `held` to the thread of the log, or count it as lost.
-    fn send(&self, held: Held) {
+    /// Hand the line in `held` to the thread of the log, or count it as lost. A `meta` makes it an
+    /// event, and none makes it plain text.
+    fn send(&self, held: Held, meta: Option<Meta>) {
         if held.bytes.is_empty() {
             return held.settle(None);
         }
         self.shared.queued.fetch_add(1, Ordering::Relaxed);
-        let (piece, loss) = match self.sender.try_send(Piece::Bytes(held)) {
+        let piece = match meta {
+            Some(meta) => Piece::Event(Event { meta, line: held }),
+            None => Piece::Plain(held),
+        };
+        let (piece, loss) = match self.sender.try_send(piece) {
             Ok(()) => return,
             Err(TrySendError::Full(piece)) => (piece, Loss::QueueFull),
             Err(TrySendError::Disconnected(piece)) => (piece, Loss::WriterGone),
         };
         self.shared.queued.fetch_sub(1, Ordering::Relaxed);
-        if let Piece::Bytes(held) = piece {
+        if let Piece::Event(Event { line: held, .. }) | Piece::Plain(held) = piece {
             held.settle(Some(loss));
         }
     }
@@ -415,21 +515,44 @@ pub(crate) struct Line<'a> {
 }
 
 enum State {
-    Queued(Held),
+    /// A line for the thread of the log: the metadata of its event, or none for plain text.
+    Queued(Held, Option<Meta>),
     /// On the thread of the log, while it writes the warning of a loss.
     Direct(Vec<u8>),
     /// Refused and counted, so the rest of the event is dropped too.
     Refused,
 }
 
+impl Pipe {
+    /// Whether this thread is the thread of the log, writing the warning of a loss.
+    fn is_direct() -> bool {
+        DIRECT.with(|direct| direct.try_borrow().is_ok_and(|buffer| buffer.is_some()))
+    }
+}
+
 impl<'a> MakeWriter<'a> for Pipe {
     type Writer = Line<'a>;
 
+    /// A writer of plain text: no level, no time and no target.
     fn make_writer(&'a self) -> Self::Writer {
-        let direct = DIRECT.with(|direct| direct.try_borrow().is_ok_and(|buffer| buffer.is_some()));
-        let state = match direct {
+        let state = match Self::is_direct() {
             true => State::Direct(Vec::new()),
-            false => State::Queued(Held::new(&self.shared)),
+            false => State::Queued(Held::new(&self.shared), None),
+        };
+        Line { pipe: self, state }
+    }
+
+    /// A writer of an event: it takes the level and the target of `metadata` and the time of this
+    /// moment, so no line is formatted twice.
+    fn make_writer_for(&'a self, metadata: &Metadata<'_>) -> Self::Writer {
+        let own = LOG_TARGET.with(|own| own.borrow_mut().take());
+        if Self::is_direct() {
+            return self.make_writer();
+        }
+        let target = own.as_deref().unwrap_or_else(|| metadata.target());
+        let state = match Held::of_event(&self.shared, metadata, target) {
+            Ok((held, meta)) => State::Queued(held, Some(meta)),
+            Err(_) => State::Refused,
         };
         Line { pipe: self, state }
     }
@@ -438,7 +561,7 @@ impl<'a> MakeWriter<'a> for Pipe {
 impl Write for Line<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let refused = match &mut self.state {
-            State::Queued(held) => held.extend(bytes).err(),
+            State::Queued(held, _) => held.extend(bytes).err(),
             State::Direct(buffer) => {
                 buffer.extend_from_slice(bytes);
                 None
@@ -446,7 +569,7 @@ impl Write for Line<'_> {
             State::Refused => None,
         };
         if let Some(loss) = refused
-            && let State::Queued(held) = std::mem::replace(&mut self.state, State::Refused)
+            && let State::Queued(held, _) = std::mem::replace(&mut self.state, State::Refused)
         {
             held.settle(Some(loss));
         }
@@ -461,7 +584,7 @@ impl Write for Line<'_> {
 impl Drop for Line<'_> {
     fn drop(&mut self) {
         match std::mem::replace(&mut self.state, State::Refused) {
-            State::Queued(held) => self.pipe.send(held),
+            State::Queued(held, meta) => self.pipe.send(held, meta),
             State::Direct(bytes) => DIRECT.with(|direct| {
                 if let Ok(mut direct) = direct.try_borrow_mut()
                     && let Some(buffer) = direct.as_mut()
@@ -595,6 +718,23 @@ impl<W: Write> Out<W> {
     }
 }
 
+/// Write one line, and the warning of a loss where one waits and the queue has room.
+fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, held: Held) {
+    shared.queued.fetch_sub(1, Ordering::Relaxed);
+    let failed = out.write(&held.bytes).is_err();
+    held.settle(failed.then_some(Loss::WriteFailed));
+    if shared.has_pending() && shared.has_room() {
+        report(shared, out);
+    }
+}
+
+#[cfg(test)]
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The thread of the log: write each piece in the order of the queue, until every handle is gone.
 fn write_pieces<W: Write>(receiver: &Receiver<Piece>, shared: &Shared, sink: W) {
     let mut out = Out {
@@ -604,15 +744,17 @@ fn write_pieces<W: Write>(receiver: &Receiver<Piece>, shared: &Shared, sink: W) 
     };
     while let Ok(piece) = receiver.recv() {
         match piece {
-            Piece::Bytes(held) => {
-                shared.queued.fetch_sub(1, Ordering::Relaxed);
-                let failed = out.write(&held.bytes).is_err();
-                held.settle(failed.then_some(Loss::WriteFailed));
-                if shared.has_pending() && shared.has_room() {
-                    report(shared, &mut out);
-                }
+            Piece::Event(event) => {
+                #[cfg(test)]
+                lock(&shared.seen).push(Seen::Event(event.meta));
+                write_line(shared, &mut out, event.line);
             }
-            Piece::Flush(ack) => {
+            Piece::Plain(held) => {
+                #[cfg(test)]
+                lock(&shared.seen).push(Seen::Plain);
+                write_line(shared, &mut out, held);
+            }
+            Piece::Barrier(ack) => {
                 report(shared, &mut out);
                 let flushed = out.sink.flush().is_ok();
                 // Both are read, so a failure is said at one drain, the one after it.

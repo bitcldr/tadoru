@@ -65,8 +65,9 @@ The levels are, from the most to the least serious:
 | `DEBUG` | The detail of one event, such as a forwarded suffix that answered nothing               |
 | `TRACE` | Every step, for one investigation at a time                                             |
 
-A terminal shows the levels in color. The journal and `docker logs` keep those color codes. Set
-`NO_COLOR=1` in the environment of the server to leave them out.
+The text form has no color codes, on a terminal and in the journal or `docker logs` alike, so a line
+reads the same wherever it lands and a search or a parser sees no escape bytes. `NO_COLOR` changes
+nothing, because the server never writes color.
 
 ## Write the log as JSON
 
@@ -95,7 +96,6 @@ object, beside `timestamp` (UTC), `level` and `target`:
 Where `log_level` is `"trace"`, or `TADORU_LOG` turns on `trace` for `server`, a line that is
 written inside a query carries two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
 a query exists at `trace` level only, so at other levels these keys are absent.
-The JSON form has no color codes, so `NO_COLOR` changes nothing there.
 The first line of a start is already in the form that `log_format` names. The server reads the
 `node.toml` of the config root before it writes that line. Where that file is missing or does not
 read, it reads the file of the configuration that ran last, and then it uses the defaults. A file

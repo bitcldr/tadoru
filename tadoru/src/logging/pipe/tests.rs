@@ -946,3 +946,233 @@ fn the_counter_of_losses_holds_the_count_since_the_start() {
         );
     }
 }
+
+/// Log `message` at `level` through `dispatch`, to the target `elsewhere`, on a thread of its own.
+fn log_at(dispatch: &Dispatch, sink: &Sink, level: tracing::Level) {
+    let dispatch = dispatch.clone();
+    bounded(sink, "a producer", move || {
+        tracing::dispatcher::with_default(&dispatch, || match level {
+            tracing::Level::ERROR => tracing::error!(target: "elsewhere", count = 3, "an event"),
+            tracing::Level::WARN => tracing::warn!(target: "elsewhere", count = 3, "an event"),
+            _ => tracing::info!(target: "elsewhere", count = 3, "an event"),
+        });
+    });
+}
+
+fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(since.as_millis()).unwrap()
+}
+
+/// The setup token goes to the sink as plain text: the thread of the log takes it as `Plain`, never
+/// as an `Event`, and the event after it keeps its metadata. Break: `print` through
+/// `make_writer_for`, and the token is an event with a level.
+#[test]
+fn the_setup_token_is_plain_text_and_no_event() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queue(16, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    pipe.print("setup token: abc\n");
+    log_at(&dispatch, &sink, tracing::Level::INFO);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert!(
+        sink.text().starts_with("setup token: abc\n"),
+        "{}",
+        sink.text()
+    );
+    let seen = pipe.shared().seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0], Seen::Plain);
+    assert!(matches!(seen[1], Seen::Event(_)), "{seen:?}");
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// An event reaches the thread with its level, its target and a time between the moment before
+/// the call and the moment after, in the text form and in the JSON form. Breaks: a level taken
+/// from the wrong event; a time of 0; a target that is not the one of the event.
+#[test]
+fn an_event_carries_its_level_its_target_and_its_time() {
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queue(16, 1 << 20, &sink);
+        let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
+        let before = now_ms();
+        log_at(&dispatch, &sink, tracing::Level::WARN);
+        log_at(&dispatch, &sink, tracing::Level::ERROR);
+        let after = now_ms();
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        let seen = pipe.shared().seen.lock().unwrap().clone();
+        let levels = [tracing::Level::WARN, tracing::Level::ERROR];
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        for (one, level) in seen.iter().zip(levels) {
+            let Seen::Event(meta) = one else {
+                panic!("not an event: {one:?}");
+            };
+            assert_eq!(meta.level, level, "{format:?}");
+            assert_eq!(&*meta.target, "elsewhere");
+            assert!(
+                (before..=after).contains(&meta.time),
+                "{} {before} {after}",
+                meta.time
+            );
+        }
+        let written = sink.text();
+        assert!(
+            written.contains("an event") && written.contains("elsewhere"),
+            "{written}"
+        );
+        assert_eq!(pipe.shared().reserved(), 0);
+    }
+}
+
+/// A target past the limit is cut at a character boundary, and its bytes are reserved with the
+/// line and given back with it. Breaks: no cut, and the target is 140 bytes; no reservation, and
+/// the high mark is the line alone.
+#[test]
+fn a_long_target_is_cut_and_reserved() {
+    const LONG: &str = concat!(
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+    );
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queue(16, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
+    bounded(&sink, "a producer", {
+        let dispatch = dispatch.clone();
+        move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                tracing::info!(target: LONG, "long");
+            });
+        }
+    });
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let seen = pipe.shared().seen.lock().unwrap().clone();
+    let Some(Seen::Event(meta)) = seen.first() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(meta.target.len(), TARGET);
+    let line = sink.text().len();
+    assert!(pipe.shared().high.load(Ordering::Relaxed) >= TARGET + line);
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// A target that does not fit in the bytes of the queue loses the line, counted, and reserves
+/// nothing. Break: the refusal returns no loss, and the count is 0.
+#[test]
+fn a_target_the_queue_cannot_hold_loses_the_line() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queue(16, 4, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    log_at(&dispatch, &sink, tracing::Level::INFO);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(lost(&pipe, Loss::TooLarge), 1);
+    assert!(pipe.shared().seen.lock().unwrap().is_empty());
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// No line holds a colour code, at any level, with a field and inside a span. Break: the text form
+/// with colours, which the formatter turns on by default.
+#[test]
+fn no_line_holds_a_colour_code() {
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queue(64, 1 << 20, &sink);
+        let (dispatch, _log) = logged(&pipe, LogLevel::Trace, format);
+        let inner = dispatch.clone();
+        bounded(&sink, "a producer", move || {
+            tracing::dispatcher::with_default(&inner, || {
+                let span = tracing::info_span!("query", client = "\u{1b}[31mred");
+                let _entered = span.enter();
+                tracing::error!(count = 1, note = "\u{1b}[31mred", "error");
+                tracing::warn!("warn");
+                tracing::info!("info");
+                tracing::debug!("debug");
+                tracing::trace!("trace");
+            });
+        });
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        let written = sink.text();
+        assert_eq!(written.lines().count(), 5, "{written}");
+        assert!(!written.contains('\u{1b}'), "{written:?}");
+    }
+}
+
+/// A target of 127 bytes and a two-byte character is cut before the character, and the cut target
+/// is whole text. Break: a cut at the byte 128, which is inside the character, and the slice
+/// fails or the target holds a broken character.
+#[test]
+fn a_target_is_cut_before_a_multibyte_character() {
+    const WIDE: &str = concat!(
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxxxxx",
+        "xxxxxxx",
+        "\u{e9}",
+    );
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queue(16, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    bounded(&sink, "a producer", move || {
+        tracing::dispatcher::with_default(&dispatch, || tracing::info!(target: WIDE, "wide"));
+    });
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let seen = pipe.shared().seen.lock().unwrap().clone();
+    let Some(Seen::Event(meta)) = seen.first() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(&*meta.target, &WIDE[..127]);
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// A record of the `log` crate carries its own target and level to the pipe, not the target `log`
+/// of the bridge, in both forms; the next event of `tracing` has its own target again. Breaks: no
+/// hand-over, and the target is `log`; a target that is not cleared, and the next event keeps it.
+#[test]
+fn a_record_of_the_log_crate_keeps_its_target() {
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queue(16, 1 << 20, &sink);
+        let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
+        bounded(&sink, "a producer", move || {
+            tracing::dispatcher::with_default(&dispatch, || {
+                let record = log::Record::builder()
+                    .target("rustls::client::hs")
+                    .level(log::Level::Warn)
+                    .args(format_args!("a record"))
+                    .build();
+                tracing_log::format_trace(&record).unwrap();
+                tracing::info!(target: "elsewhere", "after");
+            });
+        });
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        let seen = pipe.shared().seen.lock().unwrap().clone();
+        let [Seen::Event(first), Seen::Event(second)] = &seen[..] else {
+            panic!("{format:?} {seen:?}");
+        };
+        assert_eq!(&*first.target, "rustls::client::hs", "{format:?}");
+        assert_eq!(first.level, tracing::Level::WARN);
+        assert_eq!(&*second.target, "elsewhere", "{format:?}");
+        assert_eq!(pipe.shared().reserved(), 0);
+    }
+}

@@ -93,6 +93,8 @@ tokio = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true
+# The bridge itself, so a test can send a record of the `log` crate through it.
+tracing-log = "0.2"
 # A pipe that the test fills, and a paused pseudoterminal, as standard output of the server
 # (`tests/log_stuck.rs`).
 rustix = { workspace = true, features = ["pipe", "termios", "pty"] }
