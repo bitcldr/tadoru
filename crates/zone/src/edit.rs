@@ -356,6 +356,10 @@ pub enum EditRefusal {
     /// The apex serves no NS record in the zone that the change leaves.
     #[error("the apex keeps one NS record at least")]
     LastApexNs,
+    /// Every NS record that the apex serves in the zone that the change leaves has an expiry time
+    /// (ADR-334 point 5).
+    #[error("the apex keeps one NS record with no expiry time")]
+    ApexNsExpiry,
     /// A CNAME added or turned on at a name that holds other data.
     #[error("a CNAME and other data never share a name")]
     CnameBesideData { line: EditLine },
@@ -414,6 +418,7 @@ impl EditRefusal {
             Self::LifetimeDiffers { .. } => "lifetime-differs",
             Self::ReplacesRecord { .. } => "replaces-record",
             Self::LastApexNs => "last-apex-ns",
+            Self::ApexNsExpiry => "apex-ns-expiry",
             Self::CnameBesideData { .. } => "cname-beside-data",
             Self::DataAtCname { .. } => "data-at-cname",
             Self::Broken(_) => "broken",
@@ -432,7 +437,11 @@ impl EditRefusal {
             | Self::ReplacesRecord { line }
             | Self::CnameBesideData { line }
             | Self::DataAtCname { line } => Some(*line),
-            Self::Kind | Self::LastApexNs | Self::Broken(_) | Self::ChangeTooLarge { .. } => None,
+            Self::Kind
+            | Self::LastApexNs
+            | Self::ApexNsExpiry
+            | Self::Broken(_)
+            | Self::ChangeTooLarge { .. } => None,
         }
     }
 }

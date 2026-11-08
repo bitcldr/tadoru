@@ -279,7 +279,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 
 /// The rule token of every refusal of a record change, a closed set: a new one is added here on
 /// purpose (RZ7-007).
-const REFUSALS: [&str; 12] = [
+const REFUSALS: [&str; 13] = [
     "kind",
     "outside-zone",
     "turned-off",
@@ -288,6 +288,7 @@ const REFUSALS: [&str; 12] = [
     "lifetime-differs",
     "replaces-record",
     "last-apex-ns",
+    "apex-ns-expiry",
     "cname-beside-data",
     "data-at-cname",
     "broken",
@@ -442,6 +443,127 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     );
 }
 
+/// Whether the NS records that the apex of `timed` serves after `lists`, read from the request
+/// alone, hold one with no expiry time in `timed`: those served before, by identity, less each
+/// removal and turn off, with each add and turn on of an NS of the apex. A record that `timed` does
+/// not hold, served or off, is new and has none. The model of a request that the engine refused,
+/// which gives no zone after (review NE-C2-001).
+fn left_untimed(timed: &Zone, lists: &Lists) -> bool {
+    let apex = timed.apex();
+    let mut left: std::collections::HashSet<crate::RecordKey> = timed
+        .holds()
+        .filter(|record| record.name == *apex && record.record_type() == RecordType::NS)
+        .map(crate::record_key)
+        .collect();
+    for sent in lists.remove.iter().chain(&lists.turn_off) {
+        left.remove(&sent.item.key());
+    }
+    let come = lists
+        .add
+        .iter()
+        .map(|sent| &sent.item.item)
+        .chain(lists.turn_on.iter().map(|sent| &sent.item));
+    for item in come.filter(|item| item.owner() == apex && item.record_type() == RecordType::NS) {
+        left.insert(item.key());
+    }
+    left.iter().any(|key| timed.expiry_of_key(key).is_none())
+}
+
+/// The rules that the engine judges after the planner, so after `apex-ns-expiry`.
+const AFTER_THE_PLANNER: [&str; 4] = [
+    "cname-beside-data",
+    "data-at-cname",
+    "broken",
+    "change-too-large",
+];
+
+/// The rule of the NS record of the apex with no expiry time, against a model that shares no code
+/// with the planner (ADR-334 point 5). Each drawn request runs on a drawn zone with the NS records
+/// `ns0.example.net.` and `ns1.example.net.` at its apex and `ns2.example.net.` turned off there,
+/// and on the same zone where every one of them but `ns0` has an expiry time. The zone without
+/// the times is the oracle. Where it applies the request, the model reads the NS records that the
+/// apex of its zone after serves: one whose identity the zone with the times holds, served or off,
+/// keeps its expiry time there, and a new one has none. Where none is left without a time, the zone
+/// with the times refuses the request with `apex-ns-expiry`, and otherwise gives the same change. A
+/// refusal of the oracle is the same refusal, or `apex-ns-expiry` where the engine refused the
+/// oracle after the planner and the request, by a model of its own, leaves no NS without a time
+/// (reviews NE-C-002, NE-A-002 and NE-C2-001). The draws reach the refusal. Break:
+/// count the records turned on, or none, as without a time in `keeps_untimed_apex_ns`.
+#[test]
+fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
+    let ns0 = RData::Ns(Name::from_text("ns0.example.net").unwrap());
+    let apex = Name::from_text("home.arpa").unwrap();
+    let mut reached = 0;
+    for seed in 1..=2000u64 {
+        let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let plain = drawn_zone_with_aliases(
+            &mut draw,
+            serial_of(seed),
+            "@ IN NS ns0.example.net.\n@ IN NS ns1.example.net.\n;off @ IN NS ns2.example.net.\n",
+        );
+        let notes: std::collections::HashMap<crate::RecordKey, crate::Notes> = plain
+            .holds()
+            .chain(plain.turned_off())
+            .filter(|record| {
+                record.name == apex && record.record_type() == RecordType::NS && record.rdata != ns0
+            })
+            .map(|record| {
+                let expiry = crate::Expiry::new(1_800_000_000);
+                (
+                    crate::record_key(record),
+                    crate::Notes::new(None, expiry).unwrap(),
+                )
+            })
+            .collect();
+        let mut timed = plain.clone();
+        timed.keep_notes(notes, plain.soa_comment().cloned());
+        let lists = drawn_lists(&mut draw, &plain);
+        let Ok(edit) = Edit::new(lists.clone()) else {
+            continue;
+        };
+        let oracle = edit_of(&plain, &edit);
+        let judged = edit_of(&timed, &edit);
+        // The model: an NS that the apex of `after` serves is without a time where the zone with
+        // the times holds no record of its identity with one.
+        let untimed = |after: &Zone| {
+            after.holds().any(|record| {
+                record.name == apex
+                    && record.record_type() == RecordType::NS
+                    && !timed.holds().chain(timed.turned_off()).any(|held| {
+                        crate::record_key(held) == crate::record_key(record)
+                            && timed.expiry_of(held).is_some()
+                    })
+            })
+        };
+        match (&oracle, &judged) {
+            (Ok(Edited::Applied { applied, .. }), Err(EditError::Refused(refusal)))
+                if !untimed(&applied.zone) =>
+            {
+                assert_eq!(refusal.rule(), "apex-ns-expiry", "seed {seed}");
+                reached += 1;
+            }
+            (Ok(Edited::Applied { applied, .. }), Ok(Edited::Applied { applied: kept, .. })) => {
+                assert!(untimed(&applied.zone), "seed {seed}");
+                assert_eq!(kept.change, applied.change, "seed {seed}");
+            }
+            (Ok(Edited::Unchanged { .. }), Ok(Edited::Unchanged { .. })) => {}
+            (Err(EditError::Refused(one)), Err(EditError::Refused(other))) => {
+                // The rule stands in for a later refusal only where the request leaves no NS of
+                // the apex without a time, by the model of the request (review NE-C2-001).
+                let later = AFTER_THE_PLANNER.contains(&one.rule());
+                let broken =
+                    later && other.rule() == "apex-ns-expiry" && !left_untimed(&timed, &lists);
+                assert!(
+                    one.rule() == other.rule() || broken,
+                    "seed {seed}: {one:?} against {other:?}"
+                );
+            }
+            (oracle, judged) => panic!("seed {seed}: {oracle:?} against {judged:?}"),
+        }
+    }
+    assert!(reached > 3, "{reached}");
+}
+
 /// The seeds of the fuzz target `zone_edit`: a zone at home.arpa, a NUL, and the lines of a
 /// request, each led by the byte of its list. Each one is a request that this test makes apply,
 /// refuse, or change nothing, so the fuzzer starts from each kind of result. Written by
@@ -495,15 +617,60 @@ fn seeds_for_the_zone_edit_target() {
             "applied",
         ),
     ];
+    // A zone with `record_expiry`, as the target reads a text with the line `;record_expiry`: its
+    // NS `ns` and the NS `ns3` turned off have an expiry time, so `ns2` is the last NS of the
+    // apex without one (ADR-334 point 5).
+    const KEYED: &str = ";record_expiry\n$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n\
+                         @ IN NS ns ;expires=2027-01-15T08:00:00Z\n@ IN NS ns2\n\
+                         ns IN A 192.0.2.1\nns2 IN A 192.0.2.2\n\
+                         ;off @ IN NS ns3 ;expires=2027-01-15T08:00:00Z\n";
+    let keyed = [
+        ("expiry-last-ns", "r@ IN NS ns2\n", "apex-ns-expiry"),
+        ("expiry-turned-off", "f@ IN NS ns2\n", "apex-ns-expiry"),
+        (
+            "expiry-replaced",
+            "a@ IN NS ns4.example.net.\nr@ IN NS ns2\n",
+            "applied",
+        ),
+        (
+            "expiry-turned-on",
+            "n@ IN NS ns3\nr@ IN NS ns2\n",
+            "apex-ns-expiry",
+        ),
+        ("expiry-timed-ns", "r@ IN NS ns\n", "applied"),
+        // The rule answers before a CNAME beside data, a rule of the engine (review NE-A-002).
+        (
+            "expiry-before-cname",
+            "ans IN CNAME ns2\nr@ IN NS ns2\n",
+            "apex-ns-expiry",
+        ),
+        // The control: the same CNAME with `ns2` kept is the refusal of the engine (review
+        // NE-C2-001).
+        (
+            "expiry-cname-kept-ns",
+            "ans IN CNAME ns2\n",
+            "cname-beside-data",
+        ),
+    ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_edit");
-    let zone = Zone::read(
-        ZoneId::new("fuzz").unwrap(),
-        Name::from_text("home.arpa").unwrap(),
-        ZONE,
-    )
-    .unwrap();
-    for (label, request, result) in seeds {
-        let mut bytes = ZONE.as_bytes().to_vec();
+    let read = |text: &str, expiry: bool| {
+        Zone::read_files(
+            ZoneId::new("fuzz").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &crate::Files::one(text).with_record_expiry(expiry),
+        )
+        .unwrap()
+    };
+    let books = [
+        (ZONE, read(ZONE, false), &seeds[..]),
+        (KEYED, read(KEYED, true), &keyed[..]),
+    ];
+    for (text, zone, label, request, result) in books.iter().flat_map(|(text, zone, seeds)| {
+        seeds
+            .iter()
+            .map(move |(label, request, result)| (*text, zone, *label, *request, *result))
+    }) {
+        let mut bytes = text.as_bytes().to_vec();
         bytes.push(0);
         bytes.extend_from_slice(request.as_bytes());
         // Each seed reaches the result it is for, read as the target reads it.
@@ -531,7 +698,7 @@ fn seeds_for_the_zone_edit_target() {
                 }),
             }
         }
-        let got = match edit_of(&zone, &Edit::new(lists).unwrap()) {
+        let got = match edit_of(zone, &Edit::new(lists).unwrap()) {
             Ok(Edited::Applied { .. }) => "applied",
             Ok(Edited::Unchanged { .. }) => "unchanged",
             Err(error) => error.rule().unwrap_or("none"),

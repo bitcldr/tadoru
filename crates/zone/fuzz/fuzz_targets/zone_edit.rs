@@ -25,6 +25,13 @@
 //!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
 //!   change carries the bound of the text: from the zone before and its bound, the bound of the
 //!   zone after, with the mark of each timed record (ADR-094, ADR-156 point 5).
+//! - The NS record of the apex with no expiry time (ADR-334 point 5). Where the text holds a line
+//!   that starts `;record_expiry`, the zone is read with `record_expiry`, so its `;expires=` marks
+//!   are expiry times, and the same text read without the key is the oracle. Where the oracle
+//!   applies the request and the apex it leaves serves no NS that has no expiry time in the zone
+//!   with the key, that zone refuses it with `apex-ns-expiry`. Otherwise both give the same
+//!   result, or the rule refuses a request that the engine refused in the oracle after the planner:
+//!   a CNAME beside data, data at a CNAME, a zone after that breaks a rule, or a change too large.
 
 #![no_main]
 
@@ -35,8 +42,8 @@ use dns_proto::{Name, RData, Record, RecordType, Ttl};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
 use zone::{
-    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent,
-    SerialScheme, SetTtl, Zone, ZoneId,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Files, Item, Lists, Outcome,
+    Sent, SerialScheme, SetTtl, Zone, ZoneId,
 };
 
 /// The apex of the zone and of every line.
@@ -44,7 +51,7 @@ const APEX: &str = "home.arpa";
 
 /// The rule token of every refusal of a record change, a closed set: a new one is added here on
 /// purpose.
-const REFUSALS: [&str; 12] = [
+const REFUSALS: [&str; 13] = [
     "kind",
     "outside-zone",
     "turned-off",
@@ -53,6 +60,7 @@ const REFUSALS: [&str; 12] = [
     "lifetime-differs",
     "replaces-record",
     "last-apex-ns",
+    "apex-ns-expiry",
     "cname-beside-data",
     "data-at-cname",
     "broken",
@@ -269,6 +277,98 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
     }
 }
 
+/// Whether the NS records that the apex of `keyed` serves after `lists`, read from the request
+/// alone, hold one with no expiry time in `keyed`: those served before, by owner and data, less each
+/// removal and turn off, with each add and turn on of an NS of the apex. A record that `keyed` does
+/// not hold, served or off, is new and has none. The model of a request that the engine refused,
+/// which gives no zone after (review NE-C2-001).
+fn left_untimed(keyed: &Zone, lists: &Lists) -> bool {
+    let apex = keyed.apex();
+    let same = |held: &(Name<'static>, RData<'static>), item: &Item| {
+        held.0 == *item.owner() && held.1 == *item.rdata()
+    };
+    let mut left: Vec<(Name<'static>, RData<'static>)> = keyed
+        .holds()
+        .filter(|record| record.name == *apex && record.record_type() == RecordType::NS)
+        .map(|record| (record.name.clone(), record.rdata.clone()))
+        .collect();
+    let gone = lists.remove.iter().chain(&lists.turn_off).map(|sent| &sent.item);
+    for item in gone {
+        left.retain(|held| !same(held, item));
+    }
+    let come = lists
+        .add
+        .iter()
+        .map(|sent| &sent.item.item)
+        .chain(lists.turn_on.iter().map(|sent| &sent.item));
+    for item in come {
+        let apex_ns = item.owner() == apex && item.record_type() == RecordType::NS;
+        if apex_ns && !left.iter().any(|held| same(held, item)) {
+            left.push((item.owner().clone(), item.rdata().clone()));
+        }
+    }
+    left.iter().any(|(owner, rdata)| {
+        keyed
+            .holds()
+            .chain(keyed.turned_off())
+            .find(|held| held.name == *owner && held.rdata == *rdata)
+            .is_none_or(|held| keyed.expiry_of(held).is_none())
+    })
+}
+
+/// The result `judged` of a request `lists` on `keyed`, a zone with expiry times, against
+/// `oracle`, its result on the same text without them (ADR-334 point 5). Where the oracle leaves
+/// an apex with no NS that `keyed` holds without an expiry time, the request is `apex-ns-expiry`.
+fn expiry_explained(
+    keyed: &Zone,
+    lists: &Lists,
+    oracle: &Result<Edited, EditError>,
+    judged: &Result<Edited, EditError>,
+) {
+    let untimed = |after: &Zone| {
+        after.holds().any(|record| {
+            record.name == *keyed.apex()
+                && record.record_type() == RecordType::NS
+                && keyed
+                    .holds()
+                    .chain(keyed.turned_off())
+                    .find(|held| {
+                        held.name == record.name
+                            && held.record_type() == RecordType::NS
+                            && held.rdata == record.rdata
+                    })
+                    .is_none_or(|held| keyed.expiry_of(held).is_none())
+        })
+    };
+    match (oracle, judged) {
+        (Ok(Edited::Applied { applied, .. }), Err(EditError::Refused(refusal)))
+            if !untimed(&applied.zone) =>
+        {
+            assert_eq!(refusal.rule(), "apex-ns-expiry", "the rule refused another way");
+        }
+        (Ok(Edited::Applied { applied, .. }), Ok(Edited::Applied { applied: kept, .. })) => {
+            assert!(untimed(&applied.zone), "a change that leaves no NS without a time");
+            assert_eq!(kept.change, applied.change, "the key changed the change");
+        }
+        (Ok(Edited::Unchanged { .. }), Ok(Edited::Unchanged { .. })) => {}
+        (Err(EditError::Refused(one)), Err(EditError::Refused(other))) => {
+            // The rules that the engine judges after the planner.
+            let later = matches!(
+                one.rule(),
+                "cname-beside-data" | "data-at-cname" | "broken" | "change-too-large"
+            );
+            // The rule stands in for a later refusal only where the request leaves no NS of the
+            // apex without a time, by the model of the request (review NE-C2-001).
+            let broken = later && other.rule() == "apex-ns-expiry" && !left_untimed(keyed, lists);
+            assert!(
+                one.rule() == other.rule() || broken,
+                "the key refused another way: {one:?} against {other:?}"
+            );
+        }
+        (oracle, judged) => panic!("the key gave {judged:?}, and the oracle {oracle:?}"),
+    }
+}
+
 fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
     let default = Ttl::new(300).expect("a lifetime this target writes");
     let ns = Ttl::new(600).expect("a lifetime this target writes");
@@ -294,7 +394,11 @@ fuzz_target!(|data: &[u8]| {
     let (Some(id), Some(apex)) = (ZoneId::new("fuzz").ok(), Name::from_text(APEX)) else {
         return;
     };
-    let Ok(before) = Zone::read(id, apex, zone_text) else {
+    let keyed = zone_text
+        .lines()
+        .any(|line| line.trim_start().starts_with(";record_expiry"));
+    let files = Files::one(zone_text).with_record_expiry(keyed);
+    let Ok(before) = Zone::read_files(id.clone(), apex.clone(), &files) else {
         return;
     };
     let lists = lists_of(request);
@@ -302,6 +406,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let first = edit_of(&before, &edit);
+    if keyed {
+        let plain = Zone::read(id, apex, zone_text).expect("a text that reads with the key");
+        expiry_explained(&before, &lists, &edit_of(&plain, &edit), &first);
+    }
     let other = Edit::new(reversed(&lists)).expect("the same lines in another order");
     assert_eq!(
         said(&edit, &first),

@@ -7,6 +7,8 @@ use crate::edit::{Add, Lists, Sent, SetTtl};
 use crate::journal::Transaction;
 use crate::update::{Identity, identity};
 
+mod apex_ns;
+
 const ZONE: &str = "$TTL 300
 @ IN SOA ns admin 1 3600 600 604800 300
 @ IN NS ns
@@ -1117,6 +1119,7 @@ fn each_refusal_gives_its_rule_and_its_line() {
             Some(at),
         ),
         (EditRefusal::LastApexNs, "last-apex-ns", None),
+        (EditRefusal::ApexNsExpiry, "apex-ns-expiry", None),
         (
             EditRefusal::CnameBesideData { line: at },
             "cname-beside-data",

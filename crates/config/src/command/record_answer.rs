@@ -33,6 +33,7 @@ pub fn title(rule: &str) -> Option<&'static str> {
         "cname-beside-data" => "A CNAME and other data never share a name",
         "data-at-cname" => "A name that holds a CNAME holds no other data",
         "last-apex-ns" => "The apex keeps one NS record at least",
+        "apex-ns-expiry" => "The apex keeps one NS record with no expiry time",
         "broken" => "The zone after the change breaks a rule of a zone",
         "soa" => "The serial moves by the scheme of the zone",
         "signer-type" => "A signer makes records of this type",
@@ -351,6 +352,7 @@ replaces-record The line replaces a record that the zone serves
 cname-beside-data A CNAME and other data never share a name
 data-at-cname A name that holds a CNAME holds no other data
 last-apex-ns The apex keeps one NS record at least
+apex-ns-expiry The apex keeps one NS record with no expiry time
 broken The zone after the change breaks a rule of a zone
 soa The serial moves by the scheme of the zone
 signer-type A signer makes records of this type
@@ -377,7 +379,7 @@ unknown The outcome of the change is not known";
             let (rule, title_of) = line.split_once(' ').unwrap();
             assert_eq!(title(rule), Some(title_of), "{rule}");
         }
-        assert_eq!(TITLES.lines().count(), 30);
+        assert_eq!(TITLES.lines().count(), 31);
         assert_eq!(title("no-such-rule"), None);
     }
 
@@ -473,6 +475,7 @@ unknown The outcome of the change is not known";
             ("cross-file", 422),
             ("change-too-large", 422),
             ("last-apex-ns", 422),
+            ("apex-ns-expiry", 422),
             ("broken", 422),
             ("unreplayable", 500),
             ("append-refused", 500),

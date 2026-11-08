@@ -112,6 +112,49 @@ impl<'z> Before<'z> {
     }
 }
 
+/// Whether the NS records that the apex serves as the request leaves them, by their identity,
+/// hold one with no expiry time (ADR-334 point 5): those served before, less the removals and the
+/// turns off that act, with the adds and the turns on that act. An add is of an identity that the
+/// zone does not hold, so it has no notes, and a turn on keeps the notes of its record turned off.
+/// A zone with no note has no expiry time, and the rule of the last NS of the apex holds there.
+fn keeps_untimed_apex_ns(
+    zone: &Zone,
+    edit: &Edit,
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+) -> bool {
+    if zone.notes.is_empty() {
+        return true;
+    }
+    let apex = key_of(zone.apex());
+    let apex_ns = |key: &RecordKey| key.0 == apex && key.1 == RecordType::NS;
+    let mut left: HashSet<RecordKey> = before
+        .served
+        .iter()
+        .filter(|key| apex_ns(key))
+        .cloned()
+        .collect();
+    for (line, acting) in acts {
+        let Some(key) = edit
+            .item(*line)
+            .map(Item::key)
+            .filter(|key| *acting && apex_ns(key))
+        else {
+            continue;
+        };
+        match line.list() {
+            EditList::Add | EditList::TurnOn => {
+                left.insert(key);
+            }
+            EditList::Remove | EditList::TurnOff => {
+                left.remove(&key);
+            }
+            EditList::SetTtl => {}
+        }
+    }
+    left.iter().any(|key| zone.expiry_of_key(key).is_none())
+}
+
 /// Whether a record of `rtype` replaces another one of its set at its name: a CNAME and a WKS
 /// record of the same address and protocol under RFC 2136 (sections 1.1.5 and 3.4.2.2), and a
 /// DNAME under RFC 6672 (section 5.2).
@@ -157,7 +200,10 @@ fn set_of(edit: &Edit, line: EditLine) -> SetKey {
 /// The rules run in this order, and among the lines that break one, the line of the lowest rank
 /// answers: a name outside the zone; the table of each list (`turned-off`, `absent`); a `set_ttl`
 /// item whose set ends empty; two lifetimes of a new set, and an add at another lifetime than its
-/// set; and the NS set of the apex that the request leaves empty.
+/// set; the NS set of the apex that the request leaves empty (`last-apex-ns`); and the NS set of
+/// the apex that it leaves with no record without an expiry time (`apex-ns-expiry`, ADR-334 point
+/// 5). The rules of the engine, a CNAME beside data, the zone after and the size of the change,
+/// come after them.
 pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<Plan, EditRefusal> {
     let ranked = edit.ranked();
     if let Some(line) = ranked
@@ -310,6 +356,9 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
     let apex_ns = (key_of(zone.apex()), RecordType::NS);
     if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
         return Err(EditRefusal::LastApexNs);
+    }
+    if !keeps_untimed_apex_ns(zone, edit, &before, &acts) {
+        return Err(EditRefusal::ApexNsExpiry);
     }
 
     let mut steps = Vec::new();
