@@ -3308,7 +3308,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ### GET /api/blocking/state
 
-Whether blocking is on, and until when it is not.
+The switch and until when it is off, the setting `enabled` of `blocking.toml`, and whether
+blocking is in force.
 
 A reader's credentials, the same as the blocklist reads beside it. The switch is not a
 secret: `/api/health` carries it too, and that route is open. What this rule buys is one
@@ -3318,7 +3319,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, right now |
+| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, the setting and blocking in force, right now |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -3331,6 +3332,8 @@ curl -s --unix-socket $S -H "$A" \
 
 ```json
 {
+  "enabled": true,
+  "in_force": "off",
   "remaining_seconds": 542,
   "state": "off"
 }
@@ -3338,10 +3341,13 @@ curl -s --unix-socket $S -H "$A" \
 
 ### PUT /api/blocking/state
 
-Turn blocking off for a while, or on again.
+Turn the switch off for a while, or on again.
 
-Runtime state rather than configuration: it lives in memory, and a restart brings blocking
-back whatever this asked for. What makes an untimed disable safe is that it is loud, and this
+This changes the switch alone. The setting `enabled` of `blocking.toml` is a revision, and
+while it is `false`, blocking stays off after an enable: the answer says `in_force: off`.
+
+Runtime state rather than configuration: it lives in memory, and a restart brings the switch
+back on whatever this asked for. What makes an untimed disable safe is that it is loud, and this
 route is one of the four places that say so.
 The audit trail for a disable is the log line with the caller's id and the length asked for.
 The switch is not a revision, so it has no audit row of its own.
@@ -3353,7 +3359,7 @@ The switch is not a revision, so it has no audit row of its own.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch, after this request |
+| 200 | [`BlockingState`](#schema-blockingstate) as `application/json` | The switch after this request, the setting and blocking in force. An enable while `enabled` is `false` turns the switch on and answers `in_force: off` |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body that is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -3373,6 +3379,8 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 ```json
 {
+  "enabled": true,
+  "in_force": "off",
   "remaining_seconds": 600,
   "state": "off"
 }
@@ -3675,20 +3683,22 @@ One `[[source]]`: a published list, named by an id, at a URL or at a path.
 
 ### BlockingState
 
-Whether blocking is on, and until when it is not.
+The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.
 
-Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`.
+Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match`. The setting is part of the running revision, and `GET /api/blocking` carries its tag.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `remaining_seconds` | integer | no | Seconds left on a timed disable. Absent for `on` and for an untimed one. |
-| `state` | [`BlockingSwitch`](#schema-blockingswitch) | yes | `on` or `off`. |
+| `enabled` | boolean | yes | The setting `enabled` of `blocking.toml` in the running revision. `false` turns blocking off for every client, whatever the switch says. |
+| `in_force` | [`BlockingSwitch`](#schema-blockingswitch) | yes | Whether blocking is in force: `on` where the switch is on and `enabled` is `true`, and `off` otherwise. |
+| `remaining_seconds` | integer | no | Seconds left on a timed disable of the switch. Absent for `on` and for an untimed one. |
+| `state` | [`BlockingSwitch`](#schema-blockingswitch) | yes | The switch in memory of `tadoru blocking disable`: `on` or `off`. |
 
 <a id="schema-blockingswitch"></a>
 
 ### BlockingSwitch
 
-Whether blocking is on.
+On or off: the switch in memory, or blocking in force.
 
 One of `on`, `off`.
 
@@ -4296,7 +4306,7 @@ Whether the server is answering, and what it is answering with.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `blocking` | [`BlockingHealth`](#schema-blockinghealth) | no | What the lists are doing, where this build keeps them current. |
-| `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no | The disable switch, absent while it is on. The same reason as `last_failure`: a dashboard alerts on this appearing rather than on reading its value, so the common case, blocking on, says nothing about the switch at all. |
+| `blocking_disabled` | [`BlockingState`](#schema-blockingstate) | no | The switch and the setting `enabled` of `blocking.toml`, while blocking is not in force, and absent while it is. Blocking is not in force while the switch is off or the setting is false, and `state` and `enabled` say which. The same reason as `last_failure`: a dashboard alerts on this appearing rather than on reading its value, so the common case, blocking in force, says nothing about it at all. It does not depend on `blocking`, which is absent where no task keeps the lists current. |
 | `certificates` | array of [`CertificateHealth`](#schema-certificatehealth) | no | Each certificate that the encrypted listeners serve, or wait for. Absent where `node.toml` names no certificate files and no ACME names. |
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no | How far the server trusts the wall clock for DNSSEC. Present on every running server, in every state, whether or not anything validates. |
 | `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no | The encrypted endpoints this node names to a client that asks plain DNS for `_dns.resolver.arpa`, and why it names none where it does not. Absent where `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off. |

@@ -224,10 +224,13 @@ pub struct Health {
     /// What the lists are doing, where this build keeps them current.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking: Option<BlockingHealth>,
-    /// The disable switch, absent while it is on.
+    /// The switch and the setting `enabled` of `blocking.toml`, while blocking is not in force,
+    /// and absent while it is. Blocking is not in force while the switch is off or the setting is
+    /// false, and `state` and `enabled` say which.
     ///
     /// The same reason as `last_failure`: a dashboard alerts on this appearing rather than on
-    /// reading its value, so the common case, blocking on, says nothing about the switch at all.
+    /// reading its value, so the common case, blocking in force, says nothing about it at all.
+    /// It does not depend on `blocking`, which is absent where no task keeps the lists current.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocking_disabled: Option<BlockingState>,
     /// What DNSSEC validation is doing, where it is on
@@ -858,14 +861,11 @@ async fn health(
             .as_ref()
             .and_then(|report| discovery_health(&report.load())),
         zones,
-        blocking_disabled: {
-            // One reading of the clock for the test and for the body. Two readings let a
-            // disable expire between them, which put `state: "on"` inside a field that is
-            // absent while blocking is on. Found by review.
-            let switch = **state.switch.load();
-            let now = std::time::Instant::now();
-            switch.is_off(now).then(|| blocking_state_of(switch, now))
-        },
+        blocking_disabled: blocking_disabled_of(
+            **state.switch.load(),
+            snapshot.blocking.enabled(),
+            std::time::Instant::now(),
+        ),
     })
     .into_response()
 }
@@ -1657,16 +1657,22 @@ async fn pass_over_one(
     Json(report).into_response()
 }
 
-/// Whether blocking is on, and until when it is not.
+/// The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.
 ///
-/// Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`).
+/// Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`). The setting is part of the running revision, and `GET /api/blocking` carries its tag.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BlockingState {
-    /// `on` or `off`.
+    /// The switch in memory of `tadoru blocking disable`: `on` or `off`.
     pub state: BlockingSwitch,
-    /// Seconds left on a timed disable. Absent for `on` and for an untimed one.
+    /// Seconds left on a timed disable of the switch. Absent for `on` and for an untimed one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_seconds: Option<u64>,
+    /// The setting `enabled` of `blocking.toml` in the running revision. `false` turns blocking
+    /// off for every client, whatever the switch says.
+    pub enabled: bool,
+    /// Whether blocking is in force: `on` where the switch is on and `enabled` is `true`, and
+    /// `off` otherwise.
+    pub in_force: BlockingSwitch,
 }
 
 /// The switch, as of one reading of the clock.
@@ -1679,20 +1685,50 @@ pub struct BlockingState {
 /// A timed disable past its deadline reads as `on` here. Nothing owns a timer, so this read
 /// finds what the query path's own read finds, and writing the pointer back is not this
 /// route's work.
-fn blocking_state_of(switch: tadoru_core::Switch, now: std::time::Instant) -> BlockingState {
-    match switch.is_off(now) {
-        false => BlockingState {
-            state: BlockingSwitch::On,
-            remaining_seconds: None,
-        },
-        true => BlockingState {
-            state: BlockingSwitch::Off,
-            remaining_seconds: switch.remaining(now).map(|left| left.as_secs()),
-        },
+///
+/// `enabled` is the setting of the running revision. `in_force` is the two together, as the
+/// query path reads them (`11-console-parity/02-allow-and-block-lists.md`).
+fn blocking_state_of(
+    switch: tadoru_core::Switch,
+    enabled: bool,
+    now: std::time::Instant,
+) -> BlockingState {
+    let (state, remaining_seconds) = match switch.is_off(now) {
+        false => (BlockingSwitch::On, None),
+        true => (
+            BlockingSwitch::Off,
+            switch.remaining(now).map(|left| left.as_secs()),
+        ),
+    };
+    let in_force = match (state, enabled) {
+        (BlockingSwitch::On, true) => BlockingSwitch::On,
+        _ => BlockingSwitch::Off,
+    };
+    BlockingState {
+        state,
+        remaining_seconds,
+        enabled,
+        in_force,
     }
 }
 
-/// Whether blocking is on, and until when it is not.
+/// The field `blocking_disabled` of `/api/health`: the state while blocking is not in force, and
+/// `None` while it is.
+///
+/// One reading of the clock for the test and for the body. Two readings let a disable expire
+/// between them, which put an answer of blocking in force inside a field that is absent while
+/// blocking is in force. Found by review.
+fn blocking_disabled_of(
+    switch: tadoru_core::Switch,
+    enabled: bool,
+    now: std::time::Instant,
+) -> Option<BlockingState> {
+    let reported = blocking_state_of(switch, enabled, now);
+    (reported.in_force == BlockingSwitch::Off).then_some(reported)
+}
+
+/// The switch and until when it is off, the setting `enabled` of `blocking.toml`, and whether
+/// blocking is in force.
 ///
 /// A reader's credentials, the same as the blocklist reads beside it. The switch is not a
 /// secret: `/api/health` carries it too, and that route is open. What this rule buys is one
@@ -1702,7 +1738,7 @@ fn blocking_state_of(switch: tadoru_core::Switch, now: std::time::Instant) -> Bl
     path = "/api/blocking/state",
     tag = "blocking",
     responses(
-        (status = 200, body = BlockingState, description = "The switch, right now", example = json!({"state": "off", "remaining_seconds": 542})),
+        (status = 200, body = BlockingState, description = "The switch, the setting and blocking in force, right now", example = json!({"state": "off", "remaining_seconds": 542, "enabled": true, "in_force": "off"})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
     ),
 )]
@@ -1716,8 +1752,10 @@ async fn blocking_state(
     {
         return problem.into_response();
     }
+    let enabled = state.live.snapshot().blocking.enabled();
     Json(blocking_state_of(
         **state.switch.load(),
+        enabled,
         std::time::Instant::now(),
     ))
     .into_response()
@@ -1746,10 +1784,13 @@ pub struct SetBlockingState {
 /// The most a timed disable can ask for.
 const MAX_DISABLE_SECONDS: u64 = 86400;
 
-/// Turn blocking off for a while, or on again.
+/// Turn the switch off for a while, or on again.
 ///
-/// Runtime state rather than configuration: it lives in memory, and a restart brings blocking
-/// back whatever this asked for. What makes an untimed disable safe is that it is loud, and this
+/// This changes the switch alone. The setting `enabled` of `blocking.toml` is a revision, and
+/// while it is `false`, blocking stays off after an enable: the answer says `in_force: off`.
+///
+/// Runtime state rather than configuration: it lives in memory, and a restart brings the switch
+/// back on whatever this asked for. What makes an untimed disable safe is that it is loud, and this
 /// route is one of the four places that say so (`04-blocking-responses.md`).
 /// The audit trail for a disable is the log line with the caller's id and the length asked for.
 /// The switch is not a revision, so it has no audit row of its own (ADR-032).
@@ -1759,7 +1800,7 @@ const MAX_DISABLE_SECONDS: u64 = 86400;
     tag = "blocking",
     request_body(content = SetBlockingState, description = "Turn it off, for a while or until an enable, or turn it on", example = json!({"disabled": true, "seconds": 600})),
     responses(
-        (status = 200, body = BlockingState, description = "The switch, after this request", example = json!({"state": "off", "remaining_seconds": 600})),
+        (status = 200, body = BlockingState, description = "The switch after this request, the setting and blocking in force. An enable while `enabled` is `false` turns the switch on and answers `in_force: off`", example = json!({"state": "off", "remaining_seconds": 600, "enabled": true, "in_force": "off"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
@@ -1819,15 +1860,16 @@ async fn set_blocking_state(
     // review.
     match asked.seconds {
         Some(seconds) if asked.disabled => {
-            tracing::warn!(caller = %caller.id, seconds, "blocking turned off for a while");
+            tracing::warn!(caller = %caller.id, seconds, "the switch turned blocking off for a while");
         }
         _ if asked.disabled => {
-            tracing::warn!(caller = %caller.id, "blocking turned off until an enable");
+            tracing::warn!(caller = %caller.id, "the switch turned blocking off until an enable");
         }
-        _ => tracing::warn!(caller = %caller.id, "blocking turned on"),
+        _ => tracing::warn!(caller = %caller.id, "the switch is on again"),
     }
 
-    Json(blocking_state_of(new, now)).into_response()
+    let enabled = state.live.snapshot().blocking.enabled();
+    Json(blocking_state_of(new, enabled, now)).into_response()
 }
 
 /// A body this route read but cannot use.
@@ -8911,11 +8953,11 @@ mod tests {
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"on"}"#);
+        assert_eq!(body, r#"{"state":"on","enabled":true,"in_force":"on"}"#);
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"off"}"#);
+        assert_eq!(body, r#"{"state":"off","enabled":true,"in_force":"off"}"#);
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(
@@ -8923,17 +8965,20 @@ mod tests {
             StatusCode::OK,
             "a read agrees with what the write did"
         );
-        assert_eq!(body, r#"{"state":"off"}"#);
+        assert_eq!(body, r#"{"state":"off","enabled":true,"in_force":"off"}"#);
 
         let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"on"}"#);
+        assert_eq!(body, r#"{"state":"on","enabled":true,"in_force":"on"}"#);
 
         // And a read after the enable. Without this the test passed on a route that answered the
         // enable and left the switch off. Found by review.
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"on"}"#, "the enable is what a read finds");
+        assert_eq!(
+            body, r#"{"state":"on","enabled":true,"in_force":"on"}"#,
+            "the enable is what a read finds"
+        );
     }
 
     /// A timed disable answers with how long it has left, and a caller reading it back gets the
@@ -8995,7 +9040,10 @@ mod tests {
         }
         let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"off"}"#, "an untimed disable stands");
+        assert_eq!(
+            body, r#"{"state":"off","enabled":true,"in_force":"off"}"#,
+            "an untimed disable stands"
+        );
     }
 
     /// A body this route cannot use is refused, and the refusal says which part.
@@ -9047,7 +9095,7 @@ mod tests {
 
         // And blocking is still on after all five, because a refusal changes nothing.
         let (_, body) = call(&router, get("/api/blocking/state")).await;
-        assert_eq!(body, r#"{"state":"on"}"#);
+        assert_eq!(body, r#"{"state":"on","enabled":true,"in_force":"on"}"#);
     }
 
     /// The route writes the pointer the rest of the server reads.
@@ -9094,7 +9142,7 @@ mod tests {
 
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"state":"on"}"#);
+        assert_eq!(body, r#"{"state":"on","enabled":true,"in_force":"on"}"#);
 
         let (_, body) = call(&router, get("/api/health")).await;
         let health: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -9115,7 +9163,10 @@ mod tests {
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
         let (status, body) = call(&router, get("/api/blocking/state")).await;
         assert_eq!(status, StatusCode::OK, "a viewer reads the switch");
-        assert_eq!(body, r#"{"state":"on"}"#, "and the refusal changed nothing");
+        assert_eq!(
+            body, r#"{"state":"on","enabled":true,"in_force":"on"}"#,
+            "and the refusal changed nothing"
+        );
 
         let (_dir, state, _manager, _token) = crate::testing::served_as(Role::Operator);
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -9138,7 +9189,7 @@ mod tests {
         });
         let (status, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::OK, "the socket caller turns it off");
-        assert_eq!(body, r#"{"state":"off"}"#);
+        assert_eq!(body, r#"{"state":"off","enabled":true,"in_force":"off"}"#);
     }
 
     /// A repeat that the ledger holds unsettled goes on to the applier, which decides it under its
@@ -9257,6 +9308,116 @@ mod tests {
         assert_eq!(health["live"], true);
         assert_eq!(health["revision"], 1);
         assert!(health.get("blocking_disabled").is_none(), "{health}");
+    }
+
+    /// The state names the switch, the setting and blocking in force, for each pair of the
+    /// switch and the setting. Blocking is in force where both say on. The setting false can only
+    /// come from a revision once the key reads, so this pair is built here by hand.
+    ///
+    /// Breaks it: give `in_force` the switch alone, or drop `enabled` from the body.
+    #[test]
+    fn the_state_names_the_switch_the_setting_and_blocking_in_force() {
+        let now = std::time::Instant::now();
+        let until = tadoru_core::Switch::OffUntil(now + std::time::Duration::from_secs(600));
+        for (switch, enabled, want) in [
+            (
+                tadoru_core::Switch::On,
+                true,
+                r#"{"state":"on","enabled":true,"in_force":"on"}"#,
+            ),
+            (
+                tadoru_core::Switch::On,
+                false,
+                r#"{"state":"on","enabled":false,"in_force":"off"}"#,
+            ),
+            (
+                until,
+                true,
+                r#"{"state":"off","remaining_seconds":600,"enabled":true,"in_force":"off"}"#,
+            ),
+            (
+                tadoru_core::Switch::OffUntilRestart,
+                false,
+                r#"{"state":"off","enabled":false,"in_force":"off"}"#,
+            ),
+        ] {
+            let body = serde_json::to_string(&blocking_state_of(switch, enabled, now)).unwrap();
+            assert_eq!(body, want, "{switch:?}, enabled {enabled}");
+        }
+    }
+
+    /// The field of the health is there while blocking is not in force: the switch off, or the
+    /// setting false. It is absent only where both say on.
+    ///
+    /// Breaks it: test the switch alone for the field.
+    #[test]
+    fn the_health_field_is_there_while_blocking_is_not_in_force() {
+        let now = std::time::Instant::now();
+        let on = tadoru_core::Switch::On;
+        let off = tadoru_core::Switch::OffUntilRestart;
+        assert!(blocking_disabled_of(on, true, now).is_none());
+        let by_setting = blocking_disabled_of(on, false, now).expect("the setting is false");
+        assert_eq!(
+            (by_setting.state, by_setting.enabled, by_setting.in_force),
+            (BlockingSwitch::On, false, BlockingSwitch::Off),
+            "the field says which state keeps blocking off"
+        );
+        let by_switch = blocking_disabled_of(off, true, now).expect("the switch is off");
+        assert_eq!(
+            (by_switch.state, by_switch.enabled, by_switch.in_force),
+            (BlockingSwitch::Off, true, BlockingSwitch::Off)
+        );
+        assert!(blocking_disabled_of(off, false, now).is_some());
+    }
+
+    /// The health and the state route report the switch on and off alike with and without the
+    /// task of the lists. The field `blocking_disabled` does not depend on `blocking`, which is
+    /// there only with the task.
+    ///
+    /// Breaks it: build `blocking_disabled` inside the field `blocking`, or only where it is there.
+    #[tokio::test]
+    async fn the_reports_of_the_switch_do_not_depend_on_the_task_of_the_lists() {
+        for with_task in [false, true] {
+            let (_dir, mut state, _manager, _token) = crate::testing::served();
+            if with_task {
+                state.blocking = Some(Blocking {
+                    held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+                        blocklist::Sources::empty(),
+                    )),
+                    records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+                        blocklist::record::Records::new(),
+                    )),
+                    refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    refresher: None,
+                });
+            }
+            let router = crate::testing::router(state, crate::Door::Socket);
+            let health = |body: &str| -> serde_json::Value { serde_json::from_str(body).unwrap() };
+
+            let (status, body) = call(&router, get("/api/health")).await;
+            assert_eq!(status, StatusCode::OK);
+            let on = health(&body);
+            assert_eq!(on.get("blocking").is_some(), with_task, "{on}");
+            assert!(
+                on.get("blocking_disabled").is_none(),
+                "task {with_task}: {on}"
+            );
+            let (_, body) = call(&router, get("/api/blocking/state")).await;
+            assert_eq!(body, r#"{"state":"on","enabled":true,"in_force":"on"}"#);
+
+            let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body, r#"{"state":"off","enabled":true,"in_force":"off"}"#);
+
+            let (_, body) = call(&router, get("/api/health")).await;
+            let off = health(&body);
+            assert_eq!(off.get("blocking").is_some(), with_task, "{off}");
+            assert_eq!(
+                off["blocking_disabled"].to_string(),
+                r#"{"enabled":true,"in_force":"off","state":"off"}"#,
+                "task {with_task}"
+            );
+        }
     }
 
     /// The health line says nothing about the switch while it is on, and says so once it is

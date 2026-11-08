@@ -214,10 +214,11 @@ enum Command {
         #[command(subcommand)]
         what: cli::BlocklistCommand,
     },
-    /// Turn blocking off for a while, or on again, on a server that is running.
+    /// Turn the switch of blocking off for a while, or on again, on a server that is running.
     ///
-    /// Runtime state rather than configuration: it lives in memory, and a restart brings
-    /// blocking back whatever this asked for. There is no offline form of these commands,
+    /// Runtime state rather than configuration: it lives in memory, and a restart brings the
+    /// switch back on whatever this asked for. Each command prints the switch, the setting
+    /// `enabled` of `blocking.toml`, and whether blocking is in force. There is no offline form of these commands,
     /// because there is no file behind the switch to change with the server stopped.
     // The design is `04-blocking-and-first-deploy/04-blocking-responses.md`. It is not in the
     // doc comment above, because that comment is what `--help` prints.
@@ -1655,6 +1656,16 @@ fn report_switch(switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>) {
     });
 }
 
+/// Publish whether the setting `enabled` of `blocking.toml` turns blocking off, as
+/// `dns_blocking_setting_disabled`.
+///
+/// Written at each revision rather than sampled on a clock, unlike the gauge of the switch: the
+/// setting changes only with a revision, and the commit of every revision calls this, the first
+/// one at a start included.
+fn report_setting(blocking: &config::blocking::Blocking) {
+    gauge!(telemetry::BLOCKING_SETTING_DISABLED).set(f64::from(u8::from(!blocking.enabled())));
+}
+
 /// Publish the transactions of the journal of each zone past its base, every ten seconds, as
 /// `dns_journal_transactions`.
 ///
@@ -2162,9 +2173,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // request never reads a set built for settings nobody is running
         // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
         blocking: pipeline::Blocking {
-            // The setting `enabled` of `blocking.toml`. No key sets it yet, so blocking stays as
-            // the switch says (`11-console-parity/02-allow-and-block-lists.md`, tasks 7 and 8).
-            enabled: true,
+            // The setting `enabled` of `blocking.toml`, which the query path reads with the switch
+            // (`11-console-parity/02-allow-and-block-lists.md`).
+            enabled: blocking.enabled(),
             // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
             // accepts, so the default is never used.
             ttl: Ttl::new(blocking.answer_ttl()).unwrap_or(pipeline::BLOCKED_TTL),
@@ -2718,6 +2729,7 @@ impl Reload {
         }
 
         gauge!(telemetry::RUNNING_REVISION).set(revision_as_f64(snapshot.revision));
+        report_setting(&snapshot.blocking);
 
         tracing::info!(
             revision = snapshot.revision,
@@ -4934,6 +4946,30 @@ mod tests {
         let wanted = [("corp", "corp.example", &primaries[..], true)];
         reload.commit(&learned::tests::revision(1, &wanted));
         assert_eq!(held.get(&corp).as_deref(), Some(&file));
+    }
+
+    /// The commit of a revision writes `dns_blocking_setting_disabled`, 0 for a `blocking.toml` of
+    /// today, where the setting `enabled` is true. The gauge of the switch is not written there: it
+    /// stays on its own clock.
+    ///
+    /// Breaks it: delete the call of `report_setting` in `Reload::commit`, or write
+    /// `blocking.enabled()` in place of its negation.
+    #[test]
+    fn a_commit_writes_the_gauge_of_the_setting() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            reload.commit(&learned::tests::revision(1, &[]));
+        });
+        let text = handle.render();
+        assert!(text.contains("dns_blocking_setting_disabled 0\n"), "{text}");
+        assert!(!text.contains("dns_blocking_disabled "), "{text}");
     }
 
     /// Each commit writes what runs, from the binds and the gate rather than from the revision,

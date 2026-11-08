@@ -1149,7 +1149,7 @@ tadoru blocking disable
 # On again now.
 tadoru blocking enable
 
-# Whether it is on, and how much longer it is off if it is not.
+# The switch, the setting and blocking in force, one line each.
 tadoru blocking status
 ```
 
@@ -1161,6 +1161,16 @@ tadoru blocking status
 
 A duration is a number and a unit: `10m` for minutes, `2h` for hours, `600s` for seconds. A
 timed disable longer than a day is refused, with the bound in the message.
+
+Each of the three prints three lines: the switch, the setting `enabled` of `blocking.toml`, and
+whether blocking is in force. This build has no key `enabled` yet, so the second line always says
+that the setting is true, and a later build adds the key. Blocking is in force where the switch is on and the setting is true.
+Where it is not, the third line says what keeps it off. So an `enable` while the setting is false
+turns the switch on and then prints that the setting keeps blocking off. A server of an older
+build reports the switch alone, until its restart after an upgrade, and the second line says so.
+A part of the answer that the command does not understand comes after the lines that it can read,
+as a refusal, and the command exits non-zero. After `disable` or `enable`, the refusal says that
+the server took the change of the switch, so the command need not be sent again.
 
 None of these three has an offline form. The switch lives in the memory of a running server
 and nothing else. A server that is not running has no switch for a command to reach.

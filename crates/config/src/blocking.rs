@@ -438,6 +438,17 @@ impl Blocking {
         self.answer_ttl
     }
 
+    /// The setting `enabled`: false turns blocking off for every client, as a revision, beside the
+    /// switch in memory of `tadoru blocking disable`. Blocking is in force where this is true and
+    /// the switch is on (`11-console-parity/02-allow-and-block-lists.md`).
+    ///
+    /// No key sets it yet, so it is true for every revision. The key comes with its rule and its
+    /// warnings in one task, so the reports that read this are in place before a revision can turn
+    /// it off.
+    pub const fn enabled(&self) -> bool {
+        true
+    }
+
     /// Whether a TXT question about a blocked name answers with the list and the rule.
     pub fn block_report(&self) -> bool {
         self.block_report

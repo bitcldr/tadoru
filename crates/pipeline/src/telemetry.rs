@@ -274,9 +274,14 @@ pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 /// of its queue of the log.
 pub const LOG_DROPPED: &str = "dns_log_dropped_total";
 
-/// 1 while blocking is off, 0 while it is on, so a dashboard shows a disable that outlives the
-/// operator who typed it.
+/// 1 while the switch in memory is off, 0 while it is on, so a dashboard shows a disable that
+/// outlives the operator who typed it.
 pub const BLOCKING_DISABLED: &str = "dns_blocking_disabled";
+
+/// 1 while the setting `enabled` of `blocking.toml` is false, 0 while it is true. Blocking is in
+/// force where this and [`BLOCKING_DISABLED`] both read 0
+/// (`11-console-parity/02-allow-and-block-lists.md`).
+pub const BLOCKING_SETTING_DISABLED: &str = "dns_blocking_setting_disabled";
 
 /// Answers judged by the chain of trust, one per answer, labelled by `state`: `secure`,
 /// `insecure`, `bogus`, `indeterminate` or `unchecked`
@@ -456,6 +461,7 @@ mod tests {
         RUNNING_REVISION,
         LOG_DROPPED,
         BLOCKING_DISABLED,
+        BLOCKING_SETTING_DISABLED,
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,
         DNSSEC_CHAIN_QUESTIONS,

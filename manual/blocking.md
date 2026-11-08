@@ -907,6 +907,14 @@ curl -s -X PUT --unix-socket ./data/run/api.sock \
   http://localhost/api/blocking/state
 ```
 
+The answer names three states. `state` is the switch, with `remaining_seconds` for a timed
+disable. `enabled` is the setting `enabled` of `blocking.toml` in the running revision.
+`in_force` is `on` where the switch is on and the setting is true, and `off` otherwise. This
+build has no key `enabled` in `blocking.toml` yet, so the setting is always true, and a later
+build adds the key. A `PUT`
+changes the switch alone. `GET /api/health` gives the same object as `blocking_disabled` while
+blocking is not in force, and leaves the field out while it is.
+
 Reading needs any role's credentials, and changing it needs an operator's, the same as a
 blocklist refresh. On the machine itself the server takes the operating system's word for who
 connected, for the account it runs as and for root.
@@ -917,7 +925,8 @@ its name, because a body read leniently turns a ten-minute disable into one with
 `disabled: false` is refused as well. There is no length to turn blocking on for.
 
 `dns_blocking_disabled` is 1 while the switch is off and 0 while it is on, at the endpoint
-[Install and run](install.md) names.
+[Install and run](install.md) names. `dns_blocking_setting_disabled` is 1 while the setting
+`enabled` is false and 0 while it is true. Blocking is in force where both read 0.
 
 ## Reading what was blocked
 
