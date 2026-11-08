@@ -14,7 +14,7 @@ use pipeline::{ConnectionGate, CutReason, Ended, Stop, Transfer};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::{Outgoing, WRITE_TIMEOUT};
+use super::Outgoing;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -39,16 +39,23 @@ pub(super) struct Streams {
     lines: std::sync::Mutex<Vec<Weak<Line>>>,
     /// Set once the connection drains, so a transfer that waits for a slot wakes and ends.
     draining: watch::Sender<bool>,
+    /// The write wait of the connection, which bounds the wait for a slot of a terminator.
+    write: std::time::Duration,
     /// Why the connection ends, the first word kept: the reason of a transfer that the connection
     /// ends without the transfer seeing it.
     reason: OnceLock<CutReason>,
 }
 
 impl Streams {
-    pub(super) fn new(gate: Arc<ConnectionGate>, closing: Arc<Notify>) -> Self {
+    pub(super) fn new(
+        gate: Arc<ConnectionGate>,
+        closing: Arc<Notify>,
+        write: std::time::Duration,
+    ) -> Self {
         Self {
             gate,
             closing,
+            write,
             count: watch::Sender::new(0),
             latest: std::sync::Mutex::new(None),
             lines: std::sync::Mutex::new(Vec::new()),
@@ -503,7 +510,7 @@ async fn terminate(
 ) {
     let slot = match (first, sender) {
         (Some(slot), _) => Some(slot),
-        (None, Some(sender)) => tokio::time::timeout(WRITE_TIMEOUT, sender.reserve_owned())
+        (None, Some(sender)) => tokio::time::timeout(streams.write, sender.reserve_owned())
             .await
             .ok()
             .and_then(Result::ok),

@@ -25,23 +25,51 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{Instrument, debug, trace_span, warn};
 
-/// How long a connection can sit between queries before we close it
-/// (RFC 7766 section 6.2.3).
-const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The three waits of a plain TCP or DNS over TLS connection, which `node.toml` sets
+/// (`tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds` and `tcp_write_timeout_seconds`). A
+/// connection reads them once, at its accept, from the revision that runs, so a revision applies
+/// to each new connection, and a connection that runs keeps the waits it started with
+/// (`11-console-parity/06-transport-settings.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// How long a plain TCP connection can sit with no query before it closes, the wait before
+    /// its first query included (RFC 7766 section 6.2.3). DNS over TLS keeps its own.
+    pub idle: Duration,
+    /// How long the rest of a message can take once its length arrived. This is what closes a
+    /// connection that sends one octet a second to hold a slot open.
+    pub read: Duration,
+    /// How long one answer can take to reach the peer, and the bound of a drain and of the queue
+    /// of a zone transfer. A peer that sends queries and then stops reading fills its socket
+    /// buffer. Without this wait the writer waits there for ever, the channel fills, the reader
+    /// stops, and the connection holds its permit until the process ends. One thousand such peers
+    /// close the door on everyone else.
+    pub write: Duration,
+}
 
-/// How long we wait for the rest of a message once its length prefix arrived.
-///
-/// This is what closes a connection that sends one byte per second to hold a
-/// slot open.
-pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(10);
+impl Waits {
+    /// The waits of a `node.toml` that names none: 10 seconds each.
+    pub const DEFAULT: Self = Self {
+        idle: Duration::from_secs(10),
+        read: Duration::from_secs(10),
+        write: Duration::from_secs(10),
+    };
+}
 
-/// How long one answer can take to reach the peer.
-///
-/// A peer that sends queries and then stops reading fills its socket buffer.
-/// Without this timeout the writer waits there for ever, the channel fills, the
-/// reader stops, and the connection holds its permit until the process ends.
-/// One thousand such peers close the door on everyone else.
-pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+impl Default for Waits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The waits of the TCP and TLS listeners, which a revision replaces without a new listener.
+pub type LiveWaits = Arc<arc_swap::ArcSwap<Waits>>;
+
+/// How long a DNS over QUIC stream and a request over HTTP/3 have for the rest of a message, the
+/// 10 seconds that plain TCP had before its setting. QUIC keeps its own (`doq.rs`).
+pub(crate) const QUIC_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one answer over QUIC can take to leave, as [`QUIC_READ_TIMEOUT`].
+pub(crate) const QUIC_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many connections we serve at once.
 ///
@@ -59,8 +87,8 @@ const MAX_IN_FLIGHT: usize = 100;
 
 /// How long a half-closed connection waits at most for the answers it admitted, from its end of
 /// file: the 10 minutes of a zone transfer (`12-zone-replication/02-axfr.md`). A transfer that
-/// started later extends the wait to its own deadline. The write of the last answer adds
-/// [`WRITE_TIMEOUT`].
+/// started later extends the wait to its own deadline. The write of the last answer adds the write
+/// wait of the connection ([`Waits::write`]).
 const HALF_CLOSED: Duration = Duration::from_secs(600);
 
 /// How often a connection checks the trust in its relay while a zone transfer streams on it
@@ -100,9 +128,11 @@ impl Outgoing {
 enum Timeout {
     /// No query arrived within the idle timeout of the profile.
     Idle,
-    /// The body of a message did not arrive within [`READ_TIMEOUT`].
+    /// The body of a message did not arrive within the read wait of the connection
+    /// ([`Waits::read`]).
     Read,
-    /// An answer did not leave within [`WRITE_TIMEOUT`], because the peer stopped reading.
+    /// An answer did not leave within the write wait of the connection ([`Waits::write`]), because
+    /// the peer stopped reading.
     Write,
 }
 
@@ -144,8 +174,8 @@ impl Timeout {
 pub(crate) struct Profile<C> {
     /// The transport that the query log and every metric label name.
     pub(crate) transport: Transport,
-    /// How long a connection can sit between queries before it closes (RFC 7766 section 6.2.3).
-    pub(crate) idle_timeout: Duration,
+    /// The waits of the connection, read at its accept. DNS over TLS gives its own idle wait.
+    pub(crate) waits: Waits,
     /// How a connection that ends in order closes. It receives the whole stream back.
     ///
     /// A connection whose writer failed is dropped instead. Its peer stopped reading, so a close
@@ -169,12 +199,12 @@ pub(crate) enum Transfers {
     Streamed,
 }
 
-/// The profile of plain TCP: an idle timeout of 10 seconds, and a close that shuts the write side.
+/// The profile of plain TCP: the `waits` of the accept, and a close that shuts the write side.
 /// It streams the transfers that the pipeline admits.
-fn plain<S>() -> Profile<fn(S) -> ShutDown<S>> {
+fn plain<S>(waits: Waits) -> Profile<fn(S) -> ShutDown<S>> {
     Profile {
         transport: Transport::Tcp,
-        idle_timeout: IDLE_TIMEOUT,
+        waits,
         close: ShutDown,
         transfers: Transfers::Streamed,
     }
@@ -319,10 +349,14 @@ pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
 /// No DNS message starts with those octets, so the check stops only a load balancer that is
 /// missing from the list, which would otherwise get a FORMERR, and the count tells the operator
 /// why its clients get nothing. A first octet that starts neither form answers at once. A client
-/// that sends nothing for the idle timeout is closed here, as the connection loop would close it,
-/// so the wait is not paid twice.
-async fn starts_as_dns(stream: &tokio::net::TcpStream, client: PeerAddress) -> bool {
-    let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+/// that sends nothing for `idle`, the idle wait of the connection, is closed here, as the
+/// connection loop would close it, so the wait is not paid twice.
+async fn starts_as_dns(
+    stream: &tokio::net::TcpStream,
+    client: PeerAddress,
+    idle: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + idle;
     let mut seen = [0u8; 12];
     loop {
         // The clock first: `peek` stays ready while octets wait, so a timeout around it alone
@@ -406,7 +440,8 @@ pub async fn serve(
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
-    serve_bound(bind(address)?, service, max_udp_payload).await
+    let waits = Arc::new(arc_swap::ArcSwap::from_pointee(Waits::DEFAULT));
+    serve_bound(bind(address)?, service, max_udp_payload, waits).await
 }
 
 /// A listener bound to one address, not yet accepting.
@@ -454,11 +489,12 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     Ok(Bound { address, listener })
 }
 
-/// Accept on a listener that is already bound.
+/// Accept on a listener that is already bound. Each connection reads `waits` once, at its accept.
 pub async fn serve_bound(
     bound: Bound,
     service: DnsService,
     max_udp_payload: u16,
+    waits: LiveWaits,
 ) -> io::Result<()> {
     let admitting = service.clone();
     accept_loop(
@@ -471,10 +507,11 @@ pub async fn serve_bound(
             // The service is cheap to clone and its clones share one socket
             // budget, which is what makes a per-connection copy safe.
             let service = service.clone();
+            let waits = **waits.load();
             async move {
                 let relayed = match listed {
                     false => {
-                        if !starts_as_dns(&stream, client).await {
+                        if !starts_as_dns(&stream, client, waits.idle).await {
                             return;
                         }
                         Relayed::default()
@@ -495,7 +532,7 @@ pub async fn serve_bound(
                     (client, arrived_on),
                     service,
                     max_udp_payload,
-                    plain(),
+                    plain(waits),
                     relayed,
                 )
                 .await;
@@ -708,10 +745,11 @@ async fn serve_connection<S, C, F>(
 {
     let Profile {
         transport,
-        idle_timeout,
+        waits,
         close,
         transfers,
     } = profile;
+    let idle_timeout = waits.idle;
     let (mut reader, writer) = tokio::io::split(stream);
     // Each answer says whether it is the last this connection sends. A refusal for a client over
     // its rate limit is, and the writer closes after it, so an answer that finished later is not
@@ -742,6 +780,7 @@ async fn serve_connection<S, C, F>(
     let streams = std::sync::Arc::new(transfer::Streams::new(
         std::sync::Arc::clone(&gate),
         std::sync::Arc::clone(&closing),
+        waits.write,
     ));
 
     // The writer gives its half back when it ends in order, which is what the close needs. A
@@ -754,7 +793,7 @@ async fn serve_connection<S, C, F>(
     write_side.spawn(write_answers(
         pending,
         writer,
-        (client, transport),
+        (client, transport, waits.write),
         std::sync::Arc::clone(&streams),
         std::sync::Arc::clone(&counted),
     ));
@@ -858,7 +897,7 @@ async fn serve_connection<S, C, F>(
         // after its refusal does not hold the connection for the read timeout. Found by review.
         let mut query = vec![0u8; usize::from(length)];
         tokio::select! {
-            read = tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)) => match read {
+            read = tokio::time::timeout(waits.read, reader.read_exact(&mut query)) => match read {
                 Ok(Ok(_)) => {}
                 Ok(Err(_)) => {
                     streams.end_as(CutReason::PeerClosed);
@@ -958,13 +997,13 @@ async fn serve_connection<S, C, F>(
     // open: a query read just before the end of file may not have reached its admission yet. A
     // failed write, or an answer that ends the connection, still wakes this wait.
     let half_closed = match half_closed {
-        true => Some(drain_half_closed(&mut queries, &closing, &streams).await),
+        true => Some(drain_half_closed(&mut queries, &closing, &streams, waits.write).await),
         false => None,
     };
 
     // A connection whose gate closed drains. Each query the gate admitted ends at the deadline
-    // that `admit` gave it, and its answer then goes out under `WRITE_TIMEOUT`. So the drain ends
-    // at the hard bound: `WRITE_TIMEOUT` after the later of now and the latest admitted deadline.
+    // that `admit` gave it, and its answer then goes out under the write wait. So the drain ends
+    // at the hard bound: the write wait after the later of now and the latest admitted deadline.
     // No query enters after the close, so nothing moves the bound. At the bound the connection is
     // dropped, and its permit returns (`08-encrypted-transports/07-proxy-protocol.md`).
     //
@@ -975,7 +1014,12 @@ async fn serve_connection<S, C, F>(
         // Every zone transfer of the connection ends now, with its terminator where a slot frees.
         streams.end_as(CutReason::Drain);
         streams.drain();
-        let bound = drain_bound(gate.close(), tokio::time::Instant::now(), half_closed);
+        let bound = drain_bound(
+            gate.close(),
+            tokio::time::Instant::now(),
+            half_closed,
+            waits.write,
+        );
         let mut ended = None;
         let _ = tokio::time::timeout_at(bound, async {
             loop {
@@ -1021,7 +1065,7 @@ async fn serve_connection<S, C, F>(
     // which a cancel of the queue would drop for a client that reads in time. At the bound the
     // set drops the writer and the connection.
     let Some(bound) = half_closed else {
-        let bound = tokio::time::Instant::now() + WRITE_TIMEOUT;
+        let bound = tokio::time::Instant::now() + waits.write;
         if let Ok(Some(Ok(Some(writer)))) =
             tokio::time::timeout_at(bound, write_side.join_next()).await
         {
@@ -1035,15 +1079,16 @@ async fn serve_connection<S, C, F>(
     }
 }
 
-/// The hard bound of the drain of a gate: [`WRITE_TIMEOUT`] after the later of `now` and
-/// `latest`, the latest deadline that the gate admitted. A connection that was half-closed before
-/// keeps its own bound where that comes first, so a drain never extends it.
+/// The hard bound of the drain of a gate: `write`, the write wait of the connection, after the
+/// later of `now` and `latest`, the latest deadline that the gate admitted. A connection that was
+/// half-closed before keeps its own bound where that comes first, so a drain never extends it.
 fn drain_bound(
     latest: Option<tokio::time::Instant>,
     now: tokio::time::Instant,
     half_closed: Option<tokio::time::Instant>,
+    write: Duration,
 ) -> tokio::time::Instant {
-    let bound = latest.map_or(now, |latest| latest.max(now)) + WRITE_TIMEOUT;
+    let bound = latest.map_or(now, |latest| latest.max(now)) + write;
     half_closed.map_or(bound, |half_closed| bound.min(half_closed))
 }
 
@@ -1052,13 +1097,14 @@ fn drain_bound(
 ///
 /// Each query and each transfer ends at its own deadline, so the wait ends by itself. It still
 /// has a hard bound, so a task that never ends cannot hold the connection: [`HALF_CLOSED`] after
-/// the end of file, or the latest deadline of a transfer if that is later, and then
-/// [`WRITE_TIMEOUT`] for the last write. At the bound the loop cancels what is left. Gives the
-/// bound, which also holds the writer that sends what is left, and the close.
+/// the end of file, or the latest deadline of a transfer if that is later, and then `write`, the
+/// write wait of the connection, for the last write. At the bound the loop cancels what is left.
+/// Gives the bound, which also holds the writer that sends what is left, and the close.
 async fn drain_half_closed(
     queries: &mut tokio::task::JoinSet<()>,
     closing: &tokio::sync::Notify,
     streams: &transfer::Streams,
+    write: Duration,
 ) -> tokio::time::Instant {
     let ended = tokio::time::Instant::now();
     // A transfer that starts after the end of file moves the bound, and its start wakes the wait.
@@ -1066,7 +1112,7 @@ async fn drain_half_closed(
     loop {
         let bound = streams.latest().map_or(ended + HALF_CLOSED, |latest| {
             latest.max(ended + HALF_CLOSED)
-        }) + WRITE_TIMEOUT;
+        }) + write;
         tokio::select! {
             joined = queries.join_next() => if joined.is_none() {
                 return bound;
@@ -1136,15 +1182,15 @@ async fn read_length<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<
 }
 
 /// The writer of a connection: each answer in the channel goes out whole, in the order it was
-/// queued, under one deadline. Gives its half of the stream back where it ends in order, and
-/// `None` where it failed.
+/// queued, under one deadline, `write`, the write wait of the connection. Gives its half of the
+/// stream back where it ends in order, and `None` where it failed.
 ///
 /// An item of a zone transfer that ended early is skipped. The check runs before the write, so a
 /// transfer that ends during a write never cuts it: no item goes out in part.
 async fn write_answers<W: AsyncWrite + Unpin>(
     mut pending: mpsc::Receiver<Outgoing>,
     mut writer: W,
-    (client, transport): (PeerAddress, Transport),
+    (client, transport, write): (PeerAddress, Transport, Duration),
     streams: Arc<transfer::Streams>,
     counted: Arc<AtomicBool>,
 ) -> Option<W> {
@@ -1168,7 +1214,7 @@ async fn write_answers<W: AsyncWrite + Unpin>(
         // next write, so without the flush an answer waits for the next query, or for the
         // close 30 seconds later. Review found it. A plain socket flushes nothing, so the
         // call costs it a return (`08-encrypted-transports/01-dot.md`).
-        let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+        let sent = tokio::time::timeout(write, async {
             writer.write_all(&framed).await?;
             writer.flush().await
         })
@@ -1252,7 +1298,7 @@ where
         arrived_on,
         service,
         max_udp_payload,
-        plain(),
+        plain(Waits::DEFAULT),
         Relayed::default(),
     )
     .await;
@@ -1311,6 +1357,7 @@ mod tests {
             bound,
             DnsService::new().with_zones(zones()),
             1232,
+            crate::testing::live_waits(Waits::DEFAULT),
         ));
 
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -1350,6 +1397,7 @@ mod tests {
             bound,
             DnsService::new().with_zones(zones()),
             1232,
+            crate::testing::live_waits(Waits::DEFAULT),
         ));
 
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -1408,7 +1456,7 @@ mod tests {
                 arrived_on,
                 DnsService::new().with_zones(zones()),
                 1232,
-                plain(),
+                plain(Waits::DEFAULT),
                 Relayed::default(),
             )
             .await;
@@ -1432,7 +1480,7 @@ mod tests {
                 "192.0.2.53:53".parse().unwrap(),
                 serving,
                 1232,
-                plain(),
+                plain(Waits::DEFAULT),
                 Relayed::default(),
             )
             .await;
@@ -1476,7 +1524,7 @@ mod tests {
                 "192.0.2.53:53".parse().unwrap(),
                 service,
                 1232,
-                plain(),
+                plain(Waits::DEFAULT),
                 Relayed::default(),
             )
             .await;
@@ -1598,7 +1646,7 @@ mod tests {
                 "192.0.2.53:53".parse().unwrap(),
                 service,
                 1232,
-                plain(),
+                plain(Waits::DEFAULT),
                 Relayed::default(),
             )
             .await;
@@ -1643,7 +1691,12 @@ mod tests {
                 ..pipeline::Settings::default()
             },
         );
-        let serving = tokio::spawn(serve_bound(bound, service, 1232));
+        let serving = tokio::spawn(serve_bound(
+            bound,
+            service,
+            1232,
+            crate::testing::live_waits(Waits::DEFAULT),
+        ));
 
         let query = query_bytes(0x2211, b"\x07example\x04test\x00");
         let mut held = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -1843,7 +1896,7 @@ mod tests {
                 arrived_on,
                 DnsService::new().with_zones(zones()),
                 1232,
-                plain(),
+                plain(Waits::DEFAULT),
                 Relayed::default(),
             )
             .await;
@@ -1887,7 +1940,7 @@ mod tests {
         service: DnsService,
         capacity: usize,
     ) -> (DuplexStream, tokio::task::JoinHandle<()>) {
-        served_with_idle(transport, service, capacity, IDLE_TIMEOUT)
+        served_with_idle(transport, service, capacity, Waits::DEFAULT.idle)
     }
 
     /// The same, with the idle timeout the caller names.
@@ -1900,7 +1953,10 @@ mod tests {
         let (client, server) = tokio::io::duplex(capacity);
         let profile = Profile {
             transport,
-            idle_timeout,
+            waits: Waits {
+                idle: idle_timeout,
+                ..Waits::DEFAULT
+            },
             close: |stream: DuplexStream| async move { drop(stream) },
             transfers: Transfers::Streamed,
         };
@@ -1935,7 +1991,7 @@ mod tests {
                 }
                 let start = tokio::time::Instant::now();
                 task.await.unwrap();
-                assert_eq!(start.elapsed(), IDLE_TIMEOUT);
+                assert_eq!(start.elapsed(), Waits::DEFAULT.idle);
                 drop(client);
             }
         });
@@ -1974,7 +2030,7 @@ mod tests {
             client.write_all(b"only a few bytes").await.unwrap();
             let start = tokio::time::Instant::now();
             task.await.unwrap();
-            assert_eq!(start.elapsed(), READ_TIMEOUT);
+            assert_eq!(start.elapsed(), Waits::DEFAULT.read);
             drop(client);
         });
         assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "read"), 1);
@@ -2028,7 +2084,7 @@ mod tests {
     #[test]
     fn a_connection_whose_two_halves_time_out_together_counts_one() {
         let tally = timed(async {
-            let (_client, task) = asked_three_and_went_silent(IDLE_TIMEOUT).await;
+            let (_client, task) = asked_three_and_went_silent(Waits::DEFAULT.idle).await;
             task.await.unwrap();
         });
         assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1);
@@ -2080,7 +2136,7 @@ mod tests {
             let (_client, task) = asked_three_and_went_silent(Duration::from_secs(30)).await;
             let start = tokio::time::Instant::now();
             task.await.unwrap();
-            assert_eq!(start.elapsed(), WRITE_TIMEOUT);
+            assert_eq!(start.elapsed(), Waits::DEFAULT.write);
         });
         assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "write"), 1);
         assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1);
@@ -2148,11 +2204,11 @@ mod tests {
             let client = crate::testing::peer("127.0.0.1:40000");
             // Nothing at all, which ends in the wait of the peek.
             let (server, _silent) = socket_pair().await;
-            assert!(!starts_as_dns(&server, client).await);
+            assert!(!starts_as_dns(&server, client, Waits::DEFAULT.idle).await);
             // One octet that might begin a header, which ends at the clock check.
             let (server, mut client_half) = socket_pair().await;
             client_half.write_all(b"P").await.unwrap();
-            assert!(!starts_as_dns(&server, client).await);
+            assert!(!starts_as_dns(&server, client, Waits::DEFAULT.idle).await);
         });
         assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "idle"), 2);
         assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 2, "another kind");
@@ -2161,10 +2217,16 @@ mod tests {
             let client = crate::testing::peer("127.0.0.1:40000");
             let (server, mut client_half) = socket_pair().await;
             client_half.write_all(&[0x00, 0x1d]).await.unwrap();
-            assert!(starts_as_dns(&server, client).await, "a length field");
+            assert!(
+                starts_as_dns(&server, client, Waits::DEFAULT.idle).await,
+                "a length field"
+            );
             let (server, client_half) = socket_pair().await;
             drop(client_half);
-            assert!(!starts_as_dns(&server, client).await, "a closed peer");
+            assert!(
+                !starts_as_dns(&server, client, Waits::DEFAULT.idle).await,
+                "a closed peer"
+            );
         });
         assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 0);
     }
@@ -2231,7 +2293,7 @@ mod tests {
             "192.0.2.53:53".parse().unwrap(),
             DnsService::new().with_zones(zones()),
             1232,
-            plain(),
+            plain(Waits::DEFAULT),
             Relayed::default(),
         ));
 
@@ -2289,7 +2351,7 @@ mod tests {
             (client_address, "192.0.2.53:853".parse().unwrap()),
             service.clone(),
             1232,
-            plain(),
+            plain(Waits::DEFAULT),
             Relayed::default(),
         ));
 
@@ -2339,7 +2401,7 @@ mod tests {
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let profile = Profile {
             transport: Transport::Tls,
-            idle_timeout: IDLE_TIMEOUT,
+            waits: Waits::DEFAULT,
             close: move |stream: DuplexStream| async move {
                 let _ = closing.send(());
                 let _ = released.await;
@@ -2390,7 +2452,7 @@ mod tests {
         let ran = Arc::clone(&closed);
         let profile = Profile {
             transport: Transport::Tcp,
-            idle_timeout: IDLE_TIMEOUT,
+            waits: Waits::DEFAULT,
             close: move |_stream: DuplexStream| async move {
                 ran.store(true, std::sync::atomic::Ordering::SeqCst);
             },
@@ -2465,9 +2527,14 @@ mod tests {
             Arc::clone(&slots).try_acquire_owned().unwrap(),
             "tcp",
         );
+        let waits = Waits {
+            idle: Duration::from_secs(30),
+            read: Duration::from_secs(1),
+            write: Duration::from_secs(3),
+        };
         let profile = Profile {
             transport: Transport::Tcp,
-            idle_timeout: Duration::from_secs(30),
+            waits,
             close: ShutDown,
             transfers: Transfers::Streamed,
         };
@@ -2504,11 +2571,203 @@ mod tests {
             .unwrap();
         let ended = start.elapsed();
         assert!(
-            ended <= READ_TIMEOUT + WRITE_TIMEOUT + Duration::from_millis(100),
+            ended <= waits.read + waits.write + Duration::from_millis(100),
             "{ended:?}"
         );
         assert_eq!(slots.available_permits(), 1, "the slot came back");
         reader.abort();
+    }
+
+    /// The waits of `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds` and
+    /// `tcp_write_timeout_seconds`, read at each accept from the live value of the listener
+    /// (`11-console-parity/06-transport-settings.md`). Real time and real sockets, with waits of
+    /// a fraction of a second, so the accept, the check before the first query and the kernel
+    /// buffers are the ones of the server.
+    mod waits {
+        use super::*;
+
+        /// Waits with the idle and the read wait that the test names, and a write wait of
+        /// `write`.
+        fn of(idle: u64, read: u64, write: u64) -> Waits {
+            Waits {
+                idle: Duration::from_millis(idle),
+                read: Duration::from_millis(read),
+                write: Duration::from_millis(write),
+            }
+        }
+
+        /// A listener on a port the operating system chose, serving `service` with `waits`.
+        fn listening(service: DnsService, waits: LiveWaits) -> SocketAddr {
+            let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = bound.address();
+            tokio::spawn(serve_bound(bound, service, 1232, waits));
+            address
+        }
+
+        /// How long `stream` stays open from `start`, until the server closes it. A test reads
+        /// nothing it did not ask for, so any octet is a failure.
+        async fn open_for(
+            stream: &mut tokio::net::TcpStream,
+            start: tokio::time::Instant,
+        ) -> Duration {
+            let mut rest = Vec::new();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::io::AsyncReadExt::read_to_end(stream, &mut rest),
+            )
+            .await
+            .expect("the server closed the connection")
+            .ok();
+            assert!(
+                rest.is_empty(),
+                "the server sent {} octets unasked",
+                rest.len()
+            );
+            start.elapsed()
+        }
+
+        /// Whether `waited` is the wait of about `wait`: not shorter than seven tenths of it, and
+        /// not much longer. Each test starts its clock before the server's.
+        fn about(waited: Duration, wait: Duration) -> bool {
+            waited >= wait.mul_f32(0.7) && waited < wait + Duration::from_millis(1_500)
+        }
+
+        /// Ask `example.test` on `stream` and read the answer. A connection that answered was
+        /// accepted, and its waits read.
+        async fn answered(stream: &mut tokio::net::TcpStream, id: u16) {
+            write_message(stream, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+            let answer = read_message(stream).await.unwrap();
+            assert_eq!(&answer[..2], &id.to_be_bytes());
+        }
+
+        /// A client that sends nothing closes at the idle wait, also before its first query, where
+        /// the check of a PROXY header waits for it. One that asked and went quiet closes at the
+        /// same wait after its answer.
+        #[tokio::test]
+        async fn a_silent_client_closes_at_the_idle_wait_before_and_after_its_first_query() {
+            let idle = Duration::from_millis(1_000);
+            let address = listening(
+                DnsService::new().with_zones(zones()),
+                crate::testing::live_waits(of(1_000, 5_000, 5_000)),
+            );
+            // The server's clock starts at its accept, after the connect starts.
+            let start = tokio::time::Instant::now();
+            let mut silent = tokio::net::TcpStream::connect(address).await.unwrap();
+            let waited = open_for(&mut silent, start).await;
+            assert!(about(waited, idle), "before its first query: {waited:?}");
+
+            let mut asked = tokio::net::TcpStream::connect(address).await.unwrap();
+            // The server's clock starts after it read the query, so after this one.
+            let asking = tokio::time::Instant::now();
+            answered(&mut asked, 1).await;
+            let waited = open_for(&mut asked, asking).await;
+            assert!(about(waited, idle), "after its answer: {waited:?}");
+        }
+
+        /// A message whose length arrived and whose rest does not come closes at the read wait,
+        /// with an idle wait far longer.
+        #[tokio::test]
+        async fn a_message_whose_rest_does_not_come_closes_at_the_read_wait() {
+            let address = listening(
+                DnsService::new().with_zones(zones()),
+                crate::testing::live_waits(of(5_000, 1_000, 5_000)),
+            );
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            // The read wait starts once the length is in, after this write.
+            let start = tokio::time::Instant::now();
+            stream.write_all(&100u16.to_be_bytes()).await.unwrap();
+            stream.write_all(b"only a few bytes").await.unwrap();
+            let waited = open_for(&mut stream, start).await;
+            assert!(about(waited, Duration::from_millis(1_000)), "{waited:?}");
+        }
+
+        /// A client with a small receive window that asks for answers larger than the buffers of
+        /// the kernel and stops reading closes at the write wait, counted as `write`, with an idle
+        /// wait far longer. The tally reads the counter of this thread.
+        #[test]
+        fn a_client_that_stops_reading_closes_at_the_write_wait() {
+            let tally = crate::testing::Tally::default();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let waited = metrics::with_local_recorder(&tally, || {
+                runtime.block_on(async {
+                    let address = listening(
+                        DnsService::new().with_zones(big_zone(200)),
+                        crate::testing::live_waits(of(30_000, 5_000, 1_000)),
+                    );
+                    let socket =
+                        socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+                            .unwrap();
+                    socket.set_recv_buffer_size(4096).unwrap();
+                    socket.set_nonblocking(true).unwrap();
+                    let _ = socket.connect(&address.into());
+                    let stream = std::net::TcpStream::from(socket);
+                    let mut stream = tokio::net::TcpStream::from_std(stream).unwrap();
+                    stream.writable().await.unwrap();
+                    // The writer blocks after the first answers, so its wait starts after this.
+                    let asked = tokio::time::Instant::now();
+                    // A hundred answers of 50 KB each, far more than both buffers hold.
+                    for id in 1..=100 {
+                        let sent = tokio::time::timeout(
+                            Duration::from_secs(1),
+                            write_message(&mut stream, &big_query(id)),
+                        )
+                        .await;
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    while tally.of(telemetry::TCP_TIMEOUTS, "kind", "write") == 0 {
+                        assert!(
+                            asked.elapsed() < Duration::from_secs(10),
+                            "no write timeout"
+                        );
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    asked.elapsed()
+                })
+            });
+            assert!(
+                waited >= Duration::from_millis(700) && waited < Duration::from_secs(5),
+                "{waited:?}"
+            );
+            assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "idle"), 0);
+        }
+
+        /// A revision of the waits reaches the next connection, not the one that runs: a
+        /// connection accepted under an idle wait of 1 second, which an answered query proves,
+        /// keeps it after the listener is given one of 3 seconds, and the next connection takes
+        /// the new one.
+        #[tokio::test]
+        async fn a_revision_changes_the_next_connection_not_the_one_that_runs() {
+            let live = crate::testing::live_waits(of(1_000, 5_000, 5_000));
+            let address = listening(DnsService::new().with_zones(zones()), Arc::clone(&live));
+            let mut running = tokio::net::TcpStream::connect(address).await.unwrap();
+            // Each clock starts before its query, so before the server's, which starts after it
+            // read the query.
+            let running_since = tokio::time::Instant::now();
+            answered(&mut running, 1).await;
+            live.store(Arc::new(of(3_000, 5_000, 5_000)));
+            let mut next = tokio::net::TcpStream::connect(address).await.unwrap();
+            let next_since = tokio::time::Instant::now();
+            answered(&mut next, 2).await;
+            let (running, next) = tokio::join!(
+                open_for(&mut running, running_since),
+                open_for(&mut next, next_since)
+            );
+            assert!(
+                about(running, Duration::from_millis(1_000)),
+                "the running one: {running:?}"
+            );
+            assert!(
+                about(next, Duration::from_millis(3_000)),
+                "the next one: {next:?}"
+            );
+        }
     }
 
     /// A load balancer on loopback in front of the TCP listener, which names the client of each
@@ -2535,7 +2794,12 @@ mod tests {
         fn listening(service: DnsService) -> SocketAddr {
             let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let address = bound.address();
-            tokio::spawn(serve_bound(bound, service, 1232));
+            tokio::spawn(serve_bound(
+                bound,
+                service,
+                1232,
+                crate::testing::live_waits(Waits::DEFAULT),
+            ));
             address
         }
 
@@ -2561,6 +2825,36 @@ mod tests {
                 .await
                 .expect("the server neither answered nor closed")
                 .ok()
+        }
+
+        /// The PROXY header keeps its own wait, `PROXY_HEADER_TIMEOUT`: under an idle wait of
+        /// 300 ms, a listed source that sends its header after 800 ms is still read, and its query
+        /// answered (`11-console-parity/06-transport-settings.md`).
+        #[tokio::test]
+        async fn the_proxy_header_keeps_its_wait_under_a_short_idle_wait() {
+            let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = bound.address();
+            let short = Waits {
+                idle: Duration::from_millis(300),
+                ..Waits::DEFAULT
+            };
+            tokio::spawn(serve_bound(
+                bound,
+                listed(DnsService::new().with_zones(zones())),
+                1232,
+                crate::testing::live_waits(short),
+            ));
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            stream.write_all(&naming("198.51.100.7")).await.unwrap();
+            write_message(&mut stream, &query_bytes(7, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+                .await
+                .expect("the server neither answered nor closed")
+                .expect("the header read was cut by the idle wait");
+            assert_eq!(&answer[..2], &7u16.to_be_bytes());
         }
 
         /// The query of `example.test` with an EDNS Client Subnet option for `203.0.113.0/24`.
@@ -2809,7 +3103,7 @@ mod tests {
                 stream.write_all(first).await.unwrap();
                 let mut rest = Vec::new();
                 let _ = tokio::time::timeout(
-                    IDLE_TIMEOUT * 3,
+                    Waits::DEFAULT.idle * 3,
                     tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut rest),
                 )
                 .await
@@ -2819,7 +3113,8 @@ mod tests {
             let (zero, p) = tokio::join!(waited(b"\x00"), waited(b"P"));
             for (first, waited) in [("0x00", zero), ("P", p)] {
                 assert!(
-                    waited >= IDLE_TIMEOUT && waited < IDLE_TIMEOUT + Duration::from_secs(1),
+                    waited >= Waits::DEFAULT.idle
+                        && waited < Waits::DEFAULT.idle + Duration::from_secs(1),
                     "{first} closed after {waited:?}"
                 );
             }
@@ -3055,7 +3350,12 @@ mod tests {
                 );
                 let full = |text: &str| service.admit_connection(text.parse().unwrap()).unwrap();
                 let _held = [full("::ffff:127.0.0.1"), full("::ffff:192.0.2.1")];
-                let _serving = tokio::spawn(serve_bound(bound, service.clone(), 1232));
+                let _serving = tokio::spawn(serve_bound(
+                    bound,
+                    service.clone(),
+                    1232,
+                    crate::testing::live_waits(Waits::DEFAULT),
+                ));
 
                 let mut native = tokio::net::TcpStream::connect(("::1", address.port()))
                     .await

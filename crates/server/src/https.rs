@@ -55,7 +55,8 @@ pub(crate) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a shutdown waits for the peer, after the later of its start and the latest deadline of
 /// a request the connection admitted, before the connection is dropped. h2 sends its final GOAWAY
 /// only after the peer acknowledges a PING, so a peer that never does would hold the connection for
-/// ever. The `WRITE_TIMEOUT` of `tcp.rs`, which an admitted answer gets to go out.
+/// ever. The default write wait of TCP ([`crate::tcp::Waits::DEFAULT`]), which an admitted answer
+/// gets to go out. DNS over HTTPS keeps it whatever `tcp_write_timeout_seconds` says.
 const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
 
 /// Streams at once on one HTTP/2 connection, the `MAX_IN_FLIGHT` of `tcp.rs`. A client past it

@@ -147,6 +147,37 @@ has the address of the proxy, so one stranger behind it can lock out every user.
 address that the proxy saw. A proxy in `api_trust` that sends no such address gets 400. A header
 from any other peer changes nothing. A change to either setting counts from the next request.
 
+### The waits of a TCP connection
+
+Three settings say how long a connection over TCP waits for its client. Each applies to plain TCP
+on `listen`, and the read and the write wait to DNS over TLS on `tls_listen` too.
+
+| Setting                     | Default | Range        | What it does                                                     |
+| --------------------------- | ------- | ------------ | ---------------------------------------------------------------- |
+| `tcp_idle_timeout_seconds`  | `10`    | 1 to 300 s   | How long a plain TCP connection can wait for a query             |
+| `tcp_read_timeout_seconds`  | `10`    | 1 to 60 s    | How long the rest of a message can take, once its length arrived |
+| `tcp_write_timeout_seconds` | `10`    | 1 to 60 s    | How long one answer can take to reach the client                 |
+
+A connection reads the three once, when it is accepted. So a change applies to each new
+connection, and a connection that runs keeps the waits it started with. The idle wait counts
+before the first query too, so a client that connects and sends nothing is closed after it.
+DNS over TLS keeps its own idle wait of 30 seconds, because a phone keeps one connection and asks
+again a few seconds later, and a short wait makes it pay a new handshake each time.
+
+The read wait is what closes a client that sends one octet a second to hold a place. A long value
+lets one such client hold a place for longer. The write wait closes a client that asks and stops
+reading: each message of an answer or of a zone transfer must leave within it. It is also the last
+allowance of a connection that closes. A connection that stops trusting its relay waits for the
+latest deadline of the queries it admitted, and then one write wait. A connection whose client
+closed its side waits up to 10 minutes for its answers and its zone transfers, or a later deadline
+of a transfer, and then one write wait. Any other end, such as a read wait that ran out, gives the
+answers still queued one write wait in all. A zone transfer that ends early waits one write wait
+for room to send its last message.
+
+These keep waits of their own: the PROXY header of a load balancer and the TLS handshake, 10
+seconds each, DNS over HTTPS, and DNS over QUIC and HTTP/3, whose streams keep 10 seconds to read
+and to write.
+
 ### DNS over TLS
 
 Three settings turn on DNS over TLS, which a phone set to use this server as its Private DNS

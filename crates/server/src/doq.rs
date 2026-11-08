@@ -16,7 +16,7 @@ use tadoru_core::Transport;
 use tracing::{Instrument, debug, trace_span};
 
 use crate::quic::{Admission, Protocol};
-use crate::tcp::{READ_TIMEOUT, WRITE_TIMEOUT, frame};
+use crate::tcp::{QUIC_READ_TIMEOUT, QUIC_WRITE_TIMEOUT, frame};
 
 /// `DOQ_PROTOCOL_ERROR`, for a peer that broke a rule of RFC 9250 (section 4.3).
 const PROTOCOL_ERROR: quinn::VarInt = quinn::VarInt::from_u32(0x2);
@@ -110,7 +110,7 @@ pub async fn serve(
         arrived_on,
         service,
         max_udp_payload,
-        READ_TIMEOUT,
+        QUIC_READ_TIMEOUT,
     )
     .await;
 }
@@ -272,7 +272,7 @@ async fn write(send: &mut quinn::SendStream, answer: &[u8]) -> bool {
         let _ = send.reset(UNSPECIFIED_ERROR);
         return false;
     };
-    let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+    let sent = tokio::time::timeout(QUIC_WRITE_TIMEOUT, async {
         send.write_all(&framed).await.ok()?;
         send.finish().ok()
     })
@@ -304,9 +304,18 @@ mod tests {
         bytes
     }
 
+    /// DNS over QUIC and HTTP/3 keep their own waits of 10 seconds. `serve` takes no `Waits`, so
+    /// a `tcp_read_timeout_seconds` of 60 cannot reach a stream of DoQ, and this holds the value
+    /// it keeps (`11-console-parity/06-transport-settings.md`).
+    #[test]
+    fn quic_keeps_its_own_waits_of_ten_seconds() {
+        assert_eq!(QUIC_READ_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(QUIC_WRITE_TIMEOUT, Duration::from_secs(10));
+    }
+
     /// A DoQ endpoint on loopback that serves `service`, and the root a client trusts.
     fn serving(service: DnsService) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
-        serving_within(service, READ_TIMEOUT)
+        serving_within(service, QUIC_READ_TIMEOUT)
     }
 
     /// [`serving`], with `read_timeout` as the time a stream has to reach its end.
@@ -409,7 +418,7 @@ mod tests {
                 let mut config = quic::server_config(crypto, tuning, Protocol::Doq);
                 config.migration(true);
                 let bound = quic::Bound::dual_stack();
-                let port = serving_bound(bound, config, service(), READ_TIMEOUT).port();
+                let port = serving_bound(bound, config, service(), QUIC_READ_TIMEOUT).port();
                 let (relay, moved) = testing::moving_relay(port).await;
                 let connection = connect(relay, root).await;
                 let control = ask(&connection, &frame(&query(0)).unwrap()).await;
@@ -1123,7 +1132,7 @@ mod tests {
         let address = serving_on(
             quic::server_config(crypto, tuning, Protocol::Doq),
             service(),
-            READ_TIMEOUT,
+            QUIC_READ_TIMEOUT,
         );
         (address, counting)
     }
@@ -1204,7 +1213,7 @@ mod tests {
         let address = serving_on(
             quic::server_config(crypto, tuning, Protocol::Doq),
             service(),
-            READ_TIMEOUT,
+            QUIC_READ_TIMEOUT,
         );
         let (client, checking) = resuming_client(root);
         let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
@@ -1374,7 +1383,12 @@ mod tests {
         // Over TCP, which reads `allow_recursion`.
         let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let tcp = bound.address();
-        tokio::spawn(crate::tcp::serve_bound(bound, service.clone(), 1232));
+        tokio::spawn(crate::tcp::serve_bound(
+            bound,
+            service.clone(),
+            1232,
+            crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
+        ));
         let mut stream = tokio::net::TcpStream::connect(tcp).await.unwrap();
         tokio::io::AsyncWriteExt::write_all(&mut stream, &asked)
             .await

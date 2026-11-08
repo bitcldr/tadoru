@@ -150,6 +150,9 @@ pub struct Node {
     quic_idle_timeout_seconds: u32,
     quic_max_streams: u32,
     quic_backlog: u32,
+    tcp_idle_timeout_seconds: u32,
+    tcp_read_timeout_seconds: u32,
+    tcp_write_timeout_seconds: u32,
     tls_server_name: Option<dns_proto::Name<'static>>,
     advertise_encrypted: bool,
     recursion: tadoru_core::Recursion,
@@ -332,6 +335,24 @@ impl Node {
         self.quic_backlog
     }
 
+    /// How long a plain TCP connection can wait for a query, before its first one too (RFC 7766
+    /// section 6.2.3). DNS over TLS keeps its own idle wait of 30 seconds.
+    pub fn tcp_idle_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.tcp_idle_timeout_seconds))
+    }
+
+    /// How long the rest of a message over TCP or TLS can take, once its length arrived. It
+    /// closes a client that sends one octet a second to hold a place.
+    pub fn tcp_read_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.tcp_read_timeout_seconds))
+    }
+
+    /// How long one answer over TCP or TLS can take to reach the client, and the waits of the
+    /// drain of a connection that closes and of the queue of a zone transfer.
+    pub fn tcp_write_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.tcp_write_timeout_seconds))
+    }
+
     /// The host name that this node names as the target of its encrypted endpoints, at
     /// `_dns.resolver.arpa` (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
     /// `None` where the file names none.
@@ -509,6 +530,14 @@ impl Node {
     /// Connection attempts that wait for the accept loop of a QUIC listener.
     const QUIC_BACKLOG: (u32, u32) = (16, 4_096);
 
+    /// Seconds a plain TCP connection waits for a query. Five minutes at the top, past which an
+    /// idle client holds a place of the listener for nothing.
+    const TCP_IDLE_SECONDS: (u32, u32) = (1, 300);
+
+    /// Seconds for the rest of a message, and for one answer to leave. A minute at the top, past
+    /// which one slow client holds a place of the listener for long.
+    const TCP_STEP_SECONDS: (u32, u32) = (1, 60);
+
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
     /// Three settings can wait for a restart (`10-web-console/03-settings-forms.md`). The
@@ -563,6 +592,18 @@ impl Node {
         ),
         Rule::of("quic_max_streams", &[between(Self::QUIC_STREAMS)]),
         Rule::of("quic_backlog", &[between(Self::QUIC_BACKLOG)]),
+        Rule::of(
+            "tcp_idle_timeout_seconds",
+            &[between(Self::TCP_IDLE_SECONDS)],
+        ),
+        Rule::of(
+            "tcp_read_timeout_seconds",
+            &[between(Self::TCP_STEP_SECONDS)],
+        ),
+        Rule::of(
+            "tcp_write_timeout_seconds",
+            &[between(Self::TCP_STEP_SECONDS)],
+        ),
         Rule::of("tls_server_name", &[]),
         Rule::of("advertise_encrypted", &[]),
         Rule::of("allow_recursion", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
@@ -820,6 +861,28 @@ impl Node {
                 check::in_range(file, "quic_backlog", backlog, Self::QUIC_BACKLOG, "")?
             }
         };
+        let wait = |setting: &str, value: Option<u32>, default: u32, range| match value {
+            None => Ok(default),
+            Some(seconds) => check::in_range(file, setting, seconds, range, " seconds"),
+        };
+        let tcp_idle_timeout_seconds = wait(
+            "tcp_idle_timeout_seconds",
+            raw.tcp_idle_timeout_seconds,
+            defaults.tcp_idle_timeout_seconds,
+            Self::TCP_IDLE_SECONDS,
+        )?;
+        let tcp_read_timeout_seconds = wait(
+            "tcp_read_timeout_seconds",
+            raw.tcp_read_timeout_seconds,
+            defaults.tcp_read_timeout_seconds,
+            Self::TCP_STEP_SECONDS,
+        )?;
+        let tcp_write_timeout_seconds = wait(
+            "tcp_write_timeout_seconds",
+            raw.tcp_write_timeout_seconds,
+            defaults.tcp_write_timeout_seconds,
+            Self::TCP_STEP_SECONDS,
+        )?;
         let tls_server_name = match raw.tls_server_name {
             None => defaults.tls_server_name,
             Some(text) => Some(server_name(file, &text)?),
@@ -1122,6 +1185,9 @@ impl Node {
             quic_idle_timeout_seconds,
             quic_max_streams,
             quic_backlog,
+            tcp_idle_timeout_seconds,
+            tcp_read_timeout_seconds,
+            tcp_write_timeout_seconds,
             tls_server_name,
             advertise_encrypted: raw
                 .advertise_encrypted
@@ -1178,6 +1244,10 @@ impl Default for Node {
             // `MAX_IN_FLIGHT` of the TCP listener, so one QUIC client holds what one TCP client does.
             quic_max_streams: 100,
             quic_backlog: 256,
+            // The constants of `server/src/tcp.rs` before the settings.
+            tcp_idle_timeout_seconds: 10,
+            tcp_read_timeout_seconds: 10,
+            tcp_write_timeout_seconds: 10,
             // No host name, so no endpoint is named until the operator names one.
             tls_server_name: None,
             // A node with a host name and an encrypted listener wants clients to use them.
@@ -2062,6 +2132,9 @@ impl From<&Node> for raw::Node {
             quic_idle_timeout_seconds: Some(node.quic_idle_timeout_seconds),
             quic_max_streams: Some(node.quic_max_streams),
             quic_backlog: Some(node.quic_backlog),
+            tcp_idle_timeout_seconds: Some(node.tcp_idle_timeout_seconds),
+            tcp_read_timeout_seconds: Some(node.tcp_read_timeout_seconds),
+            tcp_write_timeout_seconds: Some(node.tcp_write_timeout_seconds),
             // Written with no final dot, which is how the file says it.
             tls_server_name: node
                 .tls_server_name
@@ -3140,6 +3213,9 @@ mod tests {
             ("quic_idle_timeout_seconds", 4, 301),
             ("quic_max_streams", 0, 1001),
             ("quic_backlog", 15, 4097),
+            ("tcp_idle_timeout_seconds", 0, 301),
+            ("tcp_read_timeout_seconds", 0, 61),
+            ("tcp_write_timeout_seconds", 0, 61),
         ] {
             refused(&format!("{setting} = {low}"), setting);
             refused(&format!("{setting} = {high}"), setting);
@@ -3148,6 +3224,9 @@ mod tests {
             ("quic_idle_timeout_seconds", 5, 300),
             ("quic_max_streams", 1, 1000),
             ("quic_backlog", 16, 4096),
+            ("tcp_idle_timeout_seconds", 1, 300),
+            ("tcp_read_timeout_seconds", 1, 60),
+            ("tcp_write_timeout_seconds", 1, 60),
         ] {
             assert!(parse(&format!("{setting} = {low}")).is_ok(), "{setting}");
             assert!(parse(&format!("{setting} = {high}")).is_ok(), "{setting}");
@@ -4416,6 +4495,9 @@ mod tests {
         "quic_idle_timeout_seconds = 60",
         "quic_max_streams = 200",
         "quic_backlog = 512",
+        "tcp_idle_timeout_seconds = 20",
+        "tcp_read_timeout_seconds = 5",
+        "tcp_write_timeout_seconds = 15",
         "tls_server_name = \"dns.example.net\"",
         "advertise_encrypted = false",
         "allow_recursion = [\"10.0.0.0/8\"]",

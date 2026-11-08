@@ -454,6 +454,10 @@ pub struct Listeners {
     /// What the HTTP listeners read from the configuration: the path, the client header and the
     /// proxies believed. Every commit stores its revision's, so no HTTP listener restarts for it.
     http: server::https::LiveHttp,
+    /// The three waits of a TCP or TLS connection, which each one reads at its accept. Every
+    /// commit stores its revision's, so a revision applies to the next connection
+    /// (`11-console-parity/06-transport-settings.md`).
+    waits: server::tcp::LiveWaits,
     /// The runtime root, where `doh.sock` is.
     runtime_dir: std::path::PathBuf,
     /// Where listener tasks are started.
@@ -501,6 +505,7 @@ impl Listeners {
                 http01: acme::responder::Http01Tokens::default(),
                 challenges: server::tls::Challenges::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
+                waits: Arc::new(ArcSwap::from_pointee(server::tcp::Waits::DEFAULT)),
                 runtime_dir,
                 runtime,
                 stopped,
@@ -809,6 +814,12 @@ impl Listeners {
                 tracing::error!(%error, "the HTTP settings of this revision did not apply")
             }
         }
+        // The waits of TCP and TLS, before any listener starts, for each connection from now.
+        self.waits.store(Arc::new(server::tcp::Waits {
+            idle: snapshot.node.tcp_idle_timeout(),
+            read: snapshot.node.tcp_read_timeout(),
+            write: snapshot.node.tcp_write_timeout(),
+        }));
 
         let tuning = server::quic::Tuning {
             idle_timeout: snapshot.node.quic_idle_timeout(),
@@ -1490,8 +1501,9 @@ impl Listeners {
     ) -> JoinHandle<()> {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
+        let waits = Arc::clone(&self.waits);
         self.runtime.spawn(async move {
-            let outcome = server::tcp::serve_bound(bound, service, max_udp_payload).await;
+            let outcome = server::tcp::serve_bound(bound, service, max_udp_payload, waits).await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TCP listener on {address} stopped"),
                 Err(error) => format!("the TCP listener on {address} failed: {error}"),
@@ -1658,10 +1670,17 @@ impl Listeners {
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;
         let challenges = Arc::clone(&self.challenges);
+        let waits = Arc::clone(&self.waits);
         self.runtime.spawn(async move {
-            let outcome =
-                server::tls::serve_bound(bound, certificate, challenges, service, max_udp_payload)
-                    .await;
+            let outcome = server::tls::serve_bound(
+                bound,
+                certificate,
+                challenges,
+                service,
+                max_udp_payload,
+                waits,
+            )
+            .await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the TLS listener on {address} stopped"),
                 Err(error) => format!("the TLS listener on {address} failed: {error}"),
@@ -3715,6 +3734,83 @@ pub(crate) mod tests {
         listeners.commit(&second, &service);
         let head = head_over_https(https).await.unwrap();
         assert!(head.headers.get(http::header::ALT_SVC).is_none());
+    }
+
+    /// Each commit puts the TCP waits of its `node.toml` on the live value that the TCP and TLS
+    /// listeners read at each accept: the three settings where the file names them, and 10
+    /// seconds each where it names none, and a listener kept across a revision serves its next
+    /// connection with them (`11-console-parity/06-transport-settings.md`).
+    #[tokio::test]
+    async fn a_commit_puts_the_tcp_waits_of_its_revision_on_the_listeners() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let plain = free_address();
+        let snapshot = |revision: u64, waits: &str| {
+            let raw: config::raw::Node = toml::from_str(&format!(
+                "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n{waits}"
+            ))
+            .unwrap();
+            Snapshot::new(
+                revision,
+                Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+                Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        let first = snapshot(
+            1,
+            "tcp_idle_timeout_seconds = 20\ntcp_read_timeout_seconds = 60\n\
+             tcp_write_timeout_seconds = 15\n",
+        );
+        listeners.bind_for(&first, None).unwrap();
+        listeners.commit(&first, &service);
+        assert_eq!(
+            **listeners.waits.load(),
+            server::tcp::Waits {
+                idle: std::time::Duration::from_secs(20),
+                read: std::time::Duration::from_secs(60),
+                write: std::time::Duration::from_secs(15),
+            }
+        );
+        let second = snapshot(2, "");
+        listeners.bind_for(&second, None).unwrap();
+        listeners.commit(&second, &service);
+        assert_eq!(**listeners.waits.load(), server::tcp::Waits::DEFAULT);
+
+        // The TCP listener of `listen` stays across the next revision, and its next connection
+        // takes the new idle wait of 1 second: a client that sends nothing is closed within it,
+        // where the default would hold it for 10 (review TW-A-003).
+        let third = snapshot(3, "tcp_idle_timeout_seconds = 1\n");
+        listeners.bind_for(&third, None).unwrap();
+        listeners.commit(&third, &service);
+        let start = std::time::Instant::now();
+        let mut silent = tokio::net::TcpStream::connect(plain).await.unwrap();
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read_to_end(&mut silent, &mut rest),
+        )
+        .await
+        .expect("the kept listener closed the silent client within its new idle wait")
+        .ok();
+        let waited = start.elapsed();
+        assert!(
+            rest.is_empty(),
+            "the server sent {} octets unasked",
+            rest.len()
+        );
+        assert!(
+            waited >= std::time::Duration::from_millis(700)
+                && waited < std::time::Duration::from_secs(3),
+            "{waited:?}"
+        );
     }
 
     /// A revision that changes the tuning puts it on the QUIC endpoints that stay.

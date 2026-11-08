@@ -18,7 +18,7 @@ use tracing::debug;
 use crate::https::request::{self, LARGEST};
 use crate::https::{BODY_TIMEOUT, HEADER_LIST, LiveHttp, count, message, refused, status};
 use crate::quic::{Admission, Protocol};
-use crate::tcp::WRITE_TIMEOUT;
+use crate::tcp::QUIC_WRITE_TIMEOUT;
 
 /// How long the connection waits after the response that asks for its close, so the response
 /// reaches the client before the close discards it. h3 reports no acknowledgement, so this is a
@@ -62,7 +62,7 @@ pub async fn serve(
                 // Let the answer go out, then close with the code of excessive load. Each send is
                 // bounded, and the join is bounded the same way, so a client that stops reading
                 // cannot hold the close.
-                let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
+                let _ = tokio::time::timeout(QUIC_WRITE_TIMEOUT, async {
                     while let Some(joined) = requests.join_next().await {
                         if matches!(joined, Ok(true)) {
                             break;
@@ -197,7 +197,7 @@ async fn read_body(stream: &mut Stream) -> Option<Vec<u8>> {
 /// half open. Where the request ended already, the stop changes nothing.
 async fn send(stream: &mut Stream, response: Response<Full<Bytes>>) {
     count(response.status(), http::Version::HTTP_3);
-    let _ = tokio::time::timeout(WRITE_TIMEOUT, write(stream, response)).await;
+    let _ = tokio::time::timeout(QUIC_WRITE_TIMEOUT, write(stream, response)).await;
     stream.stop_sending(h3::error::Code::H3_NO_ERROR);
 }
 
