@@ -11802,7 +11802,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The reverse proxies whose client header `console_listen` and `api_listen` believe. An\naddress or a subnet per entry, up to 16, and empty by default. An entry that starts with\n`!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the\nlongest prefix that holds a peer decides. Allow entries that together hold every address of\na family, such as `0.0.0.0/0`, are refused, whatever the deny entries beside them.",
+            "description": "The reverse proxies whose client header `console_listen` and `api_listen` believe. An\naddress or a subnet per entry, up to 16, and empty by default. An entry that starts with\n`!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the\nlongest prefix that holds a peer decides. Allow entries that together hold every public\nIPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are refused, whatever\nthe deny entries beside them.",
             "default": [],
             "maxItems": 16
           },
@@ -11928,7 +11928,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The reverse proxies whose client header this server believes, on `https_listen` and\n`http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry\nthat starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and\nthe entry with the longest prefix that holds a sender decides. Allow entries that together\nhold every address of a family, such as `0.0.0.0/0`, are refused, whatever the deny entries\nbeside them.",
+            "description": "The reverse proxies whose client header this server believes, on `https_listen` and\n`http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry\nthat starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and\nthe entry with the longest prefix that holds a sender decides. Allow entries that together\nhold every public IPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are\nrefused, whatever the deny entries beside them.",
             "default": [],
             "maxItems": 64
           },
@@ -11988,7 +11988,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Load balancers that put a PROXY protocol header in front of what they relay, to name the\nclient behind them. A source in the list must send the header on every DNS listener, and a\nsource outside it never has one read. An address or a subnet per entry, up to 64, and empty\nby default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are\nrefused.",
+            "description": "Load balancers that put a PROXY protocol header in front of what they relay, to name the\nclient behind them. A source in the list must send the header on every DNS listener, and a\nsource outside it never has one read. An address or a subnet per entry, up to 64, and empty\nby default. Entries that together hold every public IPv4 address or all of `2000::/4`, such\nas `0.0.0.0/0` or `2000::/4`, are refused.",
             "default": [],
             "maxItems": 64
           },
@@ -12140,7 +12140,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The reverse proxies whose client header `console_listen` and `api_listen` believe. An\naddress or a subnet per entry, up to 16, and empty by default. An entry that starts with\n`!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the\nlongest prefix that holds a peer decides. Allow entries that together hold every address of\na family, such as `0.0.0.0/0`, are refused, whatever the deny entries beside them.",
+            "description": "The reverse proxies whose client header `console_listen` and `api_listen` believe. An\naddress or a subnet per entry, up to 16, and empty by default. An entry that starts with\n`!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the\nlongest prefix that holds a peer decides. Allow entries that together hold every public\nIPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are refused, whatever\nthe deny entries beside them.",
             "maxItems": 16
           },
           "cache_snapshot_minutes": {
@@ -12231,7 +12231,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The reverse proxies whose client header this server believes, on `https_listen` and\n`http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry\nthat starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and\nthe entry with the longest prefix that holds a sender decides. Allow entries that together\nhold every address of a family, such as `0.0.0.0/0`, are refused, whatever the deny entries\nbeside them.",
+            "description": "The reverse proxies whose client header this server believes, on `https_listen` and\n`http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry\nthat starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and\nthe entry with the longest prefix that holds a sender decides. Allow entries that together\nhold every public IPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are\nrefused, whatever the deny entries beside them.",
             "maxItems": 64
           },
           "https_listen": {
@@ -12284,7 +12284,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Load balancers that put a PROXY protocol header in front of what they relay, to name the\nclient behind them. A source in the list must send the header on every DNS listener, and a\nsource outside it never has one read. An address or a subnet per entry, up to 64, and empty\nby default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are\nrefused.",
+            "description": "Load balancers that put a PROXY protocol header in front of what they relay, to name the\nclient behind them. A source in the list must send the header on every DNS listener, and a\nsource outside it never has one read. An address or a subnet per entry, up to 64, and empty\nby default. Entries that together hold every public IPv4 address or all of `2000::/4`, such\nas `0.0.0.0/0` or `2000::/4`, are refused.",
             "maxItems": 64
           },
           "quic_backlog": {
