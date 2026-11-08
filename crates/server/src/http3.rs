@@ -269,20 +269,22 @@ mod tests {
         let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
         let config = quic::server_config(crypto, tuning, Protocol::Http3);
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        (serving_bound(bound, config, service), root)
+        let trust = service.settings().http_trust.clone();
+        (serving_bound(bound, config, service, trust), root)
     }
 
-    /// An endpoint of HTTP/3 on `bound`, on `config`, serving `service`. Answers its address.
+    /// An endpoint of HTTP/3 on `bound`, on `config`, serving `service`, which believes the
+    /// proxies of `trust`. Answers its address.
     fn serving_bound(
         bound: quic::Bound,
         config: quinn::ServerConfig,
         service: DnsService,
+        trust: tadoru_core::AccessList,
     ) -> SocketAddr {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
         let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
-            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new())
-                .unwrap(),
+            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
         let serving = service.clone();
         tokio::spawn(quic::accept(
@@ -384,7 +386,13 @@ mod tests {
                 let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
                 let config = quic::server_config(crypto, tuning, Protocol::Http3);
                 let service = DnsService::new().with_zones(testing::zones());
-                let port = serving_bound(quic::Bound::dual_stack(), config, service).port();
+                let port = serving_bound(
+                    quic::Bound::dual_stack(),
+                    config,
+                    service,
+                    Default::default(),
+                )
+                .port();
                 let (relay, moved) = testing::moving_relay(port).await;
                 let mut send = client(relay, root).await;
                 let post = || {
@@ -445,6 +453,41 @@ mod tests {
             .unwrap();
         let (response, body) = ask(&mut send, post, Some(query())).await;
         holds_the_answer(&response, &body);
+    }
+
+    /// HTTP/3 reads the deny entries of `http_trust` as the HTTPS and the plain listener do
+    /// (ADR-342). A peer that a deny entry takes out is the client, so a request with no client
+    /// header is answered. A peer beside the deny is a proxy, so the same request gets 400, and
+    /// one that names its client is answered. The policy holds the same list, as the binary
+    /// builds both from one revision.
+    #[tokio::test]
+    async fn a_denied_proxy_is_the_client_over_http3() {
+        for (list, without) in [
+            (&["127.0.0.0/8", "!127.0.0.1"][..], StatusCode::OK),
+            (&["127.0.0.0/8", "!127.0.0.2"][..], StatusCode::BAD_REQUEST),
+        ] {
+            let service = DnsService::new().with_zones(testing::zones());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    http_trust: testing::access_list(list),
+                    ..running
+                },
+            );
+            let (address, root) = serving_with(service);
+            let mut send = client(address, root).await;
+            let uri = format!("https://example.test/dns-query?dns={}", encoded(&query()));
+            let get = Request::get(&uri).body(()).unwrap();
+            let (response, _) = ask(&mut send, get, None).await;
+            assert_eq!(response.status(), without, "{list:?}");
+            let named = Request::get(&uri)
+                .header("x-forwarded-for", "198.51.100.7")
+                .body(())
+                .unwrap();
+            let (response, body) = ask(&mut send, named, None).await;
+            holds_the_answer(&response, &body);
+        }
     }
 
     /// The refusals of the request reader are the same on HTTP/3: a GET with no `dns` parameter

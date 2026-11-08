@@ -102,7 +102,9 @@ pub struct Node {
     /// The default is `"/dns-query"`.
     pub http_path: Option<String>,
     /// The reverse proxies whose client header this server believes, on `https_listen` and
-    /// `http_listen`. An address or a subnet per entry, up to 64, and empty by default.
+    /// `http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry
+    /// that starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and
+    /// the entry with the longest prefix that holds a sender decides.
     pub http_trust: Option<Vec<String>>,
     /// The header a trusted proxy names the client in. The server reads the last address of the
     /// last such header. The default is `"X-Forwarded-For"`.

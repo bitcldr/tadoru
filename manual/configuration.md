@@ -330,13 +330,39 @@ listeners reads `encrypted_allow_recursion`. The client the proxy names is the c
 list, for the rate limits, for the client table and for the query log. A proxy in `http_trust` is
 not held to the cap of connections per client, because it carries the connections of many.
 
+An entry of `http_trust` that starts with `!` is a deny entry, as in [Who gets
+recursion](#who-gets-recursion). It takes one proxy or a subnet out of a wider entry, and the entry
+with the longest prefix that holds the proxy decides:
+
+```toml
+http_trust = ["10.0.0.0/29", "!10.0.0.5"]
+```
+
+Here the server believes the header of each machine of `10.0.0.0/29` but `10.0.0.5`. That machine
+is a client: `http_listen` gives it 403, and `https_listen` and `http3_listen` read no header from
+it and count its connections. The limit of 64 counts deny entries too, and the list meets the
+refusals of a recursion list.
+
+A build older than this one takes no deny entry here, and refuses `node.toml` at the start. Do not
+just delete the deny entries before you install one: the machine that a deny entry left out would
+then be a trusted proxy. It could name any client address, and so get past
+`encrypted_allow_recursion`, the client rules and the limits of each client. Write the same set
+with allow entries alone instead. The example above becomes:
+
+```toml
+http_trust = ["10.0.0.0/30", "10.0.0.4", "10.0.0.6/31"]
+```
+
+Where that takes more than 64 entries, name fewer proxies, or write `[]` to trust none.
+
 `http_path` starts with `/` and holds no `?`, `#` or space. A client asks
 `https://dns.example.net/dns-query` with the default.
 
 The counter `dns_https_responses_total` counts the responses of the HTTP listeners by `status`
 and by `version`, which is `1.1`, `2` or `3`.
 A run of 403 or 400 is most often a client or a proxy set up wrong. 403 is a peer outside
-`http_trust`. 400 is a request the server cannot use, for example a trusted proxy that names no
+`http_trust`, or one that a deny entry of that list holds, so check the entries that start with
+`!`. 400 is a request the server cannot use, for example a trusted proxy that names no
 client, a `dns` parameter that is not base64url, or a body that breaks off. 408 is a POST whose
 body did not arrive in 10 seconds, which a slow or stalled client causes rather than a setting. A
 request that is not HTTP at all gets its answer from the HTTP library and is not counted. `dns_tcp_connections_open` counts their connections under

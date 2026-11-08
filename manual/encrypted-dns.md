@@ -523,6 +523,16 @@ and `http_listen`, a proxy you remove from `http_trust` loses each open connecti
 request. Its new connections then count against the connection limit of one client. If your proxy
 sends another header, such as `X-Real-IP`, name it in `http_client_header`.
 
+An entry of `http_trust` that starts with `!` takes a machine out of a wider entry, and the entry
+with the longest prefix that holds the machine decides. With `http_trust = ["10.0.0.0/29",
+"!10.0.0.5"]`, every machine of `10.0.0.0/29` is a trusted proxy but `10.0.0.5`, which is a
+client. `http_listen` gives it 403, `https_listen` and `http3_listen` read no header from it, and
+its connections count against the limit of one client. A deny entry that you add while a request
+of that proxy waits refuses the request, as a removal does. A machine of the denied range that asks
+for the encrypted listeners gets the DoH listener, as any client outside the list does.
+[Configuration](configuration.md#dns-over-https) gives the rules of a deny entry, and the list to
+write for an older build.
+
 #### Caddy
 
 Caddy sets `X-Forwarded-For` by default. On the machine of the server, a TCP listener on the

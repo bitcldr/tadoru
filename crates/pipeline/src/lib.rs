@@ -162,11 +162,9 @@ impl Relays {
         let header_matches =
             |header: &str| header.eq_ignore_ascii_case(&settings.http_client_header);
         let http_matches = |claim: &HttpClaim| {
-            let sender = claim.sender.to_canonical();
-            let trusted = settings
-                .http_trust
-                .iter()
-                .any(|range| range.contains(sender));
+            // `allows` reads the sender in its canonical form, so a claim in the IPv4-mapped
+            // form meets the deny entries of its IPv4 address.
+            let trusted = settings.http_trust.allows(claim.sender);
             match &claim.header {
                 Some(header) => trusted && header_matches(header),
                 None => !trusted,
@@ -626,8 +624,9 @@ pub struct Settings {
     pub proxy_protocol_from: Vec<dns_proto::IpNet>,
     /// The reverse proxies whose HTTP client header names the client, from `http_trust` in
     /// `node.toml` (`08-encrypted-transports/02-doh.md`). `handle` checks the claim of each DoH
-    /// request against it, beside the list the transport read.
-    pub http_trust: Vec<dns_proto::IpNet>,
+    /// request against it, beside the list the transport read. A sender is in it where
+    /// [`tadoru_core::AccessList::allows`] says so, so a deny entry takes a proxy out (ADR-342).
+    pub http_trust: tadoru_core::AccessList,
     /// The name of that header, `http_client_header`, compared without case.
     pub http_client_header: Box<str>,
     /// The SVCB records this node answers for `_dns.resolver.arpa`, or `None` where it advertises
@@ -931,7 +930,7 @@ impl Default for Settings {
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),
             proxy_protocol_from: Vec::new(),
-            http_trust: Vec::new(),
+            http_trust: tadoru_core::AccessList::default(),
             http_client_header: Box::from("X-Forwarded-For"),
             designation: None,
             certificate_serves: None,
@@ -7563,7 +7562,7 @@ impl DnsService {
         if listed(&settings.proxy_protocol_from) {
             return None;
         }
-        let without_doh = listed(&settings.http_trust);
+        let without_doh = settings.http_trust.allows(client);
         let records: Vec<Record<'a>> = set
             .records()
             .iter()
@@ -13194,6 +13193,16 @@ mod tests {
             .map(tadoru_core::AccessEntry::allow)
             .collect();
         tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
+    }
+
+    /// An access list of the entries `texts`, each of which can start with `!`, which the test
+    /// holds to be one that [`tadoru_core::AccessList::new`] reads.
+    pub(crate) fn access_list(texts: &[&str]) -> tadoru_core::AccessList {
+        let entries = texts
+            .iter()
+            .map(|text| tadoru_core::AccessEntry::parse(text).expect("an entry"))
+            .collect();
+        tadoru_core::AccessList::new(entries).expect("a list")
     }
 
     /// The peer at `address`, which a test writes in a form that is not mapped.
@@ -20183,7 +20192,7 @@ mod tests {
         service.reload(
             3,
             Settings {
-                http_trust: vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
+                http_trust: crate::tests::access_list(&["192.0.2.1"]),
                 ..settings_of(&service)
             },
         );
@@ -20201,7 +20210,7 @@ mod tests {
         service.reload(
             4,
             Settings {
-                http_trust: Vec::new(),
+                http_trust: tadoru_core::AccessList::default(),
                 proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
                 ..settings_of(&service)
             },
@@ -20221,6 +20230,35 @@ mod tests {
         assert_nodata(
             &Message::parse(&out).unwrap(),
             "a client in proxy_protocol_from",
+        );
+    }
+
+    /// The discovery reads the deny entries of `http_trust` as the listeners do (ADR-342). A
+    /// client that the list allows is a proxy, and gets no DoH record. A client that a deny entry
+    /// takes out of the range is a client to the DoH listener, and gets both records, as a client
+    /// outside the list does.
+    #[tokio::test]
+    async fn a_denied_proxy_keeps_the_records_of_doh() {
+        let service = designating(service());
+        service.reload(
+            3,
+            Settings {
+                http_trust: crate::tests::access_list(&["192.0.2.0/24", "!192.0.2.1"]),
+                ..settings_of(&service)
+            },
+        );
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+        let both = [b"dot".to_vec(), b"h2".to_vec()];
+        assert_eq!(alpns(&answer_from(&service, &query).await), both, "denied");
+        assert_eq!(
+            alpns(&answer_as(&service, &query, "192.0.2.2").await),
+            [b"dot".to_vec()],
+            "allowed"
+        );
+        assert_eq!(
+            alpns(&answer_as(&service, &query, "198.51.100.2").await),
+            both,
+            "outside"
         );
     }
 
@@ -34150,7 +34188,7 @@ mod tests {
             let peer: std::net::IpAddr = BALANCER.parse().expect("an address");
             let listed = Settings {
                 proxy_protocol_from: trust("203.0.113.0/24"),
-                http_trust: trust("198.51.100.7"),
+                http_trust: crate::tests::access_list(&["198.51.100.7"]),
                 ..Settings::default()
             };
             let ip =
@@ -34216,6 +34254,91 @@ mod tests {
                 socket.trusted_by("127.0.0.1".parse().expect("an address"), &loopback_listed),
                 "the placeholder address of doh.sock met the PROXY list"
             );
+        }
+
+        /// A deny entry of `http_trust` takes a sender out of a wider entry, at the check of
+        /// each claim (ADR-342). Its header is not believed, and a request that the transport
+        /// answered as its own passes. A claim of the IPv4-mapped form meets the deny entry of
+        /// its IPv4 address. A deny entry of a neighbour leaves the sender trusted.
+        #[test]
+        fn a_deny_entry_takes_a_sender_out_of_the_list() {
+            let peer: std::net::IpAddr = "192.0.2.80".parse().expect("an address");
+            let holed = Settings {
+                http_trust: crate::tests::access_list(&["198.51.100.0/24", "!198.51.100.7"]),
+                ..Settings::default()
+            };
+            let held = |sender: &str, header: Option<&str>| {
+                Relays::Ip {
+                    proxy_header: false,
+                    http: claim(sender, header),
+                }
+                .trusted_by(peer, &holed)
+            };
+            let header = Some("X-Forwarded-For");
+            assert!(!held("198.51.100.7", header), "a denied sender's header");
+            assert!(
+                !held("::ffff:198.51.100.7", header),
+                "a mapped denied sender"
+            );
+            assert!(held("198.51.100.7", None), "a denied sender, as its own");
+            assert!(held("198.51.100.8", header), "a sender beside the deny");
+            assert!(held("::ffff:198.51.100.8", header), "a mapped sender");
+            assert!(!held("198.51.100.8", None), "a trusted sender, as its own");
+            let quic = Relays::Quic {
+                http: claim("198.51.100.7", header),
+            };
+            assert!(!quic.trusted_by(peer, &holed), "HTTP/3 read another list");
+
+            let neighbour = Settings {
+                http_trust: crate::tests::access_list(&["198.51.100.0/24", "!198.51.100.9"]),
+                ..Settings::default()
+            };
+            let relays = Relays::Ip {
+                proxy_header: false,
+                http: claim("198.51.100.7", header),
+            };
+            assert!(relays.trusted_by(peer, &neighbour));
+        }
+
+        /// A revision adds a deny entry of a trusted sender while its request waits. The claim
+        /// that the transport made under the old list gets `Close` and no answer, as after a
+        /// revision that removes the sender.
+        #[tokio::test]
+        async fn a_deny_entry_added_while_a_request_waits_refuses_its_claim() {
+            let service = DnsService::new().built_with(Settings {
+                http_trust: crate::tests::access_list(&["198.51.100.0/24"]),
+                ..zoned_settings()
+            });
+            let claimed = || QueryContext {
+                client: crate::tests::peer("198.51.100.7:40000".parse().expect("an address")),
+                relays: Relays::Ip {
+                    proxy_header: false,
+                    http: claim("198.51.100.7", Some("X-Forwarded-For")),
+                },
+                gate: Some(Arc::new(ConnectionGate::default())),
+                ..context(Transport::Https)
+            };
+            let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, claimed(), &mut out).await,
+                Response::Answered
+            );
+
+            let running = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    http_trust: crate::tests::access_list(&["198.51.100.0/24", "!198.51.100.7"]),
+                    ..running
+                },
+            );
+            let mut out = Vec::new();
+            assert_eq!(
+                service.handle(&query, claimed(), &mut out).await,
+                Response::Close
+            );
+            assert!(out.is_empty(), "the refused claim wrote an answer");
         }
 
         /// A revision removes the load balancer while its connection is open. The next query

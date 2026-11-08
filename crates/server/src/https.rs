@@ -74,7 +74,7 @@ const ALT_SVC_AGE: u32 = 86_400;
 pub struct Http {
     pub(crate) path: String,
     pub(crate) client_header: HeaderName,
-    trust: Vec<dns_proto::IpNet>,
+    trust: tadoru_core::AccessList,
     /// The addresses of `http3_listen`, which an Alt-Svc header names to a client of HTTP/1.1 or
     /// HTTP/2 (RFC 7838).
     http3: Vec<SocketAddr>,
@@ -88,7 +88,7 @@ impl Http {
     pub fn new(
         path: String,
         client_header: &str,
-        trust: Vec<dns_proto::IpNet>,
+        trust: tadoru_core::AccessList,
     ) -> Result<Self, InvalidHeaderName> {
         Ok(Self {
             path,
@@ -127,12 +127,13 @@ impl Http {
         }
     }
 
-    /// Whether `peer` is a proxy in `http_trust`. A dual-stack socket reports an IPv4 peer as
-    /// `::ffff:192.0.2.1`, and the list holds IPv4 entries in the IPv4 form, so the peer is read in
-    /// its canonical form, as `handle` reads it. Found by review.
+    /// Whether `peer` is a proxy in `http_trust`: [`tadoru_core::AccessList::allows`], so the
+    /// entry with the longest prefix that holds it decides, and a deny entry takes it out of a
+    /// wider entry (ADR-342). The list holds IPv4 entries in the IPv4 form, and `allows` reads
+    /// the peer in its canonical form, as `handle` reads it. So `::ffff:192.0.2.1` meets the IPv4
+    /// entries and their deny entries. Found by review.
     pub(crate) fn trusts(&self, peer: std::net::IpAddr) -> bool {
-        let peer = peer.to_canonical();
-        self.trust.iter().any(|range| range.contains(peer))
+        self.trust.allows(peer)
     }
 }
 
@@ -288,7 +289,7 @@ pub async fn serve_plain_bound(
                 // The listener answers the HTTP sender in `http_trust` alone: the peer, or the
                 // source a PROXY header named.
                 if !http.load().trusts(peer.sender()) {
-                    debug!(%client, "refused a peer on a proxy listener: it is not in http_trust");
+                    debug!(%client, "refused a peer on a proxy listener: http_trust does not allow it, by no entry or by a deny entry");
                     forbid(stream).await;
                     return;
                 }
@@ -1068,12 +1069,12 @@ mod tests {
 
     /// `service` with `trust` in its policy as well, as the binary builds both from one revision.
     /// `handle` checks every HTTP claim against the policy (`07-proxy-protocol.md`).
-    fn trusting(service: DnsService, trust: &[dns_proto::IpNet]) -> DnsService {
+    fn trusting(service: DnsService, trust: &tadoru_core::AccessList) -> DnsService {
         let running = service.settings();
         service.reload(
             1,
             pipeline::Settings {
-                http_trust: trust.to_vec(),
+                http_trust: trust.clone(),
                 ..running
             },
         );
@@ -1101,10 +1102,7 @@ mod tests {
     ) -> (SocketAddr, LiveHttp, DnsService) {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let trust: Vec<dns_proto::IpNet> = trust
-            .iter()
-            .map(|text| dns_proto::IpNet::parse(text).unwrap())
-            .collect();
+        let trust = crate::testing::access_list(trust);
         let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
@@ -1127,12 +1125,36 @@ mod tests {
         let http = Http::new(
             String::from("/dns-query"),
             "X-Forwarded-For",
-            vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
+            crate::testing::access_list(&["192.0.2.1"]),
         )
         .unwrap();
         assert!(http.trusts("192.0.2.1".parse().unwrap()));
         assert!(http.trusts("::ffff:192.0.2.1".parse().unwrap()));
         assert!(!http.trusts("::ffff:192.0.2.2".parse().unwrap()));
+    }
+
+    /// A deny entry takes a sender out of a wider entry of `http_trust`, in either form of its
+    /// address, and the longest prefix decides (ADR-342). The accept, `relay` and HTTP/3 all ask
+    /// this one question.
+    #[test]
+    fn a_denied_sender_is_not_trusted_in_either_form() {
+        let http = Http::new(
+            String::from("/dns-query"),
+            "X-Forwarded-For",
+            crate::testing::access_list(&["192.0.2.0/24", "!192.0.2.0/28", "192.0.2.1"]),
+        )
+        .unwrap();
+        for (sender, trusted) in [
+            ("192.0.2.1", true),
+            ("::ffff:192.0.2.1", true),
+            ("192.0.2.2", false),
+            ("::ffff:192.0.2.2", false),
+            ("192.0.2.16", true),
+            ("::ffff:192.0.2.16", true),
+            ("198.51.100.1", false),
+        ] {
+            assert_eq!(http.trusts(sender.parse().unwrap()), trusted, "{sender}");
+        }
     }
 
     /// What the same query gets over plain TCP, from the same pipeline.
@@ -1346,7 +1368,12 @@ mod tests {
             "https",
         );
         let http = Arc::new(ArcSwap::from_pointee(
-            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            Http::new(
+                String::from("/dns-query"),
+                "X-Forwarded-For",
+                Default::default(),
+            )
+            .unwrap(),
         ));
         let (client, server) = tokio::io::duplex(64 * 1024);
         let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
@@ -1725,7 +1752,12 @@ mod tests {
             "https",
         );
         let http = Arc::new(ArcSwap::from_pointee(
-            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            Http::new(
+                String::from("/dns-query"),
+                "X-Forwarded-For",
+                Default::default(),
+            )
+            .unwrap(),
         ));
         let (client, server) = tokio::io::duplex(64 * 1024);
         let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
@@ -1783,10 +1815,7 @@ mod tests {
         Arc<tokio::sync::Semaphore>,
         tokio::task::JoinHandle<()>,
     ) {
-        let trust: Vec<dns_proto::IpNet> = trust
-            .iter()
-            .map(|text| dns_proto::IpNet::parse(text).unwrap())
-            .collect();
+        let trust = crate::testing::access_list(trust);
         let service = trusting(service, &trust);
         let peer = Peer {
             client: crate::testing::peer("127.0.0.1:53535"),
@@ -1923,10 +1952,32 @@ mod tests {
             let service = service();
             let client = serve_trusting(service.clone(), &[], false);
             let trusted = reset_after(client, &service, extra, |settings| {
-                settings.http_trust = vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()];
+                settings.http_trust = crate::testing::access_list(&["127.0.0.1"]);
             })
             .await;
             assert!(trusted, "the request was answered, header {extra:?}");
+        }
+    }
+
+    /// A paused POST from a trusted proxy with its client header, then a revision adds a deny
+    /// entry of the proxy to `http_trust`. The transport read the header under the old list, so
+    /// the policy refuses the claim with a reset, as after a revision that removes the proxy.
+    /// A deny entry of a neighbour is the control: the request is answered.
+    #[tokio::test]
+    async fn a_deny_entry_added_while_a_request_waits_gets_a_reset() {
+        for (list, expected) in [
+            (&["127.0.0.0/8", "!127.0.0.1"][..], Got::Refused),
+            (&["127.0.0.0/8", "!127.0.0.2"][..], Got::Answered),
+        ] {
+            let service = service();
+            let (client, http) = serve_trusting(service.clone(), &["127.0.0.0/8"], false);
+            let mut peer = RawPeer::open(client).await;
+            let extra = [("x-forwarded-for", "192.0.2.9")];
+            let got = paused_then(&mut peer, 1, &service, &http, &extra, |settings| {
+                settings.http_trust = crate::testing::access_list(list);
+            })
+            .await;
+            assert_eq!(got, expected, "{list:?}");
         }
     }
 
@@ -2012,7 +2063,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let named = [("x-forwarded-for", "192.0.2.9")];
         let b = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
-            settings.http_trust = Vec::new();
+            settings.http_trust = tadoru_core::AccessList::default();
         })
         .await;
         assert_eq!(b, Got::Refused, "B was answered");
@@ -2041,13 +2092,13 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let named = [("x-forwarded-for", "192.0.2.9")];
         let refused = paused_then(&mut peer, 3, &service, &http, &named, |settings| {
-            settings.http_trust = Vec::new();
+            settings.http_trust = tadoru_core::AccessList::default();
         })
         .await;
         assert_eq!(refused, Got::Refused);
         tokio::time::sleep_until(start + Duration::from_secs(5)).await;
         revise(&service, &http, |settings| {
-            settings.http_trust = vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()];
+            settings.http_trust = crate::testing::access_list(&["127.0.0.1"]);
         });
         let (_, ended) = peer.rest().await;
         task.await.unwrap();
@@ -2256,10 +2307,7 @@ mod tests {
     fn plain_listening(service: DnsService, trust: &[&str]) -> SocketAddr {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
-        let trust: Vec<dns_proto::IpNet> = trust
-            .iter()
-            .map(|text| dns_proto::IpNet::parse(text).unwrap())
-            .collect();
+        let trust = crate::testing::access_list(trust);
         let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
@@ -2349,6 +2397,47 @@ mod tests {
         assert_eq!(answer, FORBIDDEN);
     }
 
+    /// A proxy inside a denied range is a stranger at the accept and at the request (ADR-342).
+    /// The plain listener gives it 403 before it sends a byte. The HTTPS listener reads no
+    /// header from it, so a request with no client header is answered as its own, where a
+    /// trusted proxy with none gets 400. A deny entry of a neighbour leaves it a proxy on both.
+    #[tokio::test]
+    async fn a_denied_proxy_is_a_stranger_on_both_listeners() {
+        let denied = &["127.0.0.0/8", "!127.0.0.1"][..];
+        let beside = &["127.0.0.0/8", "!127.0.0.2"][..];
+
+        let mut socket = TcpStream::connect(plain_listening(service(), denied))
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::io::AsyncReadExt::read_to_end(&mut socket, &mut answer),
+        )
+        .await
+        .expect("the denied proxy got its answer and the close")
+        .unwrap();
+        assert_eq!(answer, FORBIDDEN);
+        let mut proxy = plain(plain_listening(service(), beside)).await;
+        let answered = proxy.send_request(forwarded(Some("198.51.100.7"))).await;
+        assert_eq!(answered.unwrap().status(), StatusCode::OK);
+
+        for (list, without) in [(denied, StatusCode::OK), (beside, StatusCode::BAD_REQUEST)] {
+            let address = listening_trusting(service(), list);
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(TokioIo::new(
+                    tls(address, &[b"http/1.1"]).await,
+                ))
+                .await
+                .unwrap();
+            tokio::spawn(connection);
+            let response = sender.send_request(forwarded(None)).await.unwrap();
+            assert_eq!(response.status(), without, "{list:?}");
+            let response = sender.send_request(forwarded(Some("198.51.100.7"))).await;
+            assert_eq!(response.unwrap().status(), StatusCode::OK, "{list:?}");
+        }
+    }
+
     /// A trusted proxy carries the connections of many clients, so the per-client cap does not
     /// count it. With a cap of one connection on the HTTPS listener, a trusted proxy holds two,
     /// where an ordinary client's second connection is closed at the accept. The plain listener
@@ -2377,26 +2466,32 @@ mod tests {
             sender
         };
 
-        let trusted = listening_trusting(capped(), &["127.0.0.1"]);
-        let mut first = open(trusted).await;
-        let mut second = open(trusted).await;
-        for sender in [&mut first, &mut second] {
-            let answered = sender
-                .send_request(forwarded(Some("198.51.100.7")))
-                .await
-                .unwrap();
-            assert_eq!(answered.status(), StatusCode::OK);
+        // A deny entry that does not reach the proxy leaves it exempt (ADR-342).
+        for list in [&["127.0.0.1"][..], &["127.0.0.0/8", "!127.0.0.2"][..]] {
+            let trusted = listening_trusting(capped(), list);
+            let mut first = open(trusted).await;
+            let mut second = open(trusted).await;
+            for sender in [&mut first, &mut second] {
+                let answered = sender
+                    .send_request(forwarded(Some("198.51.100.7")))
+                    .await
+                    .unwrap();
+                assert_eq!(answered.status(), StatusCode::OK, "{list:?}");
+            }
         }
 
-        // An ordinary client: its second connection is closed before the handshake.
-        let ordinary = listening_trusting(capped(), &["10.0.0.0/8"]);
-        let _held = open(ordinary).await;
-        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"http/1.1"]));
-        let socket = TcpStream::connect(ordinary).await.unwrap();
-        assert!(
-            connector.connect(server_name(), socket).await.is_err(),
-            "the second connection of an ordinary client was served"
-        );
+        // An ordinary client: its second connection is closed before the handshake. A proxy
+        // that a deny entry takes out of the list is one.
+        for list in [&["10.0.0.0/8"][..], &["127.0.0.0/8", "!127.0.0.1"][..]] {
+            let ordinary = listening_trusting(capped(), list);
+            let _held = open(ordinary).await;
+            let connector = tokio_rustls::TlsConnector::from(client_config(&[b"http/1.1"]));
+            let socket = TcpStream::connect(ordinary).await.unwrap();
+            assert!(
+                connector.connect(server_name(), socket).await.is_err(),
+                "the second connection of an ordinary client was served, {list:?}"
+            );
+        }
     }
 
     /// A revision removes a trusted proxy from `http_trust` while its connection is open. The
@@ -2422,7 +2517,9 @@ mod tests {
             .unwrap();
         assert_eq!(answered.status(), StatusCode::OK);
 
-        revise(&service, &http, |settings| settings.http_trust = Vec::new());
+        revise(&service, &http, |settings| {
+            settings.http_trust = tadoru_core::AccessList::default()
+        });
         assert!(
             proxy.send_request(forwarded(None)).await.is_err(),
             "the removed proxy was answered on its uncounted connection"
@@ -2459,7 +2556,12 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, SOCKET_MODE);
         let http = Arc::new(ArcSwap::from_pointee(
-            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            Http::new(
+                String::from("/dns-query"),
+                "X-Forwarded-For",
+                Default::default(),
+            )
+            .unwrap(),
         ));
         tokio::spawn(serve_socket_bound(bound, http, service(), 1232));
 
@@ -2699,8 +2801,8 @@ mod tests {
             "https",
         );
         let trust = match proxy_only {
-            true => vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
-            false => Vec::new(),
+            true => crate::testing::access_list(&["127.0.0.1"]),
+            false => tadoru_core::AccessList::default(),
         };
         let service = trusting(service, &trust);
         let http = Arc::new(ArcSwap::from_pointee(
@@ -2776,7 +2878,12 @@ mod tests {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let http = Arc::new(ArcSwap::from_pointee(
-            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+            Http::new(
+                String::from("/dns-query"),
+                "X-Forwarded-For",
+                Default::default(),
+            )
+            .unwrap(),
         ));
         tokio::spawn(serve_bound(
             bound,
@@ -2971,7 +3078,9 @@ mod tests {
                 .await
                 .expect("the server closed");
             assert_eq!(status, StatusCode::OK);
-            revise(&service, &http, |settings| settings.http_trust = Vec::new());
+            revise(&service, &http, |settings| {
+                settings.http_trust = tadoru_core::AccessList::default()
+            });
             assert!(
                 sender.send_request(get()).await.is_err(),
                 "the removed proxy was answered on its uncounted connection"
@@ -3023,9 +3132,7 @@ mod tests {
                     },
                 );
                 let reset = reset_after((client, http), &service, extra, |settings| {
-                    settings
-                        .http_trust
-                        .push(dns_proto::IpNet::parse("198.51.100.7").unwrap());
+                    settings.http_trust = crate::testing::access_list(&["198.51.100.7"]);
                 })
                 .await;
                 assert!(reset, "the request was answered, header {extra:?}");

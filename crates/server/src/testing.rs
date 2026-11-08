@@ -419,6 +419,16 @@ pub(crate) fn allowing(ranges: &[&str]) -> tadoru_core::Recursion {
     tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
 }
 
+/// An access list of the entries `texts`, each of which can start with `!`, as `http_trust`
+/// holds them. The test holds it to be one that [`tadoru_core::AccessList::new`] reads.
+pub(crate) fn access_list(texts: &[&str]) -> tadoru_core::AccessList {
+    let entries = texts
+        .iter()
+        .map(|text| tadoru_core::AccessEntry::parse(text).expect("an entry"))
+        .collect();
+    tadoru_core::AccessList::new(entries).expect("a list")
+}
+
 /// Whether this machine has IPv6 loopback. A test that needs it says so and passes where it
 /// has none, such as an IPv4-only container, and runs everywhere else.
 pub(crate) fn ipv6_loopback() -> bool {

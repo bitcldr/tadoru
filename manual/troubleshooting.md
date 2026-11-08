@@ -2136,7 +2136,7 @@ table, and the first failure answers. A GET skips the row of 408, because it has
 
 | Status | What it means                                                                |
 | ------ | ---------------------------------------------------------------------------- |
-| 403    | The peer of `http_listen` is not in `http_trust`                             |
+| 403    | The peer of `http_listen` is not in `http_trust`, or a deny entry holds it   |
 | 404    | The path is not `http_path`                                                  |
 | 408    | A POST body did not arrive in 10 seconds                                     |
 | 405    | The method is not GET or POST                                                |
@@ -2145,10 +2145,11 @@ table, and the first failure answers. A GET skips the row of 408, because it has
 | 415    | A POST has another `Content-Type` than `application/dns-message`             |
 | 413    | A POST body is longer than 65535 octets                                      |
 
-403 on every request means that the proxy is not in `http_trust`. The address in that list must
-be the address that the server sees the proxy connect from. A proxy on the same machine that
-connects to `127.0.0.1` comes from `127.0.0.1`, and one that connects to the machine's own address
-comes from that address. The socket `doh.sock` never sends 403. A proxy that cannot open it gets
+403 on every request means that the proxy is not in `http_trust`, or that a deny entry of that
+list holds its address. Check the entries that start with `!`, because the entry with the longest
+prefix that holds the proxy decides. The address in that list must be the address that the server
+sees the proxy connect from. A proxy on the same machine that connects to `127.0.0.1` comes from
+`127.0.0.1`, and one that connects to the machine's own address comes from that address. The socket `doh.sock` never sends 403. A proxy that cannot open it gets
 an error from its own system, `permission denied`, and its log shows it.
 
 400 has three common causes. A trusted proxy sent no `X-Forwarded-For`, or the header named in
@@ -3566,43 +3567,51 @@ tadoru: ./data/config/node.toml, setting allow_recursion: !192.168.0.0/16 lies i
 
 An entry that starts with `!` is a deny entry ([Configuration](configuration.md#who-gets-recursion)).
 
-| The refusal says                                    | What to change                                                       |
-| --------------------------------------------------- | -------------------------------------------------------------------- |
-| `holds 65 entries, and this file carries 64`        | Write wider ranges. The limit counts allow and deny entries          |
-| `is not an address or a subnet`                     | Write `!10.1.0.0/16`: no space after `!`, no bit past the prefix     |
-| `writes an IPv4 address as an IPv6 one`             | Write the IPv4 form. A client of it arrives as an IPv4 address       |
-| `::/96 or a range inside it`                        | Write the IPv4 form of the range                                     |
-| `is named twice`                                    | Delete one of the two entries                                        |
-| `is both allowed and denied`                        | Keep the allow entry or the deny entry of that range, not both       |
-| `every entry is a deny entry`                       | Add the wider ranges to allow, or write `[]` to resolve for nobody   |
-| `lies inside no allow entry`                        | Fix the range of the deny entry, or allow a range that holds it      |
-| `which denies it already`                           | Delete the inner deny entry                                          |
-| `longer entries decide every address of`            | Delete the deny entry, or the longer allow entries that fill it      |
+| The refusal says                             | What to change                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| `holds 65 entries, and this file carries 64` | Use fewer allow entries inside the allowed set, or allow fewer clients |
+| `is not an address or a subnet`              | Write `!10.1.0.0/16`: no space after `!`, no bit past the prefix       |
+| `writes an IPv4 address as an IPv6 one`      | Write the IPv4 form. A client of it arrives as an IPv4 address         |
+| `::/96 or a range inside it`                 | Write the IPv4 form of the range                                       |
+| `is named twice`                             | Delete one of the two entries                                          |
+| `is both allowed and denied`                 | Keep the allow entry or the deny entry of that range, not both         |
+| `every entry is a deny entry`                | Name the clients to allow beside the deny entries, or write `[]`       |
+| `lies inside no allow entry`                 | Fix the range of the deny entry, or delete it: it denies nothing       |
+| `which denies it already`                    | Delete the inner deny entry                                            |
+| `longer entries decide every address of`     | Delete the deny entry, or the longer allow entries that fill it        |
+
+The limit of 64 counts allow and deny entries. A wider range in place of a few narrow ones can
+take in a client that a deny entry left out, so keep each new entry inside the set that the list
+allowed.
 
 ## A list of proxies the server will not take
 
-`api_trust` in `node.toml` is checked when the file is read, by `tadoru config validate`, and by a
-`PATCH` of `/api/node`. A refusal names the setting. A change that the running server refuses leaves
-the last good configuration serving. At the start, a refused `node.toml` stops the start:
+`api_trust` and `http_trust` in `node.toml` are checked when the file is read, by `tadoru config
+validate`, and by a `PATCH` of `/api/node`. A refusal names the setting. A change that the running
+server refuses leaves the last good configuration serving. At the start, a refused `node.toml`
+stops the start:
 
 ```
 tadoru: ./data/config/node.toml, setting api_trust: the allow entries together hold every IPv4 address, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
 ```
 
-An entry that starts with `!` is a deny entry
-([Configuration](configuration.md#the-doors-of-the-api)). The list takes the refusals of [a
-recursion list](#a-recursion-list-the-server-will-not-take), with one more, and a lower limit:
+An entry that starts with `!` is a deny entry ([Configuration](configuration.md#the-doors-of-the-api)
+for `api_trust`, [DNS over HTTPS](configuration.md#dns-over-https) for `http_trust`). Each list
+takes the refusals of [a recursion list](#a-recursion-list-the-server-will-not-take), with its own
+limit. `api_trust` has one more refusal, of a whole family. Fix each refusal so that the list
+trusts no more machines than before:
 
-| The refusal says                                     | What to change                                                     |
-| ---------------------------------------------------- | ------------------------------------------------------------------ |
-| `holds 17 entries, and it takes 16 at most`          | Name fewer proxies. The limit counts allow and deny entries        |
-| `the allow entries together hold every IPv4 address` | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0` |
-| `the allow entries together hold every IPv6 address` | Name the reverse proxies. A deny entry does not narrow `::/0`      |
-| `is both allowed and denied`                         | Keep the allow entry or the deny entry of that range, not both     |
-| `every entry is a deny entry`                        | Name the proxies to trust, or write `[]` to trust none             |
-| `lies inside no allow entry`                         | Fix the range of the deny entry, or name a range that holds it     |
-| `which denies it already`                            | Delete the inner deny entry                                        |
-| `longer entries decide every address of`             | Delete the deny entry, or the longer allow entries that fill it    |
+| The refusal says                                     | What to change                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------- |
+| `holds 17 entries, and it takes 16 at most`          | `api_trust`: name fewer proxies. The limit counts allow and deny entries  |
+| `holds 65 entries, and this file carries 64`         | `http_trust`: name fewer proxies. The limit counts allow and deny entries |
+| `the allow entries together hold every IPv4 address` | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0`        |
+| `the allow entries together hold every IPv6 address` | Name the reverse proxies. A deny entry does not narrow `::/0`             |
+| `is both allowed and denied`                         | Delete one of the two. Keep the allow entry only for a proxy you trust    |
+| `every entry is a deny entry`                        | Name the proxies to trust, or write `[]` to trust none                    |
+| `lies inside no allow entry`                         | Fix the range of the deny entry, or delete it: it denies nothing          |
+| `which denies it already`                            | Delete the inner deny entry                                               |
+| `longer entries decide every address of`             | Delete the deny entry, or the longer allow entries that fill it           |
 
 The other messages, such as `is named twice` and `is not an address or a subnet`, are those of the
 recursion list.

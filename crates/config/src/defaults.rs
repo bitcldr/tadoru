@@ -210,7 +210,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # http_path = "/dns-query"
 
 #: The reverse proxies whose client header this server believes. An address or
-#: a subnet per entry. Up to 64 entries. Empty by default.
+#: a subnet per entry, and an entry that starts with ! denies its range inside a
+#: wider entry. Up to 64 entries, deny entries counted. Empty by default.
 
 # http_trust = []
 

@@ -134,9 +134,8 @@ pub enum AccessProblem {
 /// A list of addresses and subnets that a server trusts, where an entry can deny a range inside
 /// another one.
 ///
-/// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` are to read this
-/// type (ADR-342). The two recursion lists read it, through [`crate::Recursion`], and so does
-/// `api_trust`. Task 6 of `11-console-parity/06-transport-settings.md` moves `http_trust` to it.
+/// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` read this type
+/// (ADR-342). The two recursion lists read it through [`crate::Recursion`].
 /// For an address, the entry with the longest prefix that holds it decides, allow or deny. An
 /// address that no entry holds is outside the list.
 ///
