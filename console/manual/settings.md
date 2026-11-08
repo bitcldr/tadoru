@@ -581,10 +581,18 @@ under. So in both lists, name the reverse proxies alone, by address or by their 
 To trust no proxy at an address, remove every row. To trust no proxy at all in "Trusted proxies",
 also turn off "HTTP on a Unix socket".
 
-The server refuses allow rows that together hold every address of IPv4 or of IPv6, such as
-`0.0.0.0/0` or `::/0`, in both lists. A deny row inside them does not change that. The server does
-not refuse a wide subnet such as `2000::/3`, which holds almost every address of IPv6. Such a row
-lets almost any machine choose its address, so do not write one.
+In both lists, the server refuses allow rows that together hold every public IPv4 address or
+every public IPv6 address, all of `2000::/4`. A deny row inside them does not change that. The
+public IPv4 addresses are all of `0.0.0.0/0` but `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`,
+`100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`. The
+public IPv6 addresses are all of `2000::/4`, where the registries give out addresses. So the
+server refuses `0.0.0.0/0`, `::/0`, `2000::/4` and `2000::/3`. It also refuses rows that hold
+every public IPv4 address but leave out a range that is not public, such as `0.0.0.0/8`.
+
+The server takes the address of a proxy. It also takes a wider list that does not hold every
+public address, such as `10.0.0.0/8`, `0.0.0.0/1`, `3000::/4`, or the NAT64 prefix
+`64:ff9b::/96`, which stands for every IPv4 address. Each such row trusts every machine in it, so
+write no row wider than your proxies.
 
 For example, these rows trust each machine of `192.168.1.0/28` as a proxy, but not
 `192.168.1.6`, which counts as a client itself:
@@ -604,15 +612,20 @@ client. In "Trusted API proxies", such a proxy loses its open connections at the
 Then every user behind that proxy counts under the address of the proxy. So one stranger behind it can use up the failed
 logins of all of them. A console that you reach through that proxy also loses its connection.
 
-A server build before this one took a "Trusted proxies" list that holds every address of a
-family, such as `0.0.0.0/0`. After the upgrade, a `node.toml` with such a list stops the start, so
-you fix the file by hand. A rollback to a revision that holds such a list is refused too. "A list
-of proxies the server will not take" in the troubleshooting page of the server manual gives the
-message. If you do not know the addresses of your proxies yet, write `http_trust = []` in
-`node.toml`. Then "Plain HTTP addresses" refuse every machine. "DNS over HTTPS addresses" and
-"DNS over HTTP/3 addresses" answer each machine as itself. A proxy that stays in front of them is
-then the client of every query that it carries. It meets the limits of one client, and "Who can
-use the encrypted resolver" must allow it. So name the proxies soon.
+A server build before this one took some lists that hold every public IPv4 address or every
+public IPv6 address, such as `2000::/3` in either list, or `0.0.0.0/0` in "Trusted proxies". After
+the upgrade, a `node.toml` with such a list stops the start, so you fix the file by hand. A
+rollback to a revision that holds such a list is refused too. "A list of proxies the server will
+not take" in the troubleshooting page of the server manual gives the message.
+
+If you do not know the addresses of your proxies yet, write `[]` in the list that the message
+names, such as `http_trust = []` in `node.toml`. With an empty "Trusted proxies", "Plain HTTP
+addresses" refuse every machine. "DNS over HTTPS addresses" and "DNS over HTTP/3 addresses" answer
+each machine as itself. A proxy that stays in front of them is then the client of every query that
+it carries. It meets the limits of one client, and "Who can use the encrypted resolver" must allow
+it. With an empty "Trusted API proxies", a proxy in front of the console address or the API
+address is the client of every login that it carries. So one stranger behind it can use up the
+failed logins of every user. Name the proxies soon.
 
 A server build older than this one takes no deny row in "Trusted proxies". Before you go back to
 such a build, write the same set with allow rows alone. Do not just remove the deny rows. The

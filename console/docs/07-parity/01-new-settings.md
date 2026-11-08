@@ -111,6 +111,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | Yes            |
+| 11.06          | The refusal of every public address in `api_trust`, `http_trust` and `proxy_protocol_from`                                       | 5b           | Yes            |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | No             |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | No             |
@@ -242,8 +243,16 @@ names three lists in its item, and adds `encrypted_allow_recursion`, because it 
   dropped row. That row then also gets `aria-invalid` and the border of an error. The server of
   today names the list alone, such as `allow_recursion`, so its refusal marks every row
   (`invalidRows`). The index is a request of `server-requests.md` (decision 393).
-- `http_trust` and `api_trust` refuse a list whose allow entries hold every address of a family.
-  The words of the server show under the field, as for any refusal.
+- `http_trust`, `api_trust` and `proxy_protocol_from` refuse a list whose allow entries together
+  hold every public IPv4 address or every public IPv6 address, all of `2000::/4`, with no deny
+  entry applied (11.06 task 5b). The public IPv4 addresses are all of `0.0.0.0/0` but
+  `224.0.0.0/3` and the private and special ranges. So `0.0.0.0/0`, `::/0`, `2000::/4` and
+  `2000::/3` are refused. The address of a proxy loads. A wider list that does not hold every
+  public address loads too, such as `10.0.0.0/8`, `0.0.0.0/1`, `3000::/4`, or the NAT64 prefix
+  `64:ff9b::/96`, which stands for every IPv4 address. Each such row trusts every machine in it.
+  The help of all three says what is refused. The help of `http_trust` and `api_trust` also says
+  that a narrower list loads and trusts every machine in it, and asks for the proxies alone. The
+  words of the server show under the field, as for any refusal.
 - A `viewer` sees one line for each entry, with the word "Allow" or "Deny" before it. An empty
   list shows the words of `settings.access.nobody.<key>`, and not "Not set", in the view of a
   viewer, the review list and a field in conflict. `allow_recursion` says "Nobody can use the
@@ -451,7 +460,9 @@ rule, change in the task of that server change:
 - `hedge`: it acts only while "Parallel queries to a zone" is 1 (11.05 task 10).
 - `allow_recursion`, `encrypted_allow_recursion`, `http_trust` and `api_trust`: allow and deny
   rows, and the longest prefix decides (11.06 tasks 4 to 6). `http_trust` refuses a list that
-  trusts a whole family (11.06 task 7).
+  trusts a whole family (11.06 task 7). `http_trust`, `api_trust` and `proxy_protocol_from` refuse
+  a list of every public IPv4 address or every public IPv6 address, all of `2000::/4` (11.06
+  task 5b).
 - `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` and `http3_listen`: an entry
   can end with `@` and a device, such as `192.168.1.2:53@eth0`, on Linux 5.7 or later. A change of
   the device of an address that serves waits for a restart (11.06 task 14).
@@ -805,6 +816,11 @@ Server feature 11.06:
     carries the new `BlockingState` of server 11.02 task 8, with `enabled` and `in_force`. Four
     tests of the blocking switch and the Overview give their reads the two fields, and nothing
     reads them yet: task 8 of `03-blocklists.md` does.
+  - After server 11.06 task 5b (7ea58e37), which refuses `2000::/3` too: the help of
+    `http_trust`, `api_trust` and `proxy_protocol_from`, and `manual/settings.md`, say what that
+    server refuses. The help of `http_trust` and `api_trust` and the manual page also say what
+    loads, and that such a row trusts every machine in it. The fixture and `lib/api/gen/` come
+    from that server.
 - [ ] 8. The section "Message size over UDP", after 11.06 tasks 8 and 9. The section "Connections
       and buffers" with the three TCP waits, after task 10, and the backlog and the two buffers
       with the unit `KiB`, after task 12. About 200 lines. Tests:
@@ -881,8 +897,8 @@ Server feature 11.09:
   - An access list: add a deny row, save, read again, and see the row with "Deny". Make each
     refusal: a deny that changes nothing, an allow and a deny of one range, a list of deny rows
     alone, and `0.0.0.0/0` in `http_trust`. In `api_trust`, make `0.0.0.0/0` with a deny row
-    inside it, and 17 entries. While the server names no index, every row of the list gets the
-    mark of an error. Type a `!` before an address. Leave an empty row before a refused row, and
+    inside it, `2000::/4`, and 17 entries. While the server names no index, every row of the list
+    gets the mark of an error. Type a `!` before an address. Leave an empty row before a refused row, and
     see the mark on the refused row once the server names its index.
   - An inherited value: leave "Wait for one forwarder" empty, change "Wait for one upstream", and
     see the line follow the edit. Empty that field, and see the line go.
