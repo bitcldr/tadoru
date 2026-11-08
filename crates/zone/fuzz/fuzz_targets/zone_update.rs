@@ -71,6 +71,11 @@
 //!   is let in, each record that the change removes or adds is one that a rule covers: a type of
 //!   [`BELOW`] below the apex, or a type at the apex except the NS set. No record of the update
 //!   names the SOA or the NS set at the apex, so the SOA changes by the move of its serial alone.
+//! - The NS record of the apex with no expiry time (ADR-334 point 5). Where the text holds a line
+//!   that starts `;record_expiry`, the zone is read with `record_expiry`, so its `;expires=` marks
+//!   are expiry times. The reading of the target ignores the deletion of the last NS of the apex
+//!   with no expiry time as `LastApexNsWithoutExpiry`, in the order of the section, and the zone
+//!   after an update that applies serves one such NS. The seeds come with and without the line.
 
 #![no_main]
 
@@ -81,7 +86,7 @@ use std::time::{Duration, SystemTime};
 use dns_proto::{Name, Prerequisite, RData, Rcode, Record, RecordType, Update, UpdateRecord};
 use libfuzzer_sys::fuzz_target;
 use zone::{
-    Aging, AgingNow, Change, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, Refreshed, SerialScheme,
+    Aging, AgingNow, Change, Files, MAX_RECORDS, MAX_TEXT_BYTES, NamePattern, Refreshed, SerialScheme,
     UpdateError, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneId,
 };
 
@@ -432,6 +437,17 @@ fn first_ignored(
         .map(|owner| key(owner.name()))
         .collect();
     let off = off_identities(zone);
+    // The canonical data of each NS of the apex with an expiry time, which follows its identity
+    // through the update (ADR-334 point 5).
+    let timed: HashSet<Vec<u8>> = zone
+        .holds()
+        .filter(|record| {
+            key(&record.name) == apex
+                && record.record_type() == RecordType::NS
+                && zone.expiry_of(record).is_some()
+        })
+        .map(|record| canonical(&record.rdata))
+        .collect();
     // The sets by owner, then by type, so a change reads the sets of its owner alone rather than
     // every set of the zone.
     let mut sets: HashMap<Vec<u8>, HashMap<u16, Set>> = HashMap::new();
@@ -564,6 +580,16 @@ fn first_ignored(
                 };
                 if rtype.value() == ns && owner == apex && set.len() <= 1 {
                     return refused(&record.name, rtype, "LastApexNs");
+                }
+                if rtype.value() == ns
+                    && owner == apex
+                    && !timed.is_empty()
+                    && !timed.contains(&data)
+                    && set
+                        .iter()
+                        .all(|(held, _, _)| *held == data || timed.contains(held))
+                {
+                    return refused(&record.name, rtype, "LastApexNsWithoutExpiry");
                 }
                 set.remove(at);
             }
@@ -1474,7 +1500,12 @@ fuzz_target!(|data: &[u8]| {
     let apex = Name::from_text(APEX).expect("an apex this target writes");
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
     // A zone that does not read is the business of `zone_read`.
-    let Ok(zone) = Zone::read(id, apex.clone(), &String::from_utf8_lossy(text)) else {
+    let text = String::from_utf8_lossy(text);
+    let keyed = text
+        .lines()
+        .any(|line| line.trim_start().starts_with(";record_expiry"));
+    let files = Files::one(&text).with_record_expiry(keyed);
+    let Ok(zone) = Zone::read_files(id, apex.clone(), &files) else {
         return;
     };
     let holed = zone.clone().with_policy(policy(&HOLED));
@@ -1552,7 +1583,7 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     // The aging branch, where the text names a reading of the clock of aging (A3a4).
-    if let Some(choice) = aging_choice(&String::from_utf8_lossy(text)) {
+    if let Some(choice) = aging_choice(&text) {
         let other = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
         let runs = [
             (&EVERY[..], SENDER, "192.0.2.1", false),
@@ -1598,6 +1629,12 @@ fuzz_target!(|data: &[u8]| {
     };
     let after = &applied.zone;
     let change = &applied.change;
+    assert!(
+        after.holds().any(|record| record.name == apex
+            && record.record_type() == RecordType::NS
+            && after.expiry_of(record).is_none()),
+        "the update left no NS of the apex without an expiry time"
+    );
     // Every time of the zone after is the time of a record that it serves (ADR-156).
     assert!(
         after.times_are_held(),

@@ -5632,6 +5632,7 @@ impl OpenJournal {
 pub(super) mod tests {
     mod aging;
     mod aging_chains;
+    mod apex_ns;
     mod cut_frames;
     mod expiry_key;
     mod notes_chains;

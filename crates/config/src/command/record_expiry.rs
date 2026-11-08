@@ -12,7 +12,10 @@
 //!   time, so it clears every time and is not refused.
 //!
 //! A start and a restore adopt what they find, and a refusal there takes DNS down, so neither is
-//! judged. The zone clock holds the sweep of a restore onto another state root (ADR-334 point 7).
+//! judged by these rules of the key. Every rule of a zone still runs on the files that they read:
+//! files that leave no NS of the apex without an expiry time stop a start (ADR-334 point 5,
+//! decision 391). The zone clock holds the sweep of a restore onto another state root (ADR-334
+//! point 7).
 
 use std::path::{Path, PathBuf};
 
@@ -112,6 +115,22 @@ impl ConfigManager {
                             .map_err(CommandError::Invalid)?;
                         let marked =
                             crate::zones::one_with_expiry(root, id, &parts).map_err(|error| {
+                                // Files whose every NS of the apex has an expiry time read, and
+                                // hold those times, so the turn off meets the rule of the times
+                                // that it would leave (decision 396).
+                                if error.rule == Some(Rule::ApexNsExpiry) {
+                                    return refusal(
+                                        root,
+                                        id,
+                                        Rule::ExpiryHeld,
+                                        format!(
+                                            "turns the expiry times of zone {id} off, and its \
+                                             files hold an expiry time on every NS record of the \
+                                             apex. Clear the expiry time of each record first, \
+                                             then turn the key off"
+                                        ),
+                                    );
+                                }
                                 CommandError::Invalid(ConfigError::invalid(
                                     &meta_of(root, id),
                                     "record_expiry",

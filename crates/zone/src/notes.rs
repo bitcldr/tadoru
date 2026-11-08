@@ -12,7 +12,7 @@ use std::num::NonZeroU64;
 use dns_proto::{Record, RecordType};
 
 use crate::journal::Noted;
-use crate::{RecordKey, Zone, record_key};
+use crate::{RecordKey, Zone, ZoneError, record_key};
 
 #[cfg(test)]
 mod tests;
@@ -444,4 +444,93 @@ impl Zone {
             );
         }
     }
+
+    /// The canonical data of each NS record that the apex serves with an expiry time, which the
+    /// working sets of an update read (ADR-334 point 5). Empty in a zone with no note.
+    pub(crate) fn timed_apex_ns(&self) -> HashSet<Vec<u8>> {
+        if self.notes.is_empty() {
+            return HashSet::new();
+        }
+        self.held_at(&self.apex)
+            .filter(|record| {
+                record.record_type() == RecordType::NS && self.expiry_of(record).is_some()
+            })
+            .map(|record| crate::canonical_data(&record.rdata))
+            .collect()
+    }
+
+    /// Refuse a zone whose apex serves no NS record without an expiry time, as
+    /// [`ZoneError::ApexNsExpiry`] says (ADR-334 point 5). Every builder of a zone runs it on the
+    /// zone with its notes final: the read of its files, and each change of its records, after the
+    /// notes of the change. A zone with no note, a stopped zone and a zone of this build hold no
+    /// expiry time, so they pass at once.
+    pub(crate) fn check_apex_ns_expiry(&self) -> Result<(), ZoneError> {
+        if self.notes.is_empty() || apex_ns_expiry_unchecked() {
+            return Ok(());
+        }
+        let kept = self
+            .held_at(&self.apex)
+            .filter(|record| record.record_type() == RecordType::NS)
+            .any(|record| self.expiry_of(record).is_none());
+        match kept {
+            true => Ok(()),
+            false => Err(ZoneError::ApexNsExpiry {
+                id: self.id.clone(),
+                apex: self.apex.clone(),
+            }),
+        }
+    }
 }
+
+/// What a zone built again from records takes as its notes: those of the zone before, by the
+/// identity of each record that it still holds, and then what a change states of them. The rule of
+/// [`Zone::check_apex_ns_expiry`] runs after the last of them, so a frame whose notes mend what its
+/// removals broke replays.
+pub(crate) enum NotesAfter<'n> {
+    /// The notes of the zone before alone: an update, a record change and a sweep.
+    Carried,
+    /// Then the notes of one frame of the journal ([`Zone::take_noted`]).
+    Frame(&'n [Noted]),
+    /// Then what a run of frames did to the notes ([`Zone::take_changed_notes`]).
+    Run(HashMap<RecordKey, Option<Notes>>),
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// Set while [`without_apex_ns_expiry`] runs on this thread.
+    static APEX_NS_EXPIRY_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs inside [`without_apex_ns_expiry`]. Always no in a build without the
+/// hook.
+fn apex_ns_expiry_unchecked() -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if APEX_NS_EXPIRY_UNCHECKED.with(std::cell::Cell::get) {
+        return true;
+    }
+    false
+}
+
+/// Run `run` with no check of [`ZoneError::ApexNsExpiry`] on this thread, and check again when
+/// `run` returns or panics. For a test of another crate that needs what a build before the rule
+/// took, such as a revision of the build of task 10 to roll back to. Every other rule of a zone
+/// still runs, and another thread still checks. The feature `test-support` turns it on in a build
+/// with debug assertions, which a crate names in its `[dev-dependencies]` alone.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn without_apex_ns_expiry<T>(run: impl FnOnce() -> T) -> T {
+    /// Gives the state before it back on its drop, a panic included.
+    struct Held(bool);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            APEX_NS_EXPIRY_UNCHECKED.with(|held| held.set(self.0));
+        }
+    }
+    let _held = Held(APEX_NS_EXPIRY_UNCHECKED.with(|held| held.replace(true)));
+    run()
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn without_apex_ns_expiry() {}

@@ -39,6 +39,9 @@
 //!   served nor off, then each note of the frame in its order, which states the whole notes of a
 //!   record that the zone after holds. The comment of the SOA stays. A frame that keeps its serial
 //!   changes no record, served or off, whatever its times and its notes.
+//! - A zone that the run gives serves an NS of the apex with no expiry time (ADR-334 point 5). A
+//!   frame that leaves none is a zone that breaks a rule, so the rules above hold it: the fold
+//!   judges the end of the run, and the replay one by one each frame.
 
 #![no_main]
 
@@ -241,6 +244,13 @@ fuzz_target!(|input: &[u8]| {
             assert!(
                 fold.times_are_held(),
                 "a time of a record that the zone lacks"
+            );
+            // The apex keeps one NS record that it serves with no expiry time (ADR-334 point 5).
+            assert!(
+                fold.holds().any(|record| record.name == *fold.apex()
+                    && record.record_type() == dns_proto::RecordType::NS
+                    && fold.expiry_of(record).is_none()),
+                "the run left no NS of the apex without an expiry time"
             );
         }
         (Err(fold), Err(each)) => assert_eq!(fold, each, "the fold gave another error"),

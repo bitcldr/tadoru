@@ -31,6 +31,9 @@ pub enum Rule {
     ExpiryPastOn,
     /// `record_expiry` turned off while the zone at its head holds an expiry time.
     ExpiryHeld,
+    /// The files of a zone leave no NS record of the apex without an expiry time (ADR-334 point
+    /// 5), the refusal of [`zone::ZoneError::ApexNsExpiry`].
+    ApexNsExpiry,
 }
 
 impl Rule {
@@ -39,6 +42,7 @@ impl Rule {
         match self {
             Self::ExpiryPastOn => "expiry-past-on",
             Self::ExpiryHeld => "expiry-held",
+            Self::ApexNsExpiry => "apex-ns-expiry",
         }
     }
 }

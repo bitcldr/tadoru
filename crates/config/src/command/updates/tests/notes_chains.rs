@@ -5,8 +5,11 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{
-    address, checkpointed_text, files, frames_of, host, renumbered, rewrite, update_of,
+    address, checkpointed_text, files, frames_of, host, renumbered, update_of,
 };
+// The writer of a journal by hand is a hook of a build with debug assertions alone.
+#[cfg(debug_assertions)]
+use super::aging_chains::rewrite;
 use super::*;
 use zone::journal::Noted;
 

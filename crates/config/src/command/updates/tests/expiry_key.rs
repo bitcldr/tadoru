@@ -4,7 +4,10 @@
 //! of notes alone into the journal by hand with `Transaction::change`, as `notes_chains` does.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::aging_chains::{checkpointed_text, files, frames_of, host, rewrite};
+use super::aging_chains::{checkpointed_text, files, frames_of, host};
+// The writer of a journal by hand is a hook of a build with debug assertions alone.
+#[cfg(debug_assertions)]
+use super::aging_chains::rewrite;
 use super::*;
 use crate::error::Rule;
 use zone::journal::Noted;
