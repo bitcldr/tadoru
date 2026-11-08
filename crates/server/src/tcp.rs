@@ -1012,9 +1012,20 @@ async fn serve_connection<S, C, F>(
     drop(responses);
     // A half-closed connection keeps its absolute bound through the writer and the close, so
     // each message the writer still holds gets no write timeout of its own past it.
+    //
+    // Any other end, such as a read timeout, an idle timeout or a failed read, gives the writer
+    // and the close one write wait from now, in all. Each answer of the queue had a write wait of
+    // its own before, so a client that queued large answers, stopped its next message part way
+    // and read just fast enough held the connection, its permits and the answers for one write
+    // wait per answer (review TW-C-001). The bound keeps the answers that can leave in that time,
+    // which a cancel of the queue would drop for a client that reads in time. At the bound the
+    // set drops the writer and the connection.
     let Some(bound) = half_closed else {
-        if let Some(Ok(Some(writer))) = write_side.join_next().await {
-            close(reader.unsplit(writer)).await;
+        let bound = tokio::time::Instant::now() + WRITE_TIMEOUT;
+        if let Ok(Some(Ok(Some(writer)))) =
+            tokio::time::timeout_at(bound, write_side.join_next()).await
+        {
+            let _ = tokio::time::timeout_at(bound, close(reader.unsplit(writer))).await;
         }
         return;
     };
@@ -2412,6 +2423,94 @@ mod tests {
             "a connection whose writer timed out was closed in order"
         );
     }
+    /// The zone `example.test` with `big`, whose TXT set of `count` records of 243 octets
+    /// makes an answer of about `count` quarters of a kilobyte.
+    fn big_zone(count: usize) -> Arc<zone::Zones> {
+        let mut text = String::from(
+            "$TTL 300\n@ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.test.\nns IN A 127.0.0.1\n",
+        );
+        let value = "x".repeat(240);
+        for n in 0..count {
+            text.push_str(&format!("big IN TXT \"{n:03}{value}\"\n"));
+        }
+        let read = zone::Zone::read(
+            zone::ZoneId::new("example-test").unwrap(),
+            dns_proto::Name::from_text("example.test.").unwrap(),
+            &text,
+        )
+        .unwrap();
+        Arc::new(zone::Zones::new(vec![read], zone::Served::Upstream).unwrap())
+    }
+
+    /// The query of `big.example.test`, type TXT.
+    fn big_query(id: u16) -> Vec<u8> {
+        let mut query = query_bytes(id, b"\x03big\x07example\x04test\x00");
+        let at = query.len() - 4;
+        query[at..at + 2].copy_from_slice(&RecordType::TXT.value().to_be_bytes());
+        query
+    }
+
+    /// A client that queued twenty answers of about 4 KB, stopped its next message part way
+    /// and reads 1 KB each half second is closed one write wait after its read timeout, and
+    /// its slot comes back. Each answer leaves within the write wait, so before review
+    /// TW-C-001 the close waited one write wait for each answer: 40 seconds here.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_timeout_ends_the_connection_within_one_write_wait() {
+        let service = DnsService::new().with_zones(big_zone(16));
+        let client_address = crate::testing::peer("192.0.2.1:53535");
+        let slots = Arc::new(Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(client_address.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "tcp",
+        );
+        let profile = Profile {
+            transport: Transport::Tcp,
+            idle_timeout: Duration::from_secs(30),
+            close: ShutDown,
+            transfers: Transfers::Streamed,
+        };
+        let (client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(serve_admitted(
+            server,
+            admission,
+            (client_address, "192.0.2.53:53".parse().unwrap()),
+            service,
+            1232,
+            profile,
+            Relayed::default(),
+        ));
+        let (mut reading, mut writing) = tokio::io::split(client);
+        let reader = tokio::spawn(async move {
+            let mut chunk = [0u8; 1024];
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                match tokio::io::AsyncReadExt::read(&mut reading, &mut chunk).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+            }
+        });
+        for id in 1..=20 {
+            write_message(&mut writing, &big_query(id)).await.unwrap();
+        }
+        writing.write_all(&100u16.to_be_bytes()).await.unwrap();
+        writing.write_all(b"part of a message").await.unwrap();
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+        let ended = start.elapsed();
+        assert!(
+            ended <= READ_TIMEOUT + WRITE_TIMEOUT + Duration::from_millis(100),
+            "{ended:?}"
+        );
+        assert_eq!(slots.available_permits(), 1, "the slot came back");
+        reader.abort();
+    }
+
     /// A load balancer on loopback in front of the TCP listener, which names the client of each
     /// connection in a PROXY header (`08-encrypted-transports/07-proxy-protocol.md`).
     mod behind_a_load_balancer {
