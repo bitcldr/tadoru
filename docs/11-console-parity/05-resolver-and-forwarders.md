@@ -846,6 +846,38 @@ top. The estimate of each is in brackets.
       flush of its store; a child of a parent state read before a flush is not stored; a chase
       after a flush does not use a reply of before it; a probe fences the chain replies of before
       its flush and ends the holds of chases; a walk asks alone past a reply it must not use.
+- [x] 4d. `resolver` and `pipeline`: a chase keeps each flight that it led and answered open until
+      it ends, where another chase could use the reply now, so a chase that joins late reads the
+      reply in place of asking it again, a DS set included. A budget of 4 MiB bounds the kept
+      replies of every store (decisions 384 to 386, reviews CR-P-002, CR-P-004 to CR-P-006,
+      CR-P2-002, CR-P2-004, CR-A-002 to CR-A-006, CR-C-003 to CR-C-006). Tests: an answered question
+      stays open and keeps its place; the budget holds at its edge and under threads at once; a
+      kept reply is charged what it holds, sparse vectors included; open flights stay inside the
+      256 of a store; a chase that joins late reads the open flight; a reply of TTL 0 does not keep
+      its flight; a walk reads an open flight at once; a chase after a flush does not use it; a
+      cancel, an unwind and the deadline let the flights and their bytes go, a blocking step that
+      outlives the chase included; a leader that heard nothing lets its flight go at once; a
+      reload keeps or leaves the flights with the store. Control: the test of the chain steps of
+      two chases passes 100 times of 100 under load.
+- [ ] 4e. `resolver`: a child link ends no later than the parent keys that proved it. Today a
+      child that a chase proved with parent keys whose evidence ends at T1 is inserted under the
+      parent link that the store holds at the time of the write, which another chase may have
+      replaced with other keys that end later; the child can then live past T1 (review CR-C-001,
+      older than tasks 4c and 4d). Test: prove a child, replace the parent in the store between the
+      validation and the insertion, and assert that the child ends by T1.
+- [ ] 4f. `resolver`: the flush count is checked under the lock that orders the insert against the
+      flush. Today a chase reads the count, a flush moves it, removes the links and moves it again,
+      and the chase then inserts its old link, which a new chase reads from the store (review
+      CR-C-002, older than tasks 4c and 4d). Test: a barrier between the check and the insert, a
+      flush that runs to its end there, then the release: the link is not stored.
+- [ ] 4g. `resolver` and `pipeline`: the epochs of the parent evidence are carried into each
+      write, so a probe of a negative trust anchor fences the chain stores alone and no longer
+      moves the count of flushes of the whole server. Today a chase keeps parent states in
+      `Chase::zones`, read from replies or from the store, with no epoch, so only that count stops
+      it from writing a child from a parent that a probe flushed and proved again (decision 387,
+      reviews CR-A-001 and CR-C2-001). Tests: flush and restore a parent P between a chase's read of
+      P and its write of a child, with only the epoch of the store moved: no Insecure child is
+      stored; a chase hold written before a probe still stands after it.
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
       scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
       exchange, and the path of a race. Tests with fake upstreams:

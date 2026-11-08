@@ -4767,6 +4767,48 @@ mod tests {
         }
     }
 
+    /// A walk whose store holds an open flight of a chain question reads its reply at once, with
+    /// no query, as the walk of the recursive mode reads the flights that a chase of the pipeline
+    /// keeps open in the store they share (11.05 task 4d, CR-A-003). Control: once the flight is
+    /// let go, the walk does not get that reply.
+    #[tokio::test]
+    async fn a_walk_reads_an_open_flight_at_once() {
+        let namespace = Namespace::new(&[], Limits::default());
+        let validator = validator(crate::anchors::TrustAnchors::built_in(
+            std::time::SystemTime::now(),
+        ));
+        let seen = tadoru_core::Flushes::default().seen();
+        let question = Question {
+            name: name("example"),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        let crate::inflight::Joined::Leader(leader) = validator.chain.ask(&question) else {
+            panic!("the test leads");
+        };
+        let reply = Arc::new(crate::chain::ChainReply::new(
+            keys_reply(300),
+            std::time::Instant::now(),
+            Some(seen),
+            validator.chain.epoch(),
+        ));
+        let mut open = Some(leader.answer(Some(Arc::clone(&reply))));
+        for kept in [true, false] {
+            if !kept {
+                open = None;
+            }
+            let mut walk = Walk::new(Limits::default());
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let got = namespace
+                .iteration
+                .chain_flight(&mut walk, &validator, &question, Some(seen), deadline)
+                .await;
+            let took = matches!(&got, Ok(Flight::Heard(heard)) if Arc::ptr_eq(heard, &reply));
+            assert_eq!(took, kept, "the flight open: {kept}");
+        }
+        assert!(open.is_none());
+    }
+
     /// An answer can meet one set twice, for two names below one DNAME, and that is the same set.
     /// Another copy under the same owner and type is refused, because the answer merges the two.
     #[test]

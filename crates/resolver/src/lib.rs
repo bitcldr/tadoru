@@ -62,7 +62,7 @@ pub use assemble::{
 pub use budget::{DEFAULT_MAX_SOCKETS, SocketBudget};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
-pub use chain::{Above, Chain, ChainReply, Epoch, Heard, Link, Proved, ReplyBound};
+pub use chain::{Above, Chain, ChainReply, Epoch, Heard, KeptBytes, Link, Proved, ReplyBound};
 pub use chase::{
     Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
 };
@@ -73,7 +73,7 @@ pub use denial::Unproven;
 pub use edns_marks::EdnsMarks;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
-pub use inflight::{Admitted, InFlight, Joined, Leader, Waiting};
+pub use inflight::{Admitted, Answered, InFlight, Joined, Leader, Waiting};
 pub use iterate::{Iteration, IterationError, Walked};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,

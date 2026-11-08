@@ -371,6 +371,28 @@ impl<T> Leader<T> {
         self.flight.after_send.run();
         // `self` is dropped here, which forgets the question.
     }
+
+    /// Hand the answer over and keep leading. The question stays in flight with its answer, so a
+    /// caller that joins later is a waiter that reads the answer at once, until the [`Answered`]
+    /// is dropped, which forgets the question as the drop of a leader does. For an answer that
+    /// stays good for as long as its leader holds it: the reply to a chain question, which the
+    /// chase that asked keeps until it ends (`11-console-parity/05-resolver-and-forwarders.md`,
+    /// task 4d). The answer cache finishes instead.
+    ///
+    /// The flight keeps its place in the bound of [`InFlight`] until then, so the bound still holds
+    /// the questions open at once.
+    pub fn answer(self, answer: T) -> Answered<T> {
+        self.asking.tally.answered.store(true, Ordering::Relaxed);
+        self.asking.answer.send_modify(|slot| *slot = Some(answer));
+        Answered { _leader: self }
+    }
+}
+
+/// A question whose leader answered and keeps it open ([`Leader::answer`]). Dropping it forgets the
+/// question.
+#[must_use = "dropping it forgets the question"]
+pub struct Answered<T> {
+    _leader: Leader<T>,
 }
 
 impl<T> Drop for Leader<T> {
@@ -446,6 +468,52 @@ mod tests {
 
     fn flight() -> Arc<InFlight<u32>> {
         Arc::new(InFlight::new(InFlight::<u32>::DEFAULT_LIMIT))
+    }
+
+    /// An answered question stays open: a later caller waits and reads the answer at once, and
+    /// once the answer is let go, the next caller leads. Control: a finished question is gone at
+    /// once. Break: forget the question in `answer`, and the later caller leads.
+    #[tokio::test]
+    async fn an_answered_question_stays_open_until_it_is_let_go() {
+        let flight = flight();
+        let asked = request("www");
+        let Joined::Leader(leader) = flight.join(&asked) else {
+            panic!("the first leads");
+        };
+        let open = leader.answer(7);
+        let Joined::Waiter(mut waiting) = flight.join(&asked) else {
+            panic!("a later caller waits");
+        };
+        assert_eq!(
+            waiting.recv().await,
+            Some(7),
+            "and reads the answer at once"
+        );
+        drop(open);
+        assert!(matches!(flight.join(&asked), Joined::Leader(_)));
+        assert_eq!(waiting.recv().await, Some(7), "a waiter keeps what it read");
+
+        let Joined::Leader(leader) = flight.join(&asked) else {
+            panic!("the next leads");
+        };
+        leader.finish(8);
+        assert!(matches!(flight.join(&asked), Joined::Leader(_)));
+    }
+
+    /// An answered question keeps its place in the bound until it is let go. With room for one, a
+    /// second question is refused while the first is open, and leads after.
+    #[test]
+    fn an_answered_question_keeps_its_place() {
+        let flight: Arc<InFlight<u32>> = Arc::new(InFlight::new(1));
+        let Joined::Leader(leader) = flight.join(&request("www")) else {
+            panic!("the first leads");
+        };
+        let open = leader.answer(1);
+        assert!(matches!(flight.join(&request("mail")), Joined::Refused));
+        assert!(matches!(flight.join(&request("www")), Joined::Waiter(_)));
+        drop(open);
+        assert!(flight.is_empty());
+        assert!(matches!(flight.join(&request("mail")), Joined::Leader(_)));
     }
 
     /// A caller its admission refuses opens no slot, so the next caller leads rather than waits

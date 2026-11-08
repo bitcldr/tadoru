@@ -474,9 +474,24 @@ What was built, in `crates/resolver/src/chain.rs`:
   A chase gives `Chase::hear` the bound of each reply. A link it proves from a reply lives no
   longer than that end, however late it proves it, and is not stored where the store of the reply
   was flushed since. A Bogus link keeps `failure_ttl`. A reply of TTL 0 serves the chase that asked
-  it alone (11.05 task 4c).
+  it alone (11.05 task 4c). One window remains: a chase that read the counts just before a flush
+  can still insert its link after the flush has ended, because the counts are not read under the
+  lock that orders the insert against the removal. Task 4f of 11.05 closes it.
 - A chase that would lead a DS or DNSKEY question reads the store again first, and asks nothing
   where the link is there by then (11.05 task 4b).
+- In the chase of the pipeline, a leader that heard a reply keeps its flight open with the reply
+  until its chase ends (`Leader::answer`, which returns an `Answered`), where another chase could
+  use the reply now (`ChainReply::for_chase`). A chase that joins late then reads the reply as a
+  waiter. The walk of the recursive mode keeps `finish`, but it reads the open flights of the store
+  that it shares with the pipeline. The flight keeps its place among the 256 of the store until
+  then, and a chase holds 24 at most, one for each question it may ask. A leader that heard
+  nothing, whose reply does not fit the budget of kept replies, or whose reply no other chase may
+  use, such as one of TTL 0, finishes its flight at once. That budget, `Chain::KEPT_BYTES`, 4 MiB,
+  is one for the whole process, apart from the budget of the links: a reply is charged an upper
+  bound of what it holds, each block rounded as the allocator rounds it, without its OPT record and
+  its additional section, which no chase reads, and the charge goes back when its last holder drops
+  it, a store of an old configuration included. Under a flood of new zones, the flights fill
+  sooner, and a chase then asks alone, as when the flights are full (11.05 task 4d).
 
 ### One machine, two drivers
 
@@ -1304,7 +1319,8 @@ a chase which joins a flight started before a flush hears that reply and stores 
 That stood until 11.05 task 4c. A chain reply now carries the count of flushes of its leader's
 resolution and the epoch of its store, and a chase of another count, or after a flush of the
 store, asks alone rather than use it. A waiter of the answer cache still serves the leader's
-answer.
+answer. The window of a write that read the counts just before a flush stays until task 4f of
+11.05.
 
 ### The switch
 
@@ -1824,15 +1840,19 @@ The order is the build order. Each line is one commit.
       read as an exit, and the client subnet scope lost on some paths. The plan, the reports and
       the ledger were in `/tmp/tadoru-review/chainread/` and `/tmp/tadoru-review/r-cr/`. A new start
       plans a smaller step: the walk stop alone, with no cached partial chain.
-- [ ] A chase that misses the chain store can join the single flight of its chain question after
+- [x] A chase that misses the chain store can join the single flight of its chain question after
       another chase stored the link and left. It then leads a new flight and asks the upstream
-      again: one more DS or DNSKEY question, and the verdict is still right. The flight of the
-      answer cache has the same window between the look and the join. Two ways: (a) on
-      `Joined::Leader`, look in the chain store once more before asking (high risk), or (b) make
-      the test arrange the overlap so that it holds, and narrow the sentence above to chases
-      that join while the leader is in flight. Until then the pipeline test
-      `a_chain_question_is_a_step_of_the_chase_that_asked_it` stays flaky: it fails where the
-      second chase joins after the first left. Found by the work on flaky tests, 2026-11-03.
+      again: one more DS or DNSKEY question, and the verdict is still right. The pipeline closes
+      it: a chase reads the store again before it leads (11.05 task 4b), and a leader keeps each
+      flight that it answered open until its chase ends (task 4d), so the DS question, which proves
+      no link alone, is shared too. The pipeline test
+      `a_chain_question_is_a_step_of_the_chase_that_asked_it` passes 100 times of 100 under load.
+      Found by the work on flaky tests, 2026-11-03.
+- [ ] The walk of the recursive mode has the same window between the step of a chase and its join
+      of the flight: it neither reads the store again before it leads, nor keeps a flight that it
+      answered open, so two walks at once can ask one chain question twice. It reads the open
+      flights of the pipeline, which share its store. A task of its own, if the count of queries
+      is worth it.
 
 ## Testing
 
