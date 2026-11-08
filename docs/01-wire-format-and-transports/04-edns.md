@@ -128,7 +128,7 @@ RFC index, at `partial`.
 | R2  | A server stops its kernel from fragmenting a reply, where safe.   | Not done, for the same reason.                            |
 | R3  | A reply fits the smallest of the client size, the MTU, and 1400. | Done at the default. `edns_answer_payload` (512 to 4096, 1232 by default) caps a UDP reply. A value above 1400 departs from R3 by the operator's choice, and the server does not enforce the path MTU. |
 | R4  | A server that sees a reply exceed the path MTU writes it again.   | Not done.                                                 |
-| R5  | A client advertises at most the MTU and 1400.                    | Done. The upstream client advertises 1232, and only tests change it. |
+| R5  | A client advertises at most the MTU and 1400.                    | Done at the default. `edns_upstream_payload` (512 to 4096, 1232 by default) sets what each query to a forwarder or a server of the walk offers. A value above 1400 departs from R5 by the operator's choice, and the server does not measure the path MTU. The fallback to a smaller size of RFC 6891 section 6.2.5, after a reply that does not arrive, is not done. |
 | R6  | A client drops a fragmented reply without reassembly.            | Not done. The kernel reassembles before the server reads the datagram. |
 | R7  | A client tries another transport once replies get lost.          | Partial. A truncated reply goes again over TCP, and a lost reply does not. |
 

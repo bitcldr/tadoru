@@ -46,6 +46,7 @@ pub struct Server {
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
     edns_answer_payload: u16,
+    edns_upstream_payload: u16,
     ecs_send: Option<tadoru_core::SendBits>,
     ecs_accept: bool,
     ecs_exclude: Vec<dns_proto::Name<'static>>,
@@ -227,6 +228,13 @@ impl Server {
     /// `11-console-parity/06-transport-settings.md`).
     pub fn edns_answer_payload(&self) -> u16 {
         self.edns_answer_payload
+    }
+
+    /// The size that this server offers in the OPT record of each query that it sends: to a
+    /// forwarder, and to each server of the walk (RFC 6891 section 6.2.3,
+    /// `11-console-parity/06-transport-settings.md`).
+    pub fn edns_upstream_payload(&self) -> u16 {
+        self.edns_upstream_payload
     }
 
     /// The bits of a client's address queries carry, or `None` where no option is sent
@@ -644,6 +652,7 @@ impl Server {
         ),
         Rule::of("rate_connections", &[between(Self::RATE_CONNECTIONS)]),
         Rule::of("edns_answer_payload", &[between(Self::EDNS_PAYLOAD)]),
+        Rule::of("edns_upstream_payload", &[between(Self::EDNS_PAYLOAD)]),
         // `off` or a pair of prefix lengths, which is open text.
         Rule::of("ecs_send", &[]),
         Rule::of("ecs_accept", &[Limit::Choices(&["off", "trusted"])]),
@@ -1452,6 +1461,19 @@ impl Server {
                     u16::try_from(bytes).unwrap_or(u16::MAX)
                 }
             },
+            edns_upstream_payload: match raw.edns_upstream_payload {
+                None => defaults.edns_upstream_payload,
+                Some(bytes) => {
+                    let bytes = check::in_range(
+                        file,
+                        "edns_upstream_payload",
+                        bytes,
+                        Self::EDNS_PAYLOAD,
+                        " bytes",
+                    )?;
+                    u16::try_from(bytes).unwrap_or(u16::MAX)
+                }
+            },
             delegation_bytes,
             resolution_deadline: Duration::from_millis(deadline_ms),
             upstream_timeout: Duration::from_millis(timeout_ms),
@@ -2103,6 +2125,8 @@ impl Default for Server {
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
             // The value of DNS Flag Day 2020, which avoids IP fragmentation on most paths.
             edns_answer_payload: dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
+            // The size of RFC 6891 and DNS Flag Day 2020 that `UpstreamClient` offers by default.
+            edns_upstream_payload: dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
             ecs_send: None,
             ecs_accept: false,
             ecs_exclude: Vec::new(),
@@ -2279,6 +2303,7 @@ impl From<&Server> for raw::Server {
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
             edns_answer_payload: Some(u32::from(server.edns_answer_payload)),
+            edns_upstream_payload: Some(u32::from(server.edns_upstream_payload)),
             ecs_send: Some(match server.ecs_send {
                 None => String::from("off"),
                 Some(bits) => format!("{}/{}", bits.v4, bits.v6),
@@ -2953,6 +2978,8 @@ mod tests {
             case("rate_connections", "1000", Some("1001"), ""),
             case("edns_answer_payload", "512", Some("511"), ""),
             case("edns_answer_payload", "4096", Some("4097"), ""),
+            case("edns_upstream_payload", "512", Some("511"), ""),
+            case("edns_upstream_payload", "4096", Some("4097"), ""),
             case("max_concurrent_resolutions", "1", Some("0"), ""),
             case("max_concurrent_resolutions", "1024", Some("1025"), ""),
             case("cache_bytes", "32768", Some("32767"), ""),

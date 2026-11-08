@@ -143,6 +143,31 @@ builder of the forwarding client and the builder of the walking client in the bi
 `edns_upstream_payload`. A revision builds a new client, so it applies there. The fallback without
 OPT of today keeps its rule.
 
+What task 9 built:
+
+- `config::Server::edns_upstream_payload`, 512 to 4096 and 1232 by default, with its rule in
+  `Server::RULES` (the range of `edns_answer_payload`) and its block in the default `server.toml`.
+- `build_forwarding` and `outbound_client` of `tadoru/src/main.rs` call
+  `with_payload_size(settings.edns_upstream_payload())`. The second builds the client of the walk,
+  of priming and of the refresh of a stub that learns its servers. A `[[forward]]` takes the
+  `Resolution` of the forwarding, so it offers the setting too. Each revision builds both clients,
+  so a change applies to the next query. A test drives a real walk from a root hint that a route
+  of `resolver` sends to a server on loopback (the dev feature `test-routes`).
+- The client of the DNS-01 probe of ACME (`client_of` in `tadoru/src/dns01_wait.rs`) offers the
+  setting too (review EU-C-001). A TXT set of a name can hold several values, so its answer can
+  pass 512 bytes, and an operator who lowers the size for a path that drops fragments needs the
+  probe to follow. A test cuts such an answer at 512 and reads it over TCP.
+- The fallback is that of `UpstreamClient` (RFC 6891 section 6.2.2): a FORMERR or a NOTIMP with no
+  OPT record is asked once more with no OPT record, and a FORMERR that carries one is not. The
+  retry runs only where the query does not need the record (`edns_required`): validation off, no
+  DO bit and no client subnet option in the request, and a plain UDP or TCP upstream. Otherwise
+  the refusal fails that attempt (review EU-C-002), as `manual/troubleshooting.md`, "An upstream
+  that does not take EDNS", says. Tests hold both at 1400.
+- On a path that drops fragments, an answer larger than the path is lost each time. The client
+  does not fall back to a smaller size after a reply that does not arrive (RFC 6891 section 6.2.5
+  allows it), and row R5 of `01-wire-format-and-transports/04-edns.md` says so. The manual says
+  it plainly, with its cost to a validated name of a large DNSKEY set (review EU-A-002).
+
 The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
 can be lost, or forged by a fragment attack.
 
@@ -908,10 +933,16 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         setting
       - a revision applies it to the next query, with no new socket
       - control: at 1232, the answers of today [about 300]
-- [ ] 9. `config` and `tadoru`: `edns_upstream_payload`, through `UpstreamClient::with_payload_size`
+- [x] 9. `config` and `tadoru`: `edns_upstream_payload`, through `UpstreamClient::with_payload_size`
       in the builders of the forwarding and the walking clients. Tests: the OPT record of a
       forwarded query and of a query of the walk offers the setting, and the fallback without OPT
       keeps its rule. [about 150]
+- [ ] 9b. `resolver`: the fallback to a smaller size after a timeout, as RFC 6891 section 6.2.5
+      asks. Today a path that drops fragments loses each large answer. The next attempt offers
+      the same size again (review EU-A-002). After a
+      timeout, the next attempt offers about 1232 instead. Tests: a fake upstream that drops each
+      answer over 1232 answers the second attempt, and an upstream that answers at once keeps the
+      size of the setting. [about 120]
 - [ ] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
       and carried to `starts_as_dns`, the writer, both drains and the queue of a transfer. The
       renamed waits of DoQ and HTTP/3. Tests:

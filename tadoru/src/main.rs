@@ -1871,9 +1871,12 @@ fn build_forwarding(
     // The case of each query's name and the source ports it may use are both RFC 5452's
     // protection against a forged answer, and a forwarder copies the question back like any server
     // (`05-recursive-resolver/04-case-randomization.md`).
+    // The size that each query offers in its OPT record, `edns_upstream_payload`, as the walk
+    // offers it (`11-console-parity/06-transport-settings.md`).
     let client = randomising(
         UpstreamClient::new()
             .with_timeout(settings.forwarder_timeout())
+            .with_payload_size(settings.edns_upstream_payload())
             .with_excluded_ports(node.exclude_ports())
             .with_sources(node.outbound_addresses())
             .with_budget(walking.sockets.clone()),
@@ -1959,9 +1962,10 @@ fn walk_of(
     }))
 }
 
-/// The client of the walk, and of the refresh of a stub that learns its servers: the timeout of
-/// `server.toml`, the excluded ports and the source addresses of `node.toml`, the socket budget of
-/// the run, and the random case where `server.toml` asks for it, with the marks both modes share.
+/// The client of the walk, and of the refresh of a stub that learns its servers: the timeout and
+/// the size that each query offers (`edns_upstream_payload`) of `server.toml`, the excluded ports
+/// and the source addresses of `node.toml`, the socket budget of the run, and the random case
+/// where `server.toml` asks for it, with the marks both modes share.
 fn outbound_client(
     settings: &config::Server,
     node: &config::Node,
@@ -1971,6 +1975,7 @@ fn outbound_client(
     randomising(
         UpstreamClient::new()
             .with_timeout(settings.upstream_timeout())
+            .with_payload_size(settings.edns_upstream_payload())
             .with_excluded_ports(node.exclude_ports())
             .with_sources(node.outbound_addresses())
             .with_budget(sockets.clone()),
@@ -4269,6 +4274,315 @@ mod tests {
         let mut asked: Vec<usize> = failing.iter().map(Failing::asked).collect();
         asked.sort_unstable();
         asked
+    }
+
+    /// A server on loopback that keeps the payload size of the OPT record of each query, or
+    /// `None` for a query with no OPT record. Where `rejects_edns` holds, it answers a query with
+    /// an OPT record FORMERR with none, as a server that predates EDNS does, and a query without
+    /// one NOERROR. Else it answers each NOERROR. The question and its case stay.
+    struct Offered {
+        socket: SocketAddr,
+        seen: Arc<std::sync::Mutex<Vec<Option<u16>>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Offered {
+        async fn bind(rejects_edns: bool) -> Self {
+            let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let socket = udp.local_addr().unwrap();
+            let seen: Arc<std::sync::Mutex<Vec<Option<u16>>>> = Arc::default();
+            let recorder = Arc::clone(&seen);
+            let task = tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                while let Ok((len, from)) = udp.recv_from(&mut buffer).await {
+                    let Ok(query) = dns_proto::Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    let offered = query.edns.as_ref().map(|edns| edns.payload_size);
+                    recorder.lock().unwrap().push(offered);
+                    let mut reply = dns_proto::Message::response_to(&query, 512);
+                    if rejects_edns && offered.is_some() {
+                        reply.edns = None;
+                        reply.set_rcode(dns_proto::Rcode::FORMERR);
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = udp.send_to(&out, from).await;
+                }
+            });
+            Self { socket, seen, task }
+        }
+
+        fn seen(&self) -> Vec<Option<u16>> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Offered {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    fn question_of(name: &str) -> resolver::Request<'static> {
+        resolver::Request::new(dns_proto::Question {
+            name: dns_proto::Name::from_text(name).unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        })
+    }
+
+    /// The OPT record of a forwarded query and of a query of the walk offers
+    /// `edns_upstream_payload`, 1232 where the file names none
+    /// (`11-console-parity/06-transport-settings.md`).
+    #[tokio::test]
+    async fn each_upstream_query_offers_the_setting() {
+        for (text, size) in [
+            ("", 1232),
+            ("edns_upstream_payload = 1400\n", 1400),
+            ("edns_upstream_payload = 512\n", 512),
+            ("edns_upstream_payload = 4096\n", 4096),
+        ] {
+            let forwarder = Offered::bind(false).await;
+            let (forwarding, walk) =
+                forwarding_and_walk(&format!("forwarders = [\"{}\"]\n{text}", forwarder.socket));
+            let health = resolver::UpstreamHealth::new(&forwarding.upstreams);
+            forwarding
+                .resolution
+                .resolve(
+                    &question_of("www.example.net"),
+                    &forwarding.upstreams,
+                    &health,
+                )
+                .await
+                .unwrap();
+            assert_eq!(forwarder.seen(), [Some(size)], "forwarded, {text:?}");
+
+            let server = Offered::bind(false).await;
+            walk.resolve(
+                &question_of("www.example.org"),
+                &resolver::Upstream::udp([server.socket]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(server.seen(), [Some(size)], "the walk, {text:?}");
+        }
+    }
+
+    /// A server that answers FORMERR with no OPT record to a query that offered the setting is
+    /// asked once more with no OPT record, as before the setting, on the forwarding and on the
+    /// walk.
+    #[tokio::test]
+    async fn the_fallback_without_opt_keeps_its_rule() {
+        let text = "edns_upstream_payload = 1400\n";
+        let forwarder = Offered::bind(true).await;
+        let (forwarding, walk) =
+            forwarding_and_walk(&format!("forwarders = [\"{}\"]\n{text}", forwarder.socket));
+        let health = resolver::UpstreamHealth::new(&forwarding.upstreams);
+        let reply = forwarding
+            .resolution
+            .resolve(
+                &question_of("www.example.net"),
+                &forwarding.upstreams,
+                &health,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), dns_proto::Rcode::NOERROR);
+        assert_eq!(forwarder.seen(), [Some(1400), None], "forwarded");
+
+        let server = Offered::bind(true).await;
+        let reply = walk
+            .resolve(
+                &question_of("www.example.org"),
+                &resolver::Upstream::udp([server.socket]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.rcode(), dns_proto::Rcode::NOERROR);
+        assert_eq!(server.seen(), [Some(1400), None], "the walk");
+    }
+
+    /// Where the client validates, as the pipeline makes it with the default `dnssec_validation`,
+    /// every query keeps its OPT record: at 1400, an upstream that answers FORMERR with no OPT
+    /// record is asked once, with 1400, and never again without the record (RFC 6891 section
+    /// 6.2.2, review EU-C-002). One attempt, so a retry of the policy does not ask again.
+    #[tokio::test]
+    async fn a_validating_client_never_falls_back_without_opt() {
+        let forwarder = Offered::bind(true).await;
+        let (forwarding, walk) = forwarding_and_walk(&format!(
+            "forwarders = [\"{}\"]\nforwarder_retries = 0\nedns_upstream_payload = 1400\n",
+            forwarder.socket
+        ));
+        let resolution = forwarding.resolution.clone().with_dnssec(true);
+        let health = resolver::UpstreamHealth::new(&forwarding.upstreams);
+        let _ = resolution
+            .resolve(
+                &question_of("www.example.net"),
+                &forwarding.upstreams,
+                &health,
+            )
+            .await;
+        assert_eq!(forwarder.seen(), [Some(1400)], "forwarded");
+
+        let server = Offered::bind(true).await;
+        // The refusal fails the attempt, as `manual/troubleshooting.md` says.
+        let refused = walk
+            .with_dnssec(true)
+            .resolve(
+                &question_of("www.example.org"),
+                &resolver::Upstream::udp([server.socket]),
+            )
+            .await;
+        assert!(
+            format!("{refused:?}").contains("EdnsRefused"),
+            "{refused:?}"
+        );
+        assert_eq!(server.seen(), [Some(1400)], "the walk");
+    }
+
+    /// A real walk of the recursive mode, from a root hint that a route sends to a server on
+    /// loopback, offers the setting in each query that it sends, its priming first (review
+    /// EU-A-003). The server answers nothing useful, so the walk fails, after it asked. The
+    /// route of a walk needs debug assertions.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_walk_from_the_root_offers_the_setting() {
+        let root = Offered::bind(false).await;
+        let raw: config::raw::Server =
+            toml::from_str("resolution = \"recurse\"\nedns_upstream_payload = 1400\n").unwrap();
+        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let hint = std::net::IpAddr::from([192, 0, 2, 1]);
+        let walk = walk_of(&server, &config::Node::default(), &Walking::default())
+            .with_hints(vec![hint])
+            .with_route(hint, root.socket);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let _ = walk
+            .resolve(&question_of("www.example.org"), deadline)
+            .await;
+        let seen = root.seen();
+        assert!(!seen.is_empty(), "the walk asked nothing");
+        assert!(
+            seen.iter().all(|offered| *offered == Some(1400)),
+            "{seen:?}"
+        );
+    }
+
+    /// A server on loopback, over UDP and TCP on one port, that answers each query with
+    /// `count` addresses of the name asked. Over UDP it cuts the answer with TC where it is
+    /// longer than the size that the query offered, and over TCP it sends it whole. It counts the
+    /// queries over TCP.
+    struct Large {
+        socket: SocketAddr,
+        over_tcp: Arc<std::sync::atomic::AtomicUsize>,
+        tasks: [tokio::task::JoinHandle<()>; 2],
+    }
+
+    impl Large {
+        async fn bind(count: u8) -> Self {
+            let (udp, tcp) = loop {
+                let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = udp.local_addr().unwrap().port();
+                if let Ok(tcp) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    break (udp, tcp);
+                }
+            };
+            let socket = udp.local_addr().unwrap();
+            let reply_to = move |bytes: &[u8], room: Option<usize>| -> Vec<u8> {
+                let query = dns_proto::Message::parse(bytes).unwrap();
+                let mut reply = dns_proto::Message::response_to(&query, 4096);
+                let name = query.questions[0].name.clone();
+                reply.answers = (1..=count)
+                    .map(|n| {
+                        dns_proto::Record::new(
+                            name.clone(),
+                            dns_proto::Class::IN,
+                            dns_proto::Ttl::new(60).unwrap(),
+                            dns_proto::RData::A(std::net::Ipv4Addr::new(10, 0, 1, n)),
+                        )
+                    })
+                    .collect();
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                if room.is_some_and(|room| out.len() > room) {
+                    reply.answers.clear();
+                    reply.flags = reply.flags.with_truncated(true);
+                    out.clear();
+                    reply.write(&mut out).unwrap();
+                }
+                out
+            };
+            let by_udp = tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                while let Ok((len, from)) = udp.recv_from(&mut buffer).await {
+                    let Ok(query) = dns_proto::Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    let room = usize::from(query.effective_payload_size(u16::MAX));
+                    let _ = udp
+                        .send_to(&reply_to(&buffer[..len], Some(room)), from)
+                        .await;
+                }
+            });
+            let over_tcp: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+            let counted = Arc::clone(&over_tcp);
+            let by_tcp = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut stream, _)) = tcp.accept().await {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut length = [0u8; 2];
+                    if stream.read_exact(&mut length).await.is_err() {
+                        continue;
+                    }
+                    let mut bytes = vec![0u8; usize::from(u16::from_be_bytes(length))];
+                    if stream.read_exact(&mut bytes).await.is_err() {
+                        continue;
+                    }
+                    let reply = reply_to(&bytes, None);
+                    let mut framed = u16::try_from(reply.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&reply);
+                    let _ = stream.write_all(&framed).await;
+                }
+            });
+            Self {
+                socket,
+                over_tcp,
+                tasks: [by_udp, by_tcp],
+            }
+        }
+    }
+
+    impl Drop for Large {
+        fn drop(&mut self) {
+            for task in &self.tasks {
+                task.abort();
+            }
+        }
+    }
+
+    /// A large answer arrives whole (review EU-C-003). At 4096, an answer of 240 addresses, near
+    /// 4 KB, comes over UDP and is read whole, with no query over TCP. At 1232 the server cuts the
+    /// same answer with TC, and the client reads it whole over TCP.
+    #[tokio::test]
+    async fn a_large_answer_is_read_whole_over_udp_or_after_tc_over_tcp() {
+        for (size, over_tcp) in [(4096, 0), (1232, 1)] {
+            let server = Large::bind(240).await;
+            let (_, walk) = forwarding_and_walk(&format!("edns_upstream_payload = {size}\n"));
+            let reply = walk
+                .resolve(
+                    &question_of("big.example.org"),
+                    &resolver::Upstream::udp([server.socket]),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply.answers.len(), 240, "{size}");
+            assert!(!reply.flags.truncated(), "{size}");
+            assert_eq!(
+                server.over_tcp.load(std::sync::atomic::Ordering::SeqCst),
+                over_tcp,
+                "{size}"
+            );
+        }
     }
 
     /// Where the file names neither key, a forwarder waits `upstream_timeout_ms` and takes
