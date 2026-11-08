@@ -1986,15 +1986,15 @@ says more. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/reco
 there with no lifetime takes the most specific key: `ns_ttl` here, then `ns_ttl` of `[zones]`, then
 `default_ttl` here, then `default_ttl` of `[zones]`.
 
-`record_expiry = true` makes the mark `;expires=` of `records.zone` the expiry time of its record:
-the time at which the record is to leave the zone. Without it, the mark is the text of a comment. It
-is a key of a primary whose records are one file, so a stub and a zone that `$INCLUDE` splits refuse
-it. A change that turns it on is refused where the zone holds an expiry time at or before the time
-of the change, as the server reads the zone with the changes of its journal. It is refused too while
-the clock gate does not trust the clock. This build refuses a change that turns it off, other than a
-rollback. A rollback to a revision without the key is taken, and clears every expiry time. A mark of
-its files stays as the text of a comment, which a later turn on judges again. [The expiry time of a
-record](zones.md#the-expiry-time-of-a-record) says more.
+`record_expiry = true` makes the mark `;expires=` of `records.zone` the expiry time of its
+record: the time at which the record is to leave the zone. Without it, the mark is the text of a
+comment. It is a key of a primary whose records are one file, so a stub and a zone that `$INCLUDE`
+splits refuse it. A change that turns it on is refused where the zone holds an expiry time at or
+before the time of the change. It is refused too while the clock gate does not trust the clock. A
+change that turns it off is refused while the zone holds an expiry time. The server reads the zone
+for both with the changes of its journal. A rollback to a revision without the key is taken, and
+clears every expiry time. A mark of its files stays as the text of a comment, which a later turn
+on judges again. [The expiry time of a record](zones.md#the-expiry-time-of-a-record) says more.
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone

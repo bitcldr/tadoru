@@ -152,10 +152,14 @@ build of today. So a file of today never deletes a record by itself after the up
   time that has passed for one to come (decision 388, review RE-A-006). That refusal stays
   `invalid-configuration`. A start and a restore take what they find and are not judged.
 - The revision that turns the key off, by a `PATCH` or by a hand edit, is refused while the zone at
-  its head holds an expiry time (`expiry-held`). The operator clears the times first. So no expiry
-  time waits in a zone without the key. When the key comes back, no old time comes back with it.
+  its head holds an expiry time (`expiry-held`, a `422` of the type `/problems/expiry-held`). The
+  check replays the journal a second time, over the files read with the key on, so each note keeps
+  where it came from (review RE-C-002). The operator clears the times first. So no expiry time
+  waits in a zone without the key. When the key comes back, no old time comes back with it.
 - A rollback to a revision without the key clears every expiry time of the zone in its transaction,
-  because the zone takes the notes of the target files exactly, and those files hold none.
+  because the zone takes the notes of the target files exactly, and those files hold none. A mark
+  of those files stays there as the text of a comment, so a later turn on judges it as any turn
+  on does (review RE-A-004).
 - The replay, the checkpoint and the export keep the expiry times of a frame whatever the key, as
   data of the zone. The rules above keep the head of a zone without the key free of them.
 - `GET /api/zones/{id}` gives `record_expiry`, so the console knows whether to offer the field.
@@ -947,7 +951,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       keeps the change with no times and no notes, as before. Until task 10, the checkpoint reads
       its text back without the key, so an expiry time of the head still finds no text, and the
       checkpoint is refused rather than lose it.
-- [ ] 10. `config` and `api`: `record_expiry` in `zone.toml`, its checks and its read. The check
+- [x] 10. `config` and `api`: `record_expiry` in `zone.toml`, its checks and its read. The check
       refuses the key on a stub and on a primary that `$INCLUDE` splits. It judges
       `expiry-past-on` and `expiry-held` on the zone at its head, the files and the journal
       replayed. A rollback that turns the key on meets `expiry-past-on`, and a rollback that turns
@@ -966,6 +970,35 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       zone, or no compare of the notes sees an expiry time. The turn-on of the key makes each
       future `;expires=` time of the files a deletion time, which was comment text before, so the
       revision names them, or warns. The warning of `Zone::respaced` names `;expires=` words too.
+
+      What it built, in three commits (decision 388): `record_expiry` of `zone.toml`, off unless
+      set. Every read of a zone gives its files the key, so `checkpoint_reads_as` reads a text
+      back with it, and a checkpoint of a zone with the key writes the expiry time of a frame as a
+      mark in place. A stub refuses the key with any value. A primary that `$INCLUDE` splits
+      refuses `record_expiry = true`, and takes `false`. A change of the key alone keeps the zone
+      unchanged for its journal, which still replays, and the room of the generation keys the
+      bound of the zone by the `zone.toml` as staged and leaves it out of the lower bound of the
+      running revision (review RE-C-001). The warning of a checkpoint that respaces a word names
+      `;refreshed=`, `;expires=` or both (RE-C-003). `ConfigManager::judge` takes the turns of the
+      key against the running generation before the journals replay
+      (`command/record_expiry.rs`). A zone that the parent does not hold had the key off, and a
+      `zone.toml` with the digest of the parent keeps its key, so no file of the parent is read.
+      After the replay, a turn on is `expiry-past-on` where the zone at its head holds an expiry
+      time at or before `now`, and is refused while the clock gate says `Wrong` or
+      `Unconfirmed`. A turn on that is taken logs a warning that names the first five records with
+      a later time and their count, once the generation is active. A turn off reads the files of
+      the revision once more with the key on, and replays the journal over them with the reader
+      of the generation, so the head with the key has the notes of the journal and of the files
+      as each came. A turn off is `expiry-held` while that head holds a time. A rollback that
+      turns the key off judges the head alone, which holds the notes of the files that it puts
+      back, so it clears the times. A turn over a zone stopped for its journal is refused,
+      because nothing reads its head. A start and a restore (`Payload::Adopt`) are not judged.
+      `config::Rule` names the two rules on `ConfigError`, and the API gives them the types
+      `/problems/expiry-past-on` and `/problems/expiry-held` with `setting` `record_expiry`. The
+      other refusals of the key stay `invalid-configuration`. Each names five records at most
+      with their times. `GET /api/zones/{id}` gives `record_expiry` for a primary alone.
+      `manual/zones.md` gains "The expiry time of a record", and `manual/troubleshooting.md` the
+      refusals of the mark and of the key.
 - [ ] 11. `zone`: the rule of the NS record with no expiry time, in the rules of a zone that every
       writer and every check share. The update path ignores the delete of the last such record.
       Tests:

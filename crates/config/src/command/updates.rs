@@ -5268,6 +5268,11 @@ pub(super) struct OneReplay {
 }
 
 impl OneReplay {
+    /// The zone after the replay, where a transaction past the base was replayed.
+    pub(super) fn into_replayed(self) -> Option<zone::Zone> {
+        self.replayed.map(|(zone, _)| zone)
+    }
+
     /// The freeze that stands, where the journal ends in one.
     pub(super) fn frozen(&self) -> Option<zone::journal::Frozen> {
         self.frozen

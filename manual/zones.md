@@ -1176,8 +1176,10 @@ The key holds these rules:
 - A change that turns the key on is refused too while the clock of this machine is wrong or not
   yet set by a time client, as the clock gate says. A clock far behind takes a past time for a
   time that is to come. Turn the key on once the clock is set.
-- This build refuses a change that turns the key off, other than a rollback. Roll back to a
-  revision without the key to turn it off.
+- A change that turns the key off is refused while a record of the zone holds an expiry time, in
+  its files or in its journal. Clear the times first. One hand edit can delete the marks and the
+  key together. So no time waits in a zone without the key, and no old time comes back with the
+  key.
 - A rollback to a revision without the key is taken. It clears every expiry time of the zone,
   because the zone takes the files of that revision, and they hold no time. A mark that those
   files hold stays there as the text of a comment. A later change that turns the key on judges it

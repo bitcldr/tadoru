@@ -2662,7 +2662,8 @@ impl ConfigManager {
                 .unwrap_or(std::time::UNIX_EPOCH);
             gate.clock(wall, std::time::Instant::now())
         });
-        let expiring = self.judge_expiry_turns(expiry_turns, &snapshot, (now, clock))?;
+        let expiring =
+            self.judge_expiry_turns(expiry_turns, (&snapshot, &marks), revision, (now, clock))?;
         // The serve gate of the generation: each zone that it brings to serving with new content,
         // judged against the row of its apex, before anything is staged (ADR-194).
         let gate = self.judge_generation(
