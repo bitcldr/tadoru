@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 61, node: 44, blocking: 17 }
+const COUNTS: Record<SettingsFile, number> = { server: 61, node: 44, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -238,4 +238,39 @@ test("each landed key of the new settings has the text of the table", () => {
     assert.equal(english(`settingsFields.${key}.label`), row[0], `${key}.label`)
     assert.equal(english(`settingsFields.${key}.short`), row[1], `${key}.short`)
   }
+})
+
+// The setting Blocking of the Blocking page (07.01 task 0) takes its words from
+// the table "The setting Blocking and the top bar" of
+// docs/07-parity/03-blocklists.md: the name of the section, the label and the
+// short text in one cell, and the help.
+const BLOCKLISTS = "docs/07-parity/03-blocklists.md"
+
+function blockingSettingRows(): Map<string, string> {
+  const text = readFileSync(new URL(`../../../${BLOCKLISTS}`, import.meta.url), "utf8")
+  const section = text.split("### The setting Blocking and the top bar")[1]?.split("\n###")[0] ?? ""
+  const rows = section
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("| `"))
+    .map((line): [string, string] => {
+      const [key = "", spec = ""] = line
+        .split("|")
+        .slice(1, 3)
+        .map((cell) => cell.trim())
+      return [key.replaceAll("`", ""), spec]
+    })
+  return new Map(rows)
+}
+
+test("the setting Blocking has the words of the table of the setting and the top bar", () => {
+  const rows = blockingSettingRows()
+  assert.equal(english("settingsSections.blocking.enabled"), rows.get("settingsSections.blocking.enabled"))
+  const parts = /^Label "([^"]+)"\. Short text, one sentence \(decision 318\): "([^"]+)"$/.exec(
+    rows.get("settingsFields.blocking.enabled") ?? "",
+  )
+  assert.ok(parts, "the table has no label and short text of settingsFields.blocking.enabled")
+  assert.equal(english("settingsFields.blocking.enabled.label"), parts[1])
+  assert.equal(english("settingsFields.blocking.enabled.short"), parts[2])
+  assert.equal(english("settingsFields.blocking.enabled.help"), rows.get("settingsFields.blocking.enabled.help"))
 })

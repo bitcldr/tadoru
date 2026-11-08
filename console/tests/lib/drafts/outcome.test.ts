@@ -392,3 +392,21 @@ test("afterSave of saved keeps an empty row of a list that the body did not send
   assert.deepEqual(after.draft.edits, { allow_recursion: rows })
   assert.deepEqual(after.conflicts, [])
 })
+
+// The null that turned the switch enabled on is saved as its default, on, so
+// the form shows on and holds no edit until the read again.
+test("afterSave of the switch enabled turned on shows on, with no edit left", () => {
+  const draft = editDraft(newDraft({ enabled: false }, serverTag(41)), "enabled", true)
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { enabled: null })
+  const after = afterSave(
+    "blocking",
+    state(request.draft),
+    request.pending,
+    { kind: "saved", revision: 42, stillStored: [] },
+    rulesOf(readFixture(), "blocking"),
+  )
+  assert.equal(after.draft.base.enabled, true)
+  assert.deepEqual(after.draft.edits, {})
+})

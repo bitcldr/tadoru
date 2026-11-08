@@ -370,6 +370,7 @@
       "diskAndApi": "Disk and API"
     },
     "blocking": {
+      "enabled": "Blocking",
       "answer": "The answer",
       "alsoBlocks": "What else blocks",
       "never": "Never blocked",
@@ -931,6 +932,11 @@
       }
     },
     "blocking": {
+      "enabled": {
+        "label": "Blocking",
+        "short": "Off stops every rule for every device, and a restart keeps it off.",
+        "help": "Off turns blocking off for every device, as a saved change that History lists and a restart keeps. The switch of the top bar turns blocking off for a while, and a restart turns it on again. For example, turn this off on a server that only answers names."
+      },
       "mode": {
         "label": "Answer to a blocked name",
         "short": "What a blocked name gets as its answer.",

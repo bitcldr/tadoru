@@ -65,7 +65,7 @@ test("the addresses show only while the draft holds the mode address", () => {
     keys(fieldsInDraft("blocking", FIELDS, address)).filter((key) => key.startsWith("block_v")),
     ["block_v4", "block_v6"],
   )
-  assert.equal(fieldsInDraft("blocking", FIELDS, read({ mode: "address" })).length, 17)
+  assert.equal(fieldsInDraft("blocking", FIELDS, read({ mode: "address" })).length, 18)
 })
 
 test("the upper limit of min_refresh_minutes is refresh_hours of the draft times 60", () => {

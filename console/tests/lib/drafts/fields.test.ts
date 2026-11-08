@@ -2,7 +2,15 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { FIELDS, type Field, fieldsOf, limitsPhrase, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import {
+  FIELDS,
+  type Field,
+  fieldsOf,
+  limitsPhrase,
+  SECTIONS,
+  type SettingsFile,
+  TABS,
+} from "../../../lib/drafts/fields.ts"
 import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { readFixture } from "../../helpers.ts"
@@ -160,6 +168,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
   blocking: {
+    enabled: ["enabled"],
     answer: ["mode", "block_v4", "block_v6", "answer_ttl_seconds"],
     alsoBlocks: ["cname_blocking", "canary", "private_relay", "block_report"],
     never: ["bypass"],
@@ -175,11 +184,30 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   },
 }
 
+// The settings of the fixture whose entry comes with a later task, each with
+// that task. The fixture of a task comes from the server commit of its server
+// task, and that commit can sit on the server task of a later console task.
+// Until its entry lands, the page shows the setting read-only in "Other
+// settings" (ADR-022). The task that adds the entry takes its key out.
+const WAITING: Record<SettingsFile, Record<string, string>> = {
+  server: { edns_answer_payload: "07.01 task 8" },
+  node: {},
+  blocking: {},
+}
+
 for (const file of FILES) {
   test(`each property of the ${file} schema has an entry`, () => {
     const keys = new Set(keysOf(file))
-    const missing = Object.keys(SCHEMAS[file]).filter((name) => !keys.has(name))
+    const missing = Object.keys(SCHEMAS[file]).filter((name) => !keys.has(name) && !Object.hasOwn(WAITING[file], name))
     assert.deepEqual(missing, [])
+  })
+
+  test(`each ${file} setting that waits for its task is in the schema and has no entry yet`, () => {
+    const keys = new Set(keysOf(file))
+    for (const name of Object.keys(WAITING[file])) {
+      assert.ok(name in SCHEMAS[file], `${name} waits for ${WAITING[file][name]}, but the schema has no such property`)
+      assert.ok(!keys.has(name), `${name} has its entry, so it waits no more`)
+    }
   })
 
   test(`each ${file} entry names a property of the schema`, () => {
@@ -260,12 +288,45 @@ test("fieldsOf with a scope leaves out a key of another file", () => {
   assert.deepEqual(fieldsOf("blocking", ["forward"]), [])
 })
 
-test("blocking.toml has its 17 single settings, and no field for the four lists", () => {
-  assert.equal(fieldsOf("blocking").length, 17)
+test("blocking.toml has its 18 single settings, and no field for the four lists", () => {
+  assert.equal(fieldsOf("blocking").length, 18)
   assert.deepEqual(
     fieldsOf("blocking").filter((field) => LISTS.includes(field.key)),
     [],
   )
+})
+
+// The setting Blocking of docs/07-parity/03-blocklists.md: a switch of
+// BlockingPatch, alone in the first section of the first tab, with the
+// default on from Blocking.
+test("enabled is a switch of BlockingPatch, first in the tab Answers", () => {
+  const [first] = TABS.blocking
+  assert.equal(first?.id, "answers")
+  assert.equal(first.sections[0], "enabled")
+  const [field] = fieldsOf("blocking")
+  assert.ok(field)
+  assert.equal(field.key, "enabled")
+  assert.equal(field.section, "enabled")
+  assert.equal(field.kind, "switch")
+  assert.equal(field.readOnly, false)
+  assert.equal(typeOf(propertyOf(field)), "boolean")
+  const ruled = withRules(field, rulesOf(readFixture(), "blocking"))
+  assert.equal(ruled.initial, true)
+  assert.equal(ruled.restart, false)
+})
+
+// A switch whose on is the default sends on as null (decision 410), so the
+// default of the server must be on.
+test("onIsDefault is only enabled, a switch whose default in the read schema is true", () => {
+  const fields = FIELDS.filter((field) => field.onIsDefault === true)
+  assert.deepEqual(
+    fields.map((field) => field.key),
+    ["enabled"],
+  )
+  for (const field of fields) {
+    assert.equal(field.kind, "switch", field.key)
+    assert.equal(withRules(field, rulesOf(readFixture(), field.file)).initial, true, field.key)
+  }
 })
 
 test("readOnly is true only for api_listen and console_listen", () => {

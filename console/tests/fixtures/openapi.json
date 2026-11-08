@@ -877,7 +877,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            "description": "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
             "headers": {
               "etag": {
                 "schema": {
@@ -906,6 +906,7 @@
                   "bypass": [],
                   "canary": true,
                   "cname_blocking": true,
+                  "enabled": true,
                   "max_compiled_bytes": null,
                   "max_count_drift_percent": null,
                   "max_invalid_percent": null,
@@ -9373,6 +9374,11 @@
             "description": "Whether the names inside an answer are tested as well as the name asked for. On by\ndefault. It catches a tracker reached through an alias of the site that asked for it.",
             "default": true
           },
+          "enabled": {
+            "type": ["boolean", "null"],
+            "description": "Whether blocking is on. `false` turns it off for every client, as a revision that a restart\nkeeps: no rule is tested, and the canary and Private Relay answers are off too. On by\ndefault, and absent means on: a read gives `true` or `false`. A build older than this key\nrefuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`\nturns blocking off in memory beside this, and blocking is in force only where both say on.\nThe lists stay current while it is off.",
+            "default": true
+          },
           "max_compiled_bytes": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -9563,6 +9569,10 @@
           "cname_blocking": {
             "type": ["boolean", "null"],
             "description": "Whether the names inside an answer are tested as well as the name asked for. On by\ndefault. It catches a tracker reached through an alias of the site that asked for it."
+          },
+          "enabled": {
+            "type": ["boolean", "null"],
+            "description": "Whether blocking is on. `false` turns it off for every client, as a revision that a restart\nkeeps: no rule is tested, and the canary and Private Relay answers are off too. On by\ndefault, and absent means on: a read gives `true` or `false`. A build older than this key\nrefuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`\nturns blocking off in memory beside this, and blocking is in force only where both say on.\nThe lists stay current while it is off."
           },
           "max_compiled_bytes": {
             "type": ["integer", "null"],
@@ -13403,6 +13413,14 @@
             "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries.",
             "default": "off"
           },
+          "edns_answer_payload": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The largest answer over UDP that this server sends to a client, in bytes, and the size that\nits answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that\noffers less gets that much, and never less than 512, and a client with no OPT record gets\n512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again\nover TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or\nforged. A larger value also lets a forged query bring back a larger answer to its victim,\nso raise it only where the clients are known.",
+            "default": 1232,
+            "maximum": 4096,
+            "minimum": 512
+          },
           "failure_ttl": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -13762,6 +13780,13 @@
           "ecs_send": {
             "type": ["string", "null"],
             "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries."
+          },
+          "edns_answer_payload": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The largest answer over UDP that this server sends to a client, in bytes, and the size that\nits answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that\noffers less gets that much, and never less than 512, and a client with no OPT record gets\n512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again\nover TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or\nforged. A larger value also lets a forged query bring back a larger answer to its victim,\nso raise it only where the clients are known.",
+            "maximum": 4096,
+            "minimum": 512
           },
           "failure_ttl": {
             "type": ["integer", "null"],

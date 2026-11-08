@@ -97,8 +97,9 @@ export function valueOf(field: Field, input: Input): Parsed {
 // setting with no default goes back to none, so it needs a value that is not
 // empty. The read fills a key that the file leaves out with its default, so
 // a value equal to the default gives no button.
+// A switch whose on is the default goes back by the switch alone.
 export function canReset(field: Field, value: unknown): boolean {
-  if (field.ruled !== true || field.readOnly || field.kind === "table") return false
+  if (field.ruled !== true || field.readOnly || field.kind === "table" || field.onIsDefault === true) return false
   if (value === null || value === undefined) return false
   if (field.initial === undefined) return value !== "" && !(Array.isArray(value) && value.length === 0)
   return !sameValue(value, field.initial)

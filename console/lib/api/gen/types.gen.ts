@@ -315,6 +315,15 @@ export type Blocking = {
      */
     cname_blocking?: boolean | null;
     /**
+     * Whether blocking is on. `false` turns it off for every client, as a revision that a restart
+     * keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
+     * default, and absent means on: a read gives `true` or `false`. A build older than this key
+     * refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`
+     * turns blocking off in memory beside this, and blocking is in force only where both say on.
+     * The lists stay current while it is off.
+     */
+    enabled?: boolean | null;
+    /**
      * The most bytes one source's compiled set may take. 256 mebibytes by default.
      */
     max_compiled_bytes?: number | null;
@@ -466,6 +475,15 @@ export type BlockingPatch = {
      * default. It catches a tracker reached through an alias of the site that asked for it.
      */
     cname_blocking?: boolean | null;
+    /**
+     * Whether blocking is on. `false` turns it off for every client, as a revision that a restart
+     * keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
+     * default, and absent means on: a read gives `true` or `false`. A build older than this key
+     * refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`
+     * turns blocking off in memory beside this, and blocking is in force only where both say on.
+     * The lists stay current while it is off.
+     */
+    enabled?: boolean | null;
     /**
      * The most bytes one source's compiled set may take. 256 mebibytes by default.
      */
@@ -3895,6 +3913,16 @@ export type Server = {
      */
     ecs_send?: string | null;
     /**
+     * The largest answer over UDP that this server sends to a client, in bytes, and the size that
+     * its answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that
+     * offers less gets that much, and never less than 512, and a client with no OPT record gets
+     * 512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again
+     * over TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or
+     * forged. A larger value also lets a forged query bring back a larger answer to its victim,
+     * so raise it only where the clients are known.
+     */
+    edns_answer_payload?: number | null;
+    /**
      * How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
      * and 60 by default.
      */
@@ -4207,6 +4235,16 @@ export type ServerPatch = {
      * clients are on private addresses, which no option carries.
      */
     ecs_send?: string | null;
+    /**
+     * The largest answer over UDP that this server sends to a client, in bytes, and the size that
+     * its answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that
+     * offers less gets that much, and never less than 512, and a client with no OPT record gets
+     * 512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again
+     * over TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or
+     * forged. A larger value also lets a forged query bring back a larger answer to its victim,
+     * so raise it only where the clients are known.
+     */
+    edns_answer_payload?: number | null;
     /**
      * How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
      * and 60 by default.
@@ -5820,7 +5858,7 @@ export type ReadBlockingError = ReadBlockingErrors[keyof ReadBlockingErrors];
 
 export type ReadBlockingResponses = {
     /**
-     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
+     * The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`
      */
     200: Blocking;
 };
