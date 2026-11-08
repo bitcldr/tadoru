@@ -28,6 +28,10 @@ use tokio::task::JoinHandle;
 
 use crate::certificates;
 
+mod watch;
+
+pub(crate) use watch::reload_certificates;
+
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
 /// from a proxy, plain HTTP from a proxy on `doh.sock`, DNS over QUIC, DNS over HTTPS on HTTP/3,
 /// or the management API on a door of `api_listen` or `console_listen`.
@@ -1111,82 +1115,6 @@ impl Listeners {
         Arc::clone(&self.serves)
     }
 
-    /// Read the certificate files of the running revision again, and serve them where their
-    /// content changed. Returns whether the certificate changed.
-    ///
-    /// certbot renews a certificate without telling anybody, so a task calls this every hour
-    /// (`08-encrypted-transports/01-dot.md`). The files are read outside the publishing lock,
-    /// because the lock is for a pointer swap rather than for a disk. The store happens inside
-    /// it, and only if the revision the paths came from is still the running one. A revision
-    /// that landed in between read its own files at its preflight, and a store from the old
-    /// paths would undo it.
-    ///
-    /// A file that fails the checks returns the refusal and stores nothing, so the old
-    /// certificate keeps serving. The same content builds nothing, so the hourly read costs no
-    /// client a full handshake.
-    ///
-    /// One race is left. A revision whose preflight read the files a moment before this read
-    /// them stores what it read at its commit, after this store. If certbot wrote between the
-    /// two reads, the older content serves until the next hour.
-    pub fn reload_certificate(&self, live: &config::Live) -> Result<bool, String> {
-        match self.read_certificate(live) {
-            Some(read) => self.store_certificate(live, read),
-            None => Ok(false),
-        }
-    }
-
-    /// The second half of [`Listeners::reload_certificate`]: store what the files of `revision`
-    /// hold, if that revision still runs and the content changed. A read that failed is stored
-    /// as the problem of the certificate that keeps serving.
-    fn store_certificate(&self, live: &config::Live, read: Reading) -> Result<bool, String> {
-        let Reading {
-            revision,
-            generation,
-            read,
-        } = read;
-        live.while_current(|current| {
-            if current.revision != revision {
-                return Ok(false);
-            }
-            let mut slots = self.slots();
-            // A revision changed the source after the read, so what the read holds belongs to a
-            // source that no longer serves. It could fill a slot that waits for ACME.
-            if slots.generation != generation {
-                return Ok(false);
-            }
-            let served = &mut slots.served;
-            // No certificate is served before the first commit, and that commit reads the files
-            // itself. A certificate from ACME is not read from the files of the revision.
-            let Some(target) = served.as_mut().filter(|served| served.acme.is_none()) else {
-                return Ok(false);
-            };
-            let Some(content) = target.current.as_ref().map(|current| current.content) else {
-                return Ok(false);
-            };
-            let outcome = match read {
-                Err(problem) => Err(problem),
-                Ok(loaded) if loaded.content == content => Ok(false),
-                Ok(loaded) => {
-                    let leaf = loaded.leaf();
-                    Configurations::of(loaded.key).map(|configurations| {
-                        target.store(configurations);
-                        if let Some(current) = target.current.as_mut() {
-                            current.content = loaded.content;
-                            current.validity = loaded.validity;
-                            current.leaf = leaf;
-                        }
-                        true
-                    })
-                }
-            };
-            if let Some(current) = target.current.as_mut() {
-                current.problem = outcome.as_ref().err().cloned();
-            }
-            self.report_on(Some(target));
-            outcome
-        })
-    }
-
     /// How many addresses are being served, for the startup log and a test.
     ///
     /// An address that serves plain DNS and DNS over TLS on two ports counts twice.
@@ -1715,30 +1643,6 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
     match node.acme().map(config::Acme::challenge) {
         Some(config::AcmeChallenge::Http01 { listen }) => listen,
         _ => &[],
-    }
-}
-
-/// What one hourly read of the files found, with the revision and the generation it read under.
-struct Reading {
-    revision: u64,
-    generation: u64,
-    read: Result<certificates::Loaded, String>,
-}
-
-impl Listeners {
-    /// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
-    /// loaded and judged. The generation is read before the files, so a change of source while
-    /// they are read makes the result stale. `None` where the revision names no files.
-    fn read_certificate(&self, live: &config::Live) -> Option<Reading> {
-        let generation = self.source_generation();
-        let snapshot = live.snapshot();
-        let files = snapshot.node.tls_files()?;
-        let read = certificates::load(files).map_err(|refused| refused.to_string());
-        Some(Reading {
-            revision: snapshot.revision,
-            generation,
-            read,
-        })
     }
 }
 
