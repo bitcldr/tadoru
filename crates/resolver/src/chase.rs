@@ -21,7 +21,7 @@ use tadoru_core::{
 
 use crate::alias_chain::{ChainEnd, implies_alias};
 use crate::anchors::{Anchors, TrustAnchors};
-use crate::chain::{Above, Chain, Link, ReplyBound};
+use crate::chain::{Above, Chain, Link, Proved, ReplyBound};
 use crate::delegation::Signer;
 use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
@@ -238,8 +238,9 @@ pub struct Chase {
     heard: HashMap<(Name<'static>, RecordType), Option<HeardReply>>,
     /// The chain questions whose route is a zone that this server holds as primary.
     local: HashSet<(Name<'static>, RecordType)>,
-    /// The zones this chase established. The store keeps them too, where their parent is there.
-    zones: HashMap<Name<'static>, Zone>,
+    /// The zones this chase established, each with what it rests on. The store keeps them too,
+    /// where their parent is there.
+    zones: HashMap<Name<'static>, Kept>,
     /// The zones whose DS evidence on the walk's cut failed its check. Their parent is asked.
     distrusted: HashSet<Name<'static>>,
     asked: usize,
@@ -286,9 +287,66 @@ enum Zone {
     Inside(Name<'static>),
 }
 
-/// A zone just established: its state, how long it lives, and the zone whose proof it rests on.
-/// `None` for the lifetime where the state has none of its own, which is `failure_ttl`.
-type Established = (Zone, Option<Duration>, Option<Name<'static>>);
+/// What the chase knows about one zone, and what that rests on.
+#[derive(Debug, Clone)]
+struct Kept {
+    zone: Zone,
+    basis: Basis,
+}
+
+impl Kept {
+    /// A state that no proof is behind, such as the choice of an operator. It ends now, so nothing
+    /// that rests on it is stored.
+    fn unproved(zone: Zone, now: Instant) -> Self {
+        Self {
+            zone,
+            basis: Basis { ends: Some(now) },
+        }
+    }
+}
+
+/// What a state rests on, which a state proved from it inherits: when its proof ends.
+#[derive(Debug, Clone, Default)]
+struct Basis {
+    /// When the proof ends. A zone proved from this state lives no longer (11.05 task 4e). `None`
+    /// where nothing bounds it.
+    ends: Option<Instant>,
+}
+
+/// A zone just established.
+#[derive(Debug)]
+struct Established {
+    zone: Zone,
+    /// How long it lives. `None` where the state has none of its own, which is `failure_ttl`.
+    lives: Option<Duration>,
+    /// The zone whose proof it rests on.
+    parent: Option<Name<'static>>,
+    /// What the state that proved it rests on: the parent state that the chase used, with the end
+    /// of its proof, and not the parent link that the store holds at the write.
+    above: Basis,
+}
+
+impl Established {
+    /// A state that rests on nothing above it: an anchor, or a cut it crosses.
+    fn alone(zone: Zone, lives: Option<Duration>) -> Self {
+        Self {
+            zone,
+            lives,
+            parent: None,
+            above: Basis::default(),
+        }
+    }
+
+    /// A state proved from `parent`, whose state the chase holds as `above`.
+    fn under(zone: Zone, lives: Option<Duration>, parent: Name<'static>, above: Basis) -> Self {
+        Self {
+            zone,
+            lives,
+            parent: Some(parent),
+            above,
+        }
+    }
+}
 
 /// A proof that passed, with the keys that checked it and the end of their link.
 /// The state of one set, the TTL a Secure set is allowed, and the proof of a set a wildcard made.
@@ -780,7 +838,7 @@ impl Chase {
         };
         if let Some(soa) = soa.filter(|soa| at.is_subdomain_of(soa.name()) && inside(soa.name())) {
             let apex = soa.name().clone();
-            return Ok(self.establish_apex(&apex, trust, now)?.1);
+            return Ok(self.establish_apex(&apex, trust, now)?.1.zone);
         }
         let asked = match &self.speaker {
             Speaker::Zone(asked) => asked.clone(),
@@ -789,10 +847,10 @@ impl Chase {
                     Ok(found) => found?.ok_or(Need::Unresolvable)?,
                     Err(decided) => return decided,
                 };
-                return Ok(self.establish_apex(&apex, trust, now)?.1);
+                return Ok(self.establish_apex(&apex, trust, now)?.1.zone);
             }
         };
-        let (apex, state) = self.establish_apex(&asked, trust, now)?;
+        let (apex, Kept { zone: state, .. }) = self.establish_apex(&asked, trust, now)?;
         if !matches!(state, Zone::Secure { .. }) || at == apex {
             return Ok(state);
         }
@@ -802,7 +860,7 @@ impl Chase {
         };
         match found {
             Some(found) if found != apex && found.is_subdomain_of(&apex) => {
-                Ok(self.establish_apex(&found, trust, now)?.1)
+                Ok(self.establish_apex(&found, trust, now)?.1.zone)
             }
             _ => Ok(state),
         }
@@ -1034,7 +1092,7 @@ impl Chase {
             || self
                 .zones
                 .get(name)
-                .is_some_and(|known| !matches!(known, Zone::Inside(_)))
+                .is_some_and(|kept| !matches!(kept.zone, Zone::Inside(_)))
             || (trust.chains)(name)
                 .get(name, now)
                 .is_some_and(|proved| zone(proved.link()))
@@ -1046,42 +1104,60 @@ impl Chase {
         name: &Name<'static>,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<(Name<'static>, Zone), Need> {
+    ) -> Result<(Name<'static>, Kept), Need> {
         let mut at = name.clone();
         loop {
-            match self.establish(&at, trust, now)? {
+            let kept = self.establish_kept(&at, trust, now)?;
+            match &kept.zone {
                 // Strictly above, so the walk up ends.
-                Zone::Inside(apex) if apex != at && at.is_subdomain_of(&apex) => at = apex,
-                Zone::Inside(_) => return Ok((at, Zone::Bogus(Fault::SignerOutside))),
-                other => return Ok((at, other)),
+                Zone::Inside(apex) if *apex != at && at.is_subdomain_of(apex) => at = apex.clone(),
+                Zone::Inside(_) => {
+                    let zone = Zone::Bogus(Fault::SignerOutside);
+                    return Ok((at, Kept { zone, ..kept }));
+                }
+                _ => return Ok((at, kept)),
             }
         }
     }
 
-    /// Establish one zone by the five steps: the store, an anchor, the parent's evidence, the reply
-    /// to `Z DS`, and the store again.
+    /// The state of one zone, by [`Chase::establish_kept`].
     fn establish(
         &mut self,
         zone: &Name<'static>,
         trust: &Trust<'_>,
         now: Instant,
     ) -> Result<Zone, Need> {
+        self.establish_kept(zone, trust, now).map(|kept| kept.zone)
+    }
+
+    /// Establish one zone by the five steps: the store, an anchor, the parent's evidence, the reply
+    /// to `Z DS`, and the store again. With what the state rests on, which a zone proved from it
+    /// inherits.
+    fn establish_kept(
+        &mut self,
+        zone: &Name<'static>,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) -> Result<Kept, Need> {
         match self.zones.get(zone) {
-            Some(Zone::Secure { expires_at, .. }) if *expires_at <= now => {
+            Some(Kept {
+                zone: Zone::Secure { expires_at, .. },
+                ..
+            }) if *expires_at <= now => {
                 self.zones.remove(zone);
             }
-            Some(known) => return Ok(known.clone()),
+            Some(kept) => return Ok(kept.clone()),
             None => {}
         }
         // Not kept: an operator's choice is not a zone cut, and `holds` reads the zones kept.
         if trust.negative.covering(zone, trust.system_time).is_some() {
-            return Ok(Zone::Insecure(Unsigned::Operator));
+            return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now));
         }
         let chain = (trust.chains)(zone);
         if let Some(proved) = chain.get(zone, now) {
-            let state = state_of(proved.link(), proved.expires_at(), trust);
-            self.zones.insert(zone.clone(), state.clone());
-            return Ok(state);
+            let kept = kept_of(&proved, trust);
+            self.zones.insert(zone.clone(), kept.clone());
+            return Ok(kept);
         }
         let established = match zone.is_root() {
             true => self.anchored(zone, trust, now),
@@ -1090,8 +1166,13 @@ impl Chase {
         // A zone of this server answered the DS or the DNSKEY question of this zone. Not kept, as
         // an operator's choice is not: the zones change with a revision, and no proof is behind
         // this state.
-        let (state, lives, parent) = match established {
-            Err(Need::Local) => return Ok(Zone::Insecure(Unsigned::Operator)),
+        let Established {
+            zone: state,
+            lives,
+            parent,
+            above: rests,
+        } = match established {
+            Err(Need::Local) => return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now)),
             other => other?,
         };
         let link = match &state {
@@ -1131,6 +1212,20 @@ impl Chase {
             }
             (_, state) => (state, lives),
         };
+        // What rests on a parent state lives no longer than the proof of that state, which the
+        // chase used, whatever parent link the store holds at the write (11.05 task 4e).
+        let lives = rests
+            .ends
+            .map_or(lives, |end| lives.min(end.saturating_duration_since(now)));
+        // After every cap, a Secure state ends with its lifetime, so the state this chase judges
+        // by ends with the link it would store.
+        let state = match state {
+            Zone::Secure { keys, expires_at } => Zone::Secure {
+                keys,
+                expires_at: expires_at.min(now + lives),
+            },
+            other => other,
+        };
         // A flush since this resolution started drops the link, as it drops every other write of
         // such a resolution. The answer still goes to the clients that asked.
         // So does a flush of the store of a reply the link rests on, since its leader began to ask:
@@ -1157,12 +1252,17 @@ impl Chase {
         }
         // What the store holds is what this chase uses, so both judge by one expiry. A link the
         // store refused, such as one whose parent another route holds, lives for this chase alone.
-        let state = match chain.get(zone, now) {
-            Some(proved) => state_of(proved.link(), proved.expires_at(), trust),
-            None => state,
+        let kept = match chain.get(zone, now) {
+            Some(proved) => kept_of(&proved, trust),
+            None => Kept {
+                zone: state,
+                basis: Basis {
+                    ends: Some(now + lives),
+                },
+            },
         };
-        self.zones.insert(zone.clone(), state.clone());
-        Ok(state)
+        self.zones.insert(zone.clone(), kept.clone());
+        Ok(kept)
     }
 
     /// The root's key set, proved by an anchor. One of its keys matches an anchor and signed it, or
@@ -1174,19 +1274,21 @@ impl Chase {
         now: Instant,
     ) -> Result<Established, Need> {
         let set = self.key_set(zone)?;
+        let missing = || Established::alone(Zone::Bogus(Fault::DnskeyMissing), None);
         let Some(candidates) = set.and_then(|set| CandidateKeys::new(&set, trust.support)) else {
-            return Ok((Zone::Bogus(Fault::DnskeyMissing), None, None));
+            return Ok(missing());
         };
         let entry = match candidates.match_anchor(&trust.anchors.dnskeys()) {
             DsMatch::Matched(entry) => entry,
-            DsMatch::Unsupported(_) | DsMatch::Unmatched(_) => {
-                return Ok((Zone::Bogus(Fault::DnskeyMissing), None, None));
-            }
+            DsMatch::Unsupported(_) | DsMatch::Unmatched(_) => return Ok(missing()),
         };
         Ok(
             match entry.authenticate(serial_of(trust.wall), &mut self.budget) {
-                Ok((keys, verified)) => secure(keys, seconds(verified.ttl), now, None),
-                Err(unverified) => (zone_fault(unverified, trust.wall), None, None),
+                Ok((keys, verified)) => {
+                    let lives = seconds(verified.ttl);
+                    Established::alone(secure(keys, lives, now), Some(lives))
+                }
+                Err(unverified) => Established::alone(zone_fault(unverified, trust.wall), None),
             },
         )
     }
@@ -1208,7 +1310,7 @@ impl Chase {
             && let Some((signer, evidence)) = cut_evidence(zone, trust, now)
         {
             let found = self.by_evidence(zone, evidence, trust, now)?;
-            if !matches!(found.0, Zone::Bogus(_)) {
+            if !matches!(found.zone, Zone::Bogus(_)) {
                 return Ok(found);
             }
             if let Some(cuts) = trust.cuts {
@@ -1246,20 +1348,37 @@ impl Chase {
     ) -> Option<Established> {
         let mut at = zone.parent().map(Name::into_owned);
         while let Some(name) = at {
+            // A state this chase keeps has no lifetime of its own here, which is `failure_ttl`. One
+            // that the store holds lives as long as its link. Both end by the proof above them.
             let known = match self.zones.get(&name) {
-                Some(known) => Some((known.clone(), None)),
+                Some(kept) => Some((kept.clone(), None)),
                 None => (trust.chains)(&name).get(&name, now).map(|proved| {
                     let left = proved.expires_at().saturating_duration_since(now);
-                    (
-                        state_of(proved.link(), proved.expires_at(), trust),
-                        Some(left),
-                    )
+                    (kept_of(&proved, trust), Some(left))
                 }),
             };
             match known {
-                Some((Zone::Inside(_), _)) | None => at = name.parent().map(Name::into_owned),
-                Some((Zone::Insecure(reason), left)) => {
-                    return Some((Zone::Insecure(reason), left, Some(name)));
+                Some((
+                    Kept {
+                        zone: Zone::Inside(_),
+                        ..
+                    },
+                    _,
+                ))
+                | None => at = name.parent().map(Name::into_owned),
+                Some((
+                    Kept {
+                        zone: Zone::Insecure(reason),
+                        basis,
+                    },
+                    left,
+                )) => {
+                    return Some(Established::under(
+                        Zone::Insecure(reason),
+                        left,
+                        name,
+                        basis,
+                    ));
                 }
                 Some(_) => return None,
             }
@@ -1301,23 +1420,25 @@ impl Chase {
             .max_by_key(|signer| signer.label_count())
             .cloned();
         let Some(parent) = parent else {
-            let (apex, state) = self.parent_state(zone, None, trust, now)?;
-            let state = match state {
+            let (apex, kept) = self.parent_state(zone, None, trust, now)?;
+            let state = match kept.zone {
                 Zone::Secure { .. } if ds.signatures().is_empty() => {
                     Zone::Bogus(Fault::RrsigsMissing)
                 }
                 Zone::Secure { .. } => Zone::Bogus(Fault::SignerOutside),
                 other => other,
             };
-            return Ok((state, None, Some(apex)));
+            return Ok(Established::under(state, None, apex, kept.basis));
         };
+        let outside = || Established::alone(Zone::Bogus(Fault::SignerOutside), None);
         if self.crosses_a_cut(zone, &parent, trust, now) {
-            return Ok((Zone::Bogus(Fault::SignerOutside), None, None));
+            return Ok(outside());
         }
-        let keys = match self.establish(&parent, trust, now)? {
+        let Kept { zone: above, basis } = self.establish_kept(&parent, trust, now)?;
+        let keys = match above {
             Zone::Secure { keys, .. } => keys,
-            Zone::Inside(_) => return Ok((Zone::Bogus(Fault::SignerOutside), None, None)),
-            other => return Ok((other, None, Some(parent))),
+            Zone::Inside(_) => return Ok(outside()),
+            other => return Ok(Established::under(other, None, parent, basis)),
         };
         // The key set is asked for before the DS set is checked, so a chase that goes on after
         // the question checks the DS signature once.
@@ -1325,19 +1446,22 @@ impl Chase {
         let checked = match keys.verify(ds, serial_of(trust.wall), &mut self.budget) {
             Ok(verified) => verified,
             Err(unverified) => {
-                return Ok((zone_fault(unverified, trust.wall), None, Some(parent)));
+                let state = zone_fault(unverified, trust.wall);
+                return Ok(Established::under(state, None, parent, basis));
             }
         };
         let ds_lives = seconds(checked.ttl);
         let Some(candidates) = set.and_then(|set| CandidateKeys::new(&set, trust.support)) else {
-            return Ok((Zone::Bogus(Fault::DnskeyMissing), None, Some(parent)));
+            let state = Zone::Bogus(Fault::DnskeyMissing);
+            return Ok(Established::under(state, None, parent, basis));
         };
         let state = match candidates.match_ds(ds) {
             DsMatch::Matched(entry) => {
                 match entry.authenticate(serial_of(trust.wall), &mut self.budget) {
                     Ok((keys, verified)) => {
                         let lives = ds_lives.min(seconds(verified.ttl));
-                        return Ok(secure(keys, lives, now, Some(parent)));
+                        let state = secure(keys, lives, now);
+                        return Ok(Established::under(state, Some(lives), parent, basis));
                     }
                     Err(unverified) => zone_fault(unverified, trust.wall),
                 }
@@ -1354,7 +1478,7 @@ impl Chase {
                 Unmatched::NoKey | Unmatched::Revoked | Unmatched::Malformed | Unmatched::Algorithm,
             ) => Zone::Bogus(Fault::DnskeyMissing),
         };
-        Ok((state, Some(ds_lives), Some(parent)))
+        Ok(Established::under(state, Some(ds_lives), parent, basis))
     }
 
     /// A denial of DS at `zone`, which the parent P reads with its keys. A cut with no DS makes the
@@ -1370,7 +1494,7 @@ impl Chase {
     ) -> Result<Established, Need> {
         let claim = Claim::Unsigned { cut: zone };
         let Some(parent) = denial::proof_zone(&claim, evidence).cloned() else {
-            let (apex, state) = self.parent_state(zone, soa, trust, now)?;
+            let (apex, Kept { zone: state, basis }) = self.parent_state(zone, soa, trust, now)?;
             let own_side = evidence.sets().iter().any(|set| {
                 set.signatures()
                     .iter()
@@ -1384,22 +1508,24 @@ impl Chase {
                 Zone::Secure { .. } => Zone::Bogus(Fault::RrsigsMissing),
                 other => other,
             };
-            return Ok((state, None, Some(apex)));
+            return Ok(Established::under(state, None, apex, basis));
         };
+        let outside = || Established::alone(Zone::Bogus(Fault::SignerOutside), None);
         if self.crosses_a_cut(zone, &parent, trust, now) {
-            return Ok((Zone::Bogus(Fault::SignerOutside), None, None));
+            return Ok(outside());
         }
-        let keys = match self.establish(&parent, trust, now)? {
+        let Kept { zone: above, basis } = self.establish_kept(&parent, trust, now)?;
+        let keys = match above {
             Zone::Secure { keys, .. } => keys,
-            Zone::Inside(_) => return Ok((Zone::Bogus(Fault::SignerOutside), None, None)),
-            other => return Ok((other, None, Some(parent))),
+            Zone::Inside(_) => return Ok(outside()),
+            other => return Ok(Established::under(other, None, parent, basis)),
         };
         let proved = |proof: Proof, parent: Name<'static>| -> Established {
             let (state, ttl) = match proof {
                 Proof::Proven { ttl } => (Zone::Insecure(Unsigned::Proved), ttl),
                 Proof::OptOut { ttl } => (Zone::Insecure(Unsigned::OptOut), ttl),
             };
-            (state, Some(seconds(ttl)), Some(parent))
+            Established::under(state, Some(seconds(ttl)), parent, basis.clone())
         };
         // The proof that decides is counted. A cut the records do not prove leads to the second
         // claim, so the first counts only where it decides.
@@ -1419,16 +1545,23 @@ impl Chase {
                 let checked = self.check(claim, evidence, &keys, trust);
                 count(tally_of(&claim, evidence, &checked));
                 match checked.map(|(proof, _)| proof) {
-                    Ok(Proof::Proven { ttl }) => (
+                    Ok(Proof::Proven { ttl }) => Established::under(
                         Zone::Inside(parent.clone()),
                         Some(seconds(ttl)),
-                        Some(parent),
+                        parent,
+                        basis.clone(),
                     ),
                     Ok(proof) => proved(proof, parent),
-                    Err(failure) => (state_zone(failed(failure, trust.wall)), None, Some(parent)),
+                    Err(failure) => {
+                        let state = state_zone(failed(failure, trust.wall));
+                        Established::under(state, None, parent, basis.clone())
+                    }
                 }
             }
-            Err(failure) => (state_zone(failed(failure, trust.wall)), None, Some(parent)),
+            Err(failure) => {
+                let state = state_zone(failed(failure, trust.wall));
+                Established::under(state, None, parent, basis.clone())
+            }
         })
     }
 
@@ -1440,7 +1573,7 @@ impl Chase {
         soa: Option<&Name<'static>>,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> Result<(Name<'static>, Zone), Need> {
+    ) -> Result<(Name<'static>, Kept), Need> {
         let parent = match soa {
             Some(owner) if owner != zone && zone.is_subdomain_of(owner) => owner.clone(),
             _ => zone
@@ -1523,17 +1656,21 @@ fn cut_evidence(zone: &Name<'_>, trust: &Trust<'_>, now: Instant) -> Option<(Sig
 }
 
 /// A Secure zone with `keys`, for `lives`.
-fn secure(
-    keys: ZoneKeys,
-    lives: Duration,
-    now: Instant,
-    parent: Option<Name<'static>>,
-) -> Established {
-    let state = Zone::Secure {
+fn secure(keys: ZoneKeys, lives: Duration, now: Instant) -> Zone {
+    Zone::Secure {
         keys: Arc::new(keys),
         expires_at: now + lives,
-    };
-    (state, Some(lives), parent)
+    }
+}
+
+/// The state of a link the store holds, which rests on that link until it ends.
+fn kept_of(proved: &Proved, trust: &Trust<'_>) -> Kept {
+    Kept {
+        zone: state_of(proved.link(), proved.expires_at(), trust),
+        basis: Basis {
+            ends: Some(proved.expires_at()),
+        },
+    }
 }
 
 /// The state of a link the store holds.
@@ -2097,6 +2234,48 @@ mod tests {
             }
         }
 
+        /// Drive `chase` to its end at `now` under `trust`, hearing each reply of this world with
+        /// the bound that `bound` gives its question. `between` sees each question before its
+        /// reply is heard, which is where a test changes the store under the chase.
+        fn drive(
+            &self,
+            chase: &mut Chase,
+            trust: &Trust<'_>,
+            now: Instant,
+            bound: impl Fn(&Question<'_>) -> Option<ReplyBound>,
+            mut between: impl FnMut(&Question<'static>),
+        ) -> Chased {
+            loop {
+                match chase.next(trust, now) {
+                    Chased::Ask(asked) => {
+                        between(&asked);
+                        let key = (asked.name.clone(), asked.qtype);
+                        chase.hear(&asked, self.replies.get(&key), bound(&asked));
+                    }
+                    other => return other,
+                }
+            }
+        }
+
+        /// The trust of [`World::run`], with the store of this world, on `wall`.
+        fn trust<'a>(
+            &'a self,
+            lookup: &'a dyn Fn(&Name<'_>) -> &'a Chain,
+            wall: Wall,
+        ) -> Trust<'a> {
+            Trust {
+                anchors: &self.anchors,
+                chains: lookup,
+                cuts: None,
+                wall,
+                negative: &self.negative,
+                system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+                support: Support::default(),
+                failure_ttl: Duration::from_secs(60),
+                seen: None,
+            }
+        }
+
         /// The verdict on `reply` to `qname qtype`, and the questions asked.
         fn judge(
             &self,
@@ -2266,6 +2445,160 @@ mod tests {
                 !flushed,
                 "{flushed}: the link of sub.example"
             );
+        }
+    }
+
+    /// The DNSKEY set of `signed`, as a Secure link holds it.
+    fn secure_link(signed: &Signed) -> Link {
+        let keys = sets_of(&signed.key_set())
+            .into_iter()
+            .find(|set| set.rtype() == RecordType::DNSKEY)
+            .unwrap();
+        Link::Secure { keys }
+    }
+
+    /// A child ends by the parent proof that the chase used, whatever parent link the store holds
+    /// when the chase writes the child (11.05 task 4e, CR-C-001).
+    ///
+    /// Case a, Secure by DS. The reply to `. DNSKEY` runs out in 60 seconds (T1), and every other in
+    /// an hour. At the question for the keys of `example`, the root is stored and `example` is not
+    /// yet. There the test stores another root link, of an hour (T2). `example` ends at T1, and the
+    /// answer under it lives 60 seconds.
+    ///
+    /// Case b, Insecure from a kept parent. The chase reads `example` Insecure from the store, for
+    /// 30 seconds (T1). At the SOA question of a name in `sub.example`, the test stores another such
+    /// link, of an hour. `sub.example` ends at T1, not at `failure_ttl` (60 seconds).
+    ///
+    /// Control: no other link, and the same ends. Break: drop the cap by the parent state in
+    /// `establish_kept`. Case a then ends at T2, and case b at 60 seconds.
+    #[test]
+    fn a_child_ends_by_the_parent_keys_that_proved_it() {
+        let now = Instant::now();
+        let after = |seconds: u64| now + Duration::from_secs(seconds);
+        for replaced in [false, true] {
+            let world = World::new();
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, world.wall);
+            let root_keys = question(".", RecordType::DNSKEY);
+            let example_keys = question("example", RecordType::DNSKEY);
+            let bound = |asked: &Question<'_>| {
+                let lives = if *asked == root_keys { 60 } else { 3_600 };
+                Some(ReplyBound::new(after(lives), &world.chain))
+            };
+            let mut crossed = false;
+            let ended = world.drive(&mut chase, &trust, now, bound, |asked| {
+                if replaced && *asked == example_keys {
+                    let link = secure_link(&world.root);
+                    assert!(
+                        world
+                            .chain
+                            .insert(Name::root(), link, HOUR, Above::Anchor, now)
+                    );
+                    crossed = true;
+                }
+            });
+            assert_eq!(crossed, replaced, "the barrier was crossed");
+            let Chased::Done(verdict) = ended else {
+                panic!("{replaced}: the chase ended with {ended:?}");
+            };
+            assert_eq!(verdict.validation, Validation::Secure, "{replaced}");
+            assert_eq!(
+                verdict.sets[0].ttl,
+                Some(Ttl::new(60).unwrap()),
+                "{replaced}"
+            );
+            let ends = |apex: &str| world.chain.get(&name(apex), now).map(|p| p.expires_at());
+            let root = if replaced { after(3_600) } else { after(60) };
+            assert_eq!(ends("."), Some(root), "{replaced}: the root link");
+            assert_eq!(ends("example"), Some(after(60)), "{replaced}: case a");
+        }
+        for replaced in [false, true] {
+            let mut world = World::new();
+            for (owner, apex) in [("a.example", "example"), ("b.sub.example", "sub.example")] {
+                let soa = message(
+                    owner,
+                    RecordType::SOA,
+                    Rcode::NOERROR,
+                    vec![],
+                    vec![soa(apex)],
+                );
+                world.reply(owner, RecordType::SOA, soa);
+            }
+            let world = world;
+            let insecure = |lives: Duration| {
+                let link = Link::Insecure(Unsigned::Proved);
+                assert!(
+                    world
+                        .chain
+                        .insert(name("example"), link, lives, Above::Anchor, now)
+                );
+            };
+            insecure(Duration::from_secs(30));
+            let answers = vec![a("a.example"), a("b.sub.example")];
+            let reply = message("a.example", RecordType::A, Rcode::NOERROR, answers, vec![]);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, world.wall);
+            let barrier = question("b.sub.example", RecordType::SOA);
+            let ended = world.drive(
+                &mut chase,
+                &trust,
+                now,
+                |_| None,
+                |asked| {
+                    if replaced && *asked == barrier {
+                        insecure(HOUR);
+                    }
+                },
+            );
+            assert!(matches!(ended, Chased::Done(_)), "{replaced}: {ended:?}");
+            assert_eq!(
+                world
+                    .chain
+                    .get(&name("sub.example"), now)
+                    .map(|p| p.expires_at()),
+                Some(after(30)),
+                "{replaced}: case b"
+            );
+        }
+    }
+
+    /// A Secure state that the store refused ends with the lifetime the chase gave it, after every
+    /// cap, so the state that judges the answers ends with the link that the chase would store
+    /// (11.05 task 4e, CE-P-004). The store is flushed after the replies were heard, so it refuses
+    /// every link. On a clock nobody confirmed, `example` then ends in `INDETERMINATE_TTL`, 30
+    /// seconds. Control: on a checked clock it ends in an hour, the TTL of its replies. Break: drop
+    /// the last cap of the Secure end in `establish_kept`, and the unconfirmed case ends in an hour.
+    #[test]
+    fn a_refused_secure_state_ends_with_its_lifetime() {
+        let now = Instant::now();
+        let serial = SerialTime::from_unix(u64::from(NOW));
+        for (wall, lives) in [
+            (Wall::Checked(serial), 3_600),
+            (Wall::Unconfirmed(serial), 30),
+        ] {
+            let world = World::new();
+            let bound = ReplyBound::new(now + HOUR, &world.chain);
+            world
+                .chain
+                .flush(&tadoru_core::cached::Flush::Below(name("elsewhere")));
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, wall);
+            let ended = world.drive(&mut chase, &trust, now, |_| Some(bound.clone()), |_| {});
+            assert!(matches!(ended, Chased::Done(_)), "{wall:?}: {ended:?}");
+            assert!(world.chain.get(&name("example"), now).is_none(), "{wall:?}");
+            let kept = chase.zones.get(&name("example")).unwrap();
+            let end = now + Duration::from_secs(lives);
+            assert!(
+                matches!(kept.zone, Zone::Secure { expires_at, .. } if expires_at == end),
+                "{wall:?}: {:?}",
+                kept.zone
+            );
+            assert_eq!(kept.basis.ends, Some(end), "{wall:?}");
         }
     }
 
