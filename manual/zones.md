@@ -508,7 +508,9 @@ Each lookup also checks who may read what it found, on every name on the way to 
 in one of your zones must be in a zone whose `query_from` covers the `query_from` of the zone of the
 ANAME. A name that a `[[forward]]` or a stub zone answers needs the `query_from` of the zone of the
 ANAME inside `allow_recursion`, and also inside `encrypted_allow_recursion` where this node has an
-encrypted listener. A name at or below a delegation of your zones counts by the `[[forward]]` or
+encrypted listener. Inside means inside the clients that the list allows, after its deny entries:
+with `allow_recursion = ["10.0.0.0/8", "!10.1.2.0/24"]`, a `query_from` of `10.1.0.0/16` is not
+inside, because `10.1.2.0/24` is a hole in it. A name at or below a delegation of your zones counts by the `[[forward]]` or
 the stub zone that answers it. Otherwise the lookup fails, and the name drops its last addresses
 and answers Not Ready until a lookup passes, because they came by a way that the rule now refuses.
 So an outside alias that changes to point into a narrower zone hands nothing on. A lookup that

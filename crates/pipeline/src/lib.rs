@@ -1537,9 +1537,9 @@ impl Policy {
         };
         // A network covers another where it holds the other whole, as the check of the set reads
         // it for a narrower zone (`config::cross_file`), which errs on the side of the narrowed
-        // zone. A recursion list holds the owner's list where its networks together hold every
-        // address of it ([`dns_proto::IpNet::union_covers`]), as the check of the set reads it for
-        // a route. Review found a list of two halves refused.
+        // zone. A recursion list holds the owner's list where the clients that it allows hold
+        // every address of it, deny entries applied ([`tadoru_core::Recursion::covers`]), as the
+        // check of the set reads it for a route. Review found a list of two halves refused.
         let covers = |outer: &[dns_proto::IpNet], inner: &[dns_proto::IpNet]| {
             inner.iter().all(|net| {
                 outer
@@ -1558,24 +1558,19 @@ impl Policy {
             });
         };
         let open = list_of(home);
-        let mut lists = vec![(RecursionList::Plain, self.settings.recursion.allowed())];
+        let mut lists = vec![(RecursionList::Plain, &self.settings.recursion)];
         if self.settings.encrypted_listener {
-            lists.push((
-                RecursionList::Encrypted,
-                self.settings.encrypted_recursion.allowed(),
-            ));
+            lists.push((RecursionList::Encrypted, &self.settings.encrypted_recursion));
         }
-        let private = |name: &Name<'static>| match lists
-            .iter()
-            .find(|(_, list)| !dns_proto::IpNet::union_covers(list, &open))
-        {
-            Some((list, _)) => Err(Forbidden::Private {
-                name: name.clone(),
-                list: *list,
-                owner: owner.clone(),
-            }),
-            None => Ok(()),
-        };
+        let private =
+            |name: &Name<'static>| match lists.iter().find(|(_, list)| !list.covers(&open)) {
+                Some((list, _)) => Err(Forbidden::Private {
+                    name: name.clone(),
+                    list: *list,
+                    owner: owner.clone(),
+                }),
+                None => Ok(()),
+            };
         for name in names {
             let step = Question {
                 name: name.clone(),
@@ -13168,6 +13163,16 @@ mod tests {
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// A recursion list of the allow entries `nets` alone, which the test holds to be one that
+    /// [`tadoru_core::AccessList::new`] reads. An empty `nets` resolves for nobody.
+    pub(crate) fn allowing(nets: Vec<dns_proto::IpNet>) -> tadoru_core::Recursion {
+        let entries = nets
+            .into_iter()
+            .map(tadoru_core::AccessEntry::allow)
+            .collect();
+        tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
+    }
+
     /// The peer at `address`, which a test writes in a form that is not mapped.
     pub(crate) fn peer(address: SocketAddr) -> PeerAddress {
         PeerAddress::new(address).expect("not mapped")
@@ -13210,7 +13215,7 @@ mod tests {
     /// silently narrow the list, and every test that expects an answer would then fail with a
     /// refusal that names nothing. Found by review.
     fn everybody() -> tadoru_core::Recursion {
-        tadoru_core::Recursion::of(
+        allowing(
             ["0.0.0.0/0", "::/0"]
                 .iter()
                 .map(|text| {
@@ -14817,8 +14822,8 @@ mod tests {
                 .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
                 .collect()
         };
-        let open = || tadoru_core::Recursion::of(nets(&["0.0.0.0/0", "::/0"]));
-        let ten = || tadoru_core::Recursion::of(nets(&["10.0.0.0/8"]));
+        let open = || allowing(nets(&["0.0.0.0/0", "::/0"]));
+        let ten = || allowing(nets(&["10.0.0.0/8"]));
         let narrow = &["192.168.1.0/24"][..];
         let forward = |suffix: &str| {
             tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
@@ -19378,7 +19383,7 @@ mod tests {
 
     /// A recursion list of the ranges written here.
     fn listing(ranges: &[&str]) -> tadoru_core::Recursion {
-        tadoru_core::Recursion::of(
+        allowing(
             ranges
                 .iter()
                 .map(|text| {
@@ -30702,7 +30707,7 @@ mod tests {
         service.reload(
             2,
             Settings {
-                recursion: tadoru_core::Recursion::of(Vec::new()),
+                recursion: allowing(Vec::new()),
                 ..settings_of(&service)
             },
         );
@@ -33673,8 +33678,8 @@ mod tests {
         #[tokio::test]
         async fn the_access_list_reads_the_claimed_client() {
             let service = DnsService::new().built_with(Settings {
-                recursion: tadoru_core::Recursion::of(Vec::new()),
-                encrypted_recursion: tadoru_core::Recursion::of(vec![one("198.51.100.7/32")]),
+                recursion: allowing(Vec::new()),
+                encrypted_recursion: allowing(vec![one("198.51.100.7/32")]),
                 ..zoned_settings()
             });
             let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
@@ -34080,7 +34085,7 @@ mod tests {
         #[tokio::test]
         async fn the_plain_access_list_reads_the_claimed_client() {
             let service = DnsService::new().built_with(Settings {
-                recursion: tadoru_core::Recursion::of(vec![one("192.0.2.10/32")]),
+                recursion: allowing(vec![one("192.0.2.10/32")]),
                 ..zoned_settings()
             });
             let away = named("www.example.com");
@@ -34239,10 +34244,8 @@ mod tests {
                     service()
                         .with_query_log(telemetry.log.clone())
                         .built_with(Settings {
-                            recursion: tadoru_core::Recursion::of(vec![one("192.0.2.10/32")]),
-                            encrypted_recursion: tadoru_core::Recursion::of(vec![one(
-                                "192.0.2.10/32",
-                            )]),
+                            recursion: allowing(vec![one("192.0.2.10/32")]),
+                            encrypted_recursion: allowing(vec![one("192.0.2.10/32")]),
                             rates: tadoru_core::RateLimits::new(2, Vec::new()),
                             clients: Arc::new(super::named("laptop", CLAIMED)),
                             ..zoned_settings()
@@ -34532,7 +34535,7 @@ mod tests {
         async fn a_client_outside_the_list_is_refused_rather_than_dropped() {
             let service = DnsService::new().built_with(Settings {
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
-                recursion: tadoru_core::Recursion::of(Vec::new()),
+                recursion: allowing(Vec::new()),
                 ..zoned_settings()
             });
             let away = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
@@ -35680,7 +35683,7 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    recursion: tadoru_core::Recursion::of(allowed),
+                    recursion: allowing(allowed),
                     zones: zoned(),
                     ..running
                 },
@@ -35700,8 +35703,8 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    recursion: tadoru_core::Recursion::of(Vec::new()),
-                    encrypted_recursion: tadoru_core::Recursion::of(vec![
+                    recursion: allowing(Vec::new()),
+                    encrypted_recursion: allowing(vec![
                         dns_proto::IpNet::parse("192.0.2.10/32").expect("a range"),
                     ]),
                     ..running
@@ -40436,7 +40439,7 @@ mod tests {
                 answering_at(vec![address_of("www.corp.example", [10, 1, 2, 3])]).await;
             let target = Name::from_text("www.corp.example").expect("a name");
             let open = zone::ZoneId::new("open-test").expect("an id");
-            let ten = || tadoru_core::Recursion::of(ranges(&["10.0.0.0/8"]));
+            let ten = || allowing(ranges(&["10.0.0.0/8"]));
             let refused = |list: RecursionList| {
                 Err(Forbidden::Private {
                     name: target.clone(),
@@ -40516,7 +40519,7 @@ mod tests {
                 .expect("the zones this test wrote");
                 let service = DnsService::new().built_with(Settings {
                     zones: Arc::new(zones),
-                    recursion: tadoru_core::Recursion::of(ranges(lists)),
+                    recursion: allowing(ranges(lists)),
                     forwards: tadoru_core::Forwards::of(vec![forward_to_router(
                         "corp.example",
                         upstream,
@@ -40528,6 +40531,70 @@ mod tests {
                     verdict(lookup.await).is_ok(),
                     passes,
                     "{query_from:?} {lists:?}"
+                );
+            }
+        }
+
+        /// The lookup behind a forward reads each recursion list with its deny entries applied
+        /// (ADR-342 point 6), as the check of the set does. A denied subnet inside the
+        /// `query_from` of the owner is a hole, so the lookup is refused. An allow inside that
+        /// deny gives part of it back: refused where a hole is left in the owner's networks, and
+        /// passed where the allow fills them. The encrypted list reads its deny entries too. A
+        /// list with no `!` decides as before.
+        #[tokio::test]
+        async fn a_denied_subnet_inside_the_owner_is_a_hole() {
+            let (upstream, _) =
+                answering_at(vec![address_of("www.corp.example", [10, 1, 2, 3])]).await;
+            let target = Name::from_text("www.corp.example").expect("a name");
+            let open = zone::ZoneId::new("open-test").expect("an id");
+            let signed = |texts: &[&str]| {
+                let entries = texts
+                    .iter()
+                    .map(|text| tadoru_core::AccessEntry::parse(text).expect("an entry"))
+                    .collect();
+                tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
+            };
+            let ten = &["10.0.0.0/8"][..];
+            let holed = &["10.0.0.0/8", "!10.1.2.0/24"][..];
+            let refilled = &["10.0.0.0/8", "!10.1.2.0/24", "10.1.2.0/25"][..];
+            let wide = &["10.1.0.0/16"][..];
+            let narrow = &["10.1.2.0/25"][..];
+            let refused = |list| {
+                Err(Forbidden::Private {
+                    name: target.clone(),
+                    list,
+                    owner: open.clone(),
+                })
+            };
+            for (query_from, plain, encrypted, expected) in [
+                (wide, ten, ten, Ok(Rcode::NOERROR)),
+                (wide, holed, ten, refused(RecursionList::Plain)),
+                (wide, refilled, ten, refused(RecursionList::Plain)),
+                (narrow, refilled, ten, Ok(Rcode::NOERROR)),
+                (narrow, holed, ten, refused(RecursionList::Plain)),
+                (wide, ten, holed, refused(RecursionList::Encrypted)),
+            ] {
+                let zones = zone::Zones::new(
+                    vec![listed("open-test", "open.test.", OPEN, Some(query_from))],
+                    zone::Served::Upstream,
+                )
+                .expect("the zones this test wrote");
+                let service = DnsService::new().built_with(Settings {
+                    zones: Arc::new(zones),
+                    recursion: signed(plain),
+                    encrypted_recursion: signed(encrypted),
+                    encrypted_listener: true,
+                    forwards: tadoru_core::Forwards::of(vec![forward_to_router(
+                        "corp.example",
+                        upstream,
+                    )]),
+                    ..settings()
+                });
+                let lookup = service.flatten_lookup_of(&open, &target, RecordType::A);
+                assert_eq!(
+                    verdict(lookup.await),
+                    expected,
+                    "{query_from:?} {plain:?} {encrypted:?}"
                 );
             }
         }
@@ -41666,7 +41733,7 @@ mod tests {
             assert_eq!(message.rcode(), Rcode::REFUSED);
             assert_eq!(codes(&message), [20]);
             let outside = DnsService::new().built_with(Settings {
-                recursion: tadoru_core::Recursion::of(Vec::new()),
+                recursion: allowing(Vec::new()),
                 ..with_stubs(server, vec![stub("corp.example")], Arc::default())
             });
             let message = answer_from(&outside, &query_for(name, RecordType::A)).await;
@@ -47987,7 +48054,7 @@ mod tests {
         async fn a_client_outside_the_list_gets_the_referral_above_a_stub() {
             let (server, asked) = dc1().await;
             let service = DnsService::new().built_with(Settings {
-                recursion: tadoru_core::Recursion::of(Vec::new()),
+                recursion: allowing(Vec::new()),
                 ..with_stubs(server, vec![stub("lab.example.test")], cut_zone(""))
             });
             let name = b"\x03www\x03lab\x07example\x04test\x00";

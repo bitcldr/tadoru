@@ -1576,9 +1576,7 @@ mod tests {
             pipeline::Settings {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
-                recursion: tadoru_core::Recursion::of(vec![
-                    dns_proto::IpNet::parse("0.0.0.0/0").unwrap(),
-                ]),
+                recursion: crate::testing::allowing(&["0.0.0.0/0"]),
                 ..pipeline::Settings::default()
             },
         );

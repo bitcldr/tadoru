@@ -208,8 +208,12 @@
 #: IPv6 prefix from its provider has global addresses on the inside, and no
 #: default can guess the prefix. Add your own /56 or /64 to this list.
 #:
-#: Up to 64 entries. An empty list resolves for nobody, which is a server that
-#: answers its own zones alone.
+#: An entry that starts with ! denies its range inside a wider entry, so
+#: ["10.0.0.0/8", "!10.1.0.0/16"] leaves out one subnet. For each client, the
+#: entry with the longest prefix that holds it decides.
+#:
+#: Up to 64 entries, deny entries counted. An empty list resolves for nobody,
+#: which is a server that answers its own zones alone.
 
 # allow_recursion = [
 #   "127.0.0.0/8",
@@ -223,7 +227,8 @@
 # ]
 
 #: Which clients this server resolves for when a query arrives over TLS. It
-#: replaces allow_recursion for those queries, and it reads the same entries.
+#: replaces allow_recursion for those queries, and it reads the same entries,
+#: deny entries that start with ! too.
 #:
 #: The default is the same as that of allow_recursion. A phone outside the house
 #: arrives from an address nobody knows in advance, so it needs this list to be

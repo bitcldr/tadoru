@@ -184,6 +184,13 @@ fn seeds() -> Vec<Seed> {
             "listen",
             Some("[\"127.0.0.1:53\"]"),
         ),
+        gives(
+            "node-set-recursion-deny",
+            1,
+            node,
+            "allow_recursion",
+            Some("[\"10.0.0.0/8\", \"!10.1.0.0/16\", \"10.1.2.0/24\"]"),
+        ),
         gives("blocking-set", 2, blocking, "refresh_hours", Some("12")),
         gives("blocking-set-source", 2, blocking, "source", Some(source)),
         gives("blocking-unset-source", 2, TWO_SOURCES, "source", None),

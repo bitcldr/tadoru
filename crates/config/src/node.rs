@@ -927,17 +927,11 @@ impl Node {
         // an operator still uses for its own zones.
         let recursion = match raw.allow_recursion {
             None => defaults.recursion,
-            Some(entries) => {
-                tadoru_core::Recursion::of(client_ranges(file, "allow_recursion", &entries)?)
-            }
+            Some(entries) => recursion_list(file, "allow_recursion", &entries)?,
         };
         let encrypted_recursion = match raw.encrypted_allow_recursion {
             None => defaults.encrypted_recursion,
-            Some(entries) => tadoru_core::Recursion::of(client_ranges(
-                file,
-                "encrypted_allow_recursion",
-                &entries,
-            )?),
+            Some(entries) => recursion_list(file, "encrypted_allow_recursion", &entries)?,
         };
         let rate_bypass = match raw.rate_bypass {
             None => defaults.rate_bypass,
@@ -1575,13 +1569,6 @@ fn allowed_ports(excluded: &[std::ops::RangeInclusive<u16>]) -> u32 {
         .fold(0, |count, _| count + 1)
 }
 
-/// A list of client addresses and subnets, as `setting` holds them: at most
-/// [`MAX_ALLOW_RECURSION`] entries, each one an address or a canonical subnet, none written in
-/// the IPv4-mapped form, and none named twice.
-///
-/// One reader for every such list, so `allow_recursion` and `rate_bypass` refuse the same
-/// things. An IPv4 entry written as an IPv6 one matches no client, so in a bypass list it reads
-/// like a rule and exempts nobody.
 /// `outbound_addresses`, read and checked: at most [`MAX_ALLOW_RECURSION`] entries, each one
 /// address of this machine rather than a range.
 ///
@@ -1729,21 +1716,19 @@ fn holds_every_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
     false
 }
 
+/// A list of client addresses and subnets, as `setting` holds them: at most
+/// [`MAX_ALLOW_RECURSION`] entries, each one an address or a canonical subnet, none written in
+/// the IPv4-mapped form, and none named twice.
+///
+/// One reader for every such list, so `allow_recursion` and `rate_bypass` refuse the same
+/// things. An IPv4 entry written as an IPv6 one matches no client, so in a bypass list it reads
+/// like a rule and exempts nobody.
 pub(crate) fn client_ranges(
     file: &Path,
     setting: &str,
     entries: &[String],
 ) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
-    if entries.len() > MAX_ALLOW_RECURSION {
-        return Err(ConfigError::invalid(
-            file,
-            setting,
-            format!(
-                "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
-                entries.len()
-            ),
-        ));
-    }
+    within_the_limit(file, setting, entries)?;
     let mut ranges: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
     for entry in entries {
         let range = dns_proto::IpNet::parse(entry).ok_or_else(|| {
@@ -1766,6 +1751,54 @@ pub(crate) fn client_ranges(
         ranges.push(range);
     }
     Ok(ranges)
+}
+
+/// Refuse a list of more than [`MAX_ALLOW_RECURSION`] entries, before a reader looks at any of
+/// them.
+fn within_the_limit(file: &Path, setting: &str, entries: &[String]) -> Result<(), ConfigError> {
+    if entries.len() > MAX_ALLOW_RECURSION {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "holds {} entries, and this file carries {MAX_ALLOW_RECURSION}",
+                entries.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// A recursion list, as `setting` holds it: the entries of [`client_ranges`], each of which can
+/// start with `!` to deny its range (ADR-342), read into a [`tadoru_core::Recursion`].
+///
+/// The count is checked first, so a long list never reaches [`tadoru_core::AccessList::new`],
+/// which compares every pair of entries. Each entry then meets the checks of an allow entry,
+/// whatever its sign: a range with a bit outside its prefix, and a range in the IPv4-mapped form.
+/// Then the list meets the refusals of [`tadoru_core::AccessProblem`]: a range named twice, an
+/// allow and a deny of one range, a list of deny entries alone, and a deny entry that does not
+/// change what the list allows.
+fn recursion_list(
+    file: &Path,
+    setting: &str,
+    entries: &[String],
+) -> Result<tadoru_core::Recursion, ConfigError> {
+    within_the_limit(file, setting, entries)?;
+    let mut read = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let parsed = tadoru_core::AccessEntry::parse(entry).ok_or_else(|| {
+            ConfigError::invalid(
+                file,
+                setting,
+                format!("{entry} is not an address or a subnet"),
+            )
+        })?;
+        check::not_a_mapped_range(file, setting, entry, parsed.net)?;
+        read.push(parsed);
+    }
+    let list = tadoru_core::AccessList::new(read)
+        .map_err(|problem| ConfigError::invalid(file, setting, problem.to_string()))?;
+    Ok(tadoru_core::Recursion::of(list))
 }
 
 impl From<&Node> for raw::Node {
@@ -1820,16 +1853,17 @@ impl From<&Node> for raw::Node {
                 .as_ref()
                 .map(|name| name.to_string().trim_end_matches('.').to_owned()),
             advertise_encrypted: Some(node.advertise_encrypted),
+            // Each entry with its sign, so a deny entry survives each write of a generation.
             encrypted_allow_recursion: Some(
                 node.encrypted_recursion
-                    .allowed()
+                    .entries()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
             ),
             allow_recursion: Some(
                 node.recursion
-                    .allowed()
+                    .entries()
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
@@ -2925,7 +2959,7 @@ mod tests {
     fn recursion_defaults_to_loopback_and_the_private_ranges() {
         let node = parse("").unwrap();
         assert_eq!(
-            node.recursion().allowed().len(),
+            node.recursion().entries().len(),
             tadoru_core::Recursion::DEFAULTS.len()
         );
         assert!(node.recursion().allows("192.168.1.10".parse().unwrap()));
@@ -2984,7 +3018,7 @@ mod tests {
     #[test]
     fn a_written_recursion_list_is_the_whole_list() {
         let node = parse(r#"allow_recursion = ["192.168.5.0/24", "2001:db8:20::/64"]"#).unwrap();
-        assert_eq!(node.recursion().allowed().len(), 2);
+        assert_eq!(node.recursion().entries().len(), 2);
         assert!(node.recursion().allows("192.168.5.7".parse().unwrap()));
         assert!(node.recursion().allows("2001:db8:20::1".parse().unwrap()));
         assert!(
@@ -2998,7 +3032,7 @@ mod tests {
     #[test]
     fn an_empty_recursion_list_is_accepted_and_holds_nobody() {
         let node = parse("allow_recursion = []").unwrap();
-        assert!(node.recursion().allowed().is_empty());
+        assert!(node.recursion().entries().is_empty());
         assert!(!node.recursion().allows("127.0.0.1".parse().unwrap()));
     }
 
@@ -3026,6 +3060,198 @@ mod tests {
             error.to_string().contains(&MAX_ALLOW_RECURSION.to_string()),
             "{error}"
         );
+    }
+
+    /// A deny entry survives a write and a read of a generation (ADR-342 point 6). The answer of
+    /// `GET /api/node` and `tadoru config show` come from [`raw::Node::from`], and a `PATCH` sends
+    /// that value back through [`crate::edit_text`]. Each entry keeps its sign, in the order of the
+    /// file, in both lists.
+    #[test]
+    fn a_deny_entry_survives_a_write_and_a_read() {
+        let written =
+            r#"["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24", "fd00::/8", "!fd00:1::/32"]"#;
+        let text = format!("allow_recursion = {written}\nencrypted_allow_recursion = {written}\n");
+        let node = parse(&text).unwrap();
+        let expected = [
+            "10.0.0.0/8",
+            "!10.1.0.0/16",
+            "10.1.2.0/24",
+            "fd00::/8",
+            "!fd00:1::/32",
+        ];
+        for list in [node.recursion(), node.encrypted_recursion()] {
+            let entries: Vec<String> = list.entries().iter().map(ToString::to_string).collect();
+            assert_eq!(entries, expected);
+            assert!(!list.allows("10.1.5.1".parse().unwrap()));
+            assert!(list.allows("10.1.2.1".parse().unwrap()));
+        }
+
+        let shape = toml::to_string(&raw::Node::from(&node)).unwrap();
+        let back = parse(&shape).unwrap();
+        assert_eq!(back, node, "the round trip changed it\n{shape}");
+
+        for setting in ["allow_recursion", "encrypted_allow_recursion"] {
+            let shown = crate::setting_value_of(FILE, &text, setting)
+                .unwrap()
+                .expect("a value");
+            let shown: Vec<&str> = shown
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|entry| entry.as_str().expect("a string"))
+                .collect();
+            assert_eq!(shown, expected, "{setting}");
+
+            // The value shown, sent back as a `PATCH` would send it, writes the same list.
+            let value = toml::Value::Array(
+                shown
+                    .iter()
+                    .map(|entry| toml::Value::String((*entry).to_owned()))
+                    .collect(),
+            );
+            let edited = crate::edit_text(
+                Path::new(FILE),
+                "",
+                &crate::Payload::Set {
+                    path: FILE.into(),
+                    setting: setting.to_owned(),
+                    value: value.to_string(),
+                },
+            )
+            .unwrap();
+            let read = parse(&edited).unwrap();
+            let list = match setting {
+                "allow_recursion" => read.recursion(),
+                _ => read.encrypted_recursion(),
+            };
+            assert_eq!(list, node.recursion(), "{setting}\n{edited}");
+        }
+    }
+
+    /// A deny entry meets the checks of an allow entry, and the list meets the refusals of
+    /// [`tadoru_core::AccessList::new`], each of them naming the setting. Both lists refuse the
+    /// same entries.
+    #[test]
+    fn what_a_recursion_list_of_deny_entries_refuses() {
+        for setting in ["allow_recursion", "encrypted_allow_recursion"] {
+            for (entries, said) in [
+                (
+                    r#""10.0.0.0/8", "!10.1.0.1/16""#,
+                    "!10.1.0.1/16 is not an address",
+                ),
+                (r#""10.0.0.0/8", "!!10.1.0.0/16""#, "is not an address"),
+                (r#""10.0.0.0/8", "! 10.1.0.0/16""#, "is not an address"),
+                (r#""::/0", "!::ffff:10.1.0.0/112""#, "IPv4"),
+                (r#""10.0.0.0/8", "!10.0.0.0/8""#, "both allowed and denied"),
+                (r#""!10.1.0.0/16""#, "every entry is a deny entry"),
+                (
+                    r#""10.0.0.0/8", "!192.168.0.0/16""#,
+                    "inside no allow entry",
+                ),
+                (
+                    r#""10.0.0.0/8", "!10.1.0.0/16", "!10.1.2.0/24""#,
+                    "which denies it already",
+                ),
+                (
+                    r#""10.0.0.0/8", "!10.1.0.0/16", "10.1.0.0/17", "10.1.128.0/17""#,
+                    "removing it changes nothing",
+                ),
+                (
+                    r#""10.0.0.0/8", "!10.1.0.0/16", "!10.1.0.0/16""#,
+                    "named twice",
+                ),
+            ] {
+                let error = parse(&format!("{setting} = [{entries}]"))
+                    .expect_err(entries)
+                    .to_string();
+                assert!(
+                    error.contains(setting) && error.contains(said),
+                    "{setting} = [{entries}]: {error}"
+                );
+            }
+        }
+    }
+
+    /// The other lists of client rules take no deny entry (ADR-342 point 7): `rate_bypass`,
+    /// `ecs_trust` and `query_from` of `[zones]` refuse an entry that starts with `!`.
+    #[test]
+    fn the_other_lists_of_client_rules_take_no_deny_entry() {
+        for setting in ["rate_bypass", "ecs_trust"] {
+            let error = parse(&format!(r#"{setting} = ["10.0.0.0/8", "!10.1.0.0/16"]"#))
+                .expect_err(setting)
+                .to_string();
+            assert!(
+                error.contains("!10.1.0.0/16 is not an address or a subnet"),
+                "{setting}: {error}"
+            );
+        }
+        let entries = ["10.0.0.0/8".to_owned(), "!10.1.0.0/16".to_owned()];
+        let error = client_ranges(Path::new("server.toml"), "zones.query_from", &entries)
+            .expect_err("a deny entry")
+            .to_string();
+        assert!(error.contains("is not an address or a subnet"), "{error}");
+    }
+
+    /// The limit of 64 entries counts both kinds, and a list over it is refused with the error of
+    /// the count before [`tadoru_core::AccessList::new`] runs (review AL-A-005). The list of 65
+    /// here is 65 deny entries alone, which that call refuses for another reason, so the error of
+    /// the count shows that the count came first.
+    #[test]
+    fn the_limit_of_a_recursion_list_is_checked_before_the_list() {
+        let denies = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|n| format!("\"!10.{}.{}.0/24\"", n / 256, n % 256))
+                .collect()
+        };
+        for setting in ["allow_recursion", "encrypted_allow_recursion"] {
+            let error = parse(&format!(
+                "{setting} = [{}]",
+                denies(MAX_ALLOW_RECURSION + 1).join(", ")
+            ))
+            .expect_err("a list past the cap")
+            .to_string();
+            assert!(
+                error.contains(&format!("holds {} entries", MAX_ALLOW_RECURSION + 1)),
+                "{setting}: {error}"
+            );
+            // 64 entries with deny entries among them is read.
+            let mut full = vec!["\"10.0.0.0/8\"".to_owned()];
+            full.extend(denies(MAX_ALLOW_RECURSION - 1));
+            let node = parse(&format!("{setting} = [{}]", full.join(", "))).unwrap();
+            let list = match setting {
+                "allow_recursion" => node.recursion(),
+                _ => node.encrypted_recursion(),
+            };
+            assert_eq!(list.entries().len(), MAX_ALLOW_RECURSION);
+        }
+    }
+
+    /// Control: a list with no `!` decides as it did. Each entry allows its range, an address that
+    /// no entry holds is outside, and the list writes back as it was written.
+    #[test]
+    fn a_recursion_list_with_no_deny_entry_decides_as_before() {
+        let node =
+            parse(r#"allow_recursion = ["192.168.5.0/24", "10.0.0.1", "fd00::/8"]"#).unwrap();
+        for (client, allowed) in [
+            ("192.168.5.7", true),
+            ("10.0.0.1", true),
+            ("10.0.0.2", false),
+            ("fd12::1", true),
+            ("2001:db8::1", false),
+        ] {
+            assert_eq!(
+                node.recursion().allows(client.parse().unwrap()),
+                allowed,
+                "{client}"
+            );
+        }
+        let written: Vec<String> = node
+            .recursion()
+            .entries()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(written, ["192.168.5.0/24", "10.0.0.1", "fd00::/8"]);
     }
 
     /// An empty string is a decision, and a missing line is not.

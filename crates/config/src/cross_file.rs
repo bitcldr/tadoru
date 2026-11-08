@@ -1191,9 +1191,10 @@ fn no_aname_target_is_narrower_than_its_owner(
 /// no list. A stopped zone, a zone turned off, and an owner that a deeper zone answers for flatten
 /// nothing, as the two checks above read them.
 ///
-/// A list holds the owner's `query_from` where its networks together hold every address of it
-/// ([`dns_proto::IpNet::union_covers`]): two halves of a network hold the network. Review found
-/// a network that only one entry may hold.
+/// A list holds the owner's `query_from` where the clients that it allows hold every address of
+/// it, deny entries applied ([`tadoru_core::Recursion::covers`], ADR-342 point 6): two halves of
+/// a network hold the network, and a denied subnet inside it is a hole. Review found a network
+/// that only one entry may hold.
 ///
 /// The refusal names the master file of the owner, the target, the route and the list. It names
 /// the narrower `query_from` and a target of the ordinary route first, because a recursion list of
@@ -1205,13 +1206,9 @@ fn no_private_aname_route_serves_a_wider_owner(
     zones: &Zones,
     stubs: &zone::Stubs,
 ) -> Result<(), ConfigError> {
-    let covers = dns_proto::IpNet::union_covers;
-    let mut lists = vec![("allow_recursion", node.recursion().allowed())];
+    let mut lists = vec![("allow_recursion", node.recursion())];
     if node.encrypted_listener() {
-        lists.push((
-            "encrypted_allow_recursion",
-            node.encrypted_recursion().allowed(),
-        ));
+        lists.push(("encrypted_allow_recursion", node.encrypted_recursion()));
     }
     for zone in zones.iter().filter(|zone| {
         zone.stopped().is_none() && zone.enabled() && zone.origin() == zone::Origin::Operator
@@ -1220,7 +1217,7 @@ fn no_private_aname_route_serves_a_wider_owner(
             .overrides()
             .query_from()
             .unwrap_or(server.zone_defaults().query_from());
-        let Some((list, _)) = lists.iter().find(|(_, list)| !covers(list, open)) else {
+        let Some((list, _)) = lists.iter().find(|(_, list)| !list.covers(open)) else {
             continue;
         };
         for owner in zone.anames() {
@@ -2426,6 +2423,79 @@ mod tests {
             ) && said.contains("a name that the ordinary route answers")
                 && said.contains("open resolver"),
             "{said}"
+        );
+    }
+
+    /// The check of a private route reads each recursion list with its deny entries applied
+    /// (ADR-342 point 6). A denied subnet inside the `query_from` of the owner is a hole, so the
+    /// route is refused. An allow inside that deny gives part of it back: the route stays refused
+    /// where a hole is left in the owner's networks, and passes where the allow fills the owner's
+    /// networks whole. The encrypted list reads its deny entries too. A list with no `!` decides as
+    /// before.
+    #[test]
+    fn a_denied_subnet_inside_the_owner_is_a_hole() {
+        let lines = "@ IN ANAME lb.example.net.\n";
+        let owner = |list: &[&str]| {
+            Zones::new(
+                vec![listed_zone("home.arpa", lines, Some(list))],
+                zone::Served::Upstream,
+            )
+            .expect("the zones this test wrote")
+        };
+        let forward = server(
+            "resolution = \"recurse\"\n[[forward]]\nsuffix = \"example.net\"\n\
+             to = [\"192.168.1.1\"]\n",
+        );
+        let none = zone::Stubs::default();
+        let refused = |node_text: &str, list: &[&str]| {
+            check_zones(
+                root(),
+                Some(&node(node_text)),
+                &forward,
+                &owner(list),
+                &none,
+            )
+            .err()
+            .map(|error| error.to_string())
+        };
+        let wide: &[&str] = &["10.1.0.0/16"];
+        let narrow: &[&str] = &["10.1.2.0/25"];
+        let plain = |entries: &str| format!("allow_recursion = [{entries}]\n");
+        assert_eq!(
+            refused(&plain("\"10.0.0.0/8\""), wide),
+            None,
+            "no deny entry"
+        );
+        let holed = plain("\"10.0.0.0/8\", \"!10.1.2.0/24\"");
+        let said = refused(&holed, wide).expect("a denied subnet inside the owner");
+        assert!(
+            said.contains("allow_recursion does not cover the query_from of zone home-arpa"),
+            "{said}"
+        );
+        let refilled = plain("\"10.0.0.0/8\", \"!10.1.2.0/24\", \"10.1.2.0/25\"");
+        assert!(refused(&refilled, wide).is_some(), "a hole is left");
+        assert_eq!(
+            refused(&refilled, narrow),
+            None,
+            "the allow fills the owner"
+        );
+        assert!(
+            refused(&holed, narrow).is_some(),
+            "the owner lies in the deny"
+        );
+
+        let encrypted = "allow_recursion = [\"10.0.0.0/8\"]\n\
+             encrypted_allow_recursion = [\"10.0.0.0/8\", \"!10.1.2.0/24\"]\n";
+        let listening = format!("{encrypted}http_socket = true\n");
+        let said = refused(&listening, wide).expect("a deny of the encrypted list");
+        assert!(
+            said.contains("encrypted_allow_recursion does not cover"),
+            "{said}"
+        );
+        assert_eq!(
+            refused(encrypted, wide),
+            None,
+            "no listener of the encrypted list"
         );
     }
 
