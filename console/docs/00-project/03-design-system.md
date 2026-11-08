@@ -16,12 +16,15 @@ blocked query stops at the rule that blocked it. Every other surface stays quiet
 The console uses the neutral theme of shadcn: white, black and grays, in light and dark. The
 maintainer chose it on 2026-10-18, in place of the indigo theme of the first draft. The shadcn
 tokens (`background`, `foreground`, `primary`, `muted`, `accent`, `border`, `sidebar` and the
-others) keep their shadcn values. Three state colors carry meaning only.
+others) keep their shadcn values, with one exception. The light `muted-foreground` is `#707070`,
+darker than the `oklch(0.556 0 0)` of shadcn (about `#737373`), because that gray gives text
+4.34:1 on `muted`, below the quality floor. The dark `muted-foreground` keeps its shadcn value.
+Three state colors carry meaning only.
 
 | Token     | Light     | Dark      | Use                       |
 | --------- | --------- | --------- | ------------------------- |
 | `pine`    | `#2E7A57` | `#6FC29A` | Answered, secure, healthy |
-| `ochre`   | `#A86F12` | `#E0B055` | Stale, waiting, degraded  |
+| `ochre`   | `#976100` | `#E0B055` | Stale, waiting, degraded  |
 | `crimson` | `#B0263B` | `#F07A8A` | Blocked, failed, refused  |
 
 A state color marks its state and nothing else. It is never decoration. A state also has a word or
@@ -193,5 +196,7 @@ These are the marks of a generated design:
 
 - Every page works at 360 px wide.
 - Every control has a visible keyboard focus.
-- Text meets WCAG 2.1 AA contrast in both themes.
+- Text meets WCAG 2.1 AA contrast in both themes: 4.5:1 for body text. `tests/app/contrast.test.ts`
+  computes the ratio of each state color and of `muted-foreground` on each surface and tint of
+  `app/globals.css`, so a change of a color that drops text below the floor fails the test.
 - Every page has a loading state, an empty state and an error state.
