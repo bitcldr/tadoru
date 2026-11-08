@@ -330,6 +330,20 @@ listeners reads `encrypted_allow_recursion`. The client the proxy names is the c
 list, for the rate limits, for the client table and for the query log. A proxy in `http_trust` is
 not held to the cap of connections per client, because it carries the connections of many.
 
+A list whose allow entries together hold every address of a family is refused, such as
+`["0.0.0.0/0"]`, `["0.0.0.0/1", "128.0.0.0/1"]` or `["::/0"]`. Any machine that reaches a DoH
+listener could then name a client of your network, and so get past `encrypted_allow_recursion`,
+the client rules, the bypass list of blocking and the limits of each client. A deny entry beside
+such a list does not change that. A build before this one took such a list, so a `node.toml` that
+loaded before stops the start after the upgrade.
+[Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives the
+message. Name the reverse proxies instead, by address or by their own subnet.
+
+That refusal catches a list that names a whole family, and nothing narrower. It does not keep a
+wide list out: `["2000::/3"]` holds every global unicast IPv6 address, and `["0.0.0.0/1",
+"128.0.0.0/2", "192.0.0.0/3"]` every unicast IPv4 address, and both load. Name the reverse
+proxies alone, by address or by their own small subnet.
+
 An entry of `http_trust` that starts with `!` is a deny entry, as in [Who gets
 recursion](#who-gets-recursion). It takes one proxy or a subnet out of a wider entry, and the entry
 with the longest prefix that holds the proxy decides:

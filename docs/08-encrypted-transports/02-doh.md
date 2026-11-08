@@ -143,8 +143,10 @@ every list of client rules does. `http_client_header` must be a valid header nam
 **Superseded in part by ADR-342:** the clause "as every list of client rules does". `http_trust`
 also takes deny entries, which start with `!`, and the entry with the longest prefix decides. A list
 whose allow entries hold every address of a family is refused, as `api_trust` and
-`proxy_protocol_from` are. So a list such as `["0.0.0.0/0"]`, which loads today, stops loading
-after the upgrade (`11-console-parity/06-transport-settings.md`, "Deny entries").
+`proxy_protocol_from` are. So a list such as `["0.0.0.0/0"]`, which loaded before task 7 of
+11.06, stopped loading with that build (`11-console-parity/06-transport-settings.md`, "Deny
+entries"). A restore still takes such a list in a generation of the history, and a rollback to it
+refuses it (decision 402).
 
 No entry says whether a peer on `doh.sock` is trusted. The file mode of the socket decides who
 can connect, so whoever connects is the proxy.

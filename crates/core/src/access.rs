@@ -144,8 +144,8 @@ pub enum AccessProblem {
 /// - [`AccessList::entries`]: each entry with its sign, in the order of the file. The writer of a
 ///   generation writes these back.
 /// - [`AccessList::allow_entries`]: the ranges of the allow entries, read with no deny applied.
-///   The refusal of a list that trusts a whole family reads these, for `api_trust` now and for
-///   `http_trust` from task 7, so a deny entry cannot get past it.
+///   The refusal of a list that trusts a whole family reads these, for `api_trust` and
+///   `http_trust`, so a deny entry cannot get past it.
 /// - [`AccessList::allowed_set`]: the addresses that the list allows, after the longest prefix
 ///   decides. [`AccessList::allows`] and [`AccessList::covers`] read it.
 ///
@@ -246,9 +246,8 @@ impl AccessList {
     /// The ranges of the allow entries, in the order of the file, with no deny applied.
     ///
     /// The refusal of a list that trusts a whole family reads these (ADR-089, ADR-342 point 4):
-    /// that of `api_trust`, and that of `http_trust` from task 7 of `06-transport-settings.md`.
-    /// So `["0.0.0.0/0", "!192.168.0.0/16"]` holds every IPv4 address here, even though its
-    /// allowed set does not.
+    /// that of `api_trust` and that of `http_trust`. So `["0.0.0.0/0", "!192.168.0.0/16"]` holds
+    /// every IPv4 address here, even though its allowed set does not.
     #[must_use]
     pub fn allow_entries(&self) -> &[IpNet] {
         &self.allow_entries

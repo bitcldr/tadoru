@@ -530,6 +530,8 @@ client. `http_listen` gives it 403, `https_listen` and `http3_listen` read no he
 its connections count against the limit of one client. A deny entry that you add while a request
 of that proxy waits refuses the request, as a removal does. A machine of the denied range that asks
 for the encrypted listeners gets the DoH listener, as any client outside the list does.
+A list whose allow entries hold every address of a family, such as `0.0.0.0/0`, is refused,
+because any machine could then name a client of your network.
 [Configuration](configuration.md#dns-over-https) gives the rules of a deny entry, and the list to
 write for an older build.
 

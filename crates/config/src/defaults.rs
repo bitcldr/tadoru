@@ -211,7 +211,9 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: The reverse proxies whose client header this server believes. An address or
 #: a subnet per entry, and an entry that starts with ! denies its range inside a
-#: wider entry. Up to 64 entries, deny entries counted. Empty by default.
+#: wider entry. Up to 64 entries, deny entries counted. Empty by default, and
+#: a list whose allow entries hold every address of a family, such as
+#: 0.0.0.0/0, is refused.
 
 # http_trust = []
 
@@ -388,7 +390,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: believe. An address or a subnet per entry, and an entry that starts with !
 #: denies its range inside a wider entry. Up to 16 entries, deny entries
 #: counted. Empty by default, and a list whose allow entries hold every address
-#: is refused.
+#: of a family, such as 0.0.0.0/0, is refused.
 
 # api_trust = []
 

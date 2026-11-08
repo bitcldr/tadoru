@@ -578,6 +578,30 @@ and `proxy_protocol_from` do, a list whose allow entries hold every address of a
   of `http_trust` in `manual/configuration.md` says so.
 - It lands as a task of its own, apart from the deny entries.
 
+What task 7 built:
+
+- `http_proxies` in `config/src/node.rs` calls `no_whole_family` after `access_list`, the refusal
+  that `trusted_proxies` of `api_trust` now shares. It reads `AccessList::allow_entries` through
+  `holds_every_address`, so `["0.0.0.0/0", "!192.168.0.0/16"]` is refused, as `["0.0.0.0/0"]` is.
+  It runs after `AccessList::new`, so a list that `new` refuses gives the message of `new`.
+- The message is that of `api_trust`, with the setting `http_trust`: "the allow entries together
+  hold every IPv4 address, so any machine could name its own client address, and a deny entry
+  does not change that. Name the reverse proxies, by address or by their own subnet".
+- As for `api_trust`, the refusal does not bound what a list trusts (decision 399): `["2000::/3"]`
+  and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load. A test holds both, and
+  `manual/configuration.md` says the limit. Task 5b, a stricter refusal of the three lists of
+  proxies, waits for the maintainer.
+- `manual/troubleshooting.md` gives the message, the upgrade that causes it, and what to write
+  instead: the reverse proxies, or `[]` until they are known.
+- A restore takes an archive whose earlier generation holds such a list (decision 402, review
+  HF-A-001). `usable` in `tadoru/src/cli.rs` checks each generation of the history with
+  `config::check_file_of_history` and `check_set_of_history`, which skip the refusal of a whole
+  family in `http_trust` and `api_trust`, as they skip the cuts, the stubs and the rules of an
+  ANAME. The generation that the restore makes active, and a later rollback to the earlier one,
+  get the whole check and refuse it. A refusal of a generation of the history names it, such as
+  `generations/4/node.toml`. A test hook, `config::without_whole_family_refusal`, writes such a
+  generation in a test, as a build before task 7 did.
+
 #### The checks of an ANAME
 
 Two checks keep an ANAME owner from serving the data of a private route to a wider audience. Both
@@ -615,7 +639,7 @@ What task 6 built, for `http_trust`:
   count of 64 first, deny entries counted, so a long list never reaches `AccessList::new` (review
   AL-A-005). Then `access_list` checks each entry as task 4 does and calls `new`. The writer of
   `node.toml` writes `entries()`, so `GET /api/node` and a `PATCH` keep every sign. The refusal
-  of a whole family is task 7, so `["0.0.0.0/0"]` still loads.
+  of a whole family came with task 7.
 - `pipeline::Settings::http_trust` and `server::https::Http` hold the list. The binary builds
   both from one revision, as before. `Http::trusts` calls `AccessList::allows`, and the accept of
   a plain or a TLS listener, `relay` after a PROXY header, and HTTP/3 all call `trusts`. So the
@@ -811,7 +835,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         one
       - a list over 64 entries is refused with the error of the count, before `AccessList::new`
         runs (review AL-A-005) [about 300]
-- [ ] 7. `config`: `http_trust` refuses a list whose allow entries hold every address of a family.
+- [x] 7. `config`: `http_trust` refuses a list whose allow entries hold every address of a family.
       `manual/configuration.md`, and the row of `manual/troubleshooting.md` with the effect of the
       upgrade. Tests: `0.0.0.0/0`, two `/1` entries, and `::/0` are refused, and a list of named
       proxies is read. [about 100]

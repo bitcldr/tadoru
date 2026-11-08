@@ -644,6 +644,18 @@ impl Node {
     /// a written-out default take exactly one path. That is what makes the test
     /// comparing the default file with [`Node::default`] mean anything.
     pub fn validate(raw: raw::Node, file: &Path) -> Result<Self, ConfigError> {
+        Self::validate_held(raw, file, crate::Held::Active)
+    }
+
+    /// [`Node::validate`] for `held`. A generation of the history, which a restore carries, is not
+    /// refused for a list of proxies that trusts a whole family: a build before decision 321 took
+    /// such an `http_trust`, and a rollback to that generation runs [`Node::validate`] and refuses
+    /// it then (decision 402).
+    pub(crate) fn validate_held(
+        raw: raw::Node,
+        file: &Path,
+        held: crate::Held,
+    ) -> Result<Self, ConfigError> {
         let defaults = Self::default();
 
         let name = match raw.name {
@@ -752,7 +764,7 @@ impl Node {
         };
         let api_trust = match raw.api_trust {
             None => defaults.api_trust,
-            Some(entries) => trusted_proxies(file, &entries)?,
+            Some(entries) => trusted_proxies(file, &entries, held)?,
         };
         let api_client_header = match raw.api_client_header {
             None => defaults.api_client_header,
@@ -818,7 +830,7 @@ impl Node {
         };
         let http_trust = match raw.http_trust {
             None => defaults.http_trust,
-            Some(entries) => http_proxies(file, &entries)?,
+            Some(entries) => http_proxies(file, &entries, held)?,
         };
         let http_client_header = match raw.http_client_header {
             None => defaults.http_client_header,
@@ -1673,6 +1685,7 @@ fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet
 fn trusted_proxies(
     file: &Path,
     entries: &[String],
+    held: crate::Held,
 ) -> Result<tadoru_core::AccessList, ConfigError> {
     let setting = "api_trust";
     if entries.len() > MAX_API_TRUST {
@@ -1686,6 +1699,30 @@ fn trusted_proxies(
         ));
     }
     let list = access_list(file, setting, entries)?;
+    no_whole_family(file, setting, list, held)
+}
+
+/// `list`, the proxies of `setting`, refused where its allow entries hold every address of a
+/// family. A list whose allow entries hold every address of a family lets any machine of that
+/// family name its own client address: in `api_trust` the address that its failed logins count
+/// under, and in `http_trust` the client of its DNS queries. Any other list is given back.
+///
+/// The refusal reads [`tadoru_core::AccessList::allow_entries`], with no deny applied (ADR-342
+/// point 4), so a deny entry cannot get past it. It runs after [`tadoru_core::AccessList::new`],
+/// so a list that `new` refuses gives the message of `new`.
+///
+/// A generation of the history ([`crate::Held::History`]) skips it, so a restore takes an archive
+/// whose earlier generations a build before decision 321 wrote. A rollback to one checks it as
+/// [`crate::Held::Active`] (decision 402).
+fn no_whole_family(
+    file: &Path,
+    setting: &str,
+    list: tadoru_core::AccessList,
+    held: crate::Held,
+) -> Result<tadoru_core::AccessList, ConfigError> {
+    if held == crate::Held::History || whole_family_unchecked() {
+        return Ok(list);
+    }
     for (family, v4) in [("IPv4", true), ("IPv6", false)] {
         if holds_every_address(list.allow_entries(), v4) {
             return Err(ConfigError::invalid(
@@ -1701,6 +1738,46 @@ fn trusted_proxies(
     }
     Ok(list)
 }
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// Set while [`without_whole_family_refusal`] runs on this thread.
+    static WHOLE_FAMILY_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs inside [`without_whole_family_refusal`]. Always no in a build without
+/// the hook.
+fn whole_family_unchecked() -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if WHOLE_FAMILY_UNCHECKED.with(std::cell::Cell::get) {
+        return true;
+    }
+    false
+}
+
+/// Run `run` with no refusal of a list of proxies that trusts a whole family on this thread, and
+/// refuse again when `run` returns or panics. For a test of another crate that needs what a build
+/// before decision 321 wrote, such as a generation with `http_trust = ["0.0.0.0/0"]` in the history
+/// of an archive. Every other check of `node.toml` still runs, and another thread still refuses.
+/// The feature `test-support` turns it on in a build with debug assertions.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn without_whole_family_refusal<T>(run: impl FnOnce() -> T) -> T {
+    /// Gives the state before it back on its drop, a panic included.
+    struct Held(bool);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            WHOLE_FAMILY_UNCHECKED.with(|held| held.set(self.0));
+        }
+    }
+    let _held = Held(WHOLE_FAMILY_UNCHECKED.with(|held| held.replace(true)));
+    run()
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn without_whole_family_refusal() {}
 
 /// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
 /// address of it. Each entry is a span of numbers, and the sorted spans must leave no gap from the
@@ -1803,13 +1880,26 @@ fn recursion_list(
 }
 
 /// `http_trust`, read and checked: [`MAX_ALLOW_RECURSION`] entries at most, deny entries counted,
-/// read by [`access_list`].
+/// read by [`access_list`], and no list whose allow entries hold every address of a family
+/// ([`no_whole_family`], decision 321). Such a list lets any machine on a public DoH listener name
+/// a client of the LAN, and so get past `encrypted_allow_recursion`, the client rules, the bypass
+/// list of blocking and the limits of each client.
 ///
 /// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`], which
 /// compares every pair of entries (review AL-A-005).
-fn http_proxies(file: &Path, entries: &[String]) -> Result<tadoru_core::AccessList, ConfigError> {
-    within_the_limit(file, "http_trust", entries)?;
-    access_list(file, "http_trust", entries)
+///
+/// As for `api_trust`, the refusal catches a list that names a whole family, and it does not bound
+/// what a list trusts: `["2000::/3"]` and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load
+/// (decision 399).
+fn http_proxies(
+    file: &Path,
+    entries: &[String],
+    held: crate::Held,
+) -> Result<tadoru_core::AccessList, ConfigError> {
+    let setting = "http_trust";
+    within_the_limit(file, setting, entries)?;
+    let list = access_list(file, setting, entries)?;
+    no_whole_family(file, setting, list, held)
 }
 
 /// A list of `setting` whose entries can start with `!` to deny their range (ADR-342): the entries
@@ -3704,32 +3794,69 @@ mod tests {
         );
     }
 
-    /// The refusal of a whole family reads the allow entries of `api_trust`, with no deny applied
-    /// (ADR-089, ADR-342 point 4). `0.0.0.0/0`, two `/1` entries, and each of them with a deny
-    /// entry inside, are refused. A deny entry cannot open the API to every proxy but a hole.
+    /// The refusal of a whole family reads the allow entries of `api_trust` and of `http_trust`,
+    /// with no deny applied (ADR-089, decision 321, ADR-342 point 4). `0.0.0.0/0`, two `/1`
+    /// entries, `::/0`, and each of them with a deny entry inside, are refused. A deny entry cannot
+    /// trust every proxy but a hole. A list of named proxies is read, and so are the wide lists of
+    /// decision 399, which the refusal does not bound.
     #[test]
-    fn api_trust_refuses_a_whole_family_whatever_its_deny_entries() {
-        for (entries, family) in [
-            (r#""0.0.0.0/0""#, "IPv4"),
-            (r#""0.0.0.0/1", "128.0.0.0/1""#, "IPv4"),
-            (r#""0.0.0.0/0", "!192.168.0.0/16""#, "IPv4"),
-            (r#""0.0.0.0/1", "128.0.0.0/1", "!10.0.0.0/8""#, "IPv4"),
-            (
-                r#""192.168.1.10", "0.0.0.0/0", "!192.168.0.0/16", "192.168.1.0/24""#,
-                "IPv4",
-            ),
-            (r#""::/0", "!fd00::/8""#, "IPv6"),
-        ] {
-            let text = format!("api_trust = [{entries}]");
-            let error = parse(&text).expect_err(&text);
-            assert_eq!(error.setting.as_deref(), Some("api_trust"), "{text}");
-            assert!(
-                error.problem.contains(&format!(
-                    "allow entries together hold every {family} address"
-                )),
-                "{text}: {}",
-                error.problem
-            );
+    fn the_lists_of_proxies_refuse_a_whole_family_whatever_their_deny_entries() {
+        for setting in ["api_trust", "http_trust"] {
+            for (entries, family) in [
+                (r#""0.0.0.0/0""#, "IPv4"),
+                (r#""0.0.0.0/1", "128.0.0.0/1""#, "IPv4"),
+                (r#""0.0.0.0/0", "!192.168.0.0/16""#, "IPv4"),
+                (r#""0.0.0.0/1", "128.0.0.0/1", "!10.0.0.0/8""#, "IPv4"),
+                (
+                    r#""192.168.1.10", "0.0.0.0/0", "!192.168.0.0/16", "192.168.1.0/24""#,
+                    "IPv4",
+                ),
+                (r#""::/0""#, "IPv6"),
+                (r#""::/1", "8000::/1""#, "IPv6"),
+                (r#""::/0", "!fd00::/8""#, "IPv6"),
+            ] {
+                let text = format!("{setting} = [{entries}]");
+                let error = parse(&text).expect_err(&text);
+                assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+                assert!(
+                    error.problem.contains(&format!(
+                        "allow entries together hold every {family} address"
+                    )),
+                    "{text}: {}",
+                    error.problem
+                );
+            }
+            for entries in [
+                r#""127.0.0.1", "192.168.1.0/28", "!192.168.1.6", "fd00::7""#,
+                r#""2000::/3""#,
+                r#""0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3""#,
+            ] {
+                let text = format!("{setting} = [{entries}]");
+                parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+            }
+            // The order of the refusals: the count, then the entries and `AccessList::new`, then
+            // the whole family. A list that also holds a whole family gives the earlier message
+            // (review HF-C-002).
+            let limit = match setting {
+                "api_trust" => MAX_API_TRUST,
+                _ => MAX_ALLOW_RECURSION,
+            };
+            let mut oversized = vec![String::from(r#""0.0.0.0/0""#)];
+            oversized.extend((0..limit).map(|n| format!("\"!10.0.{n}.0/24\"")));
+            let count = format!("holds {} entries", limit + 1);
+            for (entries, said) in [
+                (
+                    String::from(r#""0.0.0.0/0", "!0.0.0.0/0""#),
+                    "both allowed and denied",
+                ),
+                (String::from(r#""::/0", "::/0""#), "named twice"),
+                (oversized.join(", "), count.as_str()),
+            ] {
+                let text = format!("{setting} = [{entries}]");
+                let error = parse(&text).expect_err(&text);
+                assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
+                assert!(error.problem.contains(said), "{text}: {}", error.problem);
+            }
         }
     }
 
