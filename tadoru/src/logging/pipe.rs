@@ -24,15 +24,19 @@
 //! The thread `log-out` writes a descriptor of its own, with no buffer in front of it, and never
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
 //! process has nothing to write and cannot wait on a full standard output.
+//!
+//! A stop drains the queues through a barrier, which passes each queue after the items before it
+//! and which each sink answers once it wrote them. Each queue keeps a few slots for barriers beside
+//! its lines, so a queue full of lines still takes one. The stop waits for the answers until one
+//! deadline, and never joins a thread (ADR-339 point 3).
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::{Level, Metadata};
@@ -51,8 +55,9 @@ const OUT_LINES: usize = 16_384;
 /// The bytes that the lines of the queue of `log-out` and the line being written take together.
 const OUT_BYTES: usize = 8 * 1024 * 1024;
 
-/// How often the thread `log` tries again to pass a barrier that a full queue of a sink refused.
-const RETRY: Duration = Duration::from_millis(10);
+/// The barriers that can be alive at once. Each queue keeps this many slots for them, beside its
+/// lines, so a queue full of lines still takes a barrier.
+const CONTROL: usize = 4;
 
 /// How long a stop gives the queue to reach standard output.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
@@ -117,15 +122,15 @@ impl Loss {
 /// How a drain ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drained {
-    /// The thread `log-out` wrote every line queued before the drain that reached its queue, and
-    /// the warning of a loss, and flushed standard output.
+    /// Each sink that answered wrote every line queued before the drain that reached its queue,
+    /// and the warning of a loss, and flushed. The sink now is the thread `log-out` alone.
     Written,
-    /// The thread `log-out` reached the drain, but since the last drain a line or the warning did
-    /// not reach standard output, or the flush failed. Each lost line is counted.
+    /// A sink reached the drain, but since the last drain a line or the warning did not reach it,
+    /// or the flush failed. Each lost line is counted.
     Failed,
-    /// The bound passed first.
+    /// The deadline passed before each answer came, or before a slot for the barrier was free.
     TimedOut,
-    /// The thread `log` or the thread `log-out` ended.
+    /// No sink answered, because the thread `log` or each sink ended.
     WriterGone,
 }
 
@@ -143,7 +148,7 @@ enum Piece {
     Plain(Held),
     /// Pass to each sink after the items before it. The sink writes the warning of a loss,
     /// flushes, then answers whether all of it was written.
-    Barrier(mpsc::Sender<bool>),
+    Barrier(Barrier),
 }
 
 /// One item of the queue of a sink.
@@ -151,7 +156,50 @@ enum SinkItem {
     /// The bytes of a line, or of the setup token.
     Line(Share),
     /// The barrier of a drain, as in [`Piece::Barrier`].
-    Barrier(mpsc::Sender<bool>),
+    Barrier(Barrier),
+}
+
+/// The barrier of one drain: where each sink answers, and the control slot that it holds in each
+/// queue that it passes. A sink answers, then lets go of it. A thread that ends in a panic lets go
+/// of it with no answer, so the drain hears that each holder is gone and does not wait for it.
+struct Barrier {
+    /// Held for its drop alone, which gives the slot back. Declared before `answer`, so the slot
+    /// is back before the drain sees the end of the channel of answers (review LS-A-002).
+    _slot: Slot,
+    answer: mpsc::Sender<bool>,
+}
+
+impl Barrier {
+    /// Say whether every line before the barrier was written, and let go of it.
+    fn answer(self, written: bool) {
+        let _ = self.answer.send(written);
+    }
+}
+
+/// One of the [`CONTROL`] slots, which goes back when the barrier that holds it drops.
+struct Slot(Arc<Shared>);
+
+impl Slot {
+    /// Take a free slot, where one is free.
+    fn claim(shared: &Arc<Shared>) -> Option<Self> {
+        shared
+            .control
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+                (taken < CONTROL).then_some(taken + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(shared)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        if self.0.slow_slot.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.0.control.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What a form knows of an event when it asks for a writer.
@@ -187,7 +235,9 @@ pub(super) struct Budget {
     bounds: Bounds,
     /// The bytes reserved now, never past `bounds.bytes`.
     reserved: AtomicUsize,
-    /// The lines in the queue now.
+    /// The lines in the queue now, and those on their way into it, never past `bounds.lines`. This
+    /// count and not the size of the channel bounds the lines, so the slots of the barriers stay
+    /// free for them.
     queued: AtomicUsize,
     /// The most bytes ever reserved at once.
     #[cfg(test)]
@@ -244,6 +294,28 @@ impl Budget {
         self.reserved.fetch_sub(bytes, Ordering::AcqRel);
     }
 
+    /// Count one more line in the queue, where it has a line free, before the line is sent. Its
+    /// channel has [`CONTROL`] slots more than lines, which no line can take.
+    fn admit(&self) -> bool {
+        // `SeqCst`, as the channel moves its ends, so a line counted out here after its receipt
+        // is a slot that a later send sees free.
+        self.queued
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
+                (queued < self.bounds.lines).then_some(queued + 1)
+            })
+            .is_ok()
+    }
+
+    /// Count one line out of the queue, as its [`Permit`] drops.
+    fn leave(&self) {
+        self.queued.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The capacity of the channel of this queue: its lines and the slots of the barriers.
+    const fn capacity(&self) -> usize {
+        self.bounds.lines + CONTROL
+    }
+
     /// The bytes reserved now.
     #[cfg(test)]
     pub(super) fn reserved(&self) -> usize {
@@ -257,12 +329,36 @@ impl Budget {
     }
 }
 
-/// The budget whose release a test holds.
-#[cfg(test)]
+/// One of the two queues: the pipe, or the queue of `log-out`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
     Pipe,
     Out,
+}
+
+/// One line counted in the bound of the lines of a queue. The count goes back once, when this
+/// drops: at the receipt of the line, after a failed send, or where the channel throws its items
+/// away because the thread that read it ended in a panic. So a queue whose reader is gone holds no
+/// count, and a later line is lost as `writer_gone` (review LS-C-001).
+struct Permit {
+    side: Side,
+    shared: Arc<Shared>,
+}
+
+impl Permit {
+    /// Count one more line in the queue `side`, where it has a line free.
+    fn admit(shared: &Arc<Shared>, side: Side) -> Option<Self> {
+        shared.budget(side).admit().then(|| Self {
+            side,
+            shared: Arc::clone(shared),
+        })
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.shared.budget(self.side).leave();
+    }
 }
 
 /// A test holds the disposal of one line here, right after its bytes went back, to look at what
@@ -322,15 +418,26 @@ pub(super) struct Shared {
     pending: [AtomicU64; LOSSES],
     /// The lines lost since the start, for each [`Loss`]. Never reset.
     total: [AtomicU64; LOSSES],
+    /// The barriers alive now, never past [`CONTROL`].
+    control: AtomicUsize,
     /// The subscriber of a test, which runs no global one.
     #[cfg(test)]
     pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
     /// The items that the thread `log` took, in order.
     #[cfg(test)]
     pub(super) seen: Mutex<Vec<Seen>>,
-    /// The barriers that wait in the thread `log` for room in the queue of `log-out`.
+    /// The barriers that the pipe took.
     #[cfg(test)]
-    pub(super) held_barriers: AtomicUsize,
+    pub(super) entered: AtomicUsize,
+    /// The barriers that the thread `log` put into the queue of `log-out`.
+    #[cfg(test)]
+    pub(super) passed: AtomicUsize,
+    /// Whether the thread `log` panics at the next item that it takes.
+    #[cfg(test)]
+    pub(super) crash: std::sync::atomic::AtomicBool,
+    /// Whether a slot waits 100 ms before it goes back.
+    #[cfg(test)]
+    pub(super) slow_slot: std::sync::atomic::AtomicBool,
     /// Each line that the thread `log` handed on, and the bytes of its buffer, to count the
     /// buffers that are alive.
     #[cfg(test)]
@@ -350,18 +457,32 @@ impl Shared {
             out: Budget::new(out),
             pending: Default::default(),
             total: Default::default(),
+            control: AtomicUsize::new(0),
             #[cfg(test)]
             dispatch: std::sync::OnceLock::new(),
             #[cfg(test)]
             seen: Mutex::new(Vec::new()),
             #[cfg(test)]
-            held_barriers: AtomicUsize::new(0),
+            entered: AtomicUsize::new(0),
+            #[cfg(test)]
+            passed: AtomicUsize::new(0),
+            #[cfg(test)]
+            crash: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            slow_slot: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             lines: Mutex::new(Vec::new()),
             #[cfg(test)]
             uncovered: AtomicU64::new(0),
             #[cfg(test)]
             pause: Pause::default(),
+        }
+    }
+
+    const fn budget(&self, side: Side) -> &Budget {
+        match side {
+            Side::Pipe => &self.pipe,
+            Side::Out => &self.out,
         }
     }
 
@@ -425,6 +546,8 @@ struct Held {
     /// Whether the line was handed over or counted as lost. A line that drops unsettled was in the
     /// pipe when the thread `log` ended in a panic.
     settled: bool,
+    /// The count of the line in the pipe, from its send until its receipt.
+    permit: Option<Permit>,
     shared: Arc<Shared>,
 }
 
@@ -435,6 +558,7 @@ impl Held {
             reserved: 0,
             target: 0,
             settled: false,
+            permit: None,
             shared: Arc::clone(shared),
         }
     }
@@ -529,13 +653,20 @@ impl Drop for Held {
 struct Share {
     line: Arc<Vec<u8>>,
     claim: Claim,
+    /// The count of the line in the queue of `log-out`, until its receipt.
+    permit: Option<Permit>,
 }
 
 impl Share {
-    /// The line was written, or is lost for `loss`: its handle drops, then it is counted once and
-    /// its bytes go back.
+    /// The line is lost for `loss` before its receipt: it leaves the count of the queue, its handle
+    /// drops, then it is counted once and its bytes go back.
     fn settle(self, loss: Option<Loss>) {
-        let Self { line, claim } = self;
+        let Self {
+            line,
+            claim,
+            permit,
+        } = self;
+        drop(permit);
         drop(line);
         claim.settle(loss);
     }
@@ -636,8 +767,8 @@ impl Pipe {
 
     /// The pipe with no thread to take its items yet, and the end that [`Pipe::spawn`] reads.
     fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>) {
-        let (sender, receiver) = mpsc::sync_channel(pipe.lines);
         let shared = Arc::new(Shared::new(pipe, out));
+        let (sender, receiver) = mpsc::sync_channel(shared.pipe.capacity());
         (Self { shared, sender }, receiver)
     }
 
@@ -648,7 +779,7 @@ impl Pipe {
         receiver: Receiver<Piece>,
         sink: W,
     ) -> io::Result<()> {
-        let (handing, taking) = mpsc::sync_channel(self.shared.out.bounds.lines);
+        let (handing, taking) = mpsc::sync_channel(self.shared.out.capacity());
         let writing = Arc::clone(&self.shared);
         std::thread::Builder::new()
             .name("log-out".to_string())
@@ -694,18 +825,36 @@ impl Pipe {
         }
     }
 
-    /// Wait until the thread `log-out` wrote every line queued before this call, and the warning
-    /// of a loss, or until `bound` passes. One deadline covers the wait for room in the pipe and
-    /// the wait for the answer. It never joins a thread, so a thread held in a write cannot hold
-    /// it longer.
+    /// Wait until each sink wrote every line queued before this call, and the warning of a loss,
+    /// or until `bound` passes (ADR-339 point 3). A barrier goes through the pipe and each queue
+    /// after the items before it, in a slot that the queue keeps for it, so a full queue still
+    /// takes it. One absolute deadline covers the wait for a slot, for room in the pipe and for
+    /// each answer. A second drain, such as that of a second signal, has a deadline of its own. It
+    /// never joins a thread, so a thread held in a write cannot hold it longer, and a thread that
+    /// is gone gives no answer and is not waited for.
     pub(crate) fn drain(&self, bound: Duration) -> Drained {
         let deadline = Instant::now() + bound;
-        let (ack, acked) = mpsc::channel();
-        let mut piece = Piece::Barrier(ack);
+        // The slots are few, and a barrier that a sink held past the deadline of its drain keeps
+        // its slot until the sink lets go of it.
+        let slot = loop {
+            if let Some(slot) = Slot::claim(&self.shared) {
+                break slot;
+            }
+            if Instant::now() >= deadline {
+                return Drained::TimedOut;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let (answer, answers) = mpsc::channel();
+        let mut piece = Piece::Barrier(Barrier {
+            _slot: slot,
+            answer,
+        });
         loop {
             match self.sender.try_send(piece) {
                 Ok(()) => break,
                 Err(TrySendError::Disconnected(_)) => return Drained::WriterGone,
+                // The pipe keeps a slot for each barrier, so it is full for a moment at most.
                 Err(TrySendError::Full(back)) => {
                     if Instant::now() >= deadline {
                         return Drained::TimedOut;
@@ -715,21 +864,24 @@ impl Pipe {
                 }
             }
         }
-        match acked.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(true) => Drained::Written,
-            Ok(false) => Drained::Failed,
-            Err(mpsc::RecvTimeoutError::Timeout) => Drained::TimedOut,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Drained::WriterGone,
-        }
+        #[cfg(test)]
+        self.shared.entered.fetch_add(1, Ordering::Relaxed);
+        barrier_marked("in");
+        let drained = answered(&answers, deadline);
+        barrier_marked("out");
+        drained
     }
 
     /// Hand the line in `held` to the thread `log`, or count it as lost. A `meta` makes it an
     /// event, and none makes it plain text.
-    fn send(&self, held: Held, meta: Option<Meta>) {
+    fn send(&self, mut held: Held, meta: Option<Meta>) {
         if held.bytes.is_empty() {
             return held.settle(None);
         }
-        self.shared.pipe.queued.fetch_add(1, Ordering::Relaxed);
+        let Some(permit) = Permit::admit(&self.shared, Side::Pipe) else {
+            return held.settle(Some(Loss::QueueFull));
+        };
+        held.permit = Some(permit);
         let piece = match meta {
             Some(meta) => Piece::Event(Event { meta, line: held }),
             None => Piece::Plain(held),
@@ -739,12 +891,47 @@ impl Pipe {
             Err(TrySendError::Full(piece)) => (piece, Loss::QueueFull),
             Err(TrySendError::Disconnected(piece)) => (piece, Loss::WriterGone),
         };
-        self.shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
         if let Piece::Event(Event { line: held, .. }) | Piece::Plain(held) = piece {
             held.settle(Some(loss));
         }
     }
 }
+
+/// Read the answers to a barrier until each holder let go of it, or until `deadline`. Each answer
+/// comes before its sink lets go, so the end of the channel comes after the last answer.
+fn answered(answers: &Receiver<bool>, deadline: Instant) -> Drained {
+    let mut drained = Drained::WriterGone;
+    loop {
+        match answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(written) => {
+                drained = match (drained, written) {
+                    (Drained::Failed, _) | (_, false) => Drained::Failed,
+                    _ => Drained::Written,
+                };
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return drained,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Drained::TimedOut,
+        }
+    }
+}
+
+/// A mark for a test of the built binary, in a debug build alone: where `TADORU_TEST_MARK_BARRIERS`
+/// names a file, a drain adds the line `in` to it once its barrier is in the pipe, and `out` once
+/// it ends. So a test sees whether two drains wait at once (`tests/log_stuck.rs`).
+#[cfg(debug_assertions)]
+fn barrier_marked(word: &str) {
+    if let Some(path) = std::env::var_os("TADORU_TEST_MARK_BARRIERS")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{word}");
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn barrier_marked(_word: &str) {}
 
 /// A [`Pipe`] that drains at its drop, for at most its bound, so each way out of the start writes
 /// what waits in the queues: a return, an error and an unwind ([`Pipe::drain_at_drop`]).
@@ -984,71 +1171,47 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The thread `log`: hand each item of the pipe to its sinks, in the order of the pipe, until
 /// every handle is gone. It never waits on a sink: a sink queue that is full drops the line for
-/// that sink alone, and a barrier that it refuses waits here, ahead of the later items, and is
-/// tried again every [`RETRY`] (ADR-339 point 2).
+/// that sink alone, and it takes a barrier in a slot of its own (ADR-339 points 2 and 3).
 fn distribute(receiver: &Receiver<Piece>, shared: &Arc<Shared>, out: &SyncSender<SinkItem>) {
-    let mut barriers = VecDeque::new();
-    loop {
-        let piece = match barriers.is_empty() {
-            true => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            false => receiver.recv_timeout(RETRY),
-        };
+    while let Ok(piece) = receiver.recv() {
+        #[cfg(test)]
+        assert!(
+            !shared.crash.load(Ordering::Relaxed),
+            "a test asked the thread log to panic"
+        );
         match piece {
-            Ok(Piece::Event(event)) => {
+            Piece::Event(event) => {
                 #[cfg(test)]
                 lock(&shared.seen).push(Seen::Event(event.meta));
-                hand(shared, &mut barriers, out, event.line);
+                hand(shared, out, event.line);
             }
-            Ok(Piece::Plain(held)) => {
+            Piece::Plain(held) => {
                 #[cfg(test)]
                 lock(&shared.seen).push(Seen::Plain);
-                hand(shared, &mut barriers, out, held);
+                hand(shared, out, held);
             }
-            Ok(Piece::Barrier(ack)) => {
-                barriers.push_back(ack);
-                pass(&mut barriers, out);
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                pass(&mut barriers, out);
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        #[cfg(test)]
-        shared
-            .held_barriers
-            .store(barriers.len(), Ordering::Relaxed);
-    }
-}
-
-/// Pass the barriers that wait to the queue of `log-out`, in order, while it takes them, and say
-/// whether none waits after. A barrier of a sink that is gone drops, so its drain hears that the
-/// writer is gone.
-fn pass(barriers: &mut VecDeque<mpsc::Sender<bool>>, out: &SyncSender<SinkItem>) -> bool {
-    while let Some(ack) = barriers.pop_front() {
-        match out.try_send(SinkItem::Barrier(ack)) {
-            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-            Err(TrySendError::Full(item)) => {
-                if let SinkItem::Barrier(ack) = item {
-                    barriers.push_front(ack);
+            Piece::Barrier(barrier) => {
+                // The queue of `log-out` keeps a slot for each barrier that is alive, so it takes
+                // the barrier after the lines before it, when it is full of lines too. A queue
+                // whose sink is gone gives it back, and it drops here with no answer.
+                let passed = out.try_send(SinkItem::Barrier(barrier));
+                #[cfg(test)]
+                if passed.is_ok() {
+                    shared.passed.fetch_add(1, Ordering::Relaxed);
                 }
-                return false;
+                drop(passed);
             }
         }
     }
-    true
 }
 
-/// Hand the line of `held` to the queue of `log-out`, behind the barriers that wait, then give
-/// back its reservation in the pipe. The bytes move into a shared buffer, with no copy, and are
-/// reserved in the budget of that queue first. Where the barriers still wait, the budget is used
-/// up, or the queue is full, the line is lost for standard output, as `stdout_full`.
-fn hand(
-    shared: &Arc<Shared>,
-    barriers: &mut VecDeque<mpsc::Sender<bool>>,
-    out: &SyncSender<SinkItem>,
-    mut held: Held,
-) {
-    shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
+/// Hand the line of `held` to the queue of `log-out`, then give back its reservation in the pipe.
+/// The bytes move into a shared buffer, with no copy, and are reserved in the budget of that queue
+/// first. Where the queue has no line or no bytes free, the line is lost for standard output, as
+/// `stdout_full`.
+fn hand(shared: &Arc<Shared>, out: &SyncSender<SinkItem>, mut held: Held) {
+    // The line leaves the count of the pipe at its receipt.
+    drop(held.permit.take());
     let bytes = std::mem::take(&mut held.bytes);
     let size = bytes.capacity();
     let line = Arc::new(bytes);
@@ -1057,30 +1220,33 @@ fn hand(
         shared.track(&line, size);
         shared.cover(size);
     }
-    if !pass(barriers, out) || shared.out.reserve(size, 0).is_err() {
-        // The buffer goes before the count, and both before the reservation of the pipe.
-        drop(line);
-        shared.lose(Loss::StdoutFull);
-    } else {
-        #[cfg(test)]
-        shared.cover(size);
-        let share = Share {
-            line,
-            claim: Claim {
-                bytes: size,
-                settled: false,
-                shared: Arc::clone(shared),
-            },
-        };
-        shared.out.queued.fetch_add(1, Ordering::Relaxed);
-        let (item, loss) = match out.try_send(SinkItem::Line(share)) {
-            Ok(()) => return held.settle(None),
-            Err(TrySendError::Full(item)) => (item, Loss::StdoutFull),
-            Err(TrySendError::Disconnected(item)) => (item, Loss::WriterGone),
-        };
-        shared.out.queued.fetch_sub(1, Ordering::Relaxed);
-        if let SinkItem::Line(share) = item {
-            share.settle(Some(loss));
+    match Permit::admit(shared, Side::Out) {
+        Some(permit) if shared.out.reserve(size, 0).is_ok() => {
+            #[cfg(test)]
+            shared.cover(size);
+            let share = Share {
+                line,
+                claim: Claim {
+                    bytes: size,
+                    settled: false,
+                    shared: Arc::clone(shared),
+                },
+                permit: Some(permit),
+            };
+            let (item, loss) = match out.try_send(SinkItem::Line(share)) {
+                Ok(()) => return held.settle(None),
+                Err(TrySendError::Full(item)) => (item, Loss::StdoutFull),
+                Err(TrySendError::Disconnected(item)) => (item, Loss::WriterGone),
+            };
+            if let SinkItem::Line(share) = item {
+                share.settle(Some(loss));
+            }
+        }
+        // No line or no bytes free. A permit that the bytes refused drops after this arm.
+        _ => {
+            // The buffer goes before the count, and both before the reservation of the pipe.
+            drop(line);
+            shared.lose(Loss::StdoutFull);
         }
     }
     // Each sink has the line or its refusal, so the reservation of the pipe goes back.
@@ -1088,8 +1254,11 @@ fn hand(
 }
 
 /// Write one line, and the warning of a loss where one waits and the queue has room.
-fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, share: Share) {
-    shared.out.queued.fetch_sub(1, Ordering::Relaxed);
+fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, mut share: Share) {
+    // The line leaves the count of the queue at its receipt, before its write.
+    drop(share.permit.take());
+    // `share` keeps the line and the claim through the write, so a write that panics drops them
+    // in the order of their fields: the buffer before the bytes go back (review LS-C2-001).
     let failed = out.write(&share.line).is_err();
     share.settle(failed.then_some(Loss::WriteFailed));
     if shared.has_pending() && shared.out.has_room() {
@@ -1108,12 +1277,12 @@ fn write_out<W: Write>(receiver: &Receiver<SinkItem>, shared: &Shared, sink: W) 
     while let Ok(item) = receiver.recv() {
         match item {
             SinkItem::Line(share) => write_line(shared, &mut out, share),
-            SinkItem::Barrier(ack) => {
+            SinkItem::Barrier(barrier) => {
                 report(shared, &mut out);
                 let flushed = out.sink.flush().is_ok();
                 // Both are read, so a failure is said at one drain, the one after it.
                 let failed = std::mem::take(&mut out.failed);
-                let _ = ack.send(flushed && !failed);
+                barrier.answer(flushed && !failed);
             }
         }
     }
