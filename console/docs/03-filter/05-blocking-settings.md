@@ -48,13 +48,14 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 
 | Tab     | Section          | Settings                                                    |
 | ------- | ---------------- | ----------------------------------------------------------- |
+| Answers | Blocking         | `enabled` (`07-parity/03-blocklists.md`)                    |
 | Answers | The answer       | `mode`, `block_v4`, `block_v6`, `answer_ttl_seconds`        |
 | Answers | What else blocks | `cname_blocking`, `canary`, `private_relay`, `block_report` |
 | Answers | Never blocked    | `bypass`                                                    |
 | Lists   | Reading lists    | `refresh_hours`, `min_refresh_minutes`                      |
 | Lists   | Checks of a copy | the six gates                                               |
 
-- The field table of ADR-022 holds the 17 settings, with their kinds and units. A test holds the
+- The field table of ADR-022 holds the 18 settings, with their kinds and units. A test holds the
   names and the kinds to `BlockingPatch` of the fixture. "Other settings" shows a key that the table
   does not know, and leaves out the four lists.
 - The two addresses show only while the draft holds the mode `address`. A change of the mode away
@@ -80,6 +81,7 @@ The page is `SettingsForm` with the file `blocking`, scoped to the single settin
 | `settings.blocking.file`               | blocking.toml, shared by every node                                                                                                                             |
 | `settingsTabs.blocking.answers`        | Answers                                                                                                                                                         |
 | `settingsTabs.blocking.lists`          | Lists                                                                                                                                                           |
+| `settingsSections.blocking.enabled`    | Blocking                                                                                                                                                        |
 | `settingsSections.blocking.answer`     | The answer                                                                                                                                                      |
 | `settingsSections.blocking.alsoBlocks` | What else blocks                                                                                                                                                |
 | `settingsSections.blocking.never`      | Never blocked                                                                                                                                                   |

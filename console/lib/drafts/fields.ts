@@ -50,9 +50,14 @@ export type Field = {
   // forwarder_timeout_ms. The line under the limits names that value
   // (inheritedPhrase of values.ts).
   inherits?: string
+  // A switch whose on is the default of the server. Turning it on sends
+  // null, which takes the key out of the file, so the file names the
+  // setting only while it is off. The switch is then the way back to the
+  // default, and the field has no "Use the default" (decision 410).
+  onIsDefault?: true
 }
 
-type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits"> & { readOnly?: true }
+type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits" | "onIsDefault"> & { readOnly?: true }
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
@@ -79,7 +84,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "diskAndApi", ["diskAndApi"]),
   ],
   blocking: [
-    tab("blocking", "answers", ["answer", "alsoBlocks", "never"]),
+    tab("blocking", "answers", ["enabled", "answer", "alsoBlocks", "never"]),
     tab("blocking", "lists", ["reading", "checks"]),
   ],
 }
@@ -269,6 +274,12 @@ export const FIELDS: readonly Field[] = [
     access("api_trust"),
     text("api_client_header"),
   ]),
+  // Off turns blocking off for every device, as a revision that a restart
+  // keeps. The switch of the top bar is the other state, in memory
+  // (docs/07-parity/03-blocklists.md, "The setting Blocking and the top bar").
+  // On takes the key out, because a server older than the key refuses a
+  // file that names it.
+  ...section("blocking", "enabled", [{ ...flag("enabled"), onIsDefault: true }]),
   // The two addresses show only while the draft holds the mode address
   // (features/settings/blocking.ts, ADR-040.7).
   ...section("blocking", "answer", [

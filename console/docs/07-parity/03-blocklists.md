@@ -677,6 +677,9 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
 
 - The save is the save of the Blocking page: the review, the dry run and a revision. History rolls
   it back.
+- Off sends `false`. On sends `null`, which takes the key out, because on is the default (decision
+  410 of `01-new-settings.md`). So `blocking.toml` never holds `enabled = true` from a save of the
+  console, and a server older than the key reads the file while blocking is on.
 - The Blocklists page reads `enabled` from `GET /api/blocking`, which it reads already. While it is
   `false`, a line above the table gives the text of `blocklists.settingOff`. The link "Open the
   setting" follows it, to `/settings/blocking/?setting=enabled` (ADR-064). The line is in `ochre`,
@@ -709,7 +712,8 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   link "Open the setting", because the switch of the top bar cannot fix it. ADR-020.5 keeps no link
   for the switch alone.
 - Server task 7 sends `enabled: true` until server task 8 reads the key. So task 8 of this file
-  builds the kind and its words, and the manual pages that name the setting come with task 9.
+  builds the kind and its words. Task 0 of `01-new-settings.md` writes the section of the setting
+  in `manual/settings.md`, and the other manual pages that name the setting come with task 9.
 - Search lists already shows `policy: disabled`. Its line "Blocking is off for now" becomes
   "Blocking is off", because the setting is not for now alone.
 
@@ -1175,8 +1179,8 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     a `200`, a `404`, a `409`, a `422`, and the unknown outcome with the same key.
 - [ ] 8. The top bar and the status icon (11.02 task 7). About 300 lines.
   - The kind `setting-off` of `Switch`, the popover of the top bar, `changedPhrase(change, answer)`,
-    and the problem of the status icon. The manual pages wait for task 9, because the setting has no
-    field before it.
+    and the problem of the status icon. The manual pages wait for task 9, which names the field of
+    task 0 of `01-new-settings.md`.
   - Remove the row of `enabled` and `in_force`.
   - Tests of `tests/lib/blocking/switch.test.ts`: `switchOf` with `enabled` false, absent and true,
     each with the switch on and off. `switchAt` of a timed off that ends under the setting.
@@ -1187,9 +1191,10 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
 - [ ] 9. The setting Blocking (11.02 task 8, and task 0 of `01-new-settings.md`). About 200 lines.
   - `settingOffShown`, the line of the Blocklists page, and the new text of
     `search.policy.disabled`.
-  - Update `manual/settings.md`, `manual/blocklists.md`, `manual/search-lists.md`,
-    `manual/the-console.md` and `manual/overview.md`, with the top bar and the status icon of
-    task 8. Remove the row of the switch of `blocking.toml`.
+  - Update `manual/blocklists.md` and `manual/search-lists.md`. Task 8 wrote the top bar in
+    `manual/the-console.md` and the status icon in `manual/overview.md` (decision 411). Task 0 of
+    `01-new-settings.md` wrote the section of the setting in `manual/settings.md` and removed the
+    row of the switch of `blocking.toml`.
   - Tests: `settingOffShown` of `enabled: false`, `true` and absent. The words tests of Search lists
     and of this file.
 - [ ] 10a. The pure rules of the import of the Rules page (11.02 task 26). About 250 lines.

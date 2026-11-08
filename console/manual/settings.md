@@ -133,7 +133,9 @@ there. A newer server can add a setting before the console knows it.
 
 ### Use the default
 
-If a setting holds another value than its default, "Use the default" shows under its field.
+If a setting holds another value than its default, "Use the default" shows under its field. The
+switch "Blocking" of the Blocking page is the one exception: turning it on puts it back to its
+default.
 
 1. Click "Use the default". The field then shows the default, and a line says "The save puts this
    setting back to its default.". A setting with no default says "Not set", and the line says "The
@@ -646,11 +648,12 @@ the [Rules](rules.md) page changes your own names and patterns.
 
 The page has two tabs. Each tab holds these sections:
 
-- "Answers": "The answer", "What else blocks" and "Never blocked".
+- "Answers": "Blocking", "The answer", "What else blocks" and "Never blocked".
 - "Lists": "Reading lists" and "Checks of a copy".
 
 The sections hold these settings:
 
+- "Blocking": one switch, "Blocking", which turns blocking on or off for every device.
 - "The answer": what a blocked name gets, and how long a device keeps that answer. The choices are
   `zero`, `nodata`, `nxdomain` and `address`. The choice `address` shows two more settings, "IPv4
   address of the answer" and "IPv6 address of the answer".
@@ -672,3 +675,24 @@ line under its short text gives that limit for the value that you typed. The ser
 
 If the server has no `blocking.toml` yet, the page shows each default. The first save makes the
 file.
+
+### Turn blocking off for every device
+
+Turn off "Blocking" and save to stop blocking for every device. The server then tests no rule.
+The answer to the name that tells Firefox that the network filters, and the block of Apple Private
+Relay, stop too. The save is a change of `blocking.toml`, so History lists it and can roll it
+back. A restart keeps blocking off, and every node takes the change. The server still reads the
+lists while blocking is off, so blocking starts again at once with current lists when you turn it
+on.
+
+The switch of the top bar is a second way to stop blocking. It stops blocking for a while, and a
+restart of the server turns it on again. Blocking runs only while "Blocking" is on and the switch
+of the top bar is on.
+
+Turning "Blocking" off writes the setting as off in `blocking.toml`. Turning it on takes the
+setting out of the file, because on is the default. "Blocking" has no "Use the default", because
+the switch does the same. A server older than this setting refuses a `blocking.toml` that names
+it. While blocking is on, the file does not name it, so such a server reads it. If the file names
+the setting as on, from a script or a hand edit, edit `blocking.toml` on the server to take the
+line out. If blocking is to stay off on an older server, turn it off there with the switch of the
+top bar.

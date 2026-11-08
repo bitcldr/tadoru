@@ -270,3 +270,27 @@ test("a null input puts a setting back to its default, and is no change on a nul
   assert.deepEqual(bodyOf(changesOf(reset).changes), { max_retries: null })
   assert.deepEqual(editDraft(draft, "metrics_listen", null).edits, {})
 })
+
+// Decision 410: the switch Blocking of blocking.toml sends null for on, its
+// default, so the file never holds enabled = true. The change keeps true for
+// the review.
+test("the switch enabled sends null when it turns on, and false when it turns off", () => {
+  const off = newDraft({ enabled: false }, serverTag(41))
+  const on = changesOf(editDraft(off, "enabled", true)).changes
+  assert.deepEqual(
+    on.map((change) => [change.key, change.old, change.new]),
+    [["enabled", false, true]],
+  )
+  assert.deepEqual(bodyOf(on), { enabled: null })
+
+  const saved = newDraft({ enabled: true }, serverTag(41))
+  assert.deepEqual(bodyOf(changesOf(editDraft(saved, "enabled", false)).changes), { enabled: false })
+  const back = editDraft(editDraft(saved, "enabled", false), "enabled", true)
+  assert.deepEqual(back.edits, {})
+  assert.deepEqual(bodyOf(changesOf(back).changes), {})
+})
+
+test("a switch whose on is not the default still sends true", () => {
+  const draft = editDraft(newDraft({ ...BASE, dnssec_validation: false }, serverTag(41)), "dnssec_validation", true)
+  assert.deepEqual(bodyOf(changesOf(draft).changes), { dnssec_validation: true })
+})

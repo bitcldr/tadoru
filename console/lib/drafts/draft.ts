@@ -122,9 +122,15 @@ export function changesOf(draft: Draft, rules: RuleBook = NO_RULES): Changes {
 }
 
 // The body of the PATCH: only the changed keys, a [zones] setting by its
-// dotted name. The form never sends back the whole answer.
+// dotted name. The form never sends back the whole answer. A switch whose on
+// is the default sends on as null, so the save takes its key out of the file.
+// The change keeps true, so the review says "On".
 export function bodyOf(changes: readonly Change[]): SettingsBody {
-  return Object.fromEntries(changes.map((change) => [change.key, change.new]))
+  return Object.fromEntries(changes.map((change) => [change.key, sentValue(change)]))
+}
+
+function sentValue({ key, new: value }: Change): SettingValue {
+  return value === true && EDITABLE.get(key)?.onIsDefault === true ? null : value
 }
 
 // The line above the review list when some changes wait for a restart of the

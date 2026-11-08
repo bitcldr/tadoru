@@ -693,7 +693,7 @@ Server feature 11.01:
 
 Server feature 11.02:
 
-- [ ] 0. The entry of `enabled`, after 11.02 task 8, as "The setting Blocking and the top bar" of
+- [x] 0. The entry of `enabled`, after 11.02 task 8, as "The setting Blocking and the top bar" of
       `03-blocklists.md` specifies it. It is `flag("enabled")` in a new first section `enabled` of
       the tab Answers of the Blocking page. The section name, the label and the help come from
       that table. The short text is one sentence (decision 318): "Off stops every rule for every
@@ -701,6 +701,16 @@ Server feature 11.02:
       About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the entry against `BlockingPatch`, first in its tab
   - `tests/features/settings/words.test.ts`: the words, and the short text as one sentence
+  - As built: the fixture and `lib/api/gen/` come from server 22fc8f27. `enabled` is a bool in
+    `GET` and `PATCH` (server decision 406), so the switch reads it as it reads every switch.
+    The entry has `onIsDefault`, so the switch sends `false` for off and `null` for on, which
+    takes the key out of the file (decision 410). `bodyOf` of `lib/drafts/draft.ts` makes the
+    `null`, and the change keeps `true`, so the review says "On". The field has no "Use the
+    default", because the switch does what it does.
+    `words.test.ts` reads the words from the table of `03-blocklists.md`. Server 22fc8f27 sits on
+    the server task of task 8, so its fixture also holds `edns_answer_payload`.
+    `tests/lib/drafts/fields.test.ts` lists it in `WAITING` with task 8, which takes it out. Until
+    then, the DNS page shows it read-only in "Other settings".
 
 Server feature 11.04:
 
@@ -909,3 +919,8 @@ The maintainer decided these on 2026-11-07, each with the option that this desig
    file and its password together is a third row of `server-requests.md`.
 6. Each console task regenerates its fixture from the exact server commit of its server task, and
    the console tasks land in the order of the server tasks (decision 369).
+7. The switch "Blocking" of the Blocking page sends `null` when it turns on, and `false` when it
+   turns off (decision 410, 2026-11-08). On is the default, so `blocking.toml` holds no
+   `enabled = true`, and a server older than the key still reads a file that a save of the console
+   wrote while blocking is on. A switch that sends `true` was rejected, because an older server
+   refuses the file, and the page could not take the key out again.

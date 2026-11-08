@@ -242,6 +242,8 @@ test("canReset offers the default only for a value that differs from it", () => 
   assert.equal(canReset(ruled("max_retries"), 2), false)
   assert.equal(canReset(ruled("hedge"), false), true)
   assert.equal(canReset(ruled("hedge"), true), false)
+  // The switch Blocking goes back to its default by the switch (decision 410).
+  assert.equal(canReset(ruled("enabled"), false), false)
   assert.equal(canReset(ruled("listen"), ["0.0.0.0:53"]), true)
   assert.equal(canReset(ruled("listen"), ["127.0.0.1:5300"]), false)
 })

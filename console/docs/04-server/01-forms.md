@@ -499,7 +499,9 @@ default, and the server writes its documented line back into the file (C6, ADR-0
 - `canReset(field, value)` in `lib/drafts/values.ts` is true when the schema gave the rules of
   the field, the form can change it, and the value differs from the default. A setting with no
   default, such as `name`, needs a value that is not empty. A read-only field and a table give
-  false.
+  false. So does a switch with `onIsDefault`, such as `enabled` of `blocking.toml`: its on sends
+  `null` (`bodyOf`), so the switch itself puts the setting back (decision 410 of
+  `07-parity/01-new-settings.md`).
 - When it is true, "Use the default" shows under the input. A click puts the input `null` in the
   draft. The input then shows the default (`shownInput`), and a line says "The save puts this
   setting back to its default." "Keep the value" puts the value of the server back, which is no
