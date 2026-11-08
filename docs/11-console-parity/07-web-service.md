@@ -786,16 +786,21 @@ brackets.
 - [x] 2. Docs: ADR-343, ADR-344 and ADR-345 in `docs/00-project/02-decisions.md`, the rows of
       `secrets/node/` and `pki/self-signed/` in `docs/00-project/05-storage-layout.md`, and the line
       of `10-web-console/01-console-listener.md` that ADR-344 supersedes. [about 350]
-- [ ] 3. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
-      `published`, `pending`, and the check of the metadata after the commit of a revision.
-      `manual/encrypted-dns.md`. Tests:
+- [x] 3a. `tadoru`: the stamp of a certificate file, and what a read of the two files saw, from the
+      descriptors that it opened, dormant until task 3b. Tests: a `chmod` moves the stamp, and a
+      read notes the file that it opened while its link moves. [about 100]
+- [ ] 3b. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
+      `published`, `pending`, and the check after the commit of a revision.
+      `manual/encrypted-dns.md`, `manual/configuration.md` and `manual/troubleshooting.md`. Tests:
       - a new file at the path serves within one period
       - a link moved to a new target is seen, and a move during the read is the file that the read
         took
       - a key and a certificate replaced one after the other: one warning, and the pair serves at
         the next period
       - a revision whose preflight read old files: the new files serve at the next period
-      - a file with the same content builds nothing [about 350]
+      - a revision that names other files serves what its preflight read from them
+      - a file with the same content builds nothing
+      - the task reads the content once an hour [about 350]
 - [ ] 4. `server`, `config` and `tadoru`: the help page, its place before the check of `Accept`, its
       choice of `Accept`, one page for each listener, its headers, and `http_help_page`.
       `manual/encrypted-dns.md`. Tests:

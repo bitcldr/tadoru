@@ -138,17 +138,95 @@ impl Loaded {
     }
 }
 
+/// The metadata of one file, after symbolic links, by which the watch of the files knows that it
+/// changed: the device, the inode, the size, and the time of the last change
+/// (`11-console-parity/07-web-service.md`).
+///
+/// The time is the change of the inode, `ctime`, rather than of the content, because a `chmod`
+/// moves it too, and a mode decides whether the file serves. No program can set it back, as
+/// `touch` can set the time of the content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    device: u64,
+    inode: u64,
+    size: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+/// The stamps of the two files, as one look saw them. `None` for a file that did not open, or
+/// that a read did not reach because the file before it was refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code, reason = "the watch of task 3b reads it"))]
+pub(crate) struct Observed {
+    certificate: Option<Stamp>,
+    key: Option<Stamp>,
+}
+
+impl Observed {
+    /// The metadata of the two paths now, by `stat`, which opens no file and reads no key. A path
+    /// that does not stat is `None`.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the watch of task 3b calls it"))]
+    pub(crate) fn of(files: &TlsFiles) -> Self {
+        let stamp = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|metadata| Stamp::of(&metadata))
+        };
+        Self {
+            certificate: stamp(files.certificate()),
+            key: stamp(files.private_key()),
+        }
+    }
+}
+
+/// What one read of the two files saw, and what it built of them.
+#[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the watch of task 3b reads `observed`")
+)]
+pub(crate) struct Seen {
+    /// The metadata of the descriptors that the read opened, not of the paths. So a link that
+    /// moves during the read is seen as the file that the read took.
+    pub(crate) observed: Observed,
+    pub(crate) loaded: Result<Loaded, Refusal>,
+}
+
 /// Read both files and build the key that a handshake signs with.
+pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
+    see(files).loaded
+}
+
+/// Read both files, build the key that a handshake signs with, and note the metadata of each
+/// descriptor that the read opened.
+pub(crate) fn see(files: &TlsFiles) -> Seen {
+    let mut observed = Observed::default();
+    let loaded = load_noting(files, &mut observed);
+    Seen { observed, loaded }
+}
+
+/// Read both files and build the key, with the stamp of each file that opened in `observed`.
 ///
 /// The files are checked in the order of their refusals: that each opens, its owner and its
 /// mode, then its content. So a key that other users can read is refused before its bytes
 /// are parsed.
-pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
+fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refusal> {
     let service = rustix::process::geteuid().as_raw();
     let certificate = Named::new("tls_certificate_file", files.certificate());
     let key = Named::new("tls_private_key_file", files.private_key());
-    let chain_text = certificate.read(CERTIFICATE_MODE, service)?;
-    let key_text = key.read(KEY_MODE, service)?;
+    let chain_text = certificate.read(CERTIFICATE_MODE, service, &mut observed.certificate)?;
+    let key_text = key.read(KEY_MODE, service, &mut observed.key)?;
 
     let chain = CertificateDer::pem_slice_iter(&chain_text)
         .collect::<Result<Vec<_>, _>>()
@@ -301,8 +379,14 @@ impl<'a> Named<'a> {
     /// waited on.
     /// The checks read the metadata of the descriptor that is read, so a file swapped in
     /// after the check is not the file that is read. A symbolic link is followed, because
-    /// certbot names its files that way, and its target is what is judged.
-    fn read(&self, forbidden: u32, service: u32) -> Result<Vec<u8>, Refusal> {
+    /// certbot names its files that way, and its target is what is judged. `stamp` takes the
+    /// metadata of the descriptor once it opens, whatever the checks then say.
+    fn read(
+        &self,
+        forbidden: u32,
+        service: u32,
+        stamp: &mut Option<Stamp>,
+    ) -> Result<Vec<u8>, Refusal> {
         let unopened = |error: std::io::Error| Refusal::Unopened {
             setting: self.setting,
             path: self.path.to_owned(),
@@ -316,6 +400,9 @@ impl<'a> Named<'a> {
         .map_err(|errno| unopened(errno.into()))?;
         let file = File::from(descriptor);
         let metadata = file.metadata().map_err(unopened)?;
+        *stamp = Some(Stamp::of(&metadata));
+        #[cfg(test)]
+        tests::opened(self.setting);
         if !metadata.is_file() {
             return Err(Refusal::NotAFile {
                 setting: self.setting,
@@ -475,6 +562,41 @@ pub(crate) mod tests {
         made.get(name)
             .unwrap_or_else(|| panic!("make.sh writes no {name}"))
             .clone()
+    }
+
+    /// What a test runs each time a read opens one of the two files, with the setting that names
+    /// it.
+    type Hook = Box<dyn FnMut(&'static str)>;
+
+    thread_local! {
+        /// The hook of this thread.
+        static ON_OPEN: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Run the hook of this thread for the file of `setting`, which [`Named::read`] calls once the
+    /// file opened and before it reads a byte.
+    pub(crate) fn opened(setting: &'static str) {
+        ON_OPEN.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(setting);
+            }
+        });
+    }
+
+    /// The hook of [`on_open`], which ends when this drops.
+    pub(crate) struct OnOpen;
+
+    impl Drop for OnOpen {
+        fn drop(&mut self) {
+            ON_OPEN.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    /// Run `hook` on this thread each time a read opens one of the two files, with the setting
+    /// that names it, until the guard drops. A test moves a file during a read this way.
+    pub(crate) fn on_open(hook: impl FnMut(&'static str) + 'static) -> OnOpen {
+        ON_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        OnOpen
     }
 
     /// Write `text` under `dir` with `mode`. A checkout leaves a key readable by everybody, so
@@ -833,5 +955,82 @@ pub(crate) mod tests {
     fn no_name_gives_no_certificate_part() {
         let (leaf, _) = leaf_for(&["dns.home.arpa"]);
         assert!(fit(leaf.der(), &tadoru_core::DiscoveryReport::default()).is_none());
+    }
+
+    /// A `chmod` moves the stamp of a file, as a new content does, because a mode decides whether
+    /// the file serves. The stamp of a file that does not stat is `None`.
+    #[test]
+    fn a_change_of_mode_moves_the_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
+        let key = placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+        let named = files(&chain, &key);
+        let before = Observed::of(&named);
+        assert_eq!(before, Observed::of(&named), "nothing changed");
+        // The time of a change counts in ticks of the file system, so the mode changes until the
+        // raw time moves, within a bound.
+        let raw = || {
+            let metadata = std::fs::metadata(&key).unwrap();
+            (
+                (metadata.ctime(), metadata.ctime_nsec()),
+                (metadata.mtime(), metadata.mtime_nsec()),
+            )
+        };
+        let (changed, written) = raw();
+        let moved = (0..500).any(|turn| {
+            let mode = if turn % 2 == 0 { 0o640 } else { 0o600 };
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+            if raw().0 != changed {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            false
+        });
+        assert!(
+            moved,
+            "the file system did not move the ctime of a chmod in 5 seconds"
+        );
+        assert_eq!(raw().1, written, "a chmod moved the mtime");
+        let after = Observed::of(&named);
+        assert_eq!(after.certificate, before.certificate);
+        assert_ne!(after.key, before.key, "a chmod left the stamp of the key");
+
+        std::fs::remove_file(&key).unwrap();
+        assert_eq!(Observed::of(&named).key, None);
+    }
+
+    /// The stamps of a read are those of the descriptors it opened. A link that moves once the key
+    /// opened leaves the read with the old target, and the stamp says so, while the path now
+    /// leads to the new one.
+    #[test]
+    fn a_read_notes_the_file_that_it_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let chain = placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
+        let old = placed(dir.path(), "old.key", &fixture("p256.key"), 0o600);
+        let new = placed(dir.path(), "new.key", &fixture("rsa-2048.key"), 0o600);
+        let key = dir.path().join("key.pem");
+        std::os::unix::fs::symlink(&old, &key).unwrap();
+        let named = files(&chain, &key);
+        let of_old = Observed::of(&named);
+
+        let link = key.clone();
+        let target = new.clone();
+        let hook = on_open(move |setting| {
+            if setting == "tls_private_key_file" {
+                let moved = link.with_extension("moved");
+                std::os::unix::fs::symlink(&target, &moved).unwrap();
+                std::fs::rename(&moved, &link).unwrap();
+            }
+        });
+        let seen = see(&named);
+        drop(hook);
+
+        let took = seen
+            .loaded
+            .expect("the read took the old key, which matches");
+        let old_pair = load(&files(&chain, &old)).unwrap();
+        assert_eq!(took.content, old_pair.content);
+        assert_eq!(seen.observed, of_old);
+        assert_ne!(Observed::of(&named), of_old, "the link did not move");
     }
 }
