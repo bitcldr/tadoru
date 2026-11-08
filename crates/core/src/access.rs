@@ -135,18 +135,18 @@ pub enum AccessProblem {
 /// another one.
 ///
 /// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` are to read this
-/// type (ADR-342). The two recursion lists read it, through [`crate::Recursion`]. Tasks 5 and 6
-/// of `11-console-parity/06-transport-settings.md` move `api_trust` and `http_trust` to it. For
-/// an address, the entry with the longest prefix that holds it decides, allow or deny. An address
-/// that no entry holds is outside the list.
+/// type (ADR-342). The two recursion lists read it, through [`crate::Recursion`], and so does
+/// `api_trust`. Task 6 of `11-console-parity/06-transport-settings.md` moves `http_trust` to it.
+/// For an address, the entry with the longest prefix that holds it decides, allow or deny. An
+/// address that no entry holds is outside the list.
 ///
 /// It has three views, and each reader takes the one it needs:
 ///
 /// - [`AccessList::entries`]: each entry with its sign, in the order of the file. The writer of a
 ///   generation writes these back.
 /// - [`AccessList::allow_entries`]: the ranges of the allow entries, read with no deny applied.
-///   The refusal of a list that trusts a whole family is to read these (tasks 5 and 7), so a deny
-///   entry cannot get past it.
+///   The refusal of a list that trusts a whole family reads these, for `api_trust` now and for
+///   `http_trust` from task 7, so a deny entry cannot get past it.
 /// - [`AccessList::allowed_set`]: the addresses that the list allows, after the longest prefix
 ///   decides. [`AccessList::allows`] and [`AccessList::covers`] read it.
 ///
@@ -246,8 +246,8 @@ impl AccessList {
 
     /// The ranges of the allow entries, in the order of the file, with no deny applied.
     ///
-    /// The refusal of a list that trusts a whole family is to read these (ADR-089, ADR-342 point
-    /// 4), from tasks 5 and 7 of `06-transport-settings.md`.
+    /// The refusal of a list that trusts a whole family reads these (ADR-089, ADR-342 point 4):
+    /// that of `api_trust`, and that of `http_trust` from task 7 of `06-transport-settings.md`.
     /// So `["0.0.0.0/0", "!192.168.0.0/16"]` holds every IPv4 address here, even though its
     /// allowed set does not.
     #[must_use]

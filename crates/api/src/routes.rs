@@ -12566,6 +12566,116 @@ mod tests {
         );
     }
 
+    /// Write `api_trust = <list>` into the `node.toml` of `manager`, as the command `id`.
+    fn trust_list(manager: &config::ConfigManager, id: &str, list: &str) {
+        let path = manager.roots().config.path.join("node.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let kept: String = text
+            .lines()
+            .filter(|line| !line.starts_with("api_trust"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new(id).unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: PathBuf::from("node.toml"),
+                        content: format!("api_trust = {list}\n{kept}"),
+                    },
+                },
+                300,
+            )
+            .unwrap();
+    }
+
+    /// A deny entry that holds the TCP peer `192.0.2.9` takes it out of `api_trust` (ADR-342):
+    /// whatever its client header says, a valid address, the mapped form, a malformed entry or
+    /// none, its request is the request of a client, never 400 `proxy-header`, and each failure
+    /// counts under the peer. Control: a deny entry of a neighbour leaves the peer a proxy, and
+    /// its header names the client again.
+    #[tokio::test]
+    async fn a_denied_proxy_is_its_own_client() {
+        let (_dir, state, manager, _) = crate::testing::served();
+        let attempts = std::sync::Arc::clone(&state.attempts);
+        let router = crate::testing::router(state.clone(), crate::Door::Api);
+        trust_list(
+            &manager,
+            "deny-the-peer",
+            r#"["192.0.2.0/24", "!192.0.2.9"]"#,
+        );
+        let headers = [
+            Some("198.51.100.1"),
+            Some("::ffff:198.51.100.2"),
+            Some("198.51.100.3:443"),
+            None,
+        ];
+        for forwarded in headers {
+            let (status, body) = call(&router, guess_through(forwarded)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{forwarded:?}: {body}");
+        }
+        assert_eq!(
+            attempts.count("cred 192.0.2.9"),
+            (4, 0),
+            "the denied peer is the client"
+        );
+        for client in ["198.51.100.1", "198.51.100.2", "198.51.100.3"] {
+            assert_eq!(
+                attempts.count(&format!("cred {client}")),
+                (0, 0),
+                "{client}"
+            );
+        }
+
+        trust_list(
+            &manager,
+            "deny-a-neighbour",
+            r#"["192.0.2.0/24", "!192.0.2.10"]"#,
+        );
+        let (status, _) = call(&router, guess_through(Some("198.51.100.5"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            attempts.count("cred 198.51.100.5"),
+            (1, 0),
+            "the proxy named it"
+        );
+        assert_eq!(
+            attempts.count("cred 192.0.2.9"),
+            (4, 0),
+            "the proxy counted it"
+        );
+        let (status, body) = call(&router, guess_through(None)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    /// A `PATCH` of `api_trust` whose allow entries hold every IPv4 address is refused with 422,
+    /// a deny entry inside or not (ADR-342 point 4), and the list of before stays.
+    #[tokio::test]
+    async fn a_patch_of_a_whole_family_with_a_deny_entry_is_refused() {
+        let (_dir, router, _manager) = served();
+        let request = signed()
+            .method("PATCH")
+            .uri("/api/node")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"api_trust": ["0.0.0.0/0", "!192.168.0.0/16"]}"#,
+            ))
+            .unwrap();
+        let (status, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("api_trust"), "{body}");
+        assert!(
+            body.contains("allow entries together hold every IPv4 address"),
+            "{body}"
+        );
+        let (status, body) = call(&router, get("/api/node")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let read: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(read["api_trust"], serde_json::json!([]), "{body}");
+    }
+
     /// The failures of a credential that `/api/health` reads on a TCP door count under the
     /// client of the door.
     #[tokio::test]

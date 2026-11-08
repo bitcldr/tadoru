@@ -186,7 +186,10 @@ authority asks port 443, and a door there answers no challenge (see "TLS on the 
 `api_trust` takes addresses and subnets, up to 16. It reads through `check::not_a_mapped_range`,
 as every list of client rules does. It refuses entries that together hold every address of a
 family, through `holds_every_address`, the rule of `proxy_protocol_from`. Such a list lets any
-machine on the internet choose the address that its failed logins count under.
+machine on the internet choose the address that its failed logins count under. Since task 5 of
+`11-console-parity/06-transport-settings.md`, an entry can start with `!` to deny its range, the
+list is a `tadoru_core::AccessList`, and that refusal reads its allow entries with no deny applied
+(ADR-342).
 `api_client_header` must be a valid header name, the rule of `http_client_header`.
 
 `api_listen` was one string, and every value but the empty string was refused (ADR-018). It

@@ -538,10 +538,32 @@ entries alone.
 
 **`api_trust` reads the allow entries alone.** A deny entry must not get past the refusal of
 ADR-089. `api_trust = ["0.0.0.0/0", "!192.168.0.0/16"]` trusts every machine of the internet but one
-range. Each of them can then choose the address that its failed logins count under. Today a hole
-needs 16 entries, and it is a `/16` at best. With a deny, it takes two entries. So the refusal reads
-the allow entries with no deny applied, through today's `holds_every_address`. A list with no deny
-entry gets the same answer as today, so no list that loads today stops loading.
+range. Each of them can then choose the address that its failed logins count under. So the refusal
+reads the allow entries with no deny applied, through `holds_every_address`, and refuses that list
+as it refuses `["0.0.0.0/0"]`. A list with no deny entry gets the same answer as before, so no list
+that loaded before stops loading.
+
+The refusal does not bound what a list trusts (review AT-A-001, decision 399). It refuses a list
+whose allow entries hold every address of a family, and nothing narrower. `["2000::/3"]` holds
+every global unicast IPv6 address, and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` every unicast
+IPv4 address, and both load, with no deny entry. So a deny entry opens no way around the refusal
+that a list of allow entries did not have already. `manual/configuration.md` says this limit. A
+stricter refusal waits for a decision of the maintainer.
+
+What task 5 built, for `api_trust`:
+
+- `Node::api_trust` returns the `AccessList`. `trusted_proxies` in `config/src/node.rs` checks the
+  count of 16 first, deny entries counted, so a long list never reaches `AccessList::new` (review
+  AL-A-005). Then `access_list`, the reader that it shares with `recursion_list`, checks each entry
+  as task 4 does and calls `new`. Then the refusal of a whole family reads
+  `AccessList::allow_entries`. The refusal runs after `new`, so a list that `new` refuses, such as
+  `["0.0.0.0/0", "!0.0.0.0/0"]`, gives the message of `new`. Each is a refusal.
+- The message of the refusal says "the allow entries together hold every IPv4 address", and that a
+  deny entry does not change that.
+- The writer of `node.toml` writes `entries()`, so `GET /api/node` and a `PATCH` keep every sign.
+- `api::guard::trusts` calls `AccessList::allows`, which reads the peer in its canonical form. It is
+  the one reader: the layer `remote` and the exemption of a proxy from the caps of a door
+  (`tadoru/src/listeners.rs`) both call it.
 
 **`http_trust` gains the same refusal (decision 321).** A header from a trusted proxy names the
 client of a DoH query. A list that trusts a whole family lets any machine on a public DoH listener
@@ -585,7 +607,7 @@ that adds a deny entry while a request waits. `trusted_by` then refuses the clai
 as it does today after a revision that removes an entry. `manual/encrypted-dns.md` says how a deny
 entry leaves out a proxy.
 
-`api_trust` has one reader, `api/src/guard.rs`, which takes `AccessList::allows`.
+`api_trust` has one reader, `trusts` in `api/src/guard.rs`, which takes `AccessList::allows`.
 
 **Why four lists.** The item names three. `encrypted_allow_recursion` is the same type as
 `allow_recursion` (ADR-060), so it reads the same entries. A list that takes `!` where its twin
@@ -744,7 +766,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - a list over 64 entries is refused with the error of the count, before `AccessList::new`
         runs (review AL-A-005)
       - control: a list with no `!` decides as today [about 400]
-- [ ] 5. `config` and `api`: `api_trust` holds an `AccessList`. `trusted_proxies` refuses where the
+- [x] 5. `config` and `api`: `api_trust` holds an `AccessList`. `trusted_proxies` refuses where the
       allow entries hold every address of a family. `guard.rs` takes `allows`.
       `manual/configuration.md`. Tests:
       - `0.0.0.0/0`, and two `/1` entries: refused
@@ -752,6 +774,12 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - a list of named proxies with a deny inside one: read, and the denied address is not believed
       - the limit of 16 entries counts deny entries, and a list over it is refused with the error
         of the count, before `AccessList::new` runs (review AL-A-005) [about 250]
+- [ ] 5b. `config`: a stricter refusal of a list of proxies (needs a decision of the maintainer,
+      decision 399). Today `["2000::/3"]` and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load,
+      and every machine on the internet can then name the client address of its failed logins
+      (review AT-A-001). Option a refuses allow entries that cover all IPv4 unicast or all of
+      `2000::/3`. Option b refuses an allow entry shorter than a floor. Option c keeps the limit as
+      documented. The same rule then holds for `http_trust` and `proxy_protocol_from`. [about 120]
 - [ ] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
       three readers. `docs/00-project/01-architecture.md` names the type. `manual/configuration.md`
       and `manual/encrypted-dns.md`. Tests:

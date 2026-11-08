@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 36] = [
+const SEEDS: [Seed; 37] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -86,6 +86,12 @@ const SEEDS: [Seed; 36] = [
         "recursion-deny",
         NODE,
         r#"{"allow_recursion": ["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"], "encrypted_allow_recursion": ["fd00::/8", "!fd00:1::/32", "fd00:1:2::/48"]}"#,
+        None,
+    ),
+    seed(
+        "api-trust-deny",
+        NODE,
+        r#"{"api_trust": ["192.168.1.0/24", "!192.168.1.0/28", "192.168.1.8/29"]}"#,
         None,
     ),
     seed(
@@ -264,45 +270,87 @@ fn seeds_are_written_and_hold() {
     }
 }
 
-/// The seed `recursion-deny` sends both recursion lists with an allow entry, a deny entry and a
-/// narrower allow entry. The `PATCH` writes each string as sent, with its `!` and in its order,
-/// and the written `node.toml` reads back as the same entries (ADR-342 point 6).
+/// The seeds `recursion-deny` and `api-trust-deny` send the lists that take deny entries, each
+/// with an allow entry, a deny entry and a narrower allow entry. The `PATCH` writes each string as
+/// sent, with its `!` and in its order, the written `node.toml` reads back as the same entries
+/// (ADR-342 point 6), and it is a `node.toml` that the server reads.
 #[test]
 fn a_patch_of_deny_entries_keeps_every_sign() {
-    let seed = SEEDS
-        .iter()
-        .find(|seed| seed.name == "recursion-deny")
-        .expect("the seed");
-    let input = settings_body::decode(&bytes(seed)).expect("an input");
-    let payload = settings_body::check(&input).expect("a payload");
-    let config::Payload::Batch(members) = payload else {
-        panic!("one change for each list: {payload:?}");
-    };
-    let mut written = String::new();
-    for member in &members {
-        written = config::edit_text(std::path::Path::new("node.toml"), &written, member)
-            .expect("the list is written");
-    }
-    for (setting, sent) in [
+    /// Each setting that a seed sends, with its three entries.
+    type Sent = &'static [(&'static str, [&'static str; 3])];
+    let lists: [(&str, Sent); 2] = [
         (
-            "allow_recursion",
-            ["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"],
+            "recursion-deny",
+            &[
+                (
+                    "allow_recursion",
+                    ["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"],
+                ),
+                (
+                    "encrypted_allow_recursion",
+                    ["fd00::/8", "!fd00:1::/32", "fd00:1:2::/48"],
+                ),
+            ],
         ),
         (
-            "encrypted_allow_recursion",
-            ["fd00::/8", "!fd00:1::/32", "fd00:1:2::/48"],
+            "api-trust-deny",
+            &[(
+                "api_trust",
+                ["192.168.1.0/24", "!192.168.1.0/28", "192.168.1.8/29"],
+            )],
         ),
-    ] {
-        let read = config::setting_value_of("node.toml", &written, setting)
-            .expect("the written node.toml reads")
-            .expect("a value");
-        let read: Vec<&str> = read
-            .as_array()
-            .expect("a list")
+    ];
+    for (name, settings) in lists {
+        let seed = SEEDS
             .iter()
-            .map(|entry| entry.as_str().expect("a string"))
-            .collect();
-        assert_eq!(read, sent, "{setting}\n{written}");
+            .find(|seed| seed.name == name)
+            .expect("the seed");
+        let input = settings_body::decode(&bytes(seed)).expect("an input");
+        let payload = settings_body::check(&input).expect("a payload");
+        let members = match payload {
+            config::Payload::Batch(members) => members,
+            config::Payload::Set { .. } => vec![payload],
+            other => panic!("{name}: a change of each list: {other:?}"),
+        };
+        let mut written = String::new();
+        for member in &members {
+            written = config::edit_text(std::path::Path::new("node.toml"), &written, member)
+                .expect("the list is written");
+        }
+        for (setting, sent) in settings {
+            let read = config::setting_value_of("node.toml", &written, setting)
+                .expect("the written node.toml reads")
+                .expect("a value");
+            let read: Vec<&str> = read
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|entry| entry.as_str().expect("a string"))
+                .collect();
+            assert_eq!(read, sent, "{name}: {setting}\n{written}");
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("node.toml");
+        std::fs::write(&path, &written).expect("node.toml written");
+        let node = config::Node::read(&path).expect("the server reads it");
+        if name == "api-trust-deny" {
+            let entries: Vec<String> = node
+                .api_trust()
+                .entries()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(entries, settings[0].1, "{written}");
+            assert!(
+                !node
+                    .api_trust()
+                    .allows("192.168.1.3".parse().expect("an address"))
+            );
+            assert!(
+                node.api_trust()
+                    .allows("192.168.1.9".parse().expect("an address"))
+            );
+        }
     }
 }
 
