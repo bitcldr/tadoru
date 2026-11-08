@@ -954,6 +954,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - a revision changes the next connection, not the one that runs
       - DoT keeps its idle wait of 30 seconds and takes the read and write waits
       - DoQ keeps its 10 seconds under a `tcp_read_timeout_seconds` of 60
+      - first, in a commit of its own: after a read timeout, the writer and the close get one
+        `WRITE_TIMEOUT` in all, not one per queued answer (review TW-C-001, decision 415)
       - the PROXY header and the TLS handshake keep their waits [about 350]
 - [ ] 11. `server` and `tadoru`: the handles of the sockets of each running listener, from
       `try_clone`, and the calls that set a buffer and the backlog and read a buffer back, by
