@@ -163,7 +163,10 @@ entry. It goes in `node.toml` because it names neighbours of this machine, as `e
 The list goes through `client_ranges` and `check::not_a_mapped_range`, the same as every list of
 client rules. It holds 64 entries at most. Entries that together hold every address of a family
 are refused, because they let every client on the internet choose its own address. A `/0` entry is
-the plain case, and `0.0.0.0/1` with `128.0.0.0/1` is the same list written another way. The list
+the plain case, and `0.0.0.0/1` with `128.0.0.0/1` is the same list written another way. Since
+task 5b of `11-console-parity/06-transport-settings.md` (ADR-349), every public address of a family
+is refused too, such as `["2000::/4"]`, which holds every IPv6 address that the registries
+allocate. The list
 changes with a revision, and a transport reads it for each connection and for each datagram from
 the published snapshot. `DnsService` gains `expects_proxy_header(peer)` for that, beside
 `admit_connection`. It reads the peer in its canonical form, because a dual-stack socket reports an

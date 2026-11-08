@@ -212,8 +212,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: The reverse proxies whose client header this server believes. An address or
 #: a subnet per entry, and an entry that starts with ! denies its range inside a
 #: wider entry. Up to 64 entries, deny entries counted. Empty by default, and
-#: a list whose allow entries hold every address of a family, such as
-#: 0.0.0.0/0, is refused.
+#: a list whose allow entries hold every public IPv4 address or all of
+#: 2000::/4, such as 0.0.0.0/0, is refused.
 
 # http_trust = []
 
@@ -351,7 +351,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: to name the client behind them. A source in the list must send the header on
 #: every DNS listener, and a source outside it never has one read. So a listed
 #: address cannot ask plain DNS. An address or a subnet per entry. Entries that
-#: together hold every address of a family, such as 0.0.0.0/0, are refused.
+#: together hold every public IPv4 address or all of 2000::/4, such as
+#: 0.0.0.0/0, are refused.
 #:
 #: Up to 64 entries. Empty by default.
 
@@ -389,8 +390,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: The reverse proxies whose client header console_listen and api_listen
 #: believe. An address or a subnet per entry, and an entry that starts with !
 #: denies its range inside a wider entry. Up to 16 entries, deny entries
-#: counted. Empty by default, and a list whose allow entries hold every address
-#: of a family, such as 0.0.0.0/0, is refused.
+#: counted. Empty by default, and a list whose allow entries hold every public
+#: IPv4 address or all of 2000::/4, such as 0.0.0.0/0, is refused.
 
 # api_trust = []
 

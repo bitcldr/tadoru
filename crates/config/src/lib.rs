@@ -298,9 +298,10 @@ pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 }
 
 /// [`check_file`] for a file of a generation of the history, which a rollback can make active
-/// again. A list of proxies whose allow entries hold every address of a family is not refused: a
-/// build before decision 321 took such an `http_trust`, and a rollback to that generation refuses
-/// it (decision 402). Every other check of the file runs.
+/// again. A list of proxies whose allow entries hold a whole family, every public address of it
+/// (ADR-349), is not refused, in `api_trust`, `http_trust` or `proxy_protocol_from`: an older build
+/// took such a list, and a rollback to that generation refuses it. Every other check of the file
+/// runs.
 pub fn check_file_of_history(path: &Path, text: &str) -> Result<(), ConfigError> {
     check_file_as(path, text, Held::History)
 }
@@ -393,8 +394,8 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// ([`cross_file::check_history`]). A rollback to the generation can still refuse it, because the
 /// archive of a restore carries no journal.
 ///
-/// A list of proxies whose allow entries hold every address of a family passes too, as in
-/// [`check_file_of_history`], and a rollback refuses it (decision 402).
+/// A list of proxies whose allow entries hold a whole family passes too, as in
+/// [`check_file_of_history`], and a rollback refuses it (ADR-349).
 pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError> {
     check_set_as(root, files, Held::History)
 }
@@ -820,6 +821,36 @@ mod tests {
         ];
         files.push((node::FILE, ""));
         assert!(check_set_of_history(root, &files).is_ok());
+    }
+
+    /// A generation of the history takes a list of proxies that holds every public address of a
+    /// family, in each of the three lists, as an older build wrote it, where the generation that a
+    /// restore makes active, and a rollback, refuse it (ADR-349). Another refusal of the same file
+    /// still holds in the history.
+    #[test]
+    fn the_history_takes_a_list_of_proxies_that_holds_all_public() {
+        let path = Path::new(node::FILE);
+        for setting in ["api_trust", "http_trust", "proxy_protocol_from"] {
+            for list in [
+                r#"["2000::/4"]"#,
+                r#"["2000::/3"]"#,
+                r#"["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]"#,
+                r#"["0.0.0.0/0"]"#,
+            ] {
+                let text = format!("{setting} = {list}\n");
+                assert!(check_file_of_history(path, &text).is_ok(), "{text}");
+                let refused = check_file(path, &text).expect_err(&text);
+                assert!(
+                    refused.problem.contains("together hold every"),
+                    "{text}: {refused}"
+                );
+                let set = [(node::FILE, text.as_str()), (server::FILE, "")];
+                assert!(check_set_of_history(Path::new("g"), &set).is_ok(), "{text}");
+                assert!(check_set(Path::new("g"), &set).is_err(), "{text}");
+            }
+            let other = format!("{setting} = [\"2000::/3\", \"proxy.lan\"]\n");
+            assert!(check_file_of_history(path, &other).is_err(), "{other}");
+        }
     }
 
     /// The path in a staged set of the file `name` of zone `id`.

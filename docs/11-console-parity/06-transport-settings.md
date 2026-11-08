@@ -557,22 +557,24 @@ entries alone.
 | --------------------------- | ----------------------------------------------------------------------- |
 | `allow_recursion`           | None. `0.0.0.0/0` and `::/0` are read, and the manual warns, as today   |
 | `encrypted_allow_recursion` | None, as `allow_recursion` (ADR-060)                                    |
-| `api_trust`                 | Refused where the allow entries hold every address of a family (ADR-089, `trusted_proxies` in `config/src/node.rs`) |
-| `http_trust`                | New: refused where the allow entries hold every address of a family (decision 321) |
+| `api_trust`                 | Refused where the allow entries hold every public address of a family (ADR-089, ADR-349, `trusted_proxies` in `config/src/node.rs`) |
+| `http_trust`                | Refused where the allow entries hold every public address of a family (ADR-342, ADR-349) |
 
 **`api_trust` reads the allow entries alone.** A deny entry must not get past the refusal of
 ADR-089. `api_trust = ["0.0.0.0/0", "!192.168.0.0/16"]` trusts every machine of the internet but one
 range. Each of them can then choose the address that its failed logins count under. So the refusal
-reads the allow entries with no deny applied, through `holds_every_address`, and refuses that list
-as it refuses `["0.0.0.0/0"]`. A list with no deny entry gets the same answer as before, so no list
-that loaded before stops loading.
+reads the allow entries with no deny applied, through `holds_every_address` (since task 5b
+`holds_every_public_address`), and refuses that list as it refuses `["0.0.0.0/0"]`. In task 5, a
+list with no deny entry got the same answer as before, so no list that loaded before stopped
+loading. Task 5b changed that, as below.
 
-The refusal does not bound what a list trusts (review AT-A-001, decision 399). It refuses a list
+The refusal did not bound what a list trusts (review AT-A-001, decision 399). It refused a list
 whose allow entries hold every address of a family, and nothing narrower. `["2000::/3"]` holds
 every global unicast IPv6 address, and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` every unicast
-IPv4 address, and both load, with no deny entry. So a deny entry opens no way around the refusal
-that a list of allow entries did not have already. `manual/configuration.md` says this limit. A
-stricter refusal waits for a decision of the maintainer.
+IPv4 address, and both loaded, with no deny entry. Task 5b closed that (ADR-349): a list whose
+allow entries hold every public address of a family is refused. Below that the refusal still
+bounds nothing: `["0.0.0.0/1"]` trusts half of the IPv4 addresses and loads.
+`manual/configuration.md` says this limit.
 
 What task 5 built, for `api_trust`:
 
@@ -611,13 +613,13 @@ What task 7 built:
 - The message is that of `api_trust`, with the setting `http_trust`: "the allow entries together
   hold every IPv4 address, so any machine could name its own client address, and a deny entry
   does not change that. Name the reverse proxies, by address or by their own subnet".
-- As for `api_trust`, the refusal does not bound what a list trusts (decision 399): `["2000::/3"]`
-  and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load. A test holds both, and
-  `manual/configuration.md` says the limit. Task 5b, a stricter refusal of the three lists of
-  proxies, waits for the maintainer.
+- As for `api_trust`, the refusal did not bound what a list trusts (decision 399): `["2000::/3"]`
+  and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` loaded. A test held both, and
+  `manual/configuration.md` said the limit. Task 5b, a stricter refusal of the three lists of
+  proxies, waited for the maintainer, and ADR-349 decided it.
 - `manual/troubleshooting.md` gives the message, the upgrade that causes it, and what to write
   instead: the reverse proxies, or `[]` until they are known.
-- A restore takes an archive whose earlier generation holds such a list (decision 402, review
+- A restore takes an archive whose earlier generation holds such a list (ADR-349, review
   HF-A-001). `usable` in `tadoru/src/cli.rs` checks each generation of the history with
   `config::check_file_of_history` and `check_set_of_history`, which skip the refusal of a whole
   family in `http_trust` and `api_trust`, as they skip the cuts, the stubs and the rules of an
@@ -625,6 +627,38 @@ What task 7 built:
   get the whole check and refuse it. A refusal of a generation of the history names it, such as
   `generations/4/node.toml`. A test hook, `config::without_whole_family_refusal`, writes such a
   generation in a test, as a build before task 7 did.
+
+What task 5b built (ADR-349, decisions 405 and 409):
+
+- `holds_every_address` of `config/src/node.rs` became `holds_every_public_address`. It asks
+  whether the entries hold each span of `public_spans`: for IPv4, `0.0.0.0/0` less the ranges of
+  `NOT_PUBLIC_V4` (`224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
+  `169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`), which leaves seven spans, and for IPv6
+  `2000::/4`. A list that holds a whole family, or `2000::/3`, holds them too, so every list that
+  the refusal of a whole family refused is still refused. A test holds the seven spans to numbers
+  written by hand.
+- The first version took all of IPv4 unicast and all of `2000::/3` (decision 405). Review UC-A-001
+  found that a list of every public address that leaves out a range that is not public, such as
+  `["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2",
+  "128.0.0.0/2", "192.0.0.0/3"]`, and `["2000::/4"]`, still loaded, and the maintainer narrowed the
+  target to the public space (decision 409).
+- `no_whole_family` (`api_trust`, `http_trust`) and `proxy_sources` (`proxy_protocol_from`) call
+  it, and the first still reads the allow entries alone. The messages say "every public IPv4
+  address, all of 0.0.0.0/0 but 224.0.0.0/3 and the private and special ranges" and "every IPv6
+  address that the registries allocate, all of 2000::/4".
+- Lists that loaded before and stop loading: `["2000::/4"]`, `["2000::/3"]`, `["::/1"]`, which
+  holds all of `2000::/4`, and a list that holds every public IPv4 address but leaves out a range
+  that is not public, in each of the three lists. `["0.0.0.0/1"]`, `["3000::/4"]`, `["64:ff9b::/96"]` and the private ranges still
+  load. `manual/troubleshooting.md` gives the row of the upgrade.
+- A generation of the history skips the refusal in all three lists, as it skipped the refusal of a
+  whole family, and a rollback to it refuses it. For `proxy_protocol_from` this is new, because its
+  list had no exception before: `proxy_sources` takes the generation too. A test of the binary
+  restores an archive whose history holds `proxy_protocol_from = ["2000::/3"]` and whose running
+  generation names the load balancers, and refuses an archive whose running generation holds it.
+- ADR-349 records the rule of the three lists and the history exception, and supersedes the
+  wording of point 1 of ADR-089 and point 5 of ADR-342.
+- The design text of `08-encrypted-transports/07-proxy-protocol.md`, `02-doh.md` and
+  `10-web-console/01-console-listener.md`, which named every address of a family, says so too.
 
 #### The checks of an ANAME
 
@@ -841,12 +875,13 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - a list of named proxies with a deny inside one: read, and the denied address is not believed
       - the limit of 16 entries counts deny entries, and a list over it is refused with the error
         of the count, before `AccessList::new` runs (review AL-A-005) [about 250]
-- [ ] 5b. `config`: a stricter refusal of a list of proxies (needs a decision of the maintainer,
-      decision 399). Today `["2000::/3"]` and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load,
-      and every machine on the internet can then name the client address of its failed logins
-      (review AT-A-001). Option a refuses allow entries that cover all IPv4 unicast or all of
-      `2000::/3`. Option b refuses an allow entry shorter than a floor. Option c keeps the limit as
-      documented. The same rule then holds for `http_trust` and `proxy_protocol_from`. [about 120]
+- [x] 5b. `config`: a stricter refusal of a list of proxies (ADR-349, decisions 405 and 409,
+      which close decision 399). `api_trust`, `http_trust` and `proxy_protocol_from` refuse allow
+      entries that together cover all public IPv4 or all of `2000::/4`, deny entries or not
+      (review AT-A-001). A restore keeps its exception for a generation of the history.
+      `manual/configuration.md` and `manual/troubleshooting.md`. Tests: `["2000::/4"]`, and lists
+      that hold every public IPv4 address but leave out `0.0.0.0/8` or `10.0.0.0/8`, are refused
+      in each list; a list of named proxies, a private `/8` and `fd00::/8` load. [about 120]
 - [x] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
       three readers. `docs/00-project/01-architecture.md` names the type. `manual/configuration.md`
       and `manual/encrypted-dns.md`. Tests:

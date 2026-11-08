@@ -185,7 +185,9 @@ authority asks port 443, and a door there answers no challenge (see "TLS on the 
 
 `api_trust` takes addresses and subnets, up to 16. It reads through `check::not_a_mapped_range`,
 as every list of client rules does. It refuses entries that together hold every address of a
-family, through `holds_every_address`, the rule of `proxy_protocol_from`. Such a list lets any
+family, through `holds_every_address`, the rule of `proxy_protocol_from`. Since task 5b of
+`11-console-parity/06-transport-settings.md` (ADR-349), that rule reads every public address of a
+family, through `holds_every_public_address`, so `["2000::/4"]` is refused too. Such a list lets any
 machine on the internet choose the address that its failed logins count under. Since task 5 of
 `11-console-parity/06-transport-settings.md`, an entry can start with `!` to deny its range, the
 list is a `tadoru_core::AccessList`, and that refusal reads its allow entries with no deny applied

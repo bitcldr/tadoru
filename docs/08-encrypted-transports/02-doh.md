@@ -146,7 +146,8 @@ whose allow entries hold every address of a family is refused, as `api_trust` an
 `proxy_protocol_from` are. So a list such as `["0.0.0.0/0"]`, which loaded before task 7 of
 11.06, stopped loading with that build (`11-console-parity/06-transport-settings.md`, "Deny
 entries"). A restore still takes such a list in a generation of the history, and a rollback to it
-refuses it (decision 402).
+refuses it (ADR-349). Since task 5b of 11.06 (ADR-349), every public address of a family is
+refused too, such as `["2000::/4"]`.
 
 No entry says whether a peer on `doh.sock` is trusted. The file mode of the socket decides who
 can connect, so whoever connects is the proxy.

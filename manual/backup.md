@@ -259,10 +259,11 @@ stub zones are not checked against its zones, and the rules of an ANAME that rea
 run for it. A later rollback to such a generation checks the whole generation against the zones as
 they are then, and can refuse it, because the archive carries no journal.
 
-Such a generation is not refused either for an `http_trust` or an `api_trust` whose allow entries
-hold every address of a family, such as `["0.0.0.0/0"]`, which a build before this one took in
-`http_trust`. The generation that the restore makes active is refused for it, and so is a later
-rollback to the earlier generation, with the message that
+Such a generation is not refused either for an `http_trust`, an `api_trust` or a
+`proxy_protocol_from` whose allow entries hold every public address of a family, such as
+`["0.0.0.0/0"]` or `["2000::/4"]`, which an older build took. The generation that the restore
+makes active is refused for it, and so is a later rollback to the earlier generation, with the
+message that
 [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives. A refusal
 of a generation of the history names it, such as `generations/4/node.toml`.
 

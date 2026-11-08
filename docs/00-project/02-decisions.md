@@ -3259,6 +3259,9 @@ identifier rather than per address". The rest of ADR-018 stands.
   - The door reads one hop of proxy, as DoH does. Behind two proxies, every user has the address
     of the outer one.
   - The audit rows still carry no address. Phase 15 owns the audit log.
+- **Superseded in part by ADR-349:** the wording of point 1, "entries that together hold every
+  address of a family". The entries of `api_trust` are refused where they together hold every
+  public address of a family, as ADR-349 says.
 
 ## ADR-090: The console is one pinned release, unpacked by a script and embedded by a feature
 
@@ -10601,6 +10604,9 @@ TS-A-017, TS-C-001 to TS-C-002 and A342-001 to A342-008. The landing fixes the n
   - `tadoru_core::AccessList` is one concrete type for the four lists (ADR-006).
   - `manual/configuration.md`, `manual/api.md`, `manual/zones.md`, `manual/encrypted-dns.md` and
     `manual/troubleshooting.md` change with the tasks of the feature file.
+- **Superseded in part by ADR-349:** point 5. `http_trust`, `api_trust` and `proxy_protocol_from`
+  refuse a list whose allow entries hold every public address of a family, and a generation of the
+  history is not refused for it.
 
 ## ADR-343: A certificate can come from a PKCS #12 file that a reader of our own opens, and a node keeps its own secrets in files of mode 0600 that a route and the socket write (extends ADR-059 and rule 5 of ADR-012, amends point 3 of ADR-025 for three routes, and amends point 3 of ADR-088)
 
@@ -11104,3 +11110,53 @@ fixes the number.
   - `manual/observability.md` and `manual/configuration.md` say what the default leaves out.
   - A value of `TADORU_LOG` that does not read still falls back to the file with its caps.
 
+## ADR-349: A list of proxies cannot trust every public address of a family, and a restore takes such a list in its history (supersedes the wording of point 1 of ADR-089 and point 5 of ADR-342)
+
+Decided 2026-11-08 by the maintainer (decisions 402, 405 and 409), for
+`11-console-parity/06-transport-settings.md` tasks 7 and 5b. The reviews are HF-A-001, AT-A-001
+and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
+
+- **Context:**
+  - Three lists name the senders whose claim of a client address this server believes:
+    `api_trust` (ADR-089), `http_trust` (ADR-342) and `proxy_protocol_from`. A list that trusts any
+    machine of the internet lets each of them choose its own address: the address that its failed
+    logins count under, or the client of its DNS queries.
+  - ADR-089 point 1 and ADR-342 point 5 refused a list whose entries hold every address of a
+    family. That caught `["0.0.0.0/0"]` and two `/1` entries, and let `["2000::/3"]` and
+    `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load (review AT-A-001, decision 399).
+  - A restore checks each generation of an archive. An older build wrote `http_trust =
+    ["0.0.0.0/0"]` into generations that a restore of today refused (review HF-A-001).
+- **Decision:**
+  1. `api_trust`, `http_trust` and `proxy_protocol_from` refuse a list whose allow entries together
+     hold every public IPv4 address, or every address of `2000::/4` (decisions 405 and 409).
+  2. The public IPv4 addresses are `0.0.0.0/0` less `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`,
+     `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`, read
+     as a set of spans. `2000::/4` is where the registries allocate. A list that holds a whole
+     family, or `2000::/3`, holds these too.
+  3. The refusal reads the allow entries alone, with no deny applied (ADR-342 point 4), so a deny
+     entry does not change it.
+  4. A restore checks each generation of the history without this refusal, as it checks the cuts,
+     the stubs and the rules of an ANAME (decision 402). The generation that the restore makes
+     active gets the whole check, and so does a rollback to an earlier generation. A refusal of a
+     file of a generation names the generation, such as `generations/4/node.toml`.
+- **Rejected:**
+  - A floor on the length of an allow entry (option b of decision 405): it refuses a wide list of
+    a LAN that an operator can mean, and lets a list of many narrow public ranges load.
+  - The limit as it was documented (option c): every machine of the internet could then name its
+    client address through `["2000::/3"]`.
+  - All of IPv4 unicast and all of `2000::/3` as the target (decision 405 before 409, review
+    UC-A-001): a list that holds every public address but leaves out a range that is not public,
+    such as `0.0.0.0/8` or `10.0.0.0/8`, loaded, and so did `["2000::/4"]`. Each still trusts every
+    machine of the internet, because the target that counts is where the internet is.
+  - A refusal of each generation of the history: an archive that an older build wrote could not be
+    restored, and the generation that runs after the restore is checked in full anyway.
+- **Consequences:**
+  - A `node.toml` with `["2000::/4"]`, `["2000::/3"]`, `["::/1"]`, or a list that holds every public
+    IPv4 address but leaves out a range that is not public, in any of the three lists, loaded
+    before, and stops the start after the upgrade.
+    `manual/troubleshooting.md` gives the message and the row of the upgrade.
+  - The refusal does not bound a narrower list: `["0.0.0.0/1"]`, `["3000::/4"]` and
+    `["64:ff9b::/96"]` load. `manual/configuration.md` says so.
+  - `config/src/node.rs` holds the rule in `holds_every_public_address`, which the readers of the
+    three lists call. `config::check_file_of_history` and `config::check_set_of_history` give the
+    check of the history.

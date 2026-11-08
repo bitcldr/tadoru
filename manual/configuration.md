@@ -42,7 +42,7 @@ because every setting in it is about this machine's own network.
 | `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
-| `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener |
+| `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
 | `cache_snapshot_minutes` | `15`             | 0 to 1440 minutes | How often the cache is written to disk. `0` is off and deletes the file |
 | `clock_grace_names` | `["pool.ntp.org.", "ntp.ubuntu.com.", "time.cloudflare.com.", "time.google.com.", "time1.google.com.", "time2.google.com.", "time3.google.com.", "time4.google.com.", "time.apple.com.", "time.windows.com.", "time.nist.gov."]` | Up to 64 names | Names that answer while no time client has set the clock |
@@ -98,9 +98,10 @@ Older releases wrote `api_listen` as one string. A file with `api_listen = ""` o
 quotes still reads, as an empty list or a list of one.
 
 `api_trust` names the reverse proxies whose `api_client_header` the two doors believe. It takes
-addresses and subnets, up to 16. A list that holds every address of a family, such as
-`0.0.0.0/0`, is refused, because any machine could then choose the address that its failed logins
-count under.
+addresses and subnets, up to 16. A list that holds every public address of a family is refused,
+because any machine could then choose the address that its failed logins count under. That is
+`0.0.0.0/0`, or every IPv4 address but `224.0.0.0/3` and the private and special ranges, or all
+of `2000::/4`, however the entries write it.
 
 An entry that starts with `!` is a deny entry, as in [Who gets recursion](#who-gets-recursion). It
 takes one peer or a subnet out of a wider entry, and the entry with the longest prefix that holds
@@ -117,10 +118,17 @@ applied. So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused: it trusts every machi
 but one range. [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
 gives each message.
 
-That refusal catches a list that names a whole family, and nothing narrower. It does not keep a
-wide list out: `["2000::/3"]` holds every global unicast IPv6 address, and `["0.0.0.0/1",
-"128.0.0.0/2", "192.0.0.0/3"]` every unicast IPv4 address, and both load. Name the reverse
-proxies alone, by address or by their own small subnet.
+That refusal reads every public address. The public IPv4 addresses are all of `0.0.0.0/0` but
+`224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
+`172.16.0.0/12` and `192.168.0.0/16`. In IPv6 it is `2000::/4`, where the registries allocate. So
+`["2000::/4"]`, `["2000::/3"]`, and a list that holds every public IPv4 address but leaves out a
+range that is not public, such as `["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+"16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3"]`, which leaves out
+`0.0.0.0/8`, are refused too. A build before this one took such lists. A deny
+entry does not change this refusal. The refusal does not keep a narrower list out:
+`["0.0.0.0/1"]` trusts half of the IPv4 addresses and loads, and so do `["3000::/4"]` and the
+NAT64 prefix `["64:ff9b::/96"]`. Name the reverse proxies alone, by address or by their own
+small subnet.
 
 A build older than this one takes no deny entry here, and refuses `node.toml` at the start. Do not
 just delete the deny entries before you install one: the machine that a deny entry left out would
@@ -330,8 +338,8 @@ listeners reads `encrypted_allow_recursion`. The client the proxy names is the c
 list, for the rate limits, for the client table and for the query log. A proxy in `http_trust` is
 not held to the cap of connections per client, because it carries the connections of many.
 
-A list whose allow entries together hold every address of a family is refused, such as
-`["0.0.0.0/0"]`, `["0.0.0.0/1", "128.0.0.0/1"]` or `["::/0"]`. Any machine that reaches a DoH
+A list whose allow entries together hold every public address of a family is refused, such as
+`["0.0.0.0/0"]`, `["0.0.0.0/1", "128.0.0.0/1"]`, `["::/0"]` or `["2000::/4"]`. Any machine that reaches a DoH
 listener could then name a client of your network, and so get past `encrypted_allow_recursion`,
 the client rules, the bypass list of blocking and the limits of each client. A deny entry beside
 such a list does not change that. A build before this one took such a list, so a `node.toml` that
@@ -339,10 +347,17 @@ loaded before stops the start after the upgrade.
 [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives the
 message. Name the reverse proxies instead, by address or by their own subnet.
 
-That refusal catches a list that names a whole family, and nothing narrower. It does not keep a
-wide list out: `["2000::/3"]` holds every global unicast IPv6 address, and `["0.0.0.0/1",
-"128.0.0.0/2", "192.0.0.0/3"]` every unicast IPv4 address, and both load. Name the reverse
-proxies alone, by address or by their own small subnet.
+That refusal reads every public address. The public IPv4 addresses are all of `0.0.0.0/0` but
+`224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
+`172.16.0.0/12` and `192.168.0.0/16`. In IPv6 it is `2000::/4`, where the registries allocate. So
+`["2000::/4"]`, `["2000::/3"]`, and a list that holds every public IPv4 address but leaves out a
+range that is not public, such as `["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+"16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3"]`, which leaves out
+`0.0.0.0/8`, are refused too. A build before this one took such lists. A deny
+entry does not change this refusal. The refusal does not keep a narrower list out:
+`["0.0.0.0/1"]` trusts half of the IPv4 addresses and loads, and so do `["3000::/4"]` and the
+NAT64 prefix `["64:ff9b::/96"]`. Name the reverse proxies alone, by address or by their own
+small subnet.
 
 An entry of `http_trust` that starts with `!` is a deny entry, as in [Who gets
 recursion](#who-gets-recursion). It takes one proxy or a subnet out of a wider entry, and the entry

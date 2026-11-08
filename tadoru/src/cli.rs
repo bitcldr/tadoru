@@ -3920,7 +3920,7 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             //
             // A generation of the history is not refused for a list of proxies that trusts a whole
             // family, which a build before decision 321 took in `http_trust`. A rollback to it
-            // refuses it (decision 402). The refusal names the generation, so an operator knows
+            // refuses it (ADR-349). The refusal names the generation, so an operator knows
             // which of the history it is.
             if config::ConfigFile::ALL
                 .iter()
@@ -13224,10 +13224,93 @@ mod tests {
         assert!(!empty.exists());
     }
 
+    /// A restore takes an archive whose earlier generation holds `proxy_protocol_from =
+    /// ["2000::/3"]`, which an older build took, where the generation that it makes active names
+    /// the load balancers. An archive whose active generation holds that list is refused, and the
+    /// refusal names the generation (ADR-349, review UC-C-003).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
+        let set = |list: &str| config::Command {
+            id: config::CommandId::new(format!("lb-{}", list.len())).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Set {
+                path: PathBuf::from(config::node::FILE),
+                setting: String::from("proxy_protocol_from"),
+                value: String::from(list),
+            },
+        };
+        let wide = r#"["2000::/3"]"#;
+        let named = r#"["192.0.2.10", "192.0.2.11"]"#;
+        // The history holds the wide list, and the generation that runs names the load balancers.
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let earlier = {
+            let manager = open(&roots).unwrap();
+            let earlier = config::without_whole_family_refusal(|| manager.submit(set(wide), 100))
+                .unwrap()
+                .revision;
+            manager.submit(set(named), 200).unwrap();
+            earlier
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        // The restored state runs the named load balancers, and a rollback to the wide list is
+        // refused with the message of the family and leaves them running (review UC-C2-002).
+        let running = |roots: &Roots| {
+            let manager = open(roots).unwrap();
+            let revision = manager.generations().current().unwrap().unwrap();
+            let text = manager
+                .file_of(revision, Path::new(config::node::FILE))
+                .unwrap()
+                .unwrap();
+            config::setting_value_of(
+                config::node::FILE,
+                &String::from_utf8(text).unwrap(),
+                "proxy_protocol_from",
+            )
+            .unwrap()
+        };
+        let named_value: toml::Value = toml::from_str(&format!("v = {named}")).unwrap();
+        assert_eq!(running(&roots).as_ref(), named_value.get("v"));
+        let refused = rollback(&roots, earlier).expect_err("the rollback of the wide list");
+        assert!(
+            refused.contains("proxy_protocol_from") && refused.contains("2000::/4"),
+            "{refused}"
+        );
+        assert_eq!(running(&roots).as_ref(), named_value.get("v"));
+
+        // The generation that runs holds the wide list: refused, naming it.
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let active = {
+            let manager = open(&roots).unwrap();
+            manager.submit(set(named), 100).unwrap();
+            config::without_whole_family_refusal(|| manager.submit(set(wide), 200))
+                .unwrap()
+                .revision
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let refused = usable(&staged).expect_err("the running list trusts every allocated address");
+        let named_file = Path::new("generations")
+            .join(active.to_string())
+            .join(config::node::FILE);
+        assert!(
+            refused.contains(&named_file.display().to_string())
+                && refused.contains("proxy_protocol_from")
+                && refused.contains("2000::/4"),
+            "{refused}"
+        );
+    }
+
     /// A restore takes an archive whose earlier generation trusts a whole family in `http_trust`,
     /// which a build before decision 321 took, where the generation that it makes active names the
     /// proxies. A rollback to the earlier one is refused with the message of a whole family, as a
-    /// change to that list is (decision 402, review HF-A-001). A refusal of a generation of the
+    /// change to that list is (ADR-349, review HF-A-001). A refusal of a generation of the
     /// history names that generation.
     #[cfg(debug_assertions)]
     #[test]
@@ -13283,7 +13366,7 @@ mod tests {
         let refused = rollback(&roots, wide).expect_err("the rollback of a whole family");
         assert!(
             refused.contains("http_trust")
-                && refused.contains("the allow entries together hold every IPv4 address"),
+                && refused.contains("the allow entries together hold every public IPv4 address"),
             "{refused}"
         );
         let manager = open(&roots).unwrap();

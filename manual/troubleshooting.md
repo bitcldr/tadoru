@@ -3586,57 +3586,77 @@ allowed.
 
 ## A list of proxies the server will not take
 
-`api_trust` and `http_trust` in `node.toml` are checked when the file is read, by `tadoru config
-validate`, and by a `PATCH` of `/api/node`. A refusal names the setting. A change that the running
-server refuses leaves the last good configuration serving. At the start, a refused `node.toml`
-stops the start:
+`api_trust`, `http_trust` and `proxy_protocol_from` in `node.toml` are checked when the file is
+read, by `tadoru config validate`, and by a `PATCH` of `/api/node`. A refusal names the setting. A
+change that the running server refuses leaves the last good configuration serving. At the start,
+a refused `node.toml` stops the start:
 
 ```
-tadoru: ./data/config/node.toml, setting api_trust: the allow entries together hold every IPv4 address, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
+tadoru: ./data/config/node.toml, setting api_trust: the allow entries together hold every public IPv4 address, all of 0.0.0.0/0 but 224.0.0.0/3 and the private and special ranges, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
 ```
 
 An entry that starts with `!` is a deny entry ([Configuration](configuration.md#the-doors-of-the-api)
 for `api_trust`, [DNS over HTTPS](configuration.md#dns-over-https) for `http_trust`). Each list
 takes the refusals of [a recursion list](#a-recursion-list-the-server-will-not-take), with its own
-limit, and one more: a list whose allow entries hold every address of a family. Fix each refusal so
-that the list trusts no more machines than before:
+limit, and one more: a list whose allow entries hold every public address of a family. That is
+every IPv4 address but `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
+`169.254.0.0/16`, `172.16.0.0/12` and `192.168.0.0/16`, or all of `2000::/4`, however the entries
+write it. A deny entry does not change this refusal. `proxy_protocol_from` takes no deny entry, and
+refuses such a list too, with "the entries together hold". Fix each refusal so that the list trusts
+no more machines than before:
 
-| The refusal says                                      | What to change                                                            |
-| ----------------------------------------------------- | ------------------------------------------------------------------------- |
-| `holds 17 entries, and it takes 16 at most`           | `api_trust`: name fewer proxies. The limit counts allow and deny entries  |
-| `holds 65 entries, and this file carries 64`          | `http_trust`: name fewer proxies. The limit counts allow and deny entries |
-| `the allow entries together hold every IPv4 address`  | Name the reverse proxies. A deny entry does not narrow `0.0.0.0/0`        |
-| `the allow entries together hold every IPv6 address`  | Name the reverse proxies. A deny entry does not narrow `::/0`             |
-| `setting http_trust: the allow entries together hold` | Since this build. An older build took the list. Name the reverse proxies  |
-| `is both allowed and denied`                          | Delete one of the two. Keep the allow entry only for a proxy you trust    |
-| `every entry is a deny entry`                         | Name the proxies to trust, or write `[]` to trust none                    |
-| `lies inside no allow entry`                          | Fix the range of the deny entry, or delete it: it denies nothing          |
-| `which denies it already`                             | Delete the inner deny entry                                               |
-| `longer entries decide every address of`              | Delete the deny entry, or the longer allow entries that fill it           |
+| The refusal says                                                                  | What to change                                                                                                                       |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `holds 17 entries, and it takes 16 at most`                                       | `api_trust`: name fewer proxies. The limit counts allow and deny entries                                                             |
+| `holds 65 entries, and this file carries 64`                                      | `http_trust` or `proxy_protocol_from`: name fewer proxies or load balancers. The limit of `http_trust` counts allow and deny entries |
+| `the allow entries together hold every public IPv4 address`                       | Name the reverse proxies. A deny entry does not change this refusal                                                                  |
+| `the allow entries together hold every IPv6 address that the registries allocate` | Name the reverse proxies. A deny entry does not change this refusal                                                                  |
+| `the entries together hold every`, in `proxy_protocol_from`                       | Name the load balancers, by address or by their own subnet                                                                           |
+| The same, of a list that loaded before the upgrade                                | Since this build. An older build took the list. Name the proxies or the load balancers                                               |
+| `is both allowed and denied`                                                      | Delete one of the two. Keep the allow entry only for a proxy you trust                                                               |
+| `every entry is a deny entry`                                                     | Name the proxies to trust, or write `[]` to trust none                                                                               |
+| `lies inside no allow entry`                                                      | Fix the range of the deny entry, or delete it: it denies nothing                                                                     |
+| `which denies it already`                                                         | Delete the inner deny entry                                                                                                          |
+| `longer entries decide every address of`                                          | Delete the deny entry, or the longer allow entries that fill it                                                                      |
 
 The other messages, such as `is named twice` and `is not an address or a subnet`, are those of the
 recursion list.
 
-`http_trust` refuses a whole family since this build. A `node.toml` with `http_trust =
-["0.0.0.0/0"]`, two `/1` entries or `["::/0"]` loaded on a build before it, and stops the start
-after the upgrade:
+Two upgrades make lists that loaded before stop the start. `http_trust` refuses a whole family
+since an earlier build: a `node.toml` with `http_trust = ["0.0.0.0/0"]`, two `/1` entries or
+`["::/0"]`. And all three lists refuse every public address of a family with no `/0` since this
+build: `["2000::/4"]`, `["2000::/3"]`, `["::/1"]`, or a list that holds every public IPv4
+address but leaves out a range that is not public, in `api_trust`, `http_trust` or
+`proxy_protocol_from`:
 
 ```
-tadoru: ./data/config/node.toml, setting http_trust: the allow entries together hold every IPv4 address, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
+tadoru: ./data/config/node.toml, setting http_trust: the allow entries together hold every IPv6 address that the registries allocate, all of 2000::/4, so any machine could name its own client address, and a deny entry does not change that. Name the reverse proxies, by address or by their own subnet
 ```
 
-Such a list let any machine that reaches a DoH listener name a client of your network. Write the
-addresses of the reverse proxies in front of the DoH listeners. Where you do not know them yet,
-write `[]`: `https_listen` and `http3_listen` then answer each client as itself, and `http_listen`
-gives 403 to every peer. A proxy that stays in front of `https_listen` is then the client of every
-query that it carries. It meets the cap of connections of one client and the rate limits, and
-`encrypted_allow_recursion` must allow it, so name the proxies soon.
+Such a list let any machine on the internet name its own client address: of a DoH query in
+`http_trust`, of a failed login in `api_trust`, and of a relayed query in `proxy_protocol_from`.
+Name the senders that you run instead. Where you do not know them yet, write `[]`, and each list
+then works as follows:
+
+- `http_trust = []`: `https_listen` and `http3_listen` answer each client as itself, and
+  `http_listen` gives 403 to every peer. A proxy that stays in front of `https_listen` is then the
+  client of every query that it carries. It meets the cap of connections of one client and the rate
+  limits, and `encrypted_allow_recursion` must allow it.
+- `api_trust = []`: a proxy in front of the API is the client of every login that it carries, so
+  the failed logins of each user count under the address of the proxy, and one stranger behind it
+  can lock out every user.
+- `proxy_protocol_from = []`: a load balancer is a client like any other, and the header that it
+  sends in front of a query closes the connection or drops the datagram. So the DNS that it relays
+  with a header is refused until you name it.
+
+Name the senders soon.
 
 An archive of a build before this one can hold such a list in an earlier generation, which a
 rollback can make active again. The restore takes it, and checks the generation that it makes
-active in full. A rollback to the earlier generation is refused with the message above. Roll
-back to another revision, or write the settings of that revision again by hand, with the reverse
-proxies in `http_trust`.
+active in full, so an archive whose running generation holds such a list is refused, and the
+refusal names the file of that generation. A rollback to the earlier generation is refused with
+the message above. Roll back to another revision, or write the settings of that revision again by
+hand, with the reverse proxies or the load balancers named.
 
 ## A client this server does not resolve for
 
