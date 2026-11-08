@@ -344,3 +344,51 @@ test("afterSave keeps a null picked during the save of another value", () => {
   assert.equal(changes[0]?.old, 4)
   assert.equal(changes[0]?.new, null)
 })
+
+// docs/07-parity/01-new-settings.md, "The access list": an edit of the
+// layout of the rows alone, which editDraft keeps while the user types, goes
+// with the save, because the saved value is the value that it gives
+// (CA-A-001).
+const ACCESS_BASE = { allow_recursion: ["10.0.0.0/8"] }
+
+function savedAccess(input: string) {
+  const draft = editDraft(newDraft(ACCESS_BASE, serverTag(41)), "allow_recursion", input)
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  return afterSave("node", state(request.draft), request.pending, { kind: "saved", revision: 42, stillStored: [] })
+}
+
+test("afterSave of saved drops a deny row with a space after it, which the save sent trimmed", () => {
+  const after = savedAccess('[{"deny":false,"entry":"10.0.0.0/8"},{"deny":true,"entry":"10.1.0.0/16 "}]')
+  assert.deepEqual(after.draft.base.allow_recursion, ["10.0.0.0/8", "!10.1.0.0/16"])
+  assert.deepEqual(after.draft.edits, {})
+  assert.deepEqual(after.conflicts, [])
+  assert.equal(after.draft.pending, null)
+})
+
+test("afterSave of saved drops an empty row that the save did not send", () => {
+  const after = savedAccess('[{"deny":true,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]')
+  assert.deepEqual(after.draft.base.allow_recursion, ["!10.0.0.0/8"])
+  assert.deepEqual(after.draft.edits, {})
+  assert.deepEqual(after.conflicts, [])
+})
+
+// Decision 395: the save drops an edit of the layout alone only for the
+// settings of its body. A new empty row of a list that the save did not send
+// stays on the screen.
+test("afterSave of saved keeps an empty row of a list that the body did not send", () => {
+  let draft = newDraft({ ...ACCESS_BASE, name: "dns1" }, serverTag(41))
+  const rows = '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]'
+  draft = editDraft(draft, "allow_recursion", rows)
+  draft = editDraft(draft, "name", "dns2")
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { name: "dns2" })
+  const after = afterSave("node", state(request.draft), request.pending, {
+    kind: "saved",
+    revision: 42,
+    stillStored: [],
+  })
+  assert.deepEqual(after.draft.edits, { allow_recursion: rows })
+  assert.deepEqual(after.conflicts, [])
+})

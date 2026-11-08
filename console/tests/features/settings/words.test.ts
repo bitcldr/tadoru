@@ -190,7 +190,24 @@ test("the header of a form shows no line of the running revision", () => {
 // text. A field gives its key under settingsFields, its label and its short
 // text. Each task that lands adds its keys here.
 const NEW_SETTINGS = "docs/07-parity/01-new-settings.md"
-const LANDED_FRAME = ["settings.inherits", "settings.inheritsBare"]
+const LANDED_FRAME = [
+  "settings.inherits",
+  "settings.inheritsBare",
+  "settings.access.allow",
+  "settings.access.deny",
+  "settings.access.action",
+  "settings.access.entry",
+  "settings.access.placeholder",
+  "settings.access.add",
+  "settings.access.remove",
+  "settings.access.removeEntry",
+  "settings.access.empty",
+  "settings.access.nobody.allow_recursion",
+  "settings.access.nobody.encrypted_allow_recursion",
+  "settings.access.bang",
+  "settings.access.line.allow",
+  "settings.access.line.deny",
+]
 const LANDED_FIELDS = ["server.forwarder_timeout_ms", "server.forwarder_retries"]
 
 test("each landed key of the new settings has the text of the table", () => {

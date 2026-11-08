@@ -102,6 +102,17 @@ test("a tab with an edit is marked changed", () => {
   })
 })
 
+// CA-A2-002: an edit of the layout of an access list alone, such as a new
+// empty row, changes nothing, so its tab has no mark. A deny row has one.
+test("an empty access row alone gives no tab mark", () => {
+  const draft = newDraft({ allow_recursion: ["10.0.0.0/8"] }, serverTag(41))
+  const empty = editDraft(draft, "allow_recursion", '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]')
+  assert.equal(Object.keys(empty.edits).length, 1)
+  assert.deepEqual(tabMarks("node", empty, { errors: [], conflicts: [] }), {})
+  const deny = editDraft(draft, "allow_recursion", '[{"deny":true,"entry":"10.0.0.0/8"}]')
+  assert.deepEqual(tabMarks("node", deny, { errors: [], conflicts: [] }), { listening: "changed" })
+})
+
 test("an error comes before a conflict, and a conflict before a change", () => {
   let draft = newDraft(BASE, serverTag(41))
   draft = editDraft(draft, "max_retries", "4a")

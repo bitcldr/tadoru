@@ -115,6 +115,19 @@ test("the count of changes holds each edit, also one that does not parse", () =>
   assert.equal(changeCount(draft), 2)
 })
 
+// An empty row or a space changes the layout of an access list alone, so it
+// counts no change. A typed ! does not parse, and a leave would lose it, so
+// it counts (CA-A-002).
+test("the count of changes leaves out an access edit of the layout alone, and counts a typed !", () => {
+  const draft = newDraft({ allow_recursion: ["10.0.0.0/8"] }, serverTag(41))
+  const rows = (entry: string) => `[{"deny":false,"entry":"10.0.0.0/8"},{"deny":true,"entry":"${entry}"}]`
+  const empty = editDraft(draft, "allow_recursion", rows(""))
+  assert.equal(Object.keys(empty.edits).length, 1)
+  assert.equal(changeCount(empty), 0)
+  assert.equal(changeCount(editDraft(draft, "allow_recursion", rows("!10.1.0.0/16"))), 1)
+  assert.equal(changeCount(editDraft(draft, "allow_recursion", rows("10.1.0.0/16"))), 1)
+})
+
 test("other settings are the keys of the answer that the table of the file does not know", () => {
   const flat = { max_retries: 2, "zones.retry": 900, new_setting: [1, 2], "zones.later": true, listen: ["0.0.0.0:53"] }
   assert.deepEqual(otherSettings(flat, "server"), [

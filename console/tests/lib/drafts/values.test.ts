@@ -130,6 +130,30 @@ test("a table keeps its entries as JSON text, both ways", () => {
   assert.deepEqual(valueOf(forward, '[1, "x", {"suffix": "a"}]'), { ok: true, value: [{ suffix: "a" }] })
 })
 
+test("an access list keeps its rows as JSON text, and writes ! before a deny row", () => {
+  const list = field("allow_recursion")
+  const rows = [
+    { deny: false, entry: "10.0.0.0/8" },
+    { deny: true, entry: "10.1.0.0/16" },
+  ]
+  assert.equal(inputOf(list, ["10.0.0.0/8", "!10.1.0.0/16"]), JSON.stringify(rows))
+  assert.equal(inputOf(list, null), "[]")
+  assert.deepEqual(valueOf(list, JSON.stringify([...rows, { deny: true, entry: "" }])), {
+    ok: true,
+    value: ["10.0.0.0/8", "!10.1.0.0/16"],
+  })
+  assert.deepEqual(valueOf(list, JSON.stringify([{ deny: false, entry: "!10.1.0.0/16" }])), {
+    ok: false,
+    problem: { key: "settings.access.bang", values: {} },
+  })
+})
+
+test("two access lists with the same entries in another order are two values", () => {
+  assert.equal(sameValue(["10.0.0.0/8", "!10.1.0.0/16"], ["10.0.0.0/8", "!10.1.0.0/16"]), true)
+  assert.equal(sameValue(["10.0.0.0/8", "!10.1.0.0/16"], ["!10.1.0.0/16", "10.0.0.0/8"]), false)
+  assert.equal(sameValue(["10.1.0.0/16"], ["!10.1.0.0/16"]), false)
+})
+
 test("a whole field refuses text that is not a whole number", () => {
   const retries = field("max_retries")
   const problem = { ok: false, problem: { key: "settings.wholeNumber", values: {} } }
@@ -293,6 +317,32 @@ test("valueShape with the field gives the networks of each rule of who can trans
   assert.deepEqual(valueShape([]), { kind: "notSet" })
   assert.deepEqual(valueShape([], field("forward")), { kind: "notSet" })
   assert.deepEqual(valueShape(null, rules), { kind: "notSet" })
+})
+
+test("valueShape with an access list gives the line of each entry", () => {
+  const list = field("encrypted_allow_recursion")
+  assert.deepEqual(valueShape(["10.0.0.0/8", "!10.1.0.0/16"], list), {
+    kind: "access",
+    lines: [
+      { key: "settings.access.line.allow", values: { entry: "10.0.0.0/8" } },
+      { key: "settings.access.line.deny", values: { entry: "10.1.0.0/16" } },
+    ],
+  })
+  // An empty list lets nobody resolve, which is not "Not set" (CA-A-005).
+  assert.deepEqual(valueShape([], list), {
+    kind: "noEntry",
+    phrase: { key: "settings.access.nobody.encrypted_allow_recursion", values: {} },
+  })
+  assert.deepEqual(valueShape(null, list), { kind: "notSet" })
+  // Without the field, an entry shows as the server holds it.
+  assert.deepEqual(valueShape(["!10.1.0.0/16"]), { kind: "list", entries: ["!10.1.0.0/16"] })
+})
+
+test("canReset offers the default of an access list that differs from it", () => {
+  const list = ruled("allow_recursion")
+  assert.equal(canReset(list, list.initial), false)
+  assert.equal(canReset(list, ["10.0.0.0/8", "!10.1.0.0/16"]), true)
+  assert.equal(String(shownInput(list, null)).includes('"entry":"192.168.0.0/16"'), true)
 })
 
 // docs/07-parity/01-new-settings.md, "The value that another setting gives":

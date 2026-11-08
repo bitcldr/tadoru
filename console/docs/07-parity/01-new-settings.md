@@ -108,7 +108,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | No             |
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
-| 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | No             |
+| 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | No             |
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | No             |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | No             |
@@ -239,11 +239,14 @@ names three lists in its item, and adds `encrypted_allow_recursion`, because it 
   the field. A refusal can name an entry by an index, such as `allow_recursion[1]` in `setting`.
   That index counts the entries of the sent list, and `accessValue` drops a row with no address.
   So `rowOfProblem(input, index)` maps the index of the sent list to its row, and skips each
-  dropped row. That row then also gets `aria-invalid` and the border of an error.
+  dropped row. That row then also gets `aria-invalid` and the border of an error. The server of
+  today names the list alone, such as `allow_recursion`, so its refusal marks every row
+  (`invalidRows`). The index is a request of `server-requests.md` (decision 393).
 - `http_trust` and `api_trust` refuse a list whose allow entries hold every address of a family.
   The words of the server show under the field, as for any refusal.
-- A `viewer` sees one line for each entry, with the word "Allow" or "Deny" before it. "Use the
-  default" works as it does for a list.
+- A `viewer` sees one line for each entry, with the word "Allow" or "Deny" before it. An empty
+  list says "Nobody can use the resolver.", because it lets nobody resolve. "Use the default"
+  works as it does for a list.
 - At 360 px, a row keeps its three parts on one line. The select takes its own width, the input
   takes the rest, and "Remove" becomes an icon button with the same name.
 - The other lists of client addresses keep the kind `list`. They are `rate_bypass`,
@@ -486,9 +489,11 @@ The words of the frame:
 | `settings.access.remove`                           | Remove                                                                                                                       |
 | `settings.access.removeEntry`                      | Remove entry {{number}}                                                                                                      |
 | `settings.access.empty`                            | No entries.                                                                                                                  |
+| `settings.access.nobody.allow_recursion`           | Nobody can use the resolver.                                                                                                 |
+| `settings.access.nobody.encrypted_allow_recursion` | Nobody can use the encrypted resolver.                                                                                       |
 | `settings.access.bang`                             | Pick Deny in place of a ! before the address.                                                                                |
-| `settings.access.line.allow`                       | Allow {{entry}}                                                                                                              |
-| `settings.access.line.deny`                        | Deny {{entry}}                                                                                                               |
+| `settings.access.line.allow`                       | Allow <entry>{{entry}}</entry>                                                                                               |
+| `settings.access.line.deny`                        | Deny <entry>{{entry}}</entry>                                                                                                |
 | `settings.secret.set`                              | Set                                                                                                                          |
 | `settings.secret.notSet`                           | Not set                                                                                                                      |
 | `settings.secret.changedAt`                        | Changed {{time}}                                                                                                             |
@@ -731,7 +736,7 @@ Server feature 11.05:
 
 Server feature 11.06:
 
-- [ ] 6. The access list, after 11.06 task 4: the kind `access`, `lib/drafts/access.ts`, the
+- [x] 6. The access list, after 11.06 task 4: the kind `access`, `lib/drafts/access.ts`, the
       component, and the two recursion lists with their new help. This task comes before the tasks
       of `02-forwarders.md` that change `field.tsx`, and they rebase on it. About 400 lines. Tests:
   - `tests/lib/drafts/access.test.ts`: the rows of a value with and without `!`, a row with no
@@ -742,6 +747,22 @@ Server feature 11.06:
   - `tests/lib/drafts/fields.test.ts`: the kind against the schema
   - `tests/features/settings/field.test.ts`: the names of each row, the focus after "Add an entry"
     and "Remove", and the view of a viewer
+  - As built: the fixture and `lib/api/gen/` come from server fc54ab28. `rowOfProblem` takes the
+    `setting` of the refusal, such as `allow_recursion[1]`, and reads its index itself, so the form
+    passes `refusal.problem.setting` to the field. The rules of "Add an entry", "Remove" and the
+    names of a row are pure too: `addRow`, `removeRow` and `rowNames`. A row with a typed `!` also
+    gets the mark of an error. The draft keeps an edit of the rows that gives the value of the read,
+    such as a new empty row, so the row stays on the screen. The review list shows the lines of the
+    two lists. The two lines of the review have a tag, `<entry>`, for the mono face.
+  - As built, after the review: an edit of the layout alone, an empty row or a space, gives the
+    value of the base. `changedKeys` of `lib/drafts/form.ts` leaves it out, so it counts no change
+    in the save bar, gives no mark to its tab and no mark to its field. A typed `!` still counts.
+    `withoutLayoutEdits` of `lib/drafts/draft.ts` drops such an edit only where it is no edit of
+    the user (decision 395): the save drops it for the settings of its body, and the merge for the
+    settings that the newer revision changed. Elsewhere it stays, so a new empty row stays on the
+    screen. `invalidRows` gives the marks of the rows. `mineShown` of `lib/drafts/conflicts.ts`
+    shows "Your value" of an input that does not parse as the line of each row: "Allow" or "Deny"
+    by the choice of the row, and the entry as typed.
 - [ ] 7. `api_trust` as an access list, after 11.06 task 5. `http_trust` as an access list, after
       11.06 task 6, and its new help after task 7. About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the kinds of the fields

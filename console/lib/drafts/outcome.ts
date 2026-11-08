@@ -9,7 +9,16 @@ import type { Problem } from "../api/problem.ts"
 import type { SettingsBody } from "../api/settings.ts"
 import type { Notice } from "../feedback/toast.ts"
 import { type Conflict, waiting } from "./conflicts.ts"
-import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
+import {
+  bodyOf,
+  changesOf,
+  type Draft,
+  editDraft,
+  fieldOfProblem,
+  newDraft,
+  type Pending,
+  withoutLayoutEdits,
+} from "./draft.ts"
 import type { SettingsFile } from "./fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
 import { newKey, pendingAfter, type Random } from "./key.ts"
@@ -132,7 +141,9 @@ export function stillStoredNotices(entries: readonly StillStored[]): Notice[] {
 // server took. Applied carries no tag, and no code builds one from a
 // revision (ADR-029). So the draft has no tag, and the form cannot save
 // until the read again gives it one. An edit made during the save stays
-// when it differs from the saved value. A null of the body put the setting
+// when it differs from the saved value. An edit of the layout alone goes
+// where the body sent its setting (withoutLayoutEdits), and the other ones
+// stay, such as a new empty row of a list that the save did not send. A null of the body put the setting
 // back to its default, so base takes the default of the rules: the read again
 // then gives the same value, and the merge finds no conflict.
 function savedDraft(draft: Draft, body: SettingsBody, revision: number, rules: RuleBook): Draft {
@@ -146,5 +157,5 @@ function savedDraft(draft: Draft, body: SettingsBody, revision: number, rules: R
     if (input === null && body[key] === null) continue
     next = editDraft(next, key, input)
   }
-  return next
+  return withoutLayoutEdits(next, Object.keys(body))
 }

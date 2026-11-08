@@ -4,6 +4,7 @@
 // docs/04-server/01-forms.md, under "The tabs".
 
 import type { Draft } from "./draft.ts"
+import { changedKeys } from "./form.ts"
 import { fieldsOf, type SettingsFile, TABS, type TabGroup } from "./fields.ts"
 
 // The id of the last tab, "Other settings", for the settings of the answer
@@ -50,7 +51,7 @@ export function tabMarks(
   }
   mark(found.errors, "error")
   mark(found.conflicts, "conflict")
-  mark(Object.keys(draft.edits), "changed")
+  mark(changedKeys(draft), "changed")
   return marks
 }
 

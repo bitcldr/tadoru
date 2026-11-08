@@ -48,6 +48,20 @@ test("an edit back to the old value is no change", () => {
   assert.deepEqual(draftWith({ dnssec_validation: true }).edits, {})
 })
 
+// A new row of an access list with no address gives the value of the read,
+// but the row stays in the form as the user left it.
+test("an access list keeps an edit of its rows that gives the value of the read", () => {
+  const base = { allow_recursion: ["10.0.0.0/8"] }
+  const draft = newDraft(base, serverTag(41))
+  const added = editDraft(draft, "allow_recursion", '[{"deny":false,"entry":"10.0.0.0/8"},{"deny":false,"entry":""}]')
+  assert.equal(Object.keys(added.edits).length, 1)
+  assert.deepEqual(changesOf(added).changes, [])
+  const back = editDraft(added, "allow_recursion", '[{"deny":false,"entry":"10.0.0.0/8"}]')
+  assert.deepEqual(back.edits, {})
+  const deny = editDraft(back, "allow_recursion", '[{"deny":true,"entry":"10.0.0.0/8"}]')
+  assert.deepEqual(bodyOf(changesOf(deny).changes), { allow_recursion: ["!10.0.0.0/8"] })
+})
+
 test("an empty input on a null value is no change", () => {
   assert.deepEqual(draftWith({ root_hints: "" }).edits, {})
   assert.deepEqual(draftWith({ root_hints: "  \n " }).edits, {})

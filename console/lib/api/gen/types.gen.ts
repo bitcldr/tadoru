@@ -786,8 +786,9 @@ export type CacheView = {
 /**
  * One certificate that the encrypted listeners serve, or wait for.
  *
- * The server reads the files again every hour, so a certificate that certbot renews reaches the
- * listeners without a revision. A certificate from ACME is ordered and renewed by the server. A
+ * The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
+ * a certificate that certbot renews reaches the listeners within about a minute, without a
+ * revision. A certificate from ACME is ordered and renewed by the server. A
  * dashboard alerts on `ok` going false.
  */
 export type CertificateHealth = {
@@ -805,7 +806,7 @@ export type CertificateHealth = {
      */
     ok: boolean;
     /**
-     * Why the last hourly read of the files was refused, or why the last ACME order failed. A
+     * Why the last read of the files was refused, or why the last ACME order failed. A
      * refusal of the authority names the step, the problem type and its detail. A failure on the
      * way, such as an authority that does not answer, names that. The certificate before it keeps
      * serving. Absent where the last attempt worked.
@@ -813,7 +814,7 @@ export type CertificateHealth = {
     problem?: string | null;
     /**
      * `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
-     * `reload_failed` where the last hourly read of the files was refused; `renewal_failing`
+     * `reload_failed` where the last read of the files was refused; `renewal_failing`
      * where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
      * `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
      * `renewal_failing`, and `expires_soon`.
@@ -2335,9 +2336,11 @@ export type Node = {
      */
     advertise_encrypted?: boolean | null;
     /**
-     * Which clients this server resolves for. An address or a subnet per entry, and a query
-     * from anywhere else is answered REFUSED. The default is loopback and the private ranges.
-     * An empty list resolves for nobody, which is a server that answers its own zones alone.
+     * Which clients this server resolves for. An address or a subnet per entry, up to 64, and a
+     * query from anywhere else is answered REFUSED. An entry that starts with `!`, such as
+     * `!10.1.0.0/16`, denies its range inside a wider entry, and the entry with the longest
+     * prefix that holds a client decides. The default is loopback and the private ranges. An
+     * empty list resolves for nobody, which is a server that answers its own zones alone.
      */
     allow_recursion?: Array<string> | null;
     /**
@@ -2399,9 +2402,10 @@ export type Node = {
     ecs_trust?: Array<string> | null;
     /**
      * Which clients this server resolves for when a query arrives encrypted, over TLS. It
-     * replaces `allow_recursion` for those queries alone. The same entries and the same default:
-     * loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`,
-     * which gives any stranger who connects the resolver, the blocking and the local zones.
+     * replaces `allow_recursion` for those queries alone. The same entries, deny entries too,
+     * and the same default: loopback and the private ranges. A phone outside the house needs
+     * `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking
+     * and the local zones.
      */
     encrypted_allow_recursion?: Array<string> | null;
     /**
@@ -2621,9 +2625,11 @@ export type NodePatch = {
      */
     advertise_encrypted?: boolean | null;
     /**
-     * Which clients this server resolves for. An address or a subnet per entry, and a query
-     * from anywhere else is answered REFUSED. The default is loopback and the private ranges.
-     * An empty list resolves for nobody, which is a server that answers its own zones alone.
+     * Which clients this server resolves for. An address or a subnet per entry, up to 64, and a
+     * query from anywhere else is answered REFUSED. An entry that starts with `!`, such as
+     * `!10.1.0.0/16`, denies its range inside a wider entry, and the entry with the longest
+     * prefix that holds a client decides. The default is loopback and the private ranges. An
+     * empty list resolves for nobody, which is a server that answers its own zones alone.
      */
     allow_recursion?: Array<string> | null;
     /**
@@ -2685,9 +2691,10 @@ export type NodePatch = {
     ecs_trust?: Array<string> | null;
     /**
      * Which clients this server resolves for when a query arrives encrypted, over TLS. It
-     * replaces `allow_recursion` for those queries alone. The same entries and the same default:
-     * loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`,
-     * which gives any stranger who connects the resolver, the blocking and the local zones.
+     * replaces `allow_recursion` for those queries alone. The same entries, deny entries too,
+     * and the same default: loopback and the private ranges. A phone outside the house needs
+     * `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking
+     * and the local zones.
      */
     encrypted_allow_recursion?: Array<string> | null;
     /**
@@ -5284,6 +5291,14 @@ export type ZoneRow = {
      */
     reason?: string | null;
     /**
+     * Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`,
+     * `false` where the file names none. Only such a zone reads the mark `;expires=` of its
+     * files, and in any other zone that text is a comment. Present for a primary zone on
+     * `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+     * such key.
+     */
+    record_expiry?: boolean;
+    /**
      * How many records the zone holds: the records that it serves, or for a zone turned off the
      * records that it serves once it is turned on. Absent for a zone stopped for its journal,
      * because the server keeps the name of such a zone alone until a start replays it.
@@ -7606,7 +7621,7 @@ export type RollbackErrors = {
      */
     413: Problem;
     /**
-     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
+     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a primary, is refused too, its deletion first being the way out: `this stub holds the journal of a primary zone, and this rollback changes it`, whose `file` is the directory of the zone in the configuration root and whose `setting` is `zones`, whether or not that journal ends in a freeze (ADR-332). A rollback to a revision whose `zone.toml` turns `record_expiry` on is refused where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`, `setting` `record_expiry`, the records in `detail`), and while the clock gate does not trust the clock (`invalid-configuration`, the same `setting`). A rollback that turns the key off is never refused for its expiry times. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
      */
     422: Problem;
     /**
@@ -8824,7 +8839,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
      */
     200: ZoneRow;
 };
@@ -8896,7 +8911,7 @@ export type PatchErrors = {
      */
     415: Problem;
     /**
-     * `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
+     * `name` or `kind` (`zone-key`), a key that does not read as a key of TOML (`unreadable-key`), or a setting the server cannot use, such as a key of a primary on a stub zone or of a stub on a primary. Or `record_expiry` turned on where the zone, with the changes of its journal, holds an expiry time at or before now (`expiry-past-on`), or turned off while it holds one (`expiry-held`), each with `setting` `record_expiry` and the records in `detail`. A turn on while the clock gate does not trust the clock, or over a zone stopped for its journal, is `invalid-configuration` with the same `setting`. A stub zone that holds the journal of a primary zone under its id takes no change of its settings, not even one that changes nothing; a stub made again under that id holds the same journal, and keeps the settings that it was made with
      */
     422: Problem;
     /**

@@ -6,7 +6,9 @@
 import type { Phrase } from "../phrase.ts"
 import { type Draft, editDraft } from "./draft.ts"
 import { FIELDS } from "./fields.ts"
-import type { Input } from "./values.ts"
+import { rowsOfInput } from "./access.ts"
+import type { Field } from "./fields.ts"
+import { type Input, valueOf, type ValueShape } from "./values.ts"
 
 // "mine" keeps the edit of the user. "theirs" takes the value of the newer
 // revision, which is the base of the draft.
@@ -82,4 +84,25 @@ export function waiting(conflicts: readonly Conflict[]): string[] {
 // setting first".
 export function pickFirstPhrase(count: number): Phrase | null {
   return count === 0 ? null : { key: "settings.pickFirst", values: { count } }
+}
+
+// What "Your value" shows: the value that the save would send. An input that
+// does not parse shows as it was typed. For an access list, that is the line
+// of each row with an address, "Allow" or "Deny" by the choice of the row
+// and the entry as typed, not the JSON text of the draft. So an allow row
+// with a typed ! shows as "Allow !10.1.0.0/16", and the shape carries the
+// lines, because the value cannot say which row is which.
+export type Shown = { value: unknown; shape?: ValueShape }
+
+export function mineShown(field: Field, mine: Input): Shown {
+  const parsed = valueOf(field, mine)
+  if (parsed.ok) return { value: parsed.value }
+  if (field.kind !== "access" || typeof mine !== "string") return { value: mine }
+  const lines = rowsOfInput(mine)
+    .filter((row) => row.entry.trim() !== "")
+    .map((row) => ({
+      key: row.deny ? "settings.access.line.deny" : "settings.access.line.allow",
+      values: { entry: row.entry },
+    }))
+  return { value: mine, shape: { kind: "access", lines } }
 }

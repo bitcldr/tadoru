@@ -311,6 +311,26 @@
       "ruleFrom": "From <networks>{{networks}}</networks>",
       "theRule": "The rule from <networks>{{networks}}</networks>"
     },
+    "access": {
+      "allow": "Allow",
+      "deny": "Deny",
+      "action": "Entry {{number}}, allow or deny",
+      "entry": "Entry {{number}}, address or subnet",
+      "placeholder": "192.168.1.0/24",
+      "add": "Add an entry",
+      "remove": "Remove",
+      "removeEntry": "Remove entry {{number}}",
+      "empty": "No entries.",
+      "nobody": {
+        "allow_recursion": "Nobody can use the resolver.",
+        "encrypted_allow_recursion": "Nobody can use the encrypted resolver."
+      },
+      "bang": "Pick Deny in place of a ! before the address.",
+      "line": {
+        "allow": "Allow <entry>{{entry}}</entry>",
+        "deny": "Deny <entry>{{entry}}</entry>"
+      }
+    },
     "list": {
       "add": "Add {{entry}}",
       "change": "Change {{entry}}: {{members}}",
@@ -714,13 +734,13 @@
       },
       "allow_recursion": {
         "label": "Who can use the resolver",
-        "short": "The clients that the server resolves names for, one address or subnet on each line.",
-        "help": "The clients that the server resolves names for, one address or subnet on each line. Other clients get REFUSED. The default is loopback and the private networks. An empty list lets nobody resolve, and the server answers only its own zones."
+        "short": "The clients that the server resolves names for, as rows of allow and deny.",
+        "help": "The clients that the server resolves names for. Each row allows or denies an address or a subnet, and other clients get REFUSED. For each client, the row with the longest prefix that holds the client decides, so the order of the rows does not count. For example, allow 10.0.0.0/8, deny 10.1.0.0/16 and allow 10.1.2.0/24: then 10.1.2.1 gets answers, and 10.1.5.1 gets REFUSED. A deny row must take a range out of a wider allow row. The default is loopback and the private networks. An empty list lets nobody resolve, and the server answers only its own zones."
       },
       "encrypted_allow_recursion": {
         "label": "Who can use the encrypted resolver",
         "short": "The clients that the server resolves names for when the query comes encrypted.",
-        "help": "The clients that the server resolves names for when the query comes encrypted. For those queries, this list takes the place of the list above. The default is the same. To let a phone outside the house resolve, add 0.0.0.0/0 and ::/0, but then any stranger can use the resolver."
+        "help": "The clients that the server resolves names for when the query comes encrypted, as rows of allow and deny. For those queries, this list takes the place of the list above. It takes the same rows, deny rows too, and the row with the longest prefix decides. The default is the same. To let a phone outside the house resolve, allow 0.0.0.0/0 and ::/0, but then any stranger can use the resolver."
       },
       "rate_bypass": {
         "label": "No rate limit for",
