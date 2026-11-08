@@ -364,7 +364,7 @@ as each query is on TCP. Each task does this:
    the message, the ID, must be zero.
 3. Call the pipeline with `Transport::Quic`.
 4. Write the length field and the answer in one write, then the FIN, under the 10-second
-   `WRITE_TIMEOUT`.
+   `QUIC_WRITE_TIMEOUT`, which DoQ keeps whatever `tcp_write_timeout_seconds` says.
 
 A frame that fails step 2 closes the connection with `DOQ_PROTOCOL_ERROR`, and the
 `dns_quic_protocol_errors_total` metric counts it. Each case of section 4.3.3 that this server

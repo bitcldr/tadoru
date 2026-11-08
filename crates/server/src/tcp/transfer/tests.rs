@@ -118,7 +118,7 @@ pub(super) fn connected(
         "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
         service,
         1232,
-        plain(),
+        plain(crate::tcp::Waits::DEFAULT),
         Relayed::default(),
     ));
     (client, task)
@@ -248,7 +248,11 @@ async fn two_transfers_and_a_query_share_one_connection() {
 async fn a_transfer_queues_at_most_eight_messages() {
     let service = open(&texts(600), &["192.0.2.1"]);
     let gate = Arc::new(ConnectionGate::default());
-    let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+    let streams = Arc::new(Streams::new(
+        Arc::clone(&gate),
+        Arc::new(Notify::new()),
+        crate::tcp::Waits::DEFAULT.write,
+    ));
     let (sender, mut pending) = mpsc::channel::<Outgoing>(100);
     let slot = sender.clone().reserve_owned().await.unwrap();
     let streaming = tokio::spawn(stream(begun(&service, &gate).await, slot, streams));
@@ -276,10 +280,15 @@ async fn the_writer_skips_a_cancelled_message_and_never_writes_half() {
         let writer = tokio::spawn(write_answers(
             pending,
             server,
-            (crate::testing::peer(PEER), Transport::Tcp),
+            (
+                crate::testing::peer(PEER),
+                Transport::Tcp,
+                crate::tcp::Waits::DEFAULT.write,
+            ),
             Arc::new(Streams::new(
                 Arc::new(ConnectionGate::default()),
                 Arc::new(Notify::new()),
+                crate::tcp::Waits::DEFAULT.write,
             )),
             Arc::new(AtomicBool::new(false)),
         ));
@@ -384,7 +393,11 @@ async fn a_terminator_with_no_free_slot_closes_the_connection() {
     for room in [false, true] {
         let gate = Arc::new(ConnectionGate::default());
         let closing = Arc::new(Notify::new());
-        let streams = Streams::new(Arc::clone(&gate), Arc::clone(&closing));
+        let streams = Streams::new(
+            Arc::clone(&gate),
+            Arc::clone(&closing),
+            crate::tcp::Waits::DEFAULT.write,
+        );
         let transfer = begun(&service, &gate).await;
         let (sender, mut pending) = mpsc::channel::<Outgoing>(if room { 2 } else { 1 });
         sender
@@ -412,7 +425,7 @@ async fn a_terminator_with_no_free_slot_closes_the_connection() {
                 assert_eq!(message.questions[0].qtype, RecordType::AXFR);
             }
             false => {
-                assert_eq!(started.elapsed(), WRITE_TIMEOUT);
+                assert_eq!(started.elapsed(), crate::tcp::Waits::DEFAULT.write);
                 tokio::time::timeout(Duration::ZERO, closing.notified())
                     .await
                     .expect("the reader was woken");
@@ -438,7 +451,11 @@ async fn the_writer_never_takes_a_last_message_past_its_deadline() {
     for case in [Case::Late, Case::Drained, Case::GateClosed, Case::InTime] {
         let line = Arc::new(Line::default());
         let gate = Arc::new(ConnectionGate::default());
-        let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
         let (written, mut heard) = oneshot::channel();
         let deadline = Instant::now() + Duration::from_secs(600);
         let mut queued = Queued {
@@ -482,7 +499,11 @@ async fn a_last_message_the_writer_meets_past_the_deadline_is_cut() {
     let log = crate::testing::logged();
     for (late, drained) in [(true, false), (false, true), (false, false)] {
         let gate = Arc::new(ConnectionGate::default());
-        let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
         let (sender, pending) = mpsc::channel::<Outgoing>(8);
         let slot = sender.clone().reserve_owned().await.unwrap();
         drop(sender);
@@ -509,7 +530,11 @@ async fn a_last_message_the_writer_meets_past_the_deadline_is_cut() {
         let writer = tokio::spawn(write_answers(
             pending,
             server,
-            (crate::testing::peer(PEER), Transport::Tcp),
+            (
+                crate::testing::peer(PEER),
+                Transport::Tcp,
+                crate::tcp::Waits::DEFAULT.write,
+            ),
             Arc::clone(&streams),
             Arc::new(AtomicBool::new(false)),
         ));
@@ -552,7 +577,11 @@ async fn the_cancel_and_the_take_are_one_step() {
     let service = open(&texts(1), &["192.0.2.1"]);
     for (by_drain, cancel_first) in [(false, true), (false, false), (true, true), (true, false)] {
         let gate = Arc::new(ConnectionGate::default());
-        let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
         let (sender, pending) = mpsc::channel::<Outgoing>(8);
         let slot = sender.clone().reserve_owned().await.unwrap();
         drop(sender);
@@ -569,7 +598,11 @@ async fn the_cancel_and_the_take_are_one_step() {
             tokio::spawn(write_answers(
                 pending,
                 server,
-                (crate::testing::peer(PEER), Transport::Tcp),
+                (
+                    crate::testing::peer(PEER),
+                    Transport::Tcp,
+                    crate::tcp::Waits::DEFAULT.write,
+                ),
                 Arc::clone(&streams),
                 Arc::new(AtomicBool::new(false)),
             ))
@@ -778,7 +811,7 @@ async fn a_reset_cancels_a_query_in_flight() {
         "127.0.0.1:53".parse().unwrap(),
         service,
         1232,
-        plain(),
+        plain(crate::tcp::Waits::DEFAULT),
         Relayed::default(),
     ));
     write_message(&mut client, &question(0x0F01, SLOW, RecordType::A))
@@ -851,7 +884,11 @@ async fn a_half_close_drains_within_a_hard_bound() {
         (None, Duration::from_secs(610)),
         (Some(Duration::from_secs(5)), Duration::from_secs(5)),
     ] {
-        let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+        let streams = Streams::new(
+            Arc::new(ConnectionGate::default()),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        );
         let mut queries = tokio::task::JoinSet::new();
         queries.spawn(async move {
             match lasts {
@@ -862,19 +899,34 @@ async fn a_half_close_drains_within_a_hard_bound() {
         let started = Instant::now();
         tokio::time::timeout(
             Duration::from_secs(3600),
-            crate::tcp::drain_half_closed(&mut queries, &Notify::new(), &streams),
+            crate::tcp::drain_half_closed(
+                &mut queries,
+                &Notify::new(),
+                &streams,
+                crate::tcp::Waits::DEFAULT.write,
+            ),
         )
         .await
         .expect("the wait ended by its bound");
         assert_eq!(started.elapsed(), ends_after);
     }
 
-    let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+    let streams = Streams::new(
+        Arc::new(ConnectionGate::default()),
+        Arc::new(Notify::new()),
+        crate::tcp::Waits::DEFAULT.write,
+    );
     streams.started(Instant::now() + Duration::from_secs(700));
     let mut queries = tokio::task::JoinSet::new();
     queries.spawn(std::future::pending::<()>());
     let started = Instant::now();
-    crate::tcp::drain_half_closed(&mut queries, &Notify::new(), &streams).await;
+    crate::tcp::drain_half_closed(
+        &mut queries,
+        &Notify::new(),
+        &streams,
+        crate::tcp::Waits::DEFAULT.write,
+    )
+    .await;
     assert_eq!(started.elapsed(), Duration::from_secs(710));
 }
 
@@ -1021,7 +1073,7 @@ fn a_peer_that_stops_reading_is_closed_with_its_places_back() {
             clients.push(client);
         }
         assert!(
-            started.elapsed() <= WRITE_TIMEOUT,
+            started.elapsed() <= crate::tcp::Waits::DEFAULT.write,
             "{:?}",
             started.elapsed()
         );
@@ -1137,7 +1189,11 @@ async fn the_last_message_is_cut_while_it_waits_behind_other_answers() {
 /// A drain set before a transfer waits is seen by the wait (review AS-003).
 #[tokio::test(start_paused = true)]
 async fn a_drain_set_before_the_wait_is_seen() {
-    let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+    let streams = Streams::new(
+        Arc::new(ConnectionGate::default()),
+        Arc::new(Notify::new()),
+        crate::tcp::Waits::DEFAULT.write,
+    );
     assert!(
         tokio::time::timeout(Duration::from_secs(1), streams.drained())
             .await
@@ -1158,7 +1214,10 @@ async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let profile = crate::tcp::Profile {
             transport,
-            idle_timeout: Duration::from_secs(30),
+            waits: crate::tcp::Waits {
+                idle: Duration::from_secs(30),
+                ..crate::tcp::Waits::DEFAULT
+            },
             close: |stream: DuplexStream| async move { drop(stream) },
             transfers: crate::tcp::Transfers::Streamed,
         };
@@ -1215,7 +1274,11 @@ async fn a_cut_keeps_its_own_reason_when_the_connection_ends_first() {
     let service = open(&texts(300), &["192.0.2.1"]);
     for late in [true, false] {
         let gate = Arc::new(ConnectionGate::default());
-        let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
         // A channel of 8 that nobody reads: the transfer fills it, and its terminator finds no
         // slot.
         let (sender, pending) = mpsc::channel::<Outgoing>(QUEUED_PER_TRANSFER);
@@ -1247,7 +1310,11 @@ async fn a_cut_keeps_its_own_reason_when_the_connection_ends_first() {
 #[test]
 fn a_drain_between_the_check_and_the_take_wins() {
     for drain_first in [true, false] {
-        let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+        let streams = Streams::new(
+            Arc::new(ConnectionGate::default()),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        );
         let line = Arc::new(Line::default());
         streams.watch(&line);
         if drain_first {
@@ -1271,7 +1338,11 @@ async fn a_cut_keeps_the_reason_of_its_first_cancel() {
     let service = open(&texts(1), &["192.0.2.1"]);
     for deadline_first in [true, false] {
         let gate = Arc::new(ConnectionGate::default());
-        let streams = Arc::new(Streams::new(Arc::clone(&gate), Arc::new(Notify::new())));
+        let streams = Arc::new(Streams::new(
+            Arc::clone(&gate),
+            Arc::new(Notify::new()),
+            crate::tcp::Waits::DEFAULT.write,
+        ));
         let (sender, pending) = mpsc::channel::<Outgoing>(8);
         let slot = sender.clone().reserve_owned().await.unwrap();
         drop(sender);
@@ -1289,7 +1360,11 @@ async fn a_cut_keeps_the_reason_of_its_first_cancel() {
         let writing = tokio::spawn(write_answers(
             pending,
             server,
-            (crate::testing::peer(PEER), Transport::Tcp),
+            (
+                crate::testing::peer(PEER),
+                Transport::Tcp,
+                crate::tcp::Waits::DEFAULT.write,
+            ),
             Arc::clone(&streams),
             Arc::new(AtomicBool::new(false)),
         ));
@@ -1350,7 +1425,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                     "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
                     service.clone(),
                     1232,
-                    plain(),
+                    plain(crate::tcp::Waits::DEFAULT),
                     Relayed {
                         proxy_header: true,
                         client_address: Some(claimed),
@@ -1434,7 +1509,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                         "{waits:?}"
                     );
                     assert!(
-                        ended_at - revised <= WRITE_TIMEOUT,
+                        ended_at - revised <= crate::tcp::Waits::DEFAULT.write,
                         "{waits:?}: ended {:?} after the revision",
                         ended_at - revised
                     );
@@ -1488,19 +1563,72 @@ fn a_drain_during_a_half_close_keeps_the_half_close_bound() {
     let latest = Some(now + Duration::from_secs(3600));
     let half_closed = now + Duration::from_secs(610);
     assert_eq!(
-        crate::tcp::drain_bound(latest, now, Some(half_closed)),
+        crate::tcp::drain_bound(
+            latest,
+            now,
+            Some(half_closed),
+            crate::tcp::Waits::DEFAULT.write
+        ),
         half_closed
     );
     assert_eq!(
-        crate::tcp::drain_bound(latest, now, None),
+        crate::tcp::drain_bound(latest, now, None, crate::tcp::Waits::DEFAULT.write),
         now + Duration::from_secs(3610)
     );
     // A gate bound that comes first stays.
     let soon = Some(now + Duration::from_secs(5));
     assert_eq!(
-        crate::tcp::drain_bound(soon, now, Some(half_closed)),
+        crate::tcp::drain_bound(
+            soon,
+            now,
+            Some(half_closed),
+            crate::tcp::Waits::DEFAULT.write
+        ),
         now + Duration::from_secs(15)
     );
+}
+
+/// The three places of a drain take the write wait of their connection, not the default
+/// (review TW-A-004): the bound of a gate is the latest admitted deadline plus that wait, a
+/// half-close drains for its allowance plus that wait, and a terminator with no slot gives up at
+/// that wait. Three seconds here, where the default is 10.
+#[tokio::test(start_paused = true)]
+async fn the_drains_and_the_terminator_take_the_write_wait_of_the_connection() {
+    let write = Duration::from_secs(3);
+    let now = Instant::now();
+    let latest = Some(now + Duration::from_secs(5));
+    assert_eq!(
+        crate::tcp::drain_bound(latest, now, None, write),
+        now + Duration::from_secs(8)
+    );
+
+    let streams = Streams::new(
+        Arc::new(ConnectionGate::default()),
+        Arc::new(Notify::new()),
+        write,
+    );
+    let mut queries = tokio::task::JoinSet::new();
+    queries.spawn(std::future::pending::<()>());
+    let started = Instant::now();
+    crate::tcp::drain_half_closed(&mut queries, &Notify::new(), &streams, write).await;
+    assert_eq!(started.elapsed(), Duration::from_secs(603));
+
+    let service = open(&texts(1), &["192.0.2.1"]);
+    let gate = Arc::new(ConnectionGate::default());
+    let closing = Arc::new(Notify::new());
+    let streams = Streams::new(Arc::clone(&gate), Arc::clone(&closing), write);
+    let transfer = begun(&service, &gate).await;
+    let (sender, mut pending) = mpsc::channel::<Outgoing>(1);
+    sender
+        .send(Outgoing::answer(vec![0; 12], false))
+        .await
+        .unwrap();
+    let started = Instant::now();
+    terminate(&transfer, None, Some(sender), &streams).await;
+    assert_eq!(started.elapsed(), write, "the terminator waited for a slot");
+    assert!(gate.is_draining(), "no slot, so the connection closes");
+    drop(pending.recv().await.unwrap());
+    drop(transfer);
 }
 
 /// The listener of [`crate::tcp::serve_bound`], which the binary runs for plain TCP, streams a
@@ -1518,7 +1646,12 @@ async fn the_listener_of_the_binary_streams_a_transfer_that_the_rules_allow() {
 
     let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = bound.address();
-    let serving = tokio::spawn(crate::tcp::serve_bound(bound, service, 1232));
+    let serving = tokio::spawn(crate::tcp::serve_bound(
+        bound,
+        service,
+        1232,
+        crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
+    ));
 
     let mut allowed = tokio::net::TcpStream::connect(address).await.unwrap();
     write_message(&mut allowed, &query).await.unwrap();

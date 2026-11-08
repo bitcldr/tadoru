@@ -350,16 +350,17 @@ shutdown of the connection. A request that reaches `handle` after `close` gets a
 read a request header is 30 seconds, the idle timeout. The plan said 10. But hyper starts the
 header timer whenever it waits for a request head, the wait for the next request of a kept-alive
 HTTP/1.1 connection as well, so 10 seconds closed a phone's connection at 10 seconds. The test of
-the idle timeout found it. A response that the client does not read for 10 seconds closes the
-connection, the `WRITE_TIMEOUT` of `tcp.rs`.
+the idle timeout found it. The shutdown of a connection has a fixed allowance, `SHUTDOWN_BOUND`
+of `https.rs`, 10 seconds, which the next paragraph describes. It does not depend on
+`tcp_write_timeout_seconds`.
 
 Every graceful shutdown of an HTTP/2 connection has a hard bound. The graceful shutdown of hyper
 1.11.0 calls that of h2, which sends a GOAWAY and a PING. h2 0.4.15 sends the final GOAWAY only
-after the PING acknowledgment arrives (`src/proto/connection.rs`). A peer that never acknowledges
-it keeps the connection open, with no stream left. So the connection task fixes a bound at the
-start of the shutdown. The bound is `WRITE_TIMEOUT` after the later of two instants: the start,
-and the value that `ConnectionGate::close` returns. That value is the latest deadline of an
-admitted query. `close` also ends admission, so no query enters after the bound is fixed.
+after the PING acknowledgment arrives (`src/proto/connection.rs`). A peer that never acknowledges it
+keeps the connection open, with no stream left. So the connection task fixes a bound at the start of
+the shutdown. The bound is `SHUTDOWN_BOUND`, 10 seconds, after the later of two instants: the start,
+and the value that `ConnectionGate::close` returns. That value is the latest deadline of an admitted
+query. `close` also ends admission, so no query enters after the bound is fixed.
 
 A revision does not move the bound. The task keeps polling the hyper connection until it ends or
 the bound passes. At the bound, the task drops the connection, which closes the socket and

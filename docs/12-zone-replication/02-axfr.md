@@ -642,11 +642,13 @@ connection keep their place.
 - The last message has left the writer: the transfer ends as sent, and gives its places back. The
   last item carries a one-shot that the writer tells after the write. Until the writer takes that
   item, it can wait behind other answers, and the deadline and a drain still cut the transfer. Once the writer
-  took it, the write ends it, under `WRITE_TIMEOUT`: sent, or cut where the write fails. So a
+  took it, the write ends it, under the write wait of the connection (`tcp_write_timeout_seconds`,
+  10 seconds by default): sent, or cut where the write fails. So a
   transfer that counts as sent reached the peer whole.
 - The deadline passes, or `Stop::Oversized` or `Stop::Octets` stops it: the task fires its token, so the writer drops the
   messages that it still queues. Then the task queues the SERVFAIL terminator: in the slot of the
-  query where no message spent it, else in a slot that frees within `WRITE_TIMEOUT`. Where none
+  query where no message spent it, else in a slot that frees within the write wait of the
+  connection. Where none
   frees in that time, it closes the connection: it closes the gate and wakes the reader, so the
   connection drops at the hard bound of the drain. So a client never waits on an ID that nothing
   ends. The deadline has a check of its own before each message, because a wait for a slot that is
@@ -712,7 +714,8 @@ does not see takes the reason of the connection, the first word of these:
   gate stays open, because a query read just before the end of file may not have reached its
   admission yet. The connection then closes as today. The wait has a hard bound too, so a task
   that never ends cannot hold the connection: `HALF_CLOSED`, 10 minutes, after the end of file, or
-  the latest deadline of a transfer of the connection where that is later, plus `WRITE_TIMEOUT`.
+  the latest deadline of a transfer of the connection where that is later, plus the write wait of
+  the connection.
   At the bound the loop cancels what is left. The same absolute bound holds the writer, which
   then sends what is queued, and the close, so no queued message gets a write timeout of its own
   past it. A drain of the gate during a half-close keeps that bound where it comes first, so a
@@ -758,7 +761,7 @@ which is `Streamed`. DNS over TLS keeps `Refused` until `06-xfr-over-tls-quic.md
 | `RETAINED_VERSIONS`        | 2 of one zone                | `pipeline`  | Versions that transfers hold after the live set moved on   |
 | `RETAINED_BUDGET`          | 256 MiB                      | `pipeline`  | The memory of those versions, by `Zone::footprint`          |
 | `TRANSFER_TIME`            | 10 min                       | `pipeline`  | A zone of 100,000 records is about 10 MB, about 80 s at 1 Mbit/s |
-| `WRITE_TIMEOUT`            | 10 s                         | `server`    | Already the bound of one message to the peer               |
+| `tcp_write_timeout_seconds` | 10 s by default             | `node.toml` | The write wait of the connection, the bound of one message to the peer (`11-console-parity/06-transport-settings.md`) |
 | `HALF_CLOSED`              | 10 min                       | `server`    | The hard bound of the drain at a half-close, beside the deadline of each transfer |
 | `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name of a message within the aim stays inside the reach of a pointer |
 | `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
@@ -1602,7 +1605,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The first message in the slot of the query, a slot for each later one under the deadline,
         at most 8 queued, and the cancel token on each item. A transfer is sent once its last
         message left the writer, and the deadline cuts it until the writer takes that message.
-      - The end paths: the terminator in a slot within `WRITE_TIMEOUT`, or a close.
+      - The end paths: the terminator in a slot within the write wait, or a close.
       - Tests on a duplex stream, with `Reader` as the check: two transfers and a plain query on one
         connection each get their own ID, and the plain query is answered between two messages.
         At most 8 queued. A cancelled item is skipped, and an item whose write began goes out
@@ -1635,9 +1638,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A watcher of the connection checks the trust each second while a transfer streams,
         whatever the reader waits on (review AS-001).
       - Test: a revision that withdraws the trust in the relay ends the transfer within
-        `WRITE_TIMEOUT`, and its places come back, while the reader waits for a length, waits for
-        a slot, holds part of a body, or read the end of the file before the transfer counted
-        itself. Each beside a control that finishes.
+        the write wait of the connection, and its places come back, while the reader waits for a
+        length, waits for a slot, holds part of a body, or read the end of the file before the
+        transfer counted itself. Each beside a control that finishes.
 - [x] `server`: the listeners of the binary refuse every transfer until the binary opens the serial
       witness. Added on 2026-11-01, after the plan pass of Codex on the `tadoru` task (AO-001,
       AO-002): the stream on TCP already reached the rules of `zone.toml`.
@@ -1793,7 +1796,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - **The time limit.** Under a paused clock, a transfer past 10 minutes ends with one SERVFAIL
   message that copies the question. The connection then answers the next query.
 - **A withdrawn relay ends the transfer.** A revision that stops trusting the PROXY relay of a
-  connection ends its transfer within `WRITE_TIMEOUT`.
+  connection ends its transfer within the write wait of the connection.
 - **IXFR.** An IXFR at the serial of the zone gets one SOA. One behind gets the whole zone in the
   form of AXFR, with the question type IXFR, and so does one at a distance of 2^31. Over UDP it gets
   REFUSED.

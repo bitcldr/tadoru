@@ -419,6 +419,11 @@ pub(crate) fn allowing(ranges: &[&str]) -> tadoru_core::Recursion {
     tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
 }
 
+/// The live waits of a TCP or TLS listener, holding `waits` until a test stores others.
+pub(crate) fn live_waits(waits: crate::tcp::Waits) -> crate::tcp::LiveWaits {
+    std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(waits))
+}
+
 /// An access list of the entries `texts`, each of which can start with `!`, as `http_trust`
 /// holds them. The test holds it to be one that [`tadoru_core::AccessList::new`] reads.
 pub(crate) fn access_list(texts: &[&str]) -> tadoru_core::AccessList {

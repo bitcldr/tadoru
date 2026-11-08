@@ -257,6 +257,22 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # quic_backlog = 256
 
+#: How long a plain TCP connection can wait for a query, in seconds, before its
+#: first one too. DNS over TLS keeps its own idle wait of 30 seconds. 1 to 300.
+
+# tcp_idle_timeout_seconds = 10
+
+#: How long the rest of a message over TCP or TLS can take once its length
+#: arrived, in seconds. It closes a client that sends one octet a second to hold
+#: a place, and a long value lets one client hold a place for longer. 1 to 60.
+
+# tcp_read_timeout_seconds = 10
+
+#: How long one answer over TCP or TLS can take to reach the client, in
+#: seconds. A client that stops reading is closed after it. 1 to 60.
+
+# tcp_write_timeout_seconds = 10
+
 #: The host name that a client reaches the encrypted listeners of this node by.
 #: A client that asks plain DNS for _dns.resolver.arpa gets the encrypted
 #: endpoints of this node, with this name, and can move to them.
@@ -1738,9 +1754,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 40, for the reason `root_hints` gives below: they have no default, so the file names them
+        // 43, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 40);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 43);
         // `root_hints` is not among the 46. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

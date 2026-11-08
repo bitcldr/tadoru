@@ -282,12 +282,14 @@ deadline after the lock is released. A shutdown between the two steps misses an 
 The drain has no fixed length. Each admitted query ends at the deadline that `admit` returned:
 `resolution_deadline_ms` of its policy plus the 500 milliseconds of `ANSWER_ALLOWANCE`, so 10500
 milliseconds at most. A revision that shortens the deadline does not shorten that of a query
-admitted before it. The writer then sends each answer under `WRITE_TIMEOUT` of
-`crates/server/src/tcp.rs`, 10 seconds. After the admitted queries end and the writer is empty, the
-connection closes. No admitted query outlives 10500 milliseconds.
+admitted before it. The writer then sends each answer under the write wait of the connection,
+`tcp_write_timeout_seconds`, 10 seconds by default (`11-console-parity/06-transport-settings.md`).
+After the admitted queries end and the writer is empty, the connection closes. No admitted query
+outlives 10500 milliseconds.
 
 The drain also has a hard bound. The connection task calls `close` at the start of the drain, and
-the call returns `latest`. The bound is `WRITE_TIMEOUT` after the later of the start and `latest`.
+the call returns `latest`. The bound is the write wait of the connection after the later of the
+start and `latest`.
 No query enters after `close`, so a later revision or a later request does not move the bound. At
 the bound, the task drops the connection and releases its permit. Rejected: a fixed `CLOSE_DRAIN`
 of 2 seconds. It cut off a query that its policy still allowed to run.

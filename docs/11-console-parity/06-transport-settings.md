@@ -206,6 +206,38 @@ can be lost, or forged by a fragment attack.
   handshake (`HANDSHAKE_TIMEOUT`), DNS over HTTPS (`https.rs`), DoQ and DoH over HTTP/3. Each has a
   rule of its own, and the item of the phase names the TCP waits.
 
+What task 10 built:
+
+- `config::Node` reads the three settings, 1 to 300 seconds for the idle wait and 1 to 60 for the
+  other two, 10 each by default, with their rules in `Node::RULES` and their blocks in the default
+  `node.toml`. `tcp_idle_timeout`, `tcp_read_timeout` and `tcp_write_timeout` give each as a
+  `Duration`.
+- `server::tcp::Waits` holds the three, and `Waits::DEFAULT` holds 10 seconds each. The design did
+  not say how a revision reaches a connection. `server::tcp::LiveWaits` is a live value, as the
+  HTTP settings are (`LiveHttp`): `Listeners` of `tadoru/src/listeners.rs` stores the waits of
+  each revision at its commit, before a listener starts, and `tcp::serve_bound` and
+  `tls::serve_bound` take it. The closure of each accept loads it once, so the connection keeps
+  that copy. No new socket and no restart of a listener. The store at `Listeners::commit` is the
+  boundary: the pipeline takes the new revision before that commit, so a connection accepted
+  during the commit can keep the waits of the revision before (review TW-C-005).
+- `Profile` carries `waits` in place of `idle_timeout`. Plain TCP takes the three. DNS over TLS
+  takes them through `dot_waits`, which keeps its own idle wait of 30 seconds.
+- Each wait reaches its place: `starts_as_dns` takes the idle wait of the connection, the read of
+  a body takes the read wait, and the writer, `drain_bound`, `drain_half_closed` and the queue of
+  the terminator of a zone transfer (`transfer::Streams`, which holds the write wait) take the
+  write wait.
+- `READ_TIMEOUT` and `WRITE_TIMEOUT` of `tcp.rs` are `QUIC_READ_TIMEOUT` and
+  `QUIC_WRITE_TIMEOUT`, 10 seconds each, which DoQ and HTTP/3 import. `IDLE_TIMEOUT` of `tcp.rs`
+  is gone. `doq::serve` takes no `Waits`, so a TCP setting cannot reach a stream of DoQ.
+- `12-zone-replication/02-axfr.md`, `08-encrypted-transports/07-proxy-protocol.md`, `02-doh.md`
+  and `03-doq.md` named `WRITE_TIMEOUT`. They now name the write wait of the connection, or the
+  waits that DoH and DoQ keep.
+- The one bound of the writer and the close after a read timeout, from the commit before this
+  task (review TW-C-001), is the write wait of the connection.
+- The tests run on real sockets in real time, with waits of a fraction of a second. The write
+  test sets a receive buffer of 4096 octets on the client and asks for 100 answers of about 50 KB
+  each, so the buffers of the kernel fill.
+
 ### The options of a listening socket (decisions 317 and 320)
 
 Three settings of `node.toml` set options of each socket of a DNS listener:
@@ -943,7 +975,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       timeout, the next attempt offers about 1232 instead. Tests: a fake upstream that drops each
       answer over 1232 answers the second attempt, and an upstream that answers at once keeps the
       size of the setting. [about 120]
-- [ ] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
+- [x] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
       and carried to `starts_as_dns`, the writer, both drains and the queue of a transfer. The
       renamed waits of DoQ and HTTP/3. Tests:
       - a client that sends nothing closes at `tcp_idle_timeout_seconds`, also before its first

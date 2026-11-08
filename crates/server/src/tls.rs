@@ -37,10 +37,21 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an encrypted connection can sit between queries before it closes.
 ///
-/// Three times the 10 seconds of plain TCP. A phone keeps one connection and asks again a few
-/// seconds later, and at 10 seconds nearly every query pays for a new handshake. RFC 7858
-/// section 3.4 sets no value and asks for a longer one while the server is quiet.
+/// Three times the default idle wait of plain TCP, 10 seconds. A phone keeps one connection and
+/// asks again a few seconds later, and at 10 seconds nearly every query pays for a new handshake.
+/// RFC 7858 section 3.4 sets no value and asks for a longer one while the server is quiet. It stays
+/// apart from `tcp_idle_timeout_seconds`; DoT takes the read and the write waits of the node
+/// (`11-console-parity/06-transport-settings.md`).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The waits of a DNS over TLS connection: its own idle wait of 30 seconds, and the read and the
+/// write wait of `waits`, the node's (`11-console-parity/06-transport-settings.md`).
+fn dot_waits(waits: crate::tcp::Waits) -> crate::tcp::Waits {
+    crate::tcp::Waits {
+        idle: IDLE_TIMEOUT,
+        ..waits
+    }
+}
 
 /// How long the close waits for the client to close its own side.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -263,17 +274,20 @@ pub async fn serve(
         challenges,
         service,
         max_udp_payload,
+        Arc::new(arc_swap::ArcSwap::from_pointee(crate::tcp::Waits::DEFAULT)),
     )
     .await
 }
 
-/// Accept on a listener that is already bound.
+/// Accept on a listener that is already bound. Each connection reads the read and the write wait
+/// of `waits` once, at its accept.
 pub async fn serve_bound(
     bound: Bound,
     certificate: Live,
     challenges: Challenges,
     service: DnsService,
     max_udp_payload: u16,
+    waits: crate::tcp::LiveWaits,
 ) -> io::Result<()> {
     let admitting = service.clone();
     crate::tcp::accept_loop(
@@ -286,13 +300,14 @@ pub async fn serve_bound(
             let service = service.clone();
             let certificate = Arc::clone(&certificate);
             let challenges = Arc::clone(&challenges);
+            let waits = **waits.load();
             async move {
                 serve_handshake(
                     stream,
                     admission,
                     (client, arrived_on, listed),
                     service,
-                    max_udp_payload,
+                    (max_udp_payload, waits),
                     (certificate, challenges),
                 )
                 .await;
@@ -318,7 +333,7 @@ async fn serve_handshake<S>(
     mut admission: Admission,
     (client, arrived_on, listed): (pipeline::PeerAddress, SocketAddr, bool),
     service: DnsService,
-    max_udp_payload: u16,
+    (max_udp_payload, waits): (u16, crate::tcp::Waits),
     (certificate, challenges): (Live, Challenges),
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -350,7 +365,7 @@ async fn serve_handshake<S>(
         client,
         arrived_on,
         service,
-        max_udp_payload,
+        (max_udp_payload, waits),
         relayed,
     )
     .await;
@@ -529,14 +544,15 @@ fn challenge_for(hello: &rustls::server::ClientHello<'_>, challenges: &Challenge
 /// Serve a connection whose handshake is done.
 ///
 /// The connection loop of `tcp.rs` with the three differences of this transport: the transport
-/// every label names, the longer idle timeout, and the close that waits for the client.
+/// every label names, the longer idle timeout, and the close that waits for the client. The read
+/// and the write wait are those of `waits`.
 pub(crate) async fn serve_handshaken<S>(
     stream: TlsStream<S>,
     admission: Admission,
     client: pipeline::PeerAddress,
     arrived_on: SocketAddr,
     service: DnsService,
-    max_udp_payload: u16,
+    (max_udp_payload, waits): (u16, crate::tcp::Waits),
     relayed: crate::tcp::Relayed,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -549,7 +565,7 @@ pub(crate) async fn serve_handshaken<S>(
         max_udp_payload,
         Profile {
             transport: Transport::Tls,
-            idle_timeout: IDLE_TIMEOUT,
+            waits: dot_waits(waits),
             close: close_in_order::<S>,
             // The pipeline refuses a transfer over TLS at either entry, so DNS over TLS calls
             // `handle` until `06-xfr-over-tls-quic.md` opens transfers here and turns this gate.
@@ -637,7 +653,15 @@ mod tests {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let task = tokio::spawn(async move {
-            let _ = serve_bound(bound, certificate, Challenges::default(), service, 1232).await;
+            let _ = serve_bound(
+                bound,
+                certificate,
+                Challenges::default(),
+                service,
+                1232,
+                crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
+            )
+            .await;
         });
         (address, task)
     }
@@ -682,7 +706,15 @@ mod tests {
         let address = bound.address();
         let service = DnsService::new().with_zones(zones());
         let task = tokio::spawn(async move {
-            let _ = serve_bound(bound, slot, table, service, 1232).await;
+            let _ = serve_bound(
+                bound,
+                slot,
+                table,
+                service,
+                1232,
+                crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
+            )
+            .await;
         });
         (address, task)
     }
@@ -1093,10 +1125,42 @@ mod tests {
         );
     }
 
+    /// DNS over TLS keeps its idle wait of 30 seconds whatever `tcp_idle_timeout_seconds` says,
+    /// and takes the read and the write wait of the node.
+    #[test]
+    fn dot_keeps_its_idle_wait_and_takes_the_read_and_write_waits() {
+        let node = crate::tcp::Waits {
+            idle: Duration::from_secs(2),
+            read: Duration::from_secs(3),
+            write: Duration::from_secs(4),
+        };
+        assert_eq!(
+            dot_waits(node),
+            crate::tcp::Waits {
+                idle: Duration::from_secs(30),
+                read: Duration::from_secs(3),
+                write: Duration::from_secs(4),
+            }
+        );
+    }
+
     /// A client that opens the TCP connection and sends nothing is closed at the deadline. A slot
-    /// it holds for longer is a slot anybody can take with a bare connect.
+    /// it holds for longer is a slot anybody can take with a bare connect. The handshake keeps
+    /// its own wait under waits of the node that are shorter than it.
     #[tokio::test(start_paused = true)]
     async fn a_client_that_sends_nothing_is_closed_at_the_handshake_deadline() {
+        let short = crate::tcp::Waits {
+            idle: Duration::from_secs(1),
+            read: Duration::from_secs(1),
+            write: Duration::from_secs(1),
+        };
+        for waits in [crate::tcp::Waits::DEFAULT, short] {
+            closed_at_the_handshake_deadline(waits).await;
+        }
+    }
+
+    /// The test above, under `waits`.
+    async fn closed_at_the_handshake_deadline(waits: crate::tcp::Waits) {
         let service = DnsService::new().with_zones(zones());
         let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(1));
@@ -1113,7 +1177,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            1232,
+            (1232, waits),
             (served(), Challenges::default()),
         ));
 
@@ -1195,7 +1259,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service.clone(),
-            1232,
+            (1232, crate::tcp::Waits::DEFAULT),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[]));
@@ -1312,7 +1376,15 @@ mod tests {
         let address = bound.address();
         let service = DnsService::new().with_zones(zones());
         let listener = tokio::spawn(async move {
-            let _ = serve_bound(bound, certificate, Challenges::default(), service, 1232).await;
+            let _ = serve_bound(
+                bound,
+                certificate,
+                Challenges::default(),
+                service,
+                1232,
+                crate::testing::live_waits(crate::tcp::Waits::DEFAULT),
+            )
+            .await;
         });
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
         let mut kinds = Vec::new();
@@ -1434,7 +1506,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            1232,
+            (1232, crate::tcp::Waits::DEFAULT),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
@@ -1480,7 +1552,7 @@ mod tests {
             admission,
             (client_address, "192.0.2.53:853".parse().unwrap(), false),
             service,
-            1232,
+            (1232, crate::tcp::Waits::DEFAULT),
             (served(), Challenges::default()),
         ));
         let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));

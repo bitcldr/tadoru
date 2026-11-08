@@ -133,6 +133,17 @@ pub struct Node {
     /// How many connection attempts wait for a QUIC listener to take them. Past it, a new attempt
     /// is dropped with no answer, and the client sends it again. 16 to 4096, and 256 by default.
     pub quic_backlog: Option<u32>,
+    /// How long a plain TCP connection can wait for a query, in seconds, before its first one
+    /// too. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.
+    /// DNS over TLS keeps its own idle wait of 30 seconds.
+    pub tcp_idle_timeout_seconds: Option<u32>,
+    /// How long the rest of a message over TCP or TLS can take once its length arrived, in
+    /// seconds. It closes a client that sends one octet a second to hold a place. 1 to 60, and 10
+    /// by default. A long value lets one client hold a place for longer.
+    pub tcp_read_timeout_seconds: Option<u32>,
+    /// How long one answer over TCP or TLS can take to reach the client, in seconds. A client
+    /// that stops reading is closed after it. 1 to 60, and 10 by default.
+    pub tcp_write_timeout_seconds: Option<u32>,
     /// The host name that this node names when a client asks for its encrypted endpoints, at
     /// `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
     /// An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by

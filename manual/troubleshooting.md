@@ -597,7 +597,7 @@ the reason and the count of records sent so far. The counter `dns_transfers_tota
 | Reason                 | What happened                                                                                                    |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `peer-closed`          | The connection closed: the secondary closed it, a write failed, or this server retired the listener or stopped   |
-| `peer-stopped-reading` | No message reached the secondary in 10 seconds, so this server closed the connection                             |
+| `peer-stopped-reading` | No message reached the secondary within `tcp_write_timeout_seconds`, 10 seconds by default, so this server closed the connection |
 | `time-limit`           | The transfer ran for 10 minutes. The secondary gets one SERVFAIL message at the end                              |
 | `drain`                | This server closed the connection, for example after a change of the configuration stopped trusting the relay in front of the client |
 | `oversized`            | A record fits no message. The warning `a record is too large for a zone transfer` names its owner and its type. The secondary gets one SERVFAIL message. Make the record smaller, such as a TXT record split in two |
