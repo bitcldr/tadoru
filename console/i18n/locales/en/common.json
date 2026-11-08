@@ -1938,6 +1938,8 @@
       "other_one": "{{count, number}} rule of another shape"
     },
     "notRunning": "This server keeps no blocklists.",
+    "settingOff": "blocking.toml turns blocking off, so no list blocks now.",
+    "openSetting": "Open the setting",
     "empty": "No blocklists yet.",
     "refresh": "Refresh",
     "refreshAll": "Refresh all",
@@ -2835,7 +2837,7 @@
     "policy": {
       "applied": "Group {{group}}. Blocking runs",
       "bypassed": "Group {{group}}. The device skips blocking",
-      "disabled": "Group {{group}}. Blocking is off for now",
+      "disabled": "Group {{group}}. Blocking is off",
       "group-off": "Group {{group}}. The group blocks nothing",
       "other": "Group {{group}}. Policy {{policy}}"
     },

@@ -1,3 +1,4 @@
+import { RiShieldCrossLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
@@ -16,6 +17,7 @@ import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
+import { type BlockingSettings, type Settings, settingsQuery } from "@/lib/api/settings"
 import {
   aboutDevices,
   joinRows,
@@ -25,7 +27,7 @@ import {
   SOURCE,
   takenIds,
 } from "@/features/blocklists/edits"
-import { isNotRunning, ruleParts, totalsOf } from "@/features/blocklists/view"
+import { isNotRunning, ruleParts, settingOffShown, totalsOf } from "@/features/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
@@ -36,6 +38,10 @@ import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 
 const SOURCES = [SOURCE]
+
+// The read of blocking.toml is the query of the draft of the sources, so this
+// adds no request.
+const settingOff = (read: Settings<BlockingSettings>) => settingOffShown(read.settings)
 
 // The open form of a source: the key of its row, or "new", and the entry
 // that it edits as it opened. The drawer keeps it while it slides out, so
@@ -60,6 +66,7 @@ export function Blocklists() {
   const reading = query.isFetching
   const readAgain = () => void query.refetch()
   const edit = useListsEdit(SOURCES, "source", BLOCKING_LISTS)
+  const off = useQuery({ ...settingsQuery("blocking"), select: settingOff }).data === true
   // The form of a source, or null.
   const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
@@ -213,6 +220,7 @@ export function Blocklists() {
           ) : null}
         </div>
       </div>
+      {off && state.loaded ? <SettingOff /> : null}
       {query.error && state.loaded ? <StateProblem problem={query.error} /> : null}
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {draft.theirs !== null ? (
@@ -310,6 +318,24 @@ export function Blocklists() {
           edit.remove("source", removing)
         }}
       />
+    </div>
+  )
+}
+
+// The line above the table while the setting Blocking of blocking.toml turns
+// blocking off for every device, so no list blocks. Its link opens the
+// setting, which the switch of the top bar cannot turn on.
+function SettingOff() {
+  const { t } = useTranslation()
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <p className="text-ochre flex items-start gap-2">
+        <RiShieldCrossLine aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        {t("blocklists.settingOff")}
+      </p>
+      <NavLink to="/settings/blocking/" search={{ setting: "enabled" }} className="underline underline-offset-4">
+        {t("blocklists.openSetting")}
+      </NavLink>
     </div>
   )
 }

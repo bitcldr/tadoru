@@ -25,6 +25,17 @@ On the right is "Read again". Click it to read the lists again, for example afte
 `blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all" and "Add a
 list".
 
+## When the setting turns blocking off
+
+The setting "Blocking" of the Blocking settings page can turn blocking off for every device. While
+it is off, a line in yellow-brown above the table says "blocking.toml turns blocking off, so no
+list blocks now.". The server still reads and refreshes the lists, and the table still shows their
+state. But no list blocks a name until the setting turns on again.
+
+Click "Open the setting" beside the line to open the Blocking settings page at the setting. The
+switch of the top bar cannot turn the setting on. [The Settings](settings.md) says how to turn it
+on, and [Moving Around the Console](the-console.md) says what the top bar shows meanwhile.
+
 ## The table
 
 The table has one row for each list:
