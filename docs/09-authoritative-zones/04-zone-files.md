@@ -202,10 +202,11 @@ checkpoint keeps the bound of the zone that its text reads back as.
 
 The mark `;expires=<time>` gives a record its expiry time, in a zone with `record_expiry` alone
 (ADR-334 points 1 and 2). The reader reads it where `Files::with_record_expiry` says the zone has
-the key, and the zone keeps the key as `Zone::record_expiry`. `config` sets it from `zone.toml` in
-task 10 of `11-console-parity/01-zone-editing.md`, so until then no zone reads the mark. In any
-other zone the text is comment text, as in every build before, a time in the past included. The
-time has the form and the range of `;refreshed=`.
+the key, and the zone keeps the key as `Zone::record_expiry`. `config` sets it from
+`record_expiry` of `zone.toml` for every read of the zone, the read of the checkpoint included
+(task 10 of `11-console-parity/01-zone-editing.md`). In any other zone the text is comment text,
+as in every build before, a time in the past included. The time has the form and the range of
+`;refreshed=`.
 
 - The mark is the first word of the comment of the line where a record ends, or the word right
   after the blanks after a `;refreshed=` mark. The comment of the record follows both marks.

@@ -264,11 +264,12 @@ fn expiry_in(live: &Live) -> Option<u64> {
     zone.expiry_of(&host("www", 80, 60)).map(zone::Expiry::get)
 }
 
-/// A frame of notes alone that gives `www` an expiry time, written in by hand, as no writer of
-/// this build writes one. Until task 10 the checkpoint reads its text back without
-/// `record_expiry`, so no text reads as the head, and the checkpoint is refused rather than lose
-/// the time: `records.zone` keeps its text, the prune takes no frame, and a restart still serves
-/// the time (review NR-A-003). Break: compare no expiry time in `same_checkpoint_state`, and the
+/// A frame of notes alone that gives `www` an expiry time, written in by hand, in a zone without
+/// `record_expiry`, which no writer of this build gives one. The checkpoint reads its text back
+/// with the key of the zone, which is off, so no text reads as the head, and the checkpoint is
+/// refused rather than lose the time: `records.zone` keeps its text, the prune takes no frame, and
+/// a restart still serves the time (review NR-A-003). `expiry_key` holds the checkpoint of a zone
+/// with the key, which writes the mark. Break: compare no expiry time in `same_checkpoint_state`, and the
 /// kept text, which has no mark, passes, so the checkpoint drops the time.
 #[cfg(debug_assertions)]
 #[test]

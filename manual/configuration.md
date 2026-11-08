@@ -1971,6 +1971,7 @@ kind = "primary"
 | `rebind_protection` | `true`         | `true` or `false`                       | Whether a stub refuses private addresses       |
 | `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of a record that the API adds     |
 | `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of an NS set that the API adds    |
+| `record_expiry`     | `false`        | `true` or `false`                       | Whether a record takes an expiry time          |
 | `serial`            | From `[zones]` | `increment`, `unixtime` or `date`       | How the server moves the serial of this zone   |
 | `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
 
@@ -1984,6 +1985,11 @@ serial of `POST /api/zones` is the first step of that scheme. [The serial](zones
 says more. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
 there with no lifetime takes the most specific key: `ns_ttl` here, then `ns_ttl` of `[zones]`, then
 `default_ttl` here, then `default_ttl` of `[zones]`.
+
+`record_expiry = true` makes the mark `;expires=` of `records.zone` the expiry time of its
+record: the time at which the record is to leave the zone. Without it, the mark is the text of a
+comment. It is a key of a primary whose records are one file, so a stub and a zone that `$INCLUDE`
+splits refuse it. [The expiry time of a record](zones.md#the-expiry-time-of-a-record) says more.
 
 A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
 because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone

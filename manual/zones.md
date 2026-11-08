@@ -1131,8 +1131,47 @@ after `; ` where the line has no mark. After a `;refreshed=` mark, a comment wit
 starts with `;refreshed=` would read as a second mark. That can happen where you wrote such a
 comment on a record with no mark and an update then gave the record a time. The export then keeps
 the comment on the line of the record, and writes each such word with a space after the `;`, as
-`; refreshed=`. The comment stays the comment of the record. A checkpoint that writes it so logs a
-warning that names the record.
+`; refreshed=`. In a zone with `record_expiry`, a word that starts with `;expires=` gets the same
+space, as `; expires=`. The comment stays the comment of the record. A checkpoint that writes it
+so logs a warning that names the record and the word: `;refreshed=`, `;expires=`, or both.
+
+## The expiry time of a record
+
+A record can carry an expiry time: the time at which it is to leave the zone. Only a zone whose
+`zone.toml` sets `record_expiry = true` reads it. There, a comment that starts with the exact text
+`;expires=` gives the record of its line its expiry time:
+
+```toml
+# zones/home-arpa/zone.toml
+name = "home.arpa"
+record_expiry = true
+```
+
+```
+test   60 IN A 192.168.1.90 ;expires=2026-12-01T00:00:00Z the test page
+lease  60 IN A 192.168.1.91 ;refreshed=2026-11-01T00:00:00Z ;expires=2026-12-01T00:00:00Z
+;off old IN A 192.168.1.11 ;expires=2026-12-01T00:00:00Z before the move
+```
+
+The time has the form and the range of `;refreshed=`: UTC, `YYYY-MM-DDTHH:MM:SSZ`, from
+`1970-01-01T00:00:01Z` to `9999-12-31T23:59:59Z`. The mark goes first in the comment of the line
+where the record ends, or right after a `;refreshed=` mark. The rest is the comment of the record.
+A record turned off keeps its mark. The server refuses a mark of another form, a second mark, and
+a `;refreshed=` word after the mark. It also refuses a mark on a line of its own, inside
+parentheses, on a directive, on the SOA or on an ANAME record.
+
+In a zone without `record_expiry`, `;expires=` is the text of a comment. A file of a build before
+the key reads as before, so it never deletes a record by itself.
+
+The key is a key of a primary whose records are one file. A stub refuses it, and so does a zone
+that `$INCLUDE` splits, because the server writes no change into a zone of several files.
+
+The server keeps each expiry time through the journal and the checkpoint. `tadoru zone export`
+writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the
+line of its record, in place. An expiry time is no data of the record: it goes into no answer and
+no zone transfer, and it moves no serial. `GET /api/zones/{id}` gives `record_expiry`, so the
+console knows whether to offer the field. This build reads and keeps the times, and removes no
+record at its time yet: a later release brings the removal.
 
 ## The time a record last changed
 

@@ -1001,6 +1001,11 @@ pub struct Zone {
     /// place of `ns_ttl` of `[zones]`. Between 0 and 2147483647. Without either, the NS set takes
     /// `default_ttl`. On a primary alone.
     pub ns_ttl: Option<u32>,
+    /// Whether the records of this zone take an expiry time, the mark `;expires=` of
+    /// `records.zone`. Off unless set, and then `;expires=` is the text of a comment. It cannot be
+    /// turned on over an expiry time that has passed, nor off while a record holds one. On a
+    /// primary whose records are one file alone.
+    pub record_expiry: Option<bool>,
     /// How the server moves the serial of this zone, in place of `serial` of `[zones]`:
     /// `increment`, `unixtime` or `date`. On a primary alone.
     pub serial: Option<String>,
@@ -1346,6 +1351,7 @@ mod tests {
             }),
             default_ttl: Some(3600),
             ns_ttl: Some(86400),
+            record_expiry: Some(false),
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
             notify: Some(vec![String::from("192.0.2.53")]),

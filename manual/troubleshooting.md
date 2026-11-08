@@ -1558,6 +1558,33 @@ tadoru config: ./data/config/zones/home/records.zone, line 9: the mark ;refreshe
 The mark goes first in the comment, and the rest of the comment follows it after a space. Any other
 comment is a comment, such as `; refreshed=` with a space after the `;`.
 
+## A `;expires=` mark that is refused
+
+In a zone with `record_expiry = true`, a comment that starts with the exact text `;expires=` gives
+the record of its line its expiry time. [The expiry time of a
+record](zones.md#the-expiry-time-of-a-record) has the form. The server refuses a mark that does
+not read, and the message names the file and the line. In a zone without the key, the text is a
+comment, and nothing refuses it.
+
+| The refusal says                         | What to change                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `the mark ;expires=` and `holds no time` | Write the time as `YYYY-MM-DDTHH:MM:SSZ` in UTC, or delete the mark |
+| `holds a second ;expires= mark`          | Keep one mark                                                       |
+| `goes first in the comment`              | Put the mark first in the comment of the last line of the record    |
+| `holds a ;refreshed= word after`         | Write `;refreshed=`, then `;expires=`, then the comment             |
+| `the SOA never leaves its zone`          | Delete the mark from the SOA record                                 |
+| `an ANAME takes no expiry time`          | Delete the mark from the ANAME record                               |
+
+## A `record_expiry` that is refused
+
+The message names the `zone.toml` of the zone and the key `record_expiry`, and the API answers `422`
+with `"setting": "record_expiry"`.
+
+| The refusal says                      | What to change                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| `an $INCLUDE line splits the records` | Move the included records into `records.zone`, or delete `record_expiry` |
+| `is a key of a primary zone`          | Delete `record_expiry` from the `zone.toml` of the stub                  |
+
 ## A target that is an alias
 
 An NS, MX, SRV or PTR record names a host. A target that is an alias in your zones is refused: a

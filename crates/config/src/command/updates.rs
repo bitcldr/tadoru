@@ -5628,6 +5628,7 @@ pub(super) mod tests {
     mod aging;
     mod aging_chains;
     mod cut_frames;
+    mod expiry_key;
     mod notes_chains;
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     mod outline;

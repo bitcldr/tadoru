@@ -797,7 +797,9 @@ fn read_entry(
         ));
     };
     let apex = checked.apex().clone();
-    let mut files = Files::one(records);
+    // Only a zone with `record_expiry` reads the mark `;expires=`. In any other zone it is the
+    // text of a comment, so a file of a build before the key deletes no record (ADR-334 point 2).
+    let mut files = Files::one(records).with_record_expiry(raw.record_expiry.unwrap_or(false));
     for (name, text) in &parts.included {
         files.insert(name, text);
     }
@@ -807,6 +809,20 @@ fn read_entry(
         Zone::read_files(id.clone(), apex, &files).map(|zone| (zone, None))
     }
     .map_err(|error| refused(&records_path, &error))?;
+    // The expiry sweep writes its removals into the journal, and the server writes no change into
+    // a zone that an `$INCLUDE` splits over several files, so such a zone takes no expiry time.
+    if raw.record_expiry == Some(true) && zone.split() {
+        return Err(ConfigError::invalid(
+            &meta_path,
+            "record_expiry",
+            format!(
+                "is on, and an $INCLUDE line splits the records of this zone over more than one \
+                 file. The server removes a record at its expiry time as a change of the zone, \
+                 and it writes no change into a zone of several files. Delete record_expiry, or \
+                 move the included records into {RECORDS}"
+            ),
+        ));
+    }
     // A zone turned off is read and checked as any zone, so a line of it that does not read is
     // refused, and it stays in the set, out of the answers (`09-authoritative-zones/07-zone-types.md`).
     let zone = zone
@@ -870,9 +886,9 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 
 /// The values of `zone.toml` that win over `[zones]` of `server.toml`, each checked as the table
 /// checks it (`09-authoritative-zones/08-zone-defaults.md`). A key that the file does not write
-/// leaves the table to decide. A stub takes none of them: it holds no records to add, moves no
-/// serial, the recursion list already decides who resolves through it, and it has nothing to
-/// transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole
+/// leaves the table to decide. A stub takes none of them: it holds no records to add or to remove at
+/// an expiry time, moves no serial, the recursion list already decides who resolves through it,
+/// and it has nothing to transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole
 /// (`12-zone-replication/02-axfr.md`), and so does the list of `notify`
 /// (`12-zone-replication/04-notify.md`).
 pub fn overrides_of(
@@ -884,6 +900,7 @@ pub fn overrides_of(
     for (key, set) in [
         ("default_ttl", raw.default_ttl.is_some()),
         ("ns_ttl", raw.ns_ttl.is_some()),
+        ("record_expiry", raw.record_expiry.is_some()),
         ("serial", raw.serial.is_some()),
         ("query_from", raw.query_from.is_some()),
         ("notify", raw.notify.is_some()),
@@ -1745,15 +1762,42 @@ pub fn checkpoint_text(
     // The export writes such a comment otherwise than the zone holds it, once: the file then holds
     // the new text (decision 269).
     for record in at_head.respaced() {
+        let (marks, spaced) = respaced_words(at_head, record);
         tracing::warn!(
             zone = %id,
             record = %Zone::master_line(record),
-            "the comment of the record holds a word that starts ;refreshed=, which would read as a \
-             second mark after the time of the record, so the checkpoint writes the word as \
-             ; refreshed= and keeps the rest of the comment"
+            "the comment of the record holds a word that starts {marks}, which would read as a \
+             second mark after the marks of the record, so the checkpoint writes the word as \
+             {spaced} and keeps the rest of the comment"
         );
     }
     Ok(Some((Rewritten::Whole(export), bound)))
+}
+
+/// The marks whose words the comment of `record` holds and the export of `zone` writes with a
+/// space after the `;`, as `;refreshed=` and `; refreshed=`: `;refreshed=` in any zone, and
+/// `;expires=` in a zone with `record_expiry` (decision 269, RE-C-003). Each list joins its words
+/// with ` and `.
+fn respaced_words(zone: &Zone, record: &dns_proto::Record<'_>) -> (String, String) {
+    let text = zone
+        .comment_of(record)
+        .map_or("", zone::RecordComment::as_str);
+    let holds = |mark: &str| {
+        text.split([' ', '\t', '\r'])
+            .any(|word| word.starts_with(mark))
+    };
+    let mut marks = Vec::new();
+    let mut spaced = Vec::new();
+    for (mark, written, on) in [
+        (";refreshed=", "; refreshed=", true),
+        (";expires=", "; expires=", zone.record_expiry()),
+    ] {
+        if on && holds(mark) {
+            marks.push(mark);
+            spaced.push(written);
+        }
+    }
+    (marks.join(" and "), spaced.join(" and "))
 }
 
 /// The bound of the text of `text`, as the `records.zone` of zone `id` beside the other files
@@ -2919,6 +2963,76 @@ pub(crate) mod tests {
         );
     }
 
+    /// Only a zone with `record_expiry` reads the mark `;expires=` as the expiry time of its
+    /// record. Without the key, or with the key off, the same text is a comment, with a time that
+    /// has passed too, so a file of today deletes nothing (ADR-334 point 2). Break: read every zone
+    /// without the key in `read_entry`.
+    #[test]
+    fn the_key_decides_whether_the_mark_of_an_expiry_time_reads() {
+        let records = format!(
+            "{RECORDS_TEXT}tv IN A 192.168.1.20 ;expires=2026-01-01T00:00:00Z the old tv\n"
+        );
+        let tv = |meta: &str| {
+            let zones = set(&[
+                (&format!("{DIR}/home-arpa/{META}"), meta),
+                (&format!("{DIR}/home-arpa/{RECORDS}"), &records),
+            ])
+            .unwrap();
+            let zone = zones.iter().next().expect("the one zone").clone();
+            let record = zone
+                .holds()
+                .find(|record| record.name == Name::from_text("tv.home.arpa").unwrap())
+                .expect("the record")
+                .clone();
+            (
+                zone.record_expiry(),
+                zone.expiry_of(&record).map(zone::Expiry::get),
+                zone.comment_of(&record)
+                    .map(|comment| comment.as_str().to_owned()),
+            )
+        };
+        assert_eq!(
+            tv(&format!("{META_TEXT}record_expiry = true\n")),
+            (true, Some(1_767_225_600), Some(String::from("the old tv")))
+        );
+        let text = Some(String::from("expires=2026-01-01T00:00:00Z the old tv"));
+        assert_eq!(tv(META_TEXT), (false, None, text.clone()));
+        assert_eq!(
+            tv(&format!("{META_TEXT}record_expiry = false\n")),
+            (false, None, text)
+        );
+    }
+
+    /// `record_expiry` on a primary that an `$INCLUDE` splits is refused, and names the key: the
+    /// server writes no change into a zone of several files. The controls: the key off over the
+    /// same files, and the key on over one file. Break: take the check of `zone.split()` out of
+    /// `read_entry`.
+    #[test]
+    fn the_key_of_expiry_times_on_a_zone_that_include_splits_is_refused() {
+        let split = format!("{RECORDS_TEXT}$INCLUDE iot.zone iot\n");
+        let read = |meta: &str, records: &str| {
+            set(&[
+                (&format!("{DIR}/home-arpa/{META}"), meta),
+                (&format!("{DIR}/home-arpa/{RECORDS}"), records),
+                (
+                    &format!("{DIR}/home-arpa/iot.zone"),
+                    "plug IN A 192.168.2.1\n",
+                ),
+            ])
+        };
+        let on = format!("{META_TEXT}record_expiry = true\n");
+        let refused = read(&on, &split).expect_err("a split zone with the key");
+        assert_eq!(
+            refused.setting.as_deref(),
+            Some("record_expiry"),
+            "{refused}"
+        );
+        assert!(refused.file.ends_with("home-arpa/zone.toml"), "{refused}");
+        assert!(refused.to_string().contains("$INCLUDE"), "{refused}");
+        read(&format!("{META_TEXT}record_expiry = false\n"), &split).unwrap();
+        read(&on, RECORDS_TEXT).unwrap();
+    }
+
     /// A master file that no `$INCLUDE` reads is served by nobody, and the zone says so.
     #[test]
     fn a_master_file_no_include_reads_is_a_warning() {
@@ -3862,6 +3976,13 @@ pub(crate) mod tests {
                 "default_ttl",
                 "a key of a primary zone",
             ),
+            // A stub holds no records of this server, so none of them leaves at a time, with the
+            // key off too.
+            (
+                "kind = \"stub\"\nrecord_expiry = false\n",
+                "record_expiry",
+                "a key of a primary zone",
+            ),
             (
                 "kind = \"stub\"\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n",
                 "transfer",
@@ -4486,15 +4607,32 @@ pub(crate) mod tests {
             &at_files,
             &noted(Some(1_800_000_000))
         ));
-        // Until task 10 the checkpoint reads its text back without `record_expiry`, so a head
-        // with an expiry time finds no text that reads as it, and the checkpoint gives none
-        // rather than lose the time. The head with the time cleared takes a text.
-        let files = checkpoint_parts(&text, &[]);
-        let checkpoint = |at_head: &zone::Zone| {
-            checkpoint_text(Path::new(""), &checkpoint_id(), &files, at_head, u64::MAX).unwrap()
+        // The checkpoint reads its text back with the key of the zone (task 10), so a head with a
+        // moved time takes the kept text, with the new mark in place of the old one. Without the
+        // key, a head with an expiry time finds no text that reads as it, and the checkpoint gives
+        // none rather than lose the time. The head with the time cleared takes a text either way.
+        // Break: read the text back without the key in `read_entry`.
+        let keyed = Parts {
+            meta: Some(Cow::Borrowed(
+                "name = \"example.test\"\nkind = \"primary\"\nrecord_expiry = true\n",
+            )),
+            ..checkpoint_parts(&text, &[])
         };
-        assert_eq!(checkpoint(&noted(Some(1_900_000_000))), None);
-        assert!(checkpoint(&cleared).is_some());
+        let plain = checkpoint_parts(&text, &[]);
+        let checkpoint = |files: &Parts<'_>, at_head: &zone::Zone| {
+            checkpoint_text(Path::new(""), &checkpoint_id(), files, at_head, u64::MAX).unwrap()
+        };
+        let moved = checkpoint(&keyed, &noted(Some(1_900_000_000)));
+        let Some((Rewritten::Kept(kept), _)) = moved else {
+            panic!("a kept text: {moved:?}");
+        };
+        assert_eq!(
+            kept,
+            format!("{FILES}www IN A 192.0.2.80 ;expires=2030-03-17T17:46:40Z the web\n")
+        );
+        assert_eq!(checkpoint(&plain, &noted(Some(1_900_000_000))), None);
+        assert!(checkpoint(&keyed, &cleared).is_some());
+        assert!(checkpoint(&plain, &cleared).is_some());
     }
 
     /// A record that one frame removes and a later one adds again has lost its comment, as the
@@ -4586,6 +4724,71 @@ pub(crate) mod tests {
             "{log}"
         );
         assert!(log.contains("www.example.test."), "{log}");
+    }
+
+    /// The same case in a zone with `record_expiry`, with a word that starts `;expires=` alone: the
+    /// export writes it as `; expires=` after the new `;refreshed=` mark, and the warning names
+    /// `;expires=` and not `;refreshed=` (RE-C-003). The control: without the key the word is no
+    /// mark, the kept text takes the time in place, and nothing is logged. Break: the warning of
+    /// before, which named `;refreshed=` alone.
+    #[test]
+    fn a_checkpoint_names_the_expires_word_that_it_respaced() {
+        let files_text =
+            format!("{FILES}www IN A 192.0.2.80 ; see ;expires=2031-01-01T00:00:00Z\n");
+        let time = zone::Refreshed::new(1_790_812_800).unwrap();
+        let run = |meta: &'static str| {
+            let files = Parts {
+                meta: Some(Cow::Borrowed(meta)),
+                ..checkpoint_parts(&files_text, &[])
+            };
+            let at_files = one(Path::new(""), &checkpoint_id(), &files).unwrap();
+            let www = named(&at_files, "www").clone();
+            let timed = change(Vec::new(), vec![www.clone()], Vec::new())
+                .with_times(zone::Times::new(vec![(www.clone(), time)]).unwrap())
+                .unwrap();
+            let at_head = moved(&at_files, timed);
+            let mut result = None;
+            let log = logged(|| {
+                result = Some(checkpoint_text(
+                    Path::new(""),
+                    &checkpoint_id(),
+                    &files,
+                    &at_head,
+                    u64::MAX,
+                ));
+            });
+            let (text, _) = result.unwrap().unwrap().expect("a text that reads back");
+            (text, log)
+        };
+        let (text, log) =
+            run("name = \"example.test\"\nkind = \"primary\"\nrecord_expiry = true\n");
+        let Rewritten::Whole(text) = text else {
+            panic!("the kept text takes no mark before the word: {text:?}");
+        };
+        assert!(
+            text.lines().any(|line| line.starts_with("www ")
+                && line.ends_with(
+                    " ;refreshed=2026-10-01T00:00:00Z see ; expires=2031-01-01T00:00:00Z"
+                )),
+            "{text}"
+        );
+        assert!(
+            log.contains("holds a word that starts ;expires=, which would read")
+                && log.contains("writes the word as ; expires= and keeps"),
+            "{log}"
+        );
+        assert!(!log.contains(";refreshed="), "{log}");
+
+        let (text, log) = run(CHECKPOINT_META);
+        assert_eq!(
+            text,
+            Rewritten::Kept(format!(
+                "{}www IN A 192.0.2.80 ;refreshed=2026-10-01T00:00:00Z see \
+                 ;expires=2031-01-01T00:00:00Z\n",
+                FILES.replace("( 1 ", "( 2 ")
+            ))
+        );
+        assert!(log.is_empty(), "{log}");
     }
 
     /// The note of `record` to `comment`, or none for a clear.
