@@ -199,6 +199,17 @@ the stop, or 500 milliseconds from a second signal, whichever comes first.
 
 The lines that still wait at the exit are lost, as today.
 
+The exit status of a second signal, as built in the first commit of task 6 (`main.rs`):
+
+- The thread of the signals records a forced stop before the drain of a second signal. Where the
+  stop then ends before that thread calls its exit, the server still ends with status 1 (review
+  LS-C-002).
+- The thread reads whether the stop began before it reads whether a first signal was recorded. A
+  stop that a signal began records that signal first, so the one signal that began the stop is
+  never taken for a second one (review LS-C2-003).
+- Two signals that come before the thread reads its stream are still seen as one. Task 6c fixes
+  that (review LS-C2-002).
+
 Until task 6 brings the control slots, a barrier that the full queue of `log-out` refuses waits in
 the thread `log`, ahead of the later items, which that queue then drops as `stdout_full`. The
 thread tries the barrier again every 10 ms and at each new item, so it never waits for the sink.
@@ -905,6 +916,12 @@ top. The estimate of each is in brackets.
       - a stop with standard output blocked: the process exits at the deadline, and no thread is
         joined in a write
       - a second signal, a dead distributor and a dead sink [about 300]
+- [ ] 6c. `tadoru`: one collector of the signals, which publishes its first receipt before the
+      stop begins, and which counts each receipt. Today two streams read the same signals, and a
+      stream merges two signals that come before it is read, so a second SIGTERM can be lost and
+      the stop does not end (review LS-C2-002, O5 of task 6). Tests: a hook pauses the collector
+      before its first read, the stop begins, a second signal comes, and the collector goes on:
+      the process ends with status 1 [about 120]
 - [ ] 7. `api` and `tadoru`: `api::logs::Ring`, its writer and its reader, the epoch and the
       cursors, the cut of a long line, and the `try_lock` of the distributor with its backlog. A
       property test holds the ring to a model, a `VecDeque` of the same bounds, through random
