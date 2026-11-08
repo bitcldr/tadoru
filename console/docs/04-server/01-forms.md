@@ -286,8 +286,11 @@ time, and `withRules` puts them on the field (ADR-031):
   tall input, the label stays at the top. A thin line separates two rows. Under 56rem, a setting
   is one column, as before. The order of the parts in the page is the same in both layouts.
 - Each field shows its label with the button of its help, its input, its short text, the line of
-  its limits and its error, in that order (`03-design-system.md`). A `whole` field shows its unit after the input. `cache_bytes`
-  and `delegation_bytes` also show the size in words, such as "64 MiB", with `formatBytes`.
+  its limits and its error, in that order (`03-design-system.md`). A `whole` field shows its unit
+  after the input. The four large sizes in bytes, `cache_bytes`, `delegation_bytes`,
+  `max_source_bytes` and `max_compiled_bytes`, carry `inWords` in `lib/drafts/fields.ts` and also
+  show the size in words, such as "67.1 MB", with `formatBytes`. A size of a message, such as
+  `edns_answer_payload`, stays in bytes.
 - A `choice` is a native select. A `switch` is a switch. A `list` and `ports` are a text area
   with one entry on each line.
 - A changed field has a mark at its left edge in the color `primary`, and "Changed" for screen

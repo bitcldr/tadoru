@@ -54,6 +54,7 @@ section of its own.
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Resolution                | `resolution`, `forwarders`, `forwarder_timeout_ms`, `forwarder_retries`, `root_hints`, `qname_minimization`, `ipv6`, `local_zones`                                                                          |
 | Upstreams                 | `max_retries`, `upstream_timeout_ms`, `resolution_deadline_ms`, `latency_alpha`, `hedge`, `case_randomization`, `max_concurrent_resolutions`, `lame_interval_minutes`                                       |
+| Message size over UDP     | `edns_answer_payload`, `edns_upstream_payload`                                                                                                                                                              |
 | Forwarding by name        | `forward`                                                                                                                                                                                                   |
 | Cache                     | `cache_bytes`, `delegation_bytes`, `minimum_ttl`, `maximum_ttl`, `failure_ttl`, `prefetch_minimum_ttl`, `prefetch_trigger_percent`, `stale_ttl`, `stale_answer_ttl`, `stale_max_wait_ms`, `stale_reset_ttl` |
 | DNSSEC                    | `dnssec_validation`, `dnssec_sha1`, `aggressive_nsec`, `negative_trust_anchor`                                                                                                                              |
@@ -123,13 +124,13 @@ nobody can transfer a zone (`06-serve/04-zone-replication.md`).
 The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
 tabs.
 
-| Tab                   | Sections                                  |
-| --------------------- | ----------------------------------------- |
-| Resolving             | Resolution, Upstreams, Forwarding by name |
-| Cache and DNSSEC      | Cache, DNSSEC, Client subnet              |
-| Safety                | Rebinding protection, Rate limits         |
-| Query log and privacy | Query log and privacy                     |
-| Zones                 | Zone defaults, Transfers and NOTIFY       |
+| Tab                   | Sections                                                         |
+| --------------------- | ---------------------------------------------------------------- |
+| Resolving             | Resolution, Upstreams, Message size over UDP, Forwarding by name |
+| Cache and DNSSEC      | Cache, DNSSEC, Client subnet                                     |
+| Safety                | Rebinding protection, Rate limits                                |
+| Query log and privacy | Query log and privacy                                            |
+| Zones                 | Zone defaults, Transfers and NOTIFY                              |
 
 ### The privacy settings
 

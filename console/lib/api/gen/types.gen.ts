@@ -3925,6 +3925,14 @@ export type Server = {
      */
     edns_answer_payload?: number | null;
     /**
+     * The size that this server offers in the OPT record of each query that it sends, to a
+     * forwarder and to each server of the walk, in bytes. 512 to 4096, and 1232 by default. A
+     * server that answers more than fits gets the answer cut, and this server asks again over
+     * TCP. A value above 1232 invites answers that are fragmented on the way, and a fragment can
+     * be lost or forged.
+     */
+    edns_upstream_payload?: number | null;
+    /**
      * How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
      * and 60 by default.
      */
@@ -4247,6 +4255,14 @@ export type ServerPatch = {
      * so raise it only where the clients are known.
      */
     edns_answer_payload?: number | null;
+    /**
+     * The size that this server offers in the OPT record of each query that it sends, to a
+     * forwarder and to each server of the walk, in bytes. 512 to 4096, and 1232 by default. A
+     * server that answers more than fits gets the answer cut, and this server asks again over
+     * TCP. A value above 1232 invites answers that are fragmented on the way, and a fragment can
+     * be lost or forged.
+     */
+    edns_upstream_payload?: number | null;
     /**
      * How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
      * and 60 by default.

@@ -332,7 +332,7 @@ To open the DNS page, click "DNS" under "Settings" in the sidebar. The header sa
 
 The page has five tabs. Each tab holds these sections:
 
-- "Resolving": "Resolution", "Upstreams" and "Forwarding by name".
+- "Resolving": "Resolution", "Upstreams", "Message size over UDP" and "Forwarding by name".
 - "Cache and DNSSEC": "Cache", "DNSSEC" and "Client subnet".
 - "Safety": "Rebinding protection" and "Rate limits".
 - "Query log and privacy": "Query log and privacy".
@@ -344,6 +344,8 @@ The sections hold these settings:
   other resolvers, or it asks the servers of the DNS itself, from the root down.
 - "Upstreams": the tries, the waits and the limits of the questions that the server sends. A
   forwarder takes its wait and its retries from here while "Resolution" does not set them.
+- "Message size over UDP": the largest answer over UDP that the server sends to a client, and the
+  largest that it asks other servers for.
 - "Forwarding by name": the names that go to a resolver that you pick, such as the names of your
   router under `home.lan`.
 - "Cache": how much memory the cache uses, and how long it keeps an answer.
@@ -377,6 +379,31 @@ then tries the next forwarder sooner, and a far name server still gets 2000 mill
 must not be longer than "Deadline of a resolution". If it is longer, the server refuses the change,
 and the field says why. To go back to the value of "Upstreams", click "Use the default" under the
 field, and save.
+
+### The size of a message over UDP
+
+Plain DNS limits a message over UDP to 512 bytes. EDNS is the extension of DNS for larger
+answers: a query that uses it says how large an answer it takes. The section "Message size over
+UDP" holds two sizes, in bytes, from 512 to 4096, and 1232 by default:
+
+- "Largest answer over UDP" is the largest answer that the server sends to a client. A client that
+  offers less gets that much, but never less than 512 bytes, and a client without EDNS gets 512.
+- "Largest upstream answer" is the size that the server offers in each query to a forwarder, to a
+  name server of the recurse mode, and to the name servers that the server asks to check a DNS-01
+  challenge when it gets a certificate with ACME.
+
+An answer that does not fit arrives cut, and the side that asked asks again over TCP. So a lower
+size costs a second query over TCP for a large answer. A size above 1232 can lose an answer that
+the network cuts into fragments, or let an attacker forge one of the fragments. A larger "Largest
+answer over UDP" also lets a forged query send a larger answer to its victim, so raise it only
+where you know the clients. For example, on a network that drops large UDP messages, set 512. Each
+larger answer then goes over TCP.
+
+A lost answer from upstream costs more. On a way that drops fragments, each answer from upstream
+that is larger than the way carries is lost, each time. The server then asks neither over TCP nor
+with a smaller size, so the query waits and fails. A name that the server validates with DNSSEC
+fails too where the keys of its zone need a large answer. Raise "Largest upstream answer" only
+where you know the way to the upstream carries it.
 
 ### The lifetime of the NS records
 

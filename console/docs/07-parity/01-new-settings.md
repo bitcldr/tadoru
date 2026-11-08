@@ -112,7 +112,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | Yes            |
 | 11.06          | The refusal of every public address in `api_trust`, `http_trust` and `proxy_protocol_from`                                       | 5b           | Yes            |
-| 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | No             |
+| 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | Yes            |
+| 11.06          | The fallback to a smaller `edns_upstream_payload` after a timeout, and new help                                                  | 9b           | No             |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | No             |
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | No             |
@@ -620,7 +621,10 @@ the setting in `tadoru/manual/configuration.md`. Each help holds at least these 
   A query that carries a client subnet goes alone.
 - `edns_answer_payload`, `edns_upstream_payload`: EDNS is the extension of DNS for answers over 512
   bytes. A value above 1232 can lose an answer that the network cuts into fragments, or let a
-  fragment attack forge one.
+  fragment attack forge one. `edns_upstream_payload` also acts on the check of a DNS-01 challenge
+  of ACME. Until server 11.06 task 9b, a larger answer that a way upstream drops is lost each
+  time, with no retry over TCP or with a smaller size, so the query fails, and so does a validated
+  name whose DNSSEC keys need a large answer.
 - `denial_without_soa_ttl`: a denial with no SOA record says nothing about how long it holds. 0
   keeps none. Two resolvers that forward to each other can pass one denial back and forth, so such
   a pair keeps 0. The cache never serves it stale.
@@ -821,11 +825,28 @@ Server feature 11.06:
     server refuses. The help of `http_trust` and `api_trust` and the manual page also say what
     loads, and that such a row trusts every machine in it. The fixture and `lib/api/gen/` come
     from that server.
-- [ ] 8. The section "Message size over UDP", after 11.06 tasks 8 and 9. The section "Connections
-      and buffers" with the three TCP waits, after task 10, and the backlog and the two buffers
-      with the unit `KiB`, after task 12. About 200 lines. Tests:
-  - `tests/lib/drafts/fields.test.ts`: the sections, their keys and the unit
+- [x] 8a. The section "Message size over UDP" (`payload`) after Upstreams, with
+      `edns_answer_payload` and `edns_upstream_payload` in bytes, after 11.06 tasks 8 and 9.
+      About 60 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
   - `tests/features/settings/words.test.ts`: the words of the unit
+  - As built: the fixture and `lib/api/gen/` come from server 62aa10c0. Both sizes are whole
+    numbers from 512 to 4096 bytes, 1232 by default, with no restart mark, and the limits line
+    takes them from the schema. `WAITING` of `tests/lib/drafts/fields.test.ts` is empty again.
+    Only a field with `inWords` shows its size in words after the unit, such as "67.1 MB":
+    `cache_bytes`, `delegation_bytes`, `max_source_bytes` and `max_compiled_bytes`. So "1232
+    bytes" has no "1.2 kB" beside it.
+- [ ] 8b. The section "Connections and buffers" (`sockets`) after Listeners, with the three TCP
+      waits in seconds, after 11.06 task 10. About 70 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
+  - `tests/features/settings/words.test.ts`: the words of the unit
+- [ ] 8c. `tcp_backlog`, `udp_receive_buffer_kib` and `udp_send_buffer_kib` in "Connections and
+      buffers", with the new unit `KiB`, after 11.06 task 12. About 70 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
+  - `tests/features/settings/words.test.ts`: the words of the unit
+- [ ] 8d. The new help of `edns_upstream_payload` and its part of `manual/settings.md`, after
+      11.06 task 9b: the fallback to a smaller size after a timeout. About 10 lines. No words
+      table holds a help, so the test of the words stays as it is.
 - [ ] 9. The new help of the six listen lists, after 11.06 tasks 13 and 14. About 60 lines. Tests:
   - `tests/lib/drafts/rules.test.ts`: the restart mark of `listen` from the fixture
 - [ ] 10. The three settings of the rate limits, after 11.06 tasks 15, 16 and 17, with `inherits`

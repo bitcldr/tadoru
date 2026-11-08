@@ -359,6 +359,7 @@
     "server": {
       "resolution": "Resolution",
       "upstreams": "Upstreams",
+      "payload": "Message size over UDP",
       "forwarding": "Forwarding by name",
       "cache": "Cache",
       "dnssec": "DNSSEC",
@@ -489,6 +490,16 @@
         "label": "Rest time of a bad name server",
         "short": "How long the recurse mode skips a name server that does not serve its zone.",
         "help": "How long the recurse mode stops asking a name server, a server that holds the records of a zone, about a zone after it answered as if it did not hold that zone. In that time, the server asks the other servers of the zone. If every server of the zone answers so, the server asks them anyway. For example, a zone moved to new name servers, and an old server that is still on the list answers that it does not know the zone."
+      },
+      "edns_answer_payload": {
+        "label": "Largest answer over UDP",
+        "short": "The largest answer that the server sends to a client over UDP.",
+        "help": "The largest answer that the server sends to a client over UDP, in bytes. EDNS is the extension of DNS for answers over 512 bytes, and a client that uses it says how large an answer it takes. A client that offers less gets that much, but never less than 512 bytes, and a client without EDNS gets 512. An answer that does not fit arrives cut, and the client asks again over TCP. A value above 1232 can lose an answer that the network cuts into fragments, or let an attacker forge one of the fragments. A larger value also lets a forged query send a larger answer to its victim, so raise it only where you know the clients. For example, on a network that drops large UDP messages, 512 makes each larger answer go over TCP."
+      },
+      "edns_upstream_payload": {
+        "label": "Largest upstream answer",
+        "short": "The largest answer over UDP that the server asks upstream servers for.",
+        "help": "The largest answer over UDP that the server asks upstream servers for, in bytes. An upstream server is a forwarder, a name server that the recurse mode asks, or a name server that the server asks to check a DNS-01 challenge when it gets a certificate with ACME. EDNS is the extension of DNS for answers over 512 bytes, and the server puts this size in each query that it sends. An answer that does not fit arrives cut, and the server asks again over TCP. A value above 1232 can lose an answer that the network cuts into fragments, or let an attacker forge one of the fragments. On a way that drops fragments, each larger answer is lost each time. The server then asks neither over TCP nor with a smaller size, so the query fails. A name that the server validates fails too where its DNSSEC keys need a large answer. Raise it only where you know the way to the upstream carries it. For example, if the way to a forwarder drops large UDP messages, 512 makes each larger answer come over TCP."
       },
       "forward": {
         "label": "Forwarding by name",
