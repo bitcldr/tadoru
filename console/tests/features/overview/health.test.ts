@@ -58,7 +58,13 @@ test("blocklists that serve no rules are failing and link to the blocklists", ()
 test("blocking off with a time gives the end time and no link", () => {
   withZone("UTC", () => {
     const problems = lineProblems(
-      { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }, readAt: NOW },
+      {
+        health: {
+          ...BASE,
+          blocking_disabled: { state: "off", enabled: true, in_force: "off", remaining_seconds: 2400 },
+        },
+        readAt: NOW,
+      },
       NOW,
       null,
     )
@@ -68,7 +74,13 @@ test("blocking off with a time gives the end time and no link", () => {
 
 test("blocking off with remaining_seconds null gives no time", () => {
   const problems = lineProblems(
-    { health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } }, readAt: NOW },
+    {
+      health: {
+        ...BASE,
+        blocking_disabled: { state: "off" as const, enabled: true, in_force: "off" as const, remaining_seconds: null },
+      },
+      readAt: NOW,
+    },
     NOW,
     null,
   )
@@ -76,13 +88,21 @@ test("blocking off with remaining_seconds null gives no time", () => {
 })
 
 test("blocking off with no remaining_seconds gives no time", () => {
-  const problems = lineProblems({ health: { ...BASE, blocking_disabled: { state: "off" } }, readAt: NOW }, NOW, null)
+  const problems = lineProblems(
+    { health: { ...BASE, blocking_disabled: { state: "off", enabled: true, in_force: "off" } }, readAt: NOW },
+    NOW,
+    null,
+  )
   assert.deepEqual(problems, [{ key: "overview.health.blockingOff", level: "degraded", values: {} }])
 })
 
 test("a blocking state that is on gives no problem", () => {
   assert.deepEqual(
-    lineProblems({ health: { ...BASE, blocking_disabled: { state: "on" } }, readAt: NOW }, NOW, null),
+    lineProblems(
+      { health: { ...BASE, blocking_disabled: { state: "on", enabled: true, in_force: "on" } }, readAt: NOW },
+      NOW,
+      null,
+    ),
     [],
   )
 })
@@ -90,7 +110,13 @@ test("a blocking state that is on gives no problem", () => {
 test("a blocking disable that ends on another day gives the date with the time", () => {
   withZone("UTC", () => {
     const problems = lineProblems(
-      { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 20 * 3600 } }, readAt: NOW },
+      {
+        health: {
+          ...BASE,
+          blocking_disabled: { state: "off", enabled: true, in_force: "off", remaining_seconds: 20 * 3600 },
+        },
+        readAt: NOW,
+      },
       NOW,
       null,
     )
@@ -104,7 +130,10 @@ test("a blocking disable that ends on another day gives the date with the time",
 // "on", so blocking may not work, and the line names the state.
 test("a blocking state the console does not know is degraded and names the state", () => {
   const problems = lineProblems(
-    { health: { ...BASE, blocking_disabled: { state: laterWord("paused") } }, readAt: NOW },
+    {
+      health: { ...BASE, blocking_disabled: { state: laterWord("paused"), enabled: true, in_force: "off" } },
+      readAt: NOW,
+    },
     NOW,
     null,
   )
@@ -115,7 +144,10 @@ test("a blocking state the console does not know is degraded and names the state
 // the console does not use blocking_disabled of the health answer.
 test("a Switch of on gives no problem of blocking, even with blocking_disabled", () => {
   const on: Switch = { kind: "on" }
-  const health: Health = { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 2400 } }
+  const health: Health = {
+    ...BASE,
+    blocking_disabled: { state: "off", enabled: true, in_force: "off", remaining_seconds: 2400 },
+  }
   assert.deepEqual(healthProblems(health, NOW, on), [])
 })
 
@@ -152,7 +184,10 @@ test("a Switch in a state the console does not know is degraded and names the st
 // the problems at each render with the Switch of the provider.
 test("lineProblems takes the Switch of the provider in place of blocking_disabled", () => {
   const read = {
-    health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } },
+    health: {
+      ...BASE,
+      blocking_disabled: { state: "off" as const, enabled: true, in_force: "off" as const, remaining_seconds: null },
+    },
     readAt: NOW,
   }
   assert.deepEqual(lineProblems(read, NOW, { kind: "on" }), [])
@@ -169,7 +204,10 @@ test("lineProblems shows an off Switch at once, with no new read of the health",
 
 test("lineProblems uses blocking_disabled while the provider has no Switch", () => {
   const read = {
-    health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: null } },
+    health: {
+      ...BASE,
+      blocking_disabled: { state: "off" as const, enabled: true, in_force: "off" as const, remaining_seconds: null },
+    },
     readAt: NOW,
   }
   assert.deepEqual(lineProblems(read, NOW, null), [
@@ -194,7 +232,10 @@ test("lineProblems drops a timed off once the clock passes its end", () => {
 test("lineProblems drops the timed off of blocking_disabled at its end", () => {
   withZone("America/New_York", () => {
     const read = {
-      health: { ...BASE, blocking_disabled: { state: "off" as const, remaining_seconds: 5 } },
+      health: {
+        ...BASE,
+        blocking_disabled: { state: "off" as const, enabled: true, in_force: "off" as const, remaining_seconds: 5 },
+      },
       readAt: NOW,
     }
     assert.deepEqual(lineProblems(read, NOW + 4000, null), [
@@ -225,7 +266,10 @@ test("needsClock is true while the line shows a timed off", () => {
 test("a timed off with 0 seconds left gives no problem", () => {
   assert.deepEqual(
     lineProblems(
-      { health: { ...BASE, blocking_disabled: { state: "off", remaining_seconds: 0 } }, readAt: NOW },
+      {
+        health: { ...BASE, blocking_disabled: { state: "off", enabled: true, in_force: "off", remaining_seconds: 0 } },
+        readAt: NOW,
+      },
       NOW,
       null,
     ),
@@ -386,13 +430,26 @@ test("healthLevel gives the worst level, and normal for no problem", () => {
   assert.equal(healthLevel([]), "normal")
   assert.equal(healthLevel(healthProblems({ ...BASE, dnssec: { ok: false } }, NOW, null)), "failing")
   assert.equal(
-    healthLevel(lineProblems({ health: { ...BASE, blocking_disabled: { state: "off" } }, readAt: NOW }, NOW, null)),
+    healthLevel(
+      lineProblems(
+        { health: { ...BASE, blocking_disabled: { state: "off", enabled: true, in_force: "off" } }, readAt: NOW },
+        NOW,
+        null,
+      ),
+    ),
     "degraded",
   )
   assert.equal(
     healthLevel(
       lineProblems(
-        { health: { ...BASE, blocking_disabled: { state: "off" }, dnssec: { ok: false } }, readAt: NOW },
+        {
+          health: {
+            ...BASE,
+            blocking_disabled: { state: "off", enabled: true, in_force: "off" },
+            dnssec: { ok: false },
+          },
+          readAt: NOW,
+        },
         NOW,
         null,
       ),

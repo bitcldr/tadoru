@@ -298,7 +298,8 @@ export const refreshBlocklistSource = <ThrowOnError extends boolean = false>(opt
 });
 
 /**
- * Whether blocking is on, and until when it is not.
+ * The switch and until when it is off, the setting `enabled` of `blocking.toml`, and whether
+ * blocking is in force.
  *
  * A reader's credentials, the same as the blocklist reads beside it. The switch is not a
  * secret: `/api/health` carries it too, and that route is open. What this rule buys is one
@@ -315,10 +316,13 @@ export const blockingState = <ThrowOnError extends boolean = false>(options?: Op
 });
 
 /**
- * Turn blocking off for a while, or on again.
+ * Turn the switch off for a while, or on again.
  *
- * Runtime state rather than configuration: it lives in memory, and a restart brings blocking
- * back whatever this asked for. What makes an untimed disable safe is that it is loud, and this
+ * This changes the switch alone. The setting `enabled` of `blocking.toml` is a revision, and
+ * while it is `false`, blocking stays off after an enable: the answer says `in_force: off`.
+ *
+ * Runtime state rather than configuration: it lives in memory, and a restart brings the switch
+ * back on whatever this asked for. What makes an untimed disable safe is that it is loud, and this
  * route is one of the four places that say so (`04-blocking-responses.md`).
  * The audit trail for a disable is the log line with the caller's id and the length asked for.
  * The switch is not a revision, so it has no audit row of its own (ADR-032).

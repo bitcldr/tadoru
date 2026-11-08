@@ -660,23 +660,33 @@ export type BlockingSource = {
 };
 
 /**
- * Whether blocking is on, and until when it is not.
+ * The switch, the setting `enabled` of `blocking.toml`, and whether blocking is in force.
  *
- * Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`).
+ * Not tagged with a revision: the switch is runtime state a restart forgets, not a generation, so it has no entity tag to send back in `If-Match` (`04-blocking-responses.md`). The setting is part of the running revision, and `GET /api/blocking` carries its tag.
  */
 export type BlockingState = {
     /**
-     * Seconds left on a timed disable. Absent for `on` and for an untimed one.
+     * The setting `enabled` of `blocking.toml` in the running revision. `false` turns blocking
+     * off for every client, whatever the switch says.
+     */
+    enabled: boolean;
+    /**
+     * Whether blocking is in force: `on` where the switch is on and `enabled` is `true`, and
+     * `off` otherwise.
+     */
+    in_force: BlockingSwitch;
+    /**
+     * Seconds left on a timed disable of the switch. Absent for `on` and for an untimed one.
      */
     remaining_seconds?: number | null;
     /**
-     * `on` or `off`.
+     * The switch in memory of `tadoru blocking disable`: `on` or `off`.
      */
     state: BlockingSwitch;
 };
 
 /**
- * Whether blocking is on.
+ * On or off: the switch in memory, or blocking in force.
  */
 export type BlockingSwitch = 'on' | 'off';
 
@@ -2451,7 +2461,11 @@ export type Node = {
     http_socket?: boolean | null;
     /**
      * The reverse proxies whose client header this server believes, on `https_listen` and
-     * `http_listen`. An address or a subnet per entry, up to 64, and empty by default.
+     * `http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry
+     * that starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and
+     * the entry with the longest prefix that holds a sender decides. Allow entries that together
+     * hold every address of a family, such as `0.0.0.0/0`, are refused, whatever the deny entries
+     * beside them.
      */
     http_trust?: Array<string> | null;
     /**
@@ -2742,7 +2756,11 @@ export type NodePatch = {
     http_socket?: boolean | null;
     /**
      * The reverse proxies whose client header this server believes, on `https_listen` and
-     * `http_listen`. An address or a subnet per entry, up to 64, and empty by default.
+     * `http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry
+     * that starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and
+     * the entry with the longest prefix that holds a sender decides. Allow entries that together
+     * hold every address of a family, such as `0.0.0.0/0`, are refused, whatever the deny entries
+     * beside them.
      */
     http_trust?: Array<string> | null;
     /**
@@ -6392,7 +6410,7 @@ export type BlockingStateError = BlockingStateErrors[keyof BlockingStateErrors];
 
 export type BlockingStateResponses = {
     /**
-     * The switch, right now
+     * The switch, the setting and blocking in force, right now
      */
     200: BlockingState;
 };
@@ -6452,7 +6470,7 @@ export type SetBlockingStateError = SetBlockingStateErrors[keyof SetBlockingStat
 
 export type SetBlockingStateResponses = {
     /**
-     * The switch, after this request
+     * The switch after this request, the setting and blocking in force. An enable while `enabled` is `false` turns the switch on and answers `in_force: off`
      */
     200: BlockingState;
 };

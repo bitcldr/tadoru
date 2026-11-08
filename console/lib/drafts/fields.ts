@@ -227,7 +227,7 @@ export const FIELDS: readonly Field[] = [
   ...section("node", "proxy", [
     list("http_listen"),
     flag("http_socket"),
-    list("http_trust"),
+    access("http_trust"),
     text("http_client_header"),
     text("http_path"),
   ]),

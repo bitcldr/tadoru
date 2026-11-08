@@ -20,7 +20,11 @@ afterEach(() => {
 })
 
 test("takeRead gives the Switch of a read that works", () => {
-  const read = takeRead({ ok: true, data: { state: "off", remaining_seconds: 60 }, etag: undefined }, undefined, NOW)
+  const read = takeRead(
+    { ok: true, data: { state: "off", enabled: true, in_force: "off", remaining_seconds: 60 }, etag: undefined },
+    undefined,
+    NOW,
+  )
   assert.deepEqual(read, { kind: "off", until: NOW + 60_000 })
 })
 
@@ -33,7 +37,10 @@ test("takeRead throws the problem of a failed read", () => {
 
 test("takeRead keeps the held Switch when a change landed while the read ran, and drops the read", () => {
   const held: Switch = { kind: "off", until: null }
-  assert.equal(takeRead({ ok: true, data: { state: "on" }, etag: undefined }, held, NOW, true), held)
+  assert.equal(
+    takeRead({ ok: true, data: { state: "on", enabled: true, in_force: "on" }, etag: undefined }, held, NOW, true),
+    held,
+  )
   assert.equal(takeRead({ ok: false, problem: PROBLEM }, held, NOW, true), held)
 })
 

@@ -110,7 +110,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
-| 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | No             |
+| 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | Yes            |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | No             |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | No             |
@@ -249,8 +249,9 @@ names three lists in its item, and adds `encrypted_allow_recursion`, because it 
   viewer, the review list and a field in conflict. `allow_recursion` says "Nobody can use the
   resolver.", because it lets nobody resolve. `encrypted_allow_recursion` says "Nobody can use the
   encrypted resolver.". `api_trust` says "The console and the API trust no proxy.". `http_trust`
-  says "The server believes no client header behind a proxy.". "Use the default" works as it does
-  for a list.
+  says "No proxy at an address names a client in a header.", because a proxy on `doh.sock` is
+  trusted all the same while `http_socket` is on, and a sender in `proxy_protocol_from` names a
+  client in a PROXY header. "Use the default" works as it does for a list.
 - At 360 px, a row keeps its three parts on one line. The select takes its own width, the input
   takes the rest, and "Remove" becomes an icon button with the same name.
 - The other lists of client addresses keep the kind `list`. They are `rate_bypass`,
@@ -496,7 +497,7 @@ The words of the frame:
 | `settings.access.nobody.allow_recursion`           | Nobody can use the resolver.                                                                                                 |
 | `settings.access.nobody.encrypted_allow_recursion` | Nobody can use the encrypted resolver.                                                                                       |
 | `settings.access.nobody.api_trust`                 | The console and the API trust no proxy.                                                                                      |
-| `settings.access.nobody.http_trust`                | The server believes no client header behind a proxy.                                                                         |
+| `settings.access.nobody.http_trust`                | No proxy at an address names a client in a header.                                                                           |
 | `settings.access.bang`                             | Pick Deny in place of a ! before the address.                                                                                |
 | `settings.access.line.allow`                       | Allow <entry>{{entry}}</entry>                                                                                               |
 | `settings.access.line.deny`                        | Deny <entry>{{entry}}</entry>                                                                                                |
@@ -779,10 +780,21 @@ Server feature 11.06:
     every address of a family, with no deny entry applied. The server names the list alone in
     each, so a refusal marks every row. An empty list says "The console and the API trust no
     proxy.".
-- [ ] 7b. `http_trust` as an access list, after 11.06 task 6, and the words of its empty list.
+- [x] 7b. `http_trust` as an access list, after 11.06 task 6, and the words of its empty list.
       Its new help after task 7. About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the kinds of the fields
   - `tests/features/settings/words.test.ts`: each access field has the words of an empty list
+  - As built: the fixture and `lib/api/gen/` come from server 50170ed4. The kind, the rules and
+    the component of task 6 serve `http_trust` with no change. Its refusals are those of the
+    recursion lists, and two more: more than 64 entries, and allow entries that together hold
+    every address of a family, with no deny entry applied. The server names the list alone in
+    each, so a refusal marks every row. An empty list says "No proxy at an address names a
+    client in a header.", because a proxy on `doh.sock` is always trusted, and a sender in
+    `proxy_protocol_from` names a client in a PROXY header. The new help says what a deny row
+    does to a proxy, and that a wide subnet such as `2000::/3` still loads. The fixture also
+    carries the new `BlockingState` of server 11.02 task 8, with `enabled` and `in_force`. Four
+    tests of the blocking switch and the Overview give their reads the two fields, and nothing
+    reads them yet: task 8 of `03-blocklists.md` does.
 - [ ] 8. The section "Message size over UDP", after 11.06 tasks 8 and 9. The section "Connections
       and buffers" with the three TCP waits, after task 10, and the backlog and the two buffers
       with the unit `KiB`, after task 12. About 200 lines. Tests:

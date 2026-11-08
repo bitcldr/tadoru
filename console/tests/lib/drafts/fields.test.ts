@@ -288,7 +288,7 @@ test("the rules of who can transfer a zone are a list of tables of ServerPatch",
 // description of the server names the deny entry, so a list that the server
 // gives deny entries fails here until its kind follows. The other lists of
 // client addresses keep the kind list.
-const ACCESS = ["allow_recursion", "encrypted_allow_recursion", "api_trust"]
+const ACCESS = ["allow_recursion", "encrypted_allow_recursion", "http_trust", "api_trust"]
 
 test("an access list is a list whose description names a deny entry", () => {
   const keys = FIELDS.filter((field) => field.kind === "access").map((field) => field.key)
