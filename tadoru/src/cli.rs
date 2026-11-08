@@ -182,15 +182,17 @@ impl Place {
 /// that is not running has no switch for a command to reach.
 #[derive(Debug, Clone, Subcommand)]
 pub enum BlockingCommand {
-    /// Turn blocking off, for a while or until an `enable`.
+    /// Turn the switch off, for a while or until an `enable`, and print the three lines of
+    /// `status`.
     Disable {
         /// How long to stay off, as a number and a unit: `10m`, `2h`, `600s`. Off until an
         /// `enable` with nothing said here. Bounded to 24 hours.
         duration: Option<String>,
     },
-    /// Turn blocking on again.
+    /// Turn the switch on again, and print the three lines of `status`.
     Enable,
-    /// Say whether blocking is on, and how much longer it is off if it is not.
+    /// Print three lines: the switch and how much longer it is off, the setting `enabled` of
+    /// `blocking.toml`, and whether blocking is in force.
     Status,
 }
 
@@ -4339,14 +4341,14 @@ fn blocking_online(
             if !answer.ok() {
                 return Err(answer.problem());
             }
-            return say_switch(&answer.body);
+            return say_switch(&answer.body, Changed::Nothing);
         }
     };
     let answer = asking(server.change("PUT", "/api/blocking/state", &body, None))?;
     if !answer.ok() {
         return Err(answer.problem());
     }
-    say_switch(&answer.body)
+    say_switch(&answer.body, Changed::Switch)
 }
 
 /// Show or flush the cache of the server on this runtime directory.
@@ -5163,26 +5165,137 @@ fn parse_duration(text: &str) -> Result<u64, String> {
 }
 
 /// What the switch is doing, from the server's own JSON.
-fn say_switch(body: &str) -> Result<(), String> {
-    let answered: serde_json::Value = serde_json::from_str(body)
-        .map_err(|error| format!("the server's answer is not the switch's state: {error}"))?;
+fn say_switch(body: &str, changed: Changed) -> Result<(), String> {
+    let said = switch_said(body);
+    print!("{}", said.lines);
+    match (said.refused, changed) {
+        (None, _) => Ok(()),
+        (Some(refused), Changed::Switch) => Err(format!(
+            "the server took the change of the switch, but its answer cannot be read: {refused}"
+        )),
+        (Some(refused), Changed::Nothing) => Err(refused),
+    }
+}
+
+/// Whether the request before an answer of `/api/blocking/state` changed the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Changed {
+    /// A `PUT` of `disable` or `enable`, which the server took before it answered.
+    Switch,
+    /// The read of `status`.
+    Nothing,
+}
+
+/// What `tadoru blocking` prints for an answer of `/api/blocking/state`, and what it refuses.
+#[derive(Debug, PartialEq, Eq)]
+struct SwitchSaid {
+    /// The lines that this build could read, one per state, each ending in a newline.
+    lines: String,
+    /// The part of the answer that this build does not understand, which the command prints last
+    /// and exits non-zero for.
+    refused: Option<String>,
+}
+
+/// What `tadoru blocking` prints for an answer of `/api/blocking/state`: three lines, for the
+/// switch, the setting `enabled` of `blocking.toml`, and blocking in force. Where blocking is not
+/// in force, the third line says what keeps it off, so an enable while the setting is false says
+/// that the setting does (`11-console-parity/02-allow-and-block-lists.md`).
+///
+/// The lines that this build can read come first, and the refusal of the rest after them, so an
+/// answer with an unknown word of `in_force` still shows the switch and the setting.
+///
+/// An answer with neither `enabled` nor `in_force` comes from a server of an older build, which
+/// runs until its restart after an upgrade. It reports the switch alone, and the lines say so.
+fn switch_said(body: &str) -> SwitchSaid {
+    let mut said = SwitchSaid {
+        lines: String::new(),
+        refused: None,
+    };
+    let answered: serde_json::Value = match serde_json::from_str(body) {
+        Ok(answered) => answered,
+        Err(error) => {
+            said.refused = Some(format!(
+                "the server's answer is not the switch's state: {error}"
+            ));
+            return said;
+        }
+    };
     // An answer this build does not recognize is refused rather than read as `on`. Printing
     // "blocking is on" for a word nobody understood is the wrong direction for a switch whose
     // whole job is to be loud about being off. Found by review.
-    match answered["state"].as_str() {
-        Some("off") => match answered["remaining_seconds"].as_u64() {
-            Some(seconds) => println!("blocking is off, for {} more", duration_as_words(seconds)),
-            None => println!("blocking is off, until an enable"),
-        },
-        Some("on") => println!("blocking is on"),
-        other => {
-            return Err(format!(
-                "the server says the switch is {}, which this build does not understand",
-                other.unwrap_or("nothing")
-            ));
+    let not_understood = |what: &str, value: Option<&serde_json::Value>| {
+        let value = value.map_or_else(
+            || String::from("nothing"),
+            |value| match value {
+                serde_json::Value::String(word) => word.clone(),
+                other => other.to_string(),
+            },
+        );
+        Some(format!(
+            "the server says {what} is {value}, which this build does not understand"
+        ))
+    };
+    let switch_off = match answered["state"].as_str() {
+        Some("off") => {
+            said.lines
+                .push_str(&match answered["remaining_seconds"].as_u64() {
+                    Some(seconds) => {
+                        format!(
+                            "the switch is off, for {} more\n",
+                            duration_as_words(seconds)
+                        )
+                    }
+                    None => String::from("the switch is off, until an enable\n"),
+                });
+            true
         }
-    }
-    Ok(())
+        Some("on") => {
+            said.lines.push_str("the switch is on\n");
+            false
+        }
+        _ => {
+            said.refused = not_understood("the switch", answered.get("state"));
+            return said;
+        }
+    };
+    let enabled = match (answered.get("enabled"), answered.get("in_force")) {
+        (None, None) => {
+            said.lines.push_str(
+                "the server runs an older build, which reports the switch and not the setting \
+                 enabled of blocking.toml\n",
+            );
+            return said;
+        }
+        (Some(serde_json::Value::Bool(enabled)), _) => *enabled,
+        (enabled, _) => {
+            said.refused = not_understood("the setting enabled", enabled);
+            return said;
+        }
+    };
+    said.lines.push_str(match enabled {
+        true => "the setting enabled of blocking.toml is true\n",
+        false => "the setting enabled of blocking.toml is false, which turns blocking off\n",
+    });
+    let in_force = match answered.get("in_force").and_then(serde_json::Value::as_str) {
+        Some("on") => "blocking is on\n",
+        Some("off") => match (switch_off, enabled) {
+            (true, true) => "blocking is off, because the switch is off\n",
+            (false, false) => {
+                "blocking is off, because the setting enabled of blocking.toml is false\n"
+            }
+            (true, false) => {
+                "blocking is off, because the switch is off and the setting enabled of \
+                 blocking.toml is false\n"
+            }
+            (false, true) => "blocking is off\n",
+        },
+        _ => {
+            said.refused = not_understood("blocking in force", answered.get("in_force"));
+            return said;
+        }
+    };
+    said.lines.push_str(in_force);
+    said
 }
 
 /// Seconds as a person reads them, rounded to the unit that keeps one decimal meaningful.
@@ -9810,16 +9923,123 @@ mod tests {
     /// blocking was off.
     #[test]
     fn an_answer_about_the_switch_is_read_or_refused() {
-        super::say_switch(r#"{"state": "on"}"#).expect("on");
-        super::say_switch(r#"{"state": "off"}"#).expect("off until an enable");
-        super::say_switch(r#"{"state": "off", "remaining_seconds": 600}"#).expect("a timed one");
+        super::say_switch(r#"{"state": "on"}"#, super::Changed::Nothing).expect("on");
+        super::say_switch(r#"{"state": "off"}"#, super::Changed::Nothing)
+            .expect("off until an enable");
+        super::say_switch(
+            r#"{"state": "off", "remaining_seconds": 600}"#,
+            super::Changed::Nothing,
+        )
+        .expect("a timed one");
 
-        let refused = super::say_switch(r#"{"state": "paused"}"#).expect_err("a third word");
+        let refused = super::say_switch(r#"{"state": "paused"}"#, super::Changed::Nothing)
+            .expect_err("a third word");
         assert!(refused.contains("paused"), "{refused}");
-        let refused = super::say_switch("{}").expect_err("no state at all");
+        let refused =
+            super::say_switch("{}", super::Changed::Nothing).expect_err("no state at all");
         assert!(refused.contains("nothing"), "{refused}");
-        let refused = super::say_switch("{").expect_err("not JSON");
+        let refused = super::say_switch("{", super::Changed::Nothing).expect_err("not JSON");
         assert!(refused.contains("not the switch"), "{refused}");
+    }
+
+    /// `tadoru blocking` prints three lines: the switch, the setting and blocking in force. Where
+    /// blocking is not in force, the third line names what keeps it off, so an enable while the
+    /// setting is false says that the setting keeps blocking off. An answer of an older server
+    /// says that it reports the switch alone. An answer with a part that this build does not know
+    /// keeps the lines before that part, and the refusal names the value.
+    ///
+    /// Breaks it: print the switch alone, read `in_force` as `on` for a word this build does not
+    /// know, name the switch where the setting keeps blocking off, drop the lines before a
+    /// refusal, or leave the value out of the refusal.
+    #[test]
+    fn the_answer_of_the_switch_names_the_switch_the_setting_and_both() {
+        let said = |body: &str| {
+            let said = super::switch_said(body);
+            assert_eq!(said.refused, None, "{body}");
+            said.lines
+        };
+        assert_eq!(
+            said(r#"{"state": "on", "enabled": true, "in_force": "on"}"#),
+            "the switch is on\n\
+             the setting enabled of blocking.toml is true\n\
+             blocking is on\n"
+        );
+        assert_eq!(
+            said(
+                r#"{"state": "off", "remaining_seconds": 600, "enabled": true, "in_force": "off"}"#
+            ),
+            "the switch is off, for 10.0 minutes more\n\
+             the setting enabled of blocking.toml is true\n\
+             blocking is off, because the switch is off\n"
+        );
+        // What an enable prints while the setting is false.
+        assert_eq!(
+            said(r#"{"state": "on", "enabled": false, "in_force": "off"}"#),
+            "the switch is on\n\
+             the setting enabled of blocking.toml is false, which turns blocking off\n\
+             blocking is off, because the setting enabled of blocking.toml is false\n"
+        );
+        assert_eq!(
+            said(r#"{"state": "off", "enabled": false, "in_force": "off"}"#),
+            "the switch is off, until an enable\n\
+             the setting enabled of blocking.toml is false, which turns blocking off\n\
+             blocking is off, because the switch is off and the setting enabled of blocking.toml \
+             is false\n"
+        );
+        assert_eq!(
+            said(r#"{"state": "off"}"#),
+            "the switch is off, until an enable\n\
+             the server runs an older build, which reports the switch and not the setting \
+             enabled of blocking.toml\n"
+        );
+
+        // An unknown word of `in_force`: the switch and the setting first, then the refusal.
+        let paused = super::switch_said(r#"{"state":"off","enabled":true,"in_force":"paused"}"#);
+        assert_eq!(
+            paused.lines,
+            "the switch is off, until an enable\n\
+             the setting enabled of blocking.toml is true\n"
+        );
+        assert_eq!(
+            paused.refused.as_deref(),
+            Some(
+                "the server says blocking in force is paused, which this build does not understand"
+            )
+        );
+        // A value of `enabled` that is not a bool: the switch, then the refusal with the value.
+        let yes = super::switch_said(r#"{"state": "on", "enabled": "yes", "in_force": "on"}"#);
+        assert_eq!(yes.lines, "the switch is on\n");
+        let refused = yes.refused.expect("a refusal");
+        assert!(refused.contains("yes"), "{refused}");
+        // A value that is not a string is named as the server wrote it.
+        let one = super::switch_said(r#"{"state": "on", "enabled": 1, "in_force": "on"}"#);
+        let refused = one.refused.expect("a refusal");
+        assert!(refused.contains("enabled is 1,"), "{refused}");
+        for body in [
+            r#"{"state": "on", "enabled": true}"#,
+            r#"{"state": "on", "in_force": "on"}"#,
+        ] {
+            let refused = super::switch_said(body).refused.expect(body);
+            assert!(refused.contains("does not understand"), "{body}: {refused}");
+        }
+    }
+
+    /// After a `PUT`, a refusal of the answer says that the server took the change of the switch,
+    /// so an operator does not send it again. A refusal after a read says nothing of a change.
+    ///
+    /// Breaks it: refuse the answer of a `PUT` as the answer of a read.
+    #[test]
+    fn a_refusal_after_a_change_says_that_the_server_took_it() {
+        let body = r#"{"state":"off","enabled":true,"in_force":"paused"}"#;
+        let changed = super::say_switch(body, super::Changed::Switch).expect_err("a refusal");
+        assert!(
+            changed.starts_with("the server took the change of the switch, but its answer"),
+            "{changed}"
+        );
+        assert!(changed.contains("paused"), "{changed}");
+        let read = super::say_switch(body, super::Changed::Nothing).expect_err("a refusal");
+        assert!(!read.contains("took the change"), "{read}");
+        assert!(read.contains("paused"), "{read}");
     }
 
     /// Seconds become words at the unit that keeps the number readable.

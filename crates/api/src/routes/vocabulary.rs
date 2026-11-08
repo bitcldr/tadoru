@@ -149,7 +149,7 @@ impl From<blocklist::Action> for SourceAction {
     }
 }
 
-/// Whether blocking is on.
+/// On or off: the switch in memory, or blocking in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockingSwitch {

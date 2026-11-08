@@ -276,10 +276,21 @@ one of them, so no path can read one state alone:
   lists current.
 - `dns_blocking_disabled` keeps its meaning, the switch, and its row in `manual/observability.md`
   says "the switch in memory". A new gauge `dns_blocking_setting_disabled` is 1 while the setting is
-  false. The manual says to alert on both.
+  false. The manual says to alert on both. The commit of each revision writes it, the first one
+  at a start included, because the setting changes only with a revision. The gauge of the switch
+  stays on its clock of ten seconds.
 - `tadoru blocking status` prints three lines: the switch, the setting, and blocking in force.
   `tadoru blocking enable` while the setting is false turns the switch on, and then prints that the
-  setting of `blocking.toml` keeps blocking off.
+  setting of `blocking.toml` keeps blocking off. `disable` and `enable` print the same three
+  lines, and the third one names what keeps blocking off. An answer with neither `enabled` nor
+  `in_force` comes from a server of an older build, which runs until its restart after an
+  upgrade. The command prints the switch and says that the server reports the switch alone.
+  A part of the answer that it does not understand is refused after the lines that it can read,
+  with a non-zero exit. After `disable` or `enable`, the refusal says that the server took the
+  change of the switch (review BE7-A-002). Until task 8 the setting is always true, and
+  `manual/blocking.md` and `manual/cli.md` say so, because a push can come between the two tasks.
+- The lines that `PUT /api/blocking/state` logs name the switch: "the switch turned blocking off
+  for a while", "the switch turned blocking off until an enable", "the switch is on again".
 - A start with the setting false writes a warning that names the setting. So does each revision
   that turns it off. The warnings of the switch name the switch.
 - The sources stay current while blocking is off. So `enabled = true` blocks at once with fresh
@@ -1089,7 +1100,7 @@ AB-A-021).
       the Private Relay tests use an upstream answer that differs from the built-in answer. The
       search writes back no timed disable that ended. Control: every test of the switch passes
       unchanged.
-- [ ] 7. `config`, `api` and `tadoru`: the reports of the two states, with no key yet (review
+- [x] 7. `config`, `api` and `tadoru`: the reports of the two states, with no key yet (review
       AB-C-005). `config::blocking::Blocking` gains `enabled()`, which answers `true` until task 8
       reads the key. The binary fills `pipeline::Blocking::enabled` from it. The reports read it
       too. The state route gains `enabled` and

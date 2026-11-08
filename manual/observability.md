@@ -382,7 +382,8 @@ These alerts catch what goes wrong most often:
 | `rate(dns_auth_reads_late_total[5m]) > 0`                         | Reads of the accounts wait past their budget, and their requests answer 503 `accounts-busy`. The label `stage` says where they waited. [When something is refused](troubleshooting.md) has "The API answers accounts-busy" |
 | `increase(dns_log_dropped_total[15m]) > 0`                         | The log loses lines, because standard output does not take them. Look at what reads it: the journal, the log driver of the container, or a paused terminal |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
-| `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
+| `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned the switch off and did not turn it back on     |
+| `dns_blocking_setting_disabled == 1`                               | The setting `enabled` of `blocking.toml` turns blocking off for every client. Alert on it beside the switch, because either one turns blocking off |
 | `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
 | `rate(dns_udp_kernel_drops_total[5m]) > 0`                         | The kernel drops queries because a UDP socket is full, so clients see timeouts that no log line explains. Linux only |
 
@@ -581,7 +582,8 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_blocklist_bytes`             | gauge   | `source`            | The memory the compiled list of a source takes         |
 | `dns_blocklist_check_age_seconds` | gauge   | `source`            | How long since a read of the source last worked        |
 | `dns_blocklist_passes_total`      | counter | `source`, `outcome` | Reads of a source, by how each one ended               |
-| `dns_blocking_disabled`           | gauge   |                     | 1 while blocking is turned off, and 0 while it is on   |
+| `dns_blocking_disabled`           | gauge   |                     | 1 while the switch in memory is off, and 0 while it is on |
+| `dns_blocking_setting_disabled`   | gauge   |                     | 1 while the setting `enabled` of `blocking.toml` is false, and 0 while it is true. Written at each revision |
 
 `dns_blocklist_rules` counts the rules of the action of a source: the block rules of a list that
 blocks, which is every list today. The `@@` lines of a list that blocks are not in it. A list that
