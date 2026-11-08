@@ -79,7 +79,7 @@ pub use journal::fail_next_new_journal_for_tests;
 pub use blocking::Blocking;
 pub use certificate::{Acme, AcmeChallenge, AcmeSettings, CertificateSource, ChallengeKind};
 pub use defaults::ConfigFile;
-pub use error::ConfigError;
+pub use error::{ConfigError, Rule};
 pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope, Staged};
 pub use live::{Live, Snapshot, Unserved};
 pub use logging::{LogFormat, LogLevel};

@@ -1163,8 +1163,26 @@ parentheses, on a directive, on the SOA or on an ANAME record.
 In a zone without `record_expiry`, `;expires=` is the text of a comment. A file of a build before
 the key reads as before, so it never deletes a record by itself.
 
-The key is a key of a primary whose records are one file. A stub refuses it, and so does a zone
-that `$INCLUDE` splits, because the server writes no change into a zone of several files.
+The key holds these rules:
+
+- It is a key of a primary whose records are one file. A stub refuses it, and so does a zone that
+  `$INCLUDE` splits, because the server writes no change into a zone of several files.
+- A change that turns the key on is refused where the zone holds an expiry time at or before the
+  time of the change. The server reads the zone with the changes of its journal. A change through
+  the API stays in the journal until the checkpoint. A rollback to a revision with the key is such
+  a change too. The refusal names the record. Delete the mark, or give it a later time, first.
+  Where the change is taken, a warning names the first five records whose mark is now an expiry
+  time, and how many there are.
+- A change that turns the key on is refused too while the clock of this machine is wrong or not
+  yet set by a time client, as the clock gate says. A clock far behind takes a past time for a
+  time that is to come. Turn the key on once the clock is set.
+- This build refuses a change that turns the key off, other than a rollback. Roll back to a
+  revision without the key to turn it off.
+- A rollback to a revision without the key is taken. It clears every expiry time of the zone,
+  because the zone takes the files of that revision, and they hold no time. A mark that those
+  files hold stays there as the text of a comment. A later change that turns the key on judges it
+  as any turn on does: a past time is refused, and a later one is taken.
+- A start and a restore take the files that they find, and are not judged.
 
 The server keeps each expiry time through the journal and the checkpoint. `tadoru zone export`
 writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the

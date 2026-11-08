@@ -143,9 +143,14 @@ build of today. So a file of today never deletes a record by itself after the up
   the time of the check (`expiry-past-on`). The check reads the zone at its head: its files and its
   journal replayed, because a note of the API lives in the journal until the checkpoint (ADR-070,
   review ZE-A-001). So an old note can never delete a record at once. The refusal names the record,
-  and the operator removes or changes its time first.
+  and the operator removes or changes its time first. It is a `422` of the type
+  `/problems/expiry-past-on`, with `setting` `record_expiry` (decision 388).
 - A rollback that turns the key on is such a revision, and meets the same refusal (review
   ZE-A-002).
+- A turn on, a rollback included, is refused too while the clock gate says `Wrong` or
+  `Unconfirmed`, as the check of a negative trust anchor is, because a clock far behind takes a
+  time that has passed for one to come (decision 388, review RE-A-006). That refusal stays
+  `invalid-configuration`. A start and a restore take what they find and are not judged.
 - The revision that turns the key off, by a `PATCH` or by a hand edit, is refused while the zone at
   its head holds an expiry time (`expiry-held`). The operator clears the times first. So no expiry
   time waits in a zone without the key. When the key comes back, no old time comes back with it.

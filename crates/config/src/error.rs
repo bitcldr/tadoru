@@ -18,6 +18,26 @@ pub struct ConfigError {
     /// validating.
     pub line: Option<usize>,
     pub problem: String,
+    /// The rule of a zone that the refusal breaks, where it has a name of its own, so a client
+    /// tells it from the other refusals of the same setting. `None` for every other refusal.
+    pub rule: Option<Rule>,
+}
+
+/// A rule whose refusal a client tells apart by its name, as the API gives it in the type of its
+/// problem (ADR-334 point 2, decision 388).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// `record_expiry` turned on where the zone at its head holds an expiry time at or before now.
+    ExpiryPastOn,
+}
+
+impl Rule {
+    /// The name of the rule, as the type of a problem of the API ends.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::ExpiryPastOn => "expiry-past-on",
+        }
+    }
 }
 
 impl ConfigError {
@@ -29,6 +49,7 @@ impl ConfigError {
             setting: None,
             line: None,
             problem: source.to_string(),
+            rule: None,
         }
     }
 
@@ -45,6 +66,7 @@ impl ConfigError {
             setting: None,
             line: source.span().map(|span| line_at(text, span.start)),
             problem: source.message().to_string(),
+            rule: None,
         }
     }
 
@@ -55,6 +77,15 @@ impl ConfigError {
             setting: Some(setting.to_string()),
             line: None,
             problem: problem.into(),
+            rule: None,
+        }
+    }
+
+    /// This refusal, as one of the rule `rule`.
+    pub fn with_rule(self, rule: Rule) -> Self {
+        Self {
+            rule: Some(rule),
+            ..self
         }
     }
 
@@ -65,6 +96,7 @@ impl ConfigError {
             setting: None,
             line: None,
             problem: source.to_string(),
+            rule: None,
         }
     }
 }
