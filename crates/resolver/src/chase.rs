@@ -21,7 +21,7 @@ use tadoru_core::{
 
 use crate::alias_chain::{ChainEnd, implies_alias};
 use crate::anchors::{Anchors, TrustAnchors};
-use crate::chain::{Above, Chain, Link, Proved, ReplyBound};
+use crate::chain::{Above, Chain, Fence, Grounds, Link, Proved, ReplyBound};
 use crate::delegation::Signer;
 use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
@@ -1227,14 +1227,19 @@ impl Chase {
             other => other,
         };
         // A flush since this resolution started drops the link, as it drops every other write of
-        // such a resolution. The answer still goes to the clients that asked.
-        // So does a flush of the store of a reply the link rests on, since its leader began to ask:
-        // the probe of a negative trust anchor flushes the links below its name that way.
-        let flushed = trust
-            .seen
-            .is_some_and(|(seen, flushes)| flushes.since(seen))
-            || !self.evidence(zone).all(ReplyBound::holds);
-        if let Some(link) = link.filter(|_| !flushed) {
+        // such a resolution. The answer still goes to the clients that asked. So does a flush of
+        // the store of a reply the link rests on, since its leader began to ask: the probe of a
+        // negative trust anchor flushes the links below its name that way. The store checks both
+        // under the lock of its write (11.05 task 4f), the link under an anchor included.
+        let mut fence = Fence::default();
+        for bound in self.evidence(zone) {
+            fence.add(bound.epoch());
+        }
+        let grounds = Grounds {
+            fence: &fence,
+            seen: trust.seen,
+        };
+        if let Some(link) = link {
             // The parent's link from the store of the route that holds the parent, where that is
             // another store than this zone's.
             let elsewhere = parent.as_ref().and_then(|parent| {
@@ -1248,7 +1253,7 @@ impl Chase {
                 (Some(parent), Some(held)) => Above::Held(parent, held),
                 (Some(parent), None) => Above::Zone(parent),
             };
-            chain.insert(zone.clone(), link, lives, above, now);
+            chain.insert(zone.clone(), link, lives, above, grounds, now);
         }
         // What the store holds is what this chase uses, so both judge by one expiry. A link the
         // store refused, such as one whose parent another route holds, lives for this chase alone.
@@ -2381,6 +2386,7 @@ mod tests {
                 Link::Insecure(Unsigned::Proved),
                 Duration::from_secs(300),
                 Above::Anchor,
+                Grounds::NONE,
                 now,
             ));
         };
@@ -2491,11 +2497,14 @@ mod tests {
             let ended = world.drive(&mut chase, &trust, now, bound, |asked| {
                 if replaced && *asked == example_keys {
                     let link = secure_link(&world.root);
-                    assert!(
-                        world
-                            .chain
-                            .insert(Name::root(), link, HOUR, Above::Anchor, now)
-                    );
+                    assert!(world.chain.insert(
+                        Name::root(),
+                        link,
+                        HOUR,
+                        Above::Anchor,
+                        Grounds::NONE,
+                        now
+                    ));
                     crossed = true;
                 }
             });
@@ -2529,11 +2538,14 @@ mod tests {
             let world = world;
             let insecure = |lives: Duration| {
                 let link = Link::Insecure(Unsigned::Proved);
-                assert!(
-                    world
-                        .chain
-                        .insert(name("example"), link, lives, Above::Anchor, now)
-                );
+                assert!(world.chain.insert(
+                    name("example"),
+                    link,
+                    lives,
+                    Above::Anchor,
+                    Grounds::NONE,
+                    now
+                ));
             };
             insecure(Duration::from_secs(30));
             let answers = vec![a("a.example"), a("b.sub.example")];
