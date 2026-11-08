@@ -105,8 +105,8 @@ pub struct Node {
     /// `http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry
     /// that starts with `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and
     /// the entry with the longest prefix that holds a sender decides. Allow entries that together
-    /// hold every address of a family, such as `0.0.0.0/0`, are refused, whatever the deny entries
-    /// beside them.
+    /// hold every public IPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are
+    /// refused, whatever the deny entries beside them.
     pub http_trust: Option<Vec<String>>,
     /// The header a trusted proxy names the client in. The server reads the last address of the
     /// last such header. The default is `"X-Forwarded-For"`.
@@ -164,8 +164,8 @@ pub struct Node {
     /// Load balancers that put a PROXY protocol header in front of what they relay, to name the
     /// client behind them. A source in the list must send the header on every DNS listener, and a
     /// source outside it never has one read. An address or a subnet per entry, up to 64, and empty
-    /// by default. Entries that together hold every address of a family, such as `0.0.0.0/0`, are
-    /// refused.
+    /// by default. Entries that together hold every public IPv4 address or all of `2000::/4`, such
+    /// as `0.0.0.0/0` or `2000::/4`, are refused.
     pub proxy_protocol_from: Option<Vec<String>>,
     /// Where Prometheus reads, as one address, or an empty string to turn it off. The
     /// default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
@@ -191,8 +191,9 @@ pub struct Node {
     /// The reverse proxies whose client header `console_listen` and `api_listen` believe. An
     /// address or a subnet per entry, up to 16, and empty by default. An entry that starts with
     /// `!`, such as `!192.168.1.66`, denies its range inside a wider entry, and the entry with the
-    /// longest prefix that holds a peer decides. Allow entries that together hold every address of
-    /// a family, such as `0.0.0.0/0`, are refused, whatever the deny entries beside them.
+    /// longest prefix that holds a peer decides. Allow entries that together hold every public
+    /// IPv4 address or all of `2000::/4`, such as `0.0.0.0/0` or `2000::/4`, are refused, whatever
+    /// the deny entries beside them.
     pub api_trust: Option<Vec<String>>,
     /// The header a proxy of `api_trust` names the client in. The default is
     /// `"X-Forwarded-For"`.

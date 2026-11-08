@@ -432,7 +432,7 @@ impl Node {
 
     /// The proxies whose client header `console_listen` and `api_listen` believe: a peer that
     /// [`tadoru_core::AccessList::allows`] (ADR-342), so a deny entry takes a proxy out of a wider
-    /// entry. Its allow entries never hold every address of a family, deny entries or not
+    /// entry. Its allow entries never hold every public address of a family, deny entries or not
     /// (ADR-089).
     pub fn api_trust(&self) -> &tadoru_core::AccessList {
         &self.api_trust
@@ -650,7 +650,7 @@ impl Node {
     /// [`Node::validate`] for `held`. A generation of the history, which a restore carries, is not
     /// refused for a list of proxies that trusts a whole family: a build before decision 321 took
     /// such an `http_trust`, and a rollback to that generation runs [`Node::validate`] and refuses
-    /// it then (decision 402).
+    /// it then (ADR-349).
     pub(crate) fn validate_held(
         raw: raw::Node,
         file: &Path,
@@ -961,7 +961,7 @@ impl Node {
         };
         let proxy_protocol_from = match raw.proxy_protocol_from {
             None => defaults.proxy_protocol_from,
-            Some(entries) => proxy_sources(file, &entries)?,
+            Some(entries) => proxy_sources(file, &entries, held)?,
         };
 
         // An empty string turns the endpoint off. That is a value rather than a
@@ -1646,22 +1646,34 @@ fn source_addresses(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, Conf
 }
 
 /// `proxy_protocol_from`, read as every list of client rules is, with one more refusal: entries
-/// that together hold every address of a family. A header from a source in the list chooses the
-/// client address, so such a list lets any machine on the internet choose its own
-/// (`08-encrypted-transports/07-proxy-protocol.md`). One `/0` entry is the plain case, and two `/1`
-/// entries are the same list written another way. Found by review.
-fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
+/// that together hold every public address of a family, as [`holds_every_public_address`] reads
+/// it (ADR-349). A header from a source in the list chooses the client address, so such a list
+/// lets any machine on the internet choose its own (`08-encrypted-transports/07-proxy-protocol.md`).
+/// One `/0` entry is the plain case, and two `/1` entries are the same list written another way.
+/// Found by review. `["2000::/4"]` is refused too, and so is a list that holds every public IPv4
+/// address but leaves out a range that is not public.
+///
+/// A generation of the history ([`crate::Held::History`]) skips the refusal, as for the lists of
+/// proxies (ADR-349).
+fn proxy_sources(
+    file: &Path,
+    entries: &[String],
+    held: crate::Held,
+) -> Result<Vec<dns_proto::IpNet>, ConfigError> {
     let setting = "proxy_protocol_from";
     let ranges = client_ranges(file, setting, entries)?;
-    for (family, v4) in [("IPv4", true), ("IPv6", false)] {
-        if holds_every_address(&ranges, v4) {
+    if held == crate::Held::History || whole_family_unchecked() {
+        return Ok(ranges);
+    }
+    for v4 in [true, false] {
+        if holds_every_public_address(&ranges, v4) {
             return Err(ConfigError::invalid(
                 file,
                 setting,
                 format!(
-                    "the entries together hold every {family} address, so any machine could name \
-                     its own client address. Name the load balancers, by address or by their own \
-                     subnet"
+                    "the entries together hold {}, so any machine could name its own client \
+                     address. Name the load balancers, by address or by their own subnet",
+                    public_of(v4)
                 ),
             ));
         }
@@ -1669,19 +1681,33 @@ fn proxy_sources(file: &Path, entries: &[String]) -> Result<Vec<dns_proto::IpNet
     Ok(ranges)
 }
 
+/// The public addresses of a family that [`holds_every_public_address`] reads, as a refusal
+/// names them.
+fn public_of(v4: bool) -> &'static str {
+    match v4 {
+        true => {
+            "every public IPv4 address, all of 0.0.0.0/0 but 224.0.0.0/3 and the private and \
+             special ranges"
+        }
+        false => "every IPv6 address that the registries allocate, all of 2000::/4",
+    }
+}
+
 /// `api_trust`, read and checked: [`MAX_API_TRUST`] entries at most, deny entries counted, the
-/// entries and refusals of [`access_list`], and no list whose allow entries hold every address of
-/// a family. Such a list lets any machine choose the address that its failed logins count under.
+/// entries and refusals of [`access_list`], and no list whose allow entries hold every public
+/// address of a family ([`no_whole_family`]). Such a list lets any machine choose the address that its failed logins count under.
 ///
 /// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`] (review
 /// AL-A-005). The refusal of a whole family reads [`tadoru_core::AccessList::allow_entries`],
 /// with no deny applied (ADR-342 point 4). So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused, as
 /// `["0.0.0.0/0"]` is. A list with no deny entry gets the answer of before.
 ///
-/// The refusal catches a list that names a whole family, the plain mistake. It does not bound
-/// what a list trusts: `["2000::/3"]` holds every global unicast IPv6 address, and `["0.0.0.0/1",
-/// "128.0.0.0/2", "192.0.0.0/3"]` every unicast IPv4 address, and both load (decision 399). A deny entry adds no new way
-/// around it, because a list of allow entries alone can leave the same holes.
+/// The refusal reads every public address of a family, not only the whole family (ADR-349, which
+/// closes decision 399). So `["2000::/4"]`, which holds every IPv6 address that the registries
+/// allocate, and a list that holds every public IPv4 address and leaves out `10.0.0.0/8` are
+/// refused as `["0.0.0.0/0"]` is. It
+/// still does not bound a narrower list: `["0.0.0.0/1"]` trusts half of the IPv4 addresses and
+/// loads. A deny entry adds no way around it, because the refusal reads the allow entries alone.
 fn trusted_proxies(
     file: &Path,
     entries: &[String],
@@ -1702,18 +1728,19 @@ fn trusted_proxies(
     no_whole_family(file, setting, list, held)
 }
 
-/// `list`, the proxies of `setting`, refused where its allow entries hold every address of a
-/// family. A list whose allow entries hold every address of a family lets any machine of that
-/// family name its own client address: in `api_trust` the address that its failed logins count
-/// under, and in `http_trust` the client of its DNS queries. Any other list is given back.
+/// `list`, the proxies of `setting`, refused where its allow entries hold a whole family: every
+/// public IPv4 address, or every IPv6 address that the registries allocate, as
+/// [`holds_every_public_address`] reads it (ADR-349). Such a list lets any machine on the internet
+/// name its own client address: in `api_trust` the address that its failed logins count under,
+/// and in `http_trust` the client of its DNS queries. Any other list is given back.
 ///
 /// The refusal reads [`tadoru_core::AccessList::allow_entries`], with no deny applied (ADR-342
 /// point 4), so a deny entry cannot get past it. It runs after [`tadoru_core::AccessList::new`],
 /// so a list that `new` refuses gives the message of `new`.
 ///
 /// A generation of the history ([`crate::Held::History`]) skips it, so a restore takes an archive
-/// whose earlier generations a build before decision 321 wrote. A rollback to one checks it as
-/// [`crate::Held::Active`] (decision 402).
+/// whose earlier generations an older build wrote. A rollback to one checks it as
+/// [`crate::Held::Active`] (ADR-349).
 fn no_whole_family(
     file: &Path,
     setting: &str,
@@ -1723,15 +1750,16 @@ fn no_whole_family(
     if held == crate::Held::History || whole_family_unchecked() {
         return Ok(list);
     }
-    for (family, v4) in [("IPv4", true), ("IPv6", false)] {
-        if holds_every_address(list.allow_entries(), v4) {
+    for v4 in [true, false] {
+        if holds_every_public_address(list.allow_entries(), v4) {
             return Err(ConfigError::invalid(
                 file,
                 setting,
                 format!(
-                    "the allow entries together hold every {family} address, so any machine could \
-                     name its own client address, and a deny entry does not change that. Name the \
-                     reverse proxies, by address or by their own subnet"
+                    "the allow entries together hold {}, so any machine could name its own client \
+                     address, and a deny entry does not change that. Name the reverse proxies, by \
+                     address or by their own subnet",
+                    public_of(v4)
                 ),
             ));
         }
@@ -1779,10 +1807,49 @@ pub fn without_whole_family_refusal<T>(run: impl FnOnce() -> T) -> T {
 #[allow(dead_code)]
 fn without_whole_family_refusal() {}
 
+/// The IPv4 ranges that are not public, which [`holds_every_public_address`] leaves out of
+/// `0.0.0.0/0`, as the first and the last number of each, in order (ADR-349): this network
+/// `0.0.0.0/8`, the private `10.0.0.0/8`, the shared `100.64.0.0/10`, the loopback `127.0.0.0/8`,
+/// the link-local `169.254.0.0/16`, the private `172.16.0.0/12` and `192.168.0.0/16`, and the
+/// multicast and reserved `224.0.0.0/3`.
+const NOT_PUBLIC_V4: [(u32, u32); 8] = [
+    (0x0000_0000, 0x00ff_ffff),
+    (0x0a00_0000, 0x0aff_ffff),
+    (0x6440_0000, 0x647f_ffff),
+    (0x7f00_0000, 0x7fff_ffff),
+    (0xa9fe_0000, 0xa9fe_ffff),
+    (0xac10_0000, 0xac1f_ffff),
+    (0xc0a8_0000, 0xc0a8_ffff),
+    (0xe000_0000, 0xffff_ffff),
+];
+
+/// The spans of numbers that a list of proxies must not hold together, for IPv4 where `v4` holds:
+/// the public IPv4 addresses, which are `0.0.0.0/0` less [`NOT_PUBLIC_V4`], or the IPv6 addresses
+/// that the registries allocate, `2000::/4` (ADR-349).
+fn public_spans(v4: bool) -> Vec<(u128, u128)> {
+    if !v4 {
+        return vec![(0x2000_u128 << 112, (0x3000_u128 << 112) - 1)];
+    }
+    let mut spans = Vec::new();
+    let mut next = 0u128;
+    for (first, last) in NOT_PUBLIC_V4 {
+        let (first, last) = (u128::from(first), u128::from(last));
+        if first > next {
+            spans.push((next, first - 1));
+        }
+        next = next.max(last + 1);
+    }
+    spans
+}
+
 /// Whether the entries of `ranges` of one family, IPv4 where `v4` holds, together hold every
-/// address of it. Each entry is a span of numbers, and the sorted spans must leave no gap from the
-/// first address to the last.
-fn holds_every_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
+/// public address of it: each span of [`public_spans`] whole (ADR-349). A list that holds the
+/// whole family, or all of `2000::/3`, holds these too. Each entry is a span of numbers, and for
+/// each target span the sorted entries must leave no gap from its first number to its last.
+///
+/// A list of the private ranges, such as `10.0.0.0/8` and `fd00::/8`, never holds them, nor does
+/// `64:ff9b::/96`, which is outside `2000::/4`.
+fn holds_every_public_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
     let mut spans: Vec<(u128, u128)> = ranges
         .iter()
         .filter_map(|range| {
@@ -1797,17 +1864,26 @@ fn holds_every_address(ranges: &[dns_proto::IpNet], v4: bool) -> bool {
         })
         .collect();
     spans.sort_unstable();
-    let last = if v4 { u128::from(u32::MAX) } else { u128::MAX };
-    // The first address that no span seen so far holds.
-    let mut uncovered = 0u128;
-    for (first, end) in spans {
+    public_spans(v4)
+        .into_iter()
+        .all(|(low, last)| holds_span(&spans, low, last))
+}
+
+/// Whether the sorted `spans` together hold every number from `low` to `last`.
+fn holds_span(spans: &[(u128, u128)], low: u128, last: u128) -> bool {
+    // The first number of the target that no span seen so far holds.
+    let mut uncovered = low;
+    for &(first, end) in spans {
+        if end < uncovered {
+            continue;
+        }
         if first > uncovered {
             return false;
         }
         if end >= last {
             return true;
         }
-        uncovered = uncovered.max(end + 1);
+        uncovered = end + 1;
     }
     false
 }
@@ -1880,17 +1956,18 @@ fn recursion_list(
 }
 
 /// `http_trust`, read and checked: [`MAX_ALLOW_RECURSION`] entries at most, deny entries counted,
-/// read by [`access_list`], and no list whose allow entries hold every address of a family
-/// ([`no_whole_family`], decision 321). Such a list lets any machine on a public DoH listener name
-/// a client of the LAN, and so get past `encrypted_allow_recursion`, the client rules, the bypass
+/// read by [`access_list`], and no list whose allow entries hold every public address of a family
+/// ([`no_whole_family`], ADR-349). Such a list lets any machine on a public DoH listener name a
+/// client of the LAN, and so get past `encrypted_allow_recursion`, the client rules, the bypass
 /// list of blocking and the limits of each client.
 ///
 /// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`], which
 /// compares every pair of entries (review AL-A-005).
 ///
-/// As for `api_trust`, the refusal catches a list that names a whole family, and it does not bound
-/// what a list trusts: `["2000::/3"]` and `["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3"]` load
-/// (decision 399).
+/// As for `api_trust`, the refusal reads every public address of a family (ADR-349), so
+/// `["2000::/4"]` and a list that holds every public IPv4 address are refused, and a narrower list,
+/// such as
+/// `["0.0.0.0/1"]`, loads.
 fn http_proxies(
     file: &Path,
     entries: &[String],
@@ -3125,7 +3202,8 @@ mod tests {
     }
 
     /// `proxy_protocol_from` reads like every list of client rules, and also refuses entries that
-    /// together hold every address of a family. The list holds 64 entries at most.
+    /// together hold every public address of a family, `/0` or not (ADR-349). The list holds 64
+    /// entries at most.
     #[test]
     fn the_proxy_list_refuses_every_address_and_the_mapped_form() {
         let node = parse(r#"proxy_protocol_from = ["192.168.1.2", "2001:db8::/64"]"#).unwrap();
@@ -3148,10 +3226,12 @@ mod tests {
         let every = parse(r#"proxy_protocol_from = ["0.0.0.0/0"]"#)
             .unwrap_err()
             .to_string();
-        assert!(every.contains("hold every IPv4 address"), "{every}");
+        assert!(every.contains("hold every public IPv4 address"), "{every}");
         // Most of a family, with a gap, is a list of load balancers that an operator can mean.
         assert!(parse(r#"proxy_protocol_from = ["0.0.0.0/1", "128.0.0.0/2"]"#).is_ok());
-        assert!(parse(r#"proxy_protocol_from = ["0.0.0.0/1", "::/1"]"#).is_ok());
+        // `::/1` holds all of `2000::/4`, so it is refused; `8000::/1` holds none of it.
+        assert!(parse(r#"proxy_protocol_from = ["0.0.0.0/1", "8000::/1"]"#).is_ok());
+        assert!(parse(r#"proxy_protocol_from = ["::/1"]"#).is_err());
         let entries = |count: u8| {
             let list: Vec<String> = (0..count).map(|n| format!("\"10.0.0.{n}\"")).collect();
             format!("proxy_protocol_from = [{}]", list.join(", "))
@@ -3735,8 +3815,8 @@ mod tests {
         }
     }
 
-    /// `api_trust` is a list of clients of 16 entries at most that cannot hold every address of a
-    /// family, and `api_client_header` is a header name.
+    /// `api_trust` is a list of clients of 16 entries at most that cannot hold every public
+    /// address of a family, and `api_client_header` is a header name.
     #[test]
     fn api_trust_names_a_few_proxies_by_a_header() {
         let node = parse(
@@ -3764,14 +3844,18 @@ mod tests {
         refused(
             r#"api_trust = ["0.0.0.0/0"]"#,
             "api_trust",
-            "every IPv4 address",
+            "every public IPv4 address",
         );
         refused(
             r#"api_trust = ["0.0.0.0/1", "128.0.0.0/1"]"#,
             "api_trust",
-            "every IPv4",
+            "every public IPv4",
         );
-        refused(r#"api_trust = ["::/0"]"#, "api_trust", "every IPv6 address");
+        refused(
+            r#"api_trust = ["::/0"]"#,
+            "api_trust",
+            "every IPv6 address that the registries allocate",
+        );
         refused(
             r#"api_trust = ["::ffff:0:0/96"]"#,
             "api_trust",
@@ -3794,43 +3878,129 @@ mod tests {
         );
     }
 
+    /// Every address from `1.0.0.0` to `223.255.255.255`, which holds every public IPv4 address
+    /// (ADR-349) and leaves out `0.0.0.0/8`, the first span that is not public. It holds the
+    /// private ranges inside it, such as `10.0.0.0/8` and `192.168.0.0/16`.
+    const FROM_ONE_TO_223: &str = r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#;
+
+    /// The same, less `10.0.0.0/8`: every public IPv4 address, with a gap inside the IPv4 space
+    /// where no public address is, so the cover runs across a range that is not public
+    /// (review UC-C2-001).
+    const ALL_BUT_TEN: &str = r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#;
+
+    /// Lists that each of the three lists of proxies reads: named proxies, private and special
+    /// ranges, and wide lists that leave a public range out.
+    const LOADS: [&str; 9] = [
+        r#""127.0.0.1", "192.168.1.0/28", "!192.168.1.6", "fd00::7""#,
+        r#""10.0.0.0/8""#,
+        r#""fd00::/8""#,
+        r#""64:ff9b::/96""#,
+        r#""3000::/4""#,
+        r#""0.0.0.0/1""#,
+        // Most of the public space, with a gap, is not all of it.
+        r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/4""#,
+        // `ALL_BUT_TEN` less the public `11.0.0.0/8`, beside the gap of `10.0.0.0/8`.
+        r#""1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/7", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3""#,
+        r#""2000::/5""#,
+    ];
+
+    /// The public IPv4 spans are `0.0.0.0/0` less the ranges of ADR-349, worked out by hand, and
+    /// the IPv6 span is `2000::/4`.
+    #[test]
+    fn the_public_spans_are_those_of_the_adr() {
+        let v4: Vec<(u128, u128)> = [
+            (0x0100_0000, 0x09ff_ffff),
+            (0x0b00_0000, 0x643f_ffff),
+            (0x6480_0000, 0x7eff_ffff),
+            (0x8000_0000, 0xa9fd_ffff),
+            (0xa9ff_0000, 0xac0f_ffff),
+            (0xac20_0000, 0xc0a7_ffff),
+            (0xc0a9_0000, 0xdfff_ffff),
+        ]
+        .into_iter()
+        .map(|(first, last): (u32, u32)| (u128::from(first), u128::from(last)))
+        .collect();
+        assert_eq!(public_spans(true), v4);
+        let v6: u128 = "2000::".parse::<std::net::Ipv6Addr>().unwrap().into();
+        let end: u128 = "2fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+            .parse::<std::net::Ipv6Addr>()
+            .unwrap()
+            .into();
+        assert_eq!(public_spans(false), [(v6, end)]);
+    }
+
+    /// `proxy_protocol_from` refuses the same lists as the two lists of proxies, with its own
+    /// words, and reads the same lists (ADR-349).
+    #[test]
+    fn the_load_balancers_refuse_every_public_address() {
+        for list in [
+            String::from(r#""2000::/4""#),
+            String::from(r#""2000::/3""#),
+            String::from(FROM_ONE_TO_223),
+            String::from(ALL_BUT_TEN),
+            String::from(r#""0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3""#),
+        ] {
+            let text = format!("proxy_protocol_from = [{list}]");
+            let error = parse(&text).expect_err(&text);
+            assert_eq!(error.setting.as_deref(), Some("proxy_protocol_from"));
+            assert!(
+                error.problem.contains("the entries together hold every"),
+                "{text}: {}",
+                error.problem
+            );
+        }
+        for list in LOADS.iter().filter(|list| !list.contains('!')) {
+            let text = format!("proxy_protocol_from = [{list}]");
+            parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        }
+    }
+
     /// The refusal of a whole family reads the allow entries of `api_trust` and of `http_trust`,
-    /// with no deny applied (ADR-089, decision 321, ADR-342 point 4). `0.0.0.0/0`, two `/1`
-    /// entries, `::/0`, and each of them with a deny entry inside, are refused. A deny entry cannot
-    /// trust every proxy but a hole. A list of named proxies is read, and so are the wide lists of
-    /// decision 399, which the refusal does not bound.
+    /// with no deny applied (ADR-089, ADR-342 point 4, ADR-349). `0.0.0.0/0`, two `/1` entries,
+    /// `::/0`, and each of them with a deny entry inside, are refused. So are the lists of every
+    /// public address with no `/0`: `["2000::/4"]`, `["2000::/3"]`, and the lists that hold every
+    /// public IPv4 address but leave out `0.0.0.0/8` or `10.0.0.0/8`. A deny entry cannot trust every proxy but a hole. A list of named
+    /// proxies, a private `/8`, `fd00::/8` and `64:ff9b::/96` are read.
     #[test]
     fn the_lists_of_proxies_refuse_a_whole_family_whatever_their_deny_entries() {
         for setting in ["api_trust", "http_trust"] {
+            let v4 = "every public IPv4 address, all of 0.0.0.0/0 but 224.0.0.0/3 and the private \
+                      and special ranges";
+            let v6 = "every IPv6 address that the registries allocate, all of 2000::/4";
             for (entries, family) in [
-                (r#""0.0.0.0/0""#, "IPv4"),
-                (r#""0.0.0.0/1", "128.0.0.0/1""#, "IPv4"),
-                (r#""0.0.0.0/0", "!192.168.0.0/16""#, "IPv4"),
-                (r#""0.0.0.0/1", "128.0.0.0/1", "!10.0.0.0/8""#, "IPv4"),
+                (r#""0.0.0.0/0""#, v4),
+                (r#""0.0.0.0/1", "128.0.0.0/1""#, v4),
+                (r#""0.0.0.0/0", "!192.168.0.0/16""#, v4),
+                (r#""0.0.0.0/1", "128.0.0.0/1", "!10.0.0.0/8""#, v4),
                 (
                     r#""192.168.1.10", "0.0.0.0/0", "!192.168.0.0/16", "192.168.1.0/24""#,
-                    "IPv4",
+                    v4,
                 ),
-                (r#""::/0""#, "IPv6"),
-                (r#""::/1", "8000::/1""#, "IPv6"),
-                (r#""::/0", "!fd00::/8""#, "IPv6"),
+                (r#""0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3""#, v4),
+                (FROM_ONE_TO_223, v4),
+                (ALL_BUT_TEN, v4),
+                (&format!("{ALL_BUT_TEN}, \"!8.8.8.8\""), v4),
+                (r#""::/0""#, v6),
+                (r#""::/1", "8000::/1""#, v6),
+                (r#""::/0", "!fd00::/8""#, v6),
+                (r#""2000::/3""#, v6),
+                (r#""2000::/4""#, v6),
+                // An entry below the span does not hide the span after it.
+                (r#""::1", "fd00::/8", "2000::/4""#, v6),
+                (r#""2000::/5", "2800::/5", "!2001:db8::/32""#, v6),
             ] {
                 let text = format!("{setting} = [{entries}]");
                 let error = parse(&text).expect_err(&text);
                 assert_eq!(error.setting.as_deref(), Some(setting), "{text}");
                 assert!(
-                    error.problem.contains(&format!(
-                        "allow entries together hold every {family} address"
-                    )),
+                    error
+                        .problem
+                        .contains(&format!("allow entries together hold {family}")),
                     "{text}: {}",
                     error.problem
                 );
             }
-            for entries in [
-                r#""127.0.0.1", "192.168.1.0/28", "!192.168.1.6", "fd00::7""#,
-                r#""2000::/3""#,
-                r#""0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/3""#,
-            ] {
+            for entries in LOADS {
                 let text = format!("{setting} = [{entries}]");
                 parse(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
             }

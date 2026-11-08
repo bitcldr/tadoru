@@ -530,8 +530,8 @@ client. `http_listen` gives it 403, `https_listen` and `http3_listen` read no he
 its connections count against the limit of one client. A deny entry that you add while a request
 of that proxy waits refuses the request, as a removal does. A machine of the denied range that asks
 for the encrypted listeners gets the DoH listener, as any client outside the list does.
-A list whose allow entries hold every address of a family, such as `0.0.0.0/0`, is refused,
-because any machine could then name a client of your network.
+A list whose allow entries hold every public address of a family, such as `0.0.0.0/0` or
+`2000::/4`, is refused, because any machine could then name a client of your network.
 [Configuration](configuration.md#dns-over-https) gives the rules of a deny entry, and the list to
 write for an older build.
 
@@ -853,6 +853,11 @@ and a datagram from it without one is dropped. A source outside the list never h
 A header from such a source closes the connection, or drops the datagram. The QUIC listeners,
 `quic_listen` and `http3_listen`, never read a header, because a header in front of a QUIC packet
 breaks QUIC.
+
+List the load balancers alone. A list whose entries hold every public address of a family, such
+as `0.0.0.0/0` or `2000::/4`, is refused, because any machine on the internet could then name its
+own client address. [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
+gives the message.
 
 Where the header names the client itself, that client is the client for
 `encrypted_allow_recursion`, for the rate limits, for the connection limit and for the query log.

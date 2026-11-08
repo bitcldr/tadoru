@@ -12915,8 +12915,8 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 
-    /// A `PATCH` of `api_trust` whose allow entries hold every IPv4 address is refused with 422,
-    /// a deny entry inside or not (ADR-342 point 4), and the list of before stays.
+    /// A `PATCH` of `api_trust` whose allow entries hold every public IPv4 address gets 422, a
+    /// deny entry inside or not (ADR-342 point 4), and the list of before stays.
     #[tokio::test]
     async fn a_patch_of_a_whole_family_with_a_deny_entry_is_refused() {
         let (_dir, router, _manager) = served();
@@ -12932,7 +12932,7 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert!(body.contains("api_trust"), "{body}");
         assert!(
-            body.contains("allow entries together hold every IPv4 address"),
+            body.contains("allow entries together hold every public IPv4 address"),
             "{body}"
         );
         let (status, body) = call(&router, get("/api/node")).await;
