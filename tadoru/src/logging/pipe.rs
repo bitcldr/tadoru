@@ -755,6 +755,12 @@ pub(crate) struct DrainAtDrop {
 
 impl Drop for DrainAtDrop {
     fn drop(&mut self) {
+        // A mark for a test of the built binary, in a debug build alone: the drain of the stop
+        // begins (`tests/log_stuck.rs`).
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("TADORU_TEST_MARK_DRAIN") {
+            let _ = std::fs::write(path, b"marked");
+        }
         let _ = self.pipe.drain(self.bound);
     }
 }

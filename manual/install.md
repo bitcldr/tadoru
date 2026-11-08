@@ -436,7 +436,8 @@ signal and that step can still send its NOTIFY, and after that step no NOTIFY go
 
 A reader of the log that stops reading does not hold the stop. At its end, the stop gives the lines
 that wait 2 seconds to reach standard output. After a second signal they get half a second, and the
-process ends with exit status 1. Lines that still wait then are lost, and no counter counts them.
+process ends with exit status 1, also where the stop ends first. Lines that still wait then are
+lost, and no counter counts them.
 
 A signal that comes while the server starts stops it before the management API serves anybody and
 before any NOTIFY goes out, with the line `stopping before the start ends`. A request that waited

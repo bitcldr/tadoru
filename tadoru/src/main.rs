@@ -632,6 +632,9 @@ fn main() -> std::process::ExitCode {
     // Before the first log line, so the uptime of `GET /api/info` counts the whole start.
     let started = api::info::Started::now();
     match start(&args, started) {
+        // A second signal ended the stop, and the stop ended before the exit of that signal did,
+        // so the status is the one of a forced stop (review LS-C-002).
+        Ok(()) if Stops::forced() => std::process::ExitCode::FAILURE,
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             // After the drain of the log, which `start` gave on its way out.
@@ -3100,6 +3103,11 @@ struct Stops {
     streams: Signals,
 }
 
+/// Whether a second signal ended the stop. The thread of [`Stops`] sets it before its drain of
+/// the log, and the exit of a stop that ends first gives status 1 for it, as the exit of that
+/// thread does. It is the status of the process, so it is the process's alone.
+static FORCED_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The state of the stop that [`Stops`] and its thread share.
 struct Said {
     /// The first signal that either of them heard.
@@ -3125,6 +3133,11 @@ impl Said {
 }
 
 impl Stops {
+    /// Whether a second signal ended the stop, so the process ends with status 1.
+    fn forced() -> bool {
+        FORCED_STOP.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Listen for both signals from now on, on a thread of its own. A second signal gives the
     /// queue of `log` half a second before the process ends.
     fn listen(log: logging::Pipe) -> Self {
@@ -3163,11 +3176,22 @@ impl Stops {
                         // streams and the stop began on it, the first one here is that same signal
                         // and not a second. A stop that began with no signal, such as a socket
                         // that would not bind, ends at the first one (review R-ES2-001).
-                        let recorded = shared.first.borrow().is_some();
+                        //
+                        // `ending` is read before `recorded`. A stop that a signal began records
+                        // that signal before it begins, so where this read sees the stop, the read
+                        // below sees its record. Read the other way round, the read of `recorded`
+                        // can come before the record of the very signal that began the stop, and
+                        // that one signal would end the stop as a second one (review LS-C2-003).
+                        // A test holds the thread between the two reads.
                         let ending = shared.ending.load(std::sync::atomic::Ordering::SeqCst);
+                        held_for_tests("TADORU_TEST_HOLD_BETWEEN_READS");
+                        let recorded = shared.first.borrow().is_some();
                         if before || (ending && !recorded) {
+                            FORCED_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
                             tracing::warn!(%signal, "asked again to stop, so the stop ends here");
                             let _ = log.drain(logging::DRAIN_AGAIN);
+                            // A test holds this exit, so the stop ends first (`tests/log_stuck.rs`).
+                            held_for_tests("TADORU_TEST_HOLD_BEFORE_EXIT");
                             std::process::exit(1);
                         }
                         before = true;

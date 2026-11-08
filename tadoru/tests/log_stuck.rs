@@ -375,6 +375,137 @@ fn a_second_signal_ends_a_stop_at_a_full_standard_output() {
     }
 }
 
+/// Whether the file `path` appears within 30 seconds. The marks and holds that it waits for are
+/// in a debug build alone.
+#[cfg(debug_assertions)]
+fn appeared(path: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !path.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    path.exists()
+}
+
+/// A second signal during the drain of the stop, whose own exit a test holds, so the stop ends
+/// first: the process still ends with status 1, the status of a forced stop (review LS-C-002). In
+/// the first case standard output stays full, so the drain of the stop ends at its deadline. In
+/// the second case the test reads standard output once the drain of the second signal ended, so
+/// `log-out` answers the barrier of the stop, and the stop ends before its deadline, with the
+/// warning of the second signal written. Break: a stop that ends with status 0 whatever the
+/// signals said, and both cases end with status 0.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stop_that_ends_first_keeps_the_status_of_a_second_signal() {
+    for read in [false, true] {
+        let (dir, _) = data_dir();
+        let mark = dir.path().join("drain-mark");
+        let exiting = dir.path().join("hold-exit");
+        let (read_end, write, _) = piped(true);
+        let env = [
+            ("TADORU_LOG", "info"),
+            ("TADORU_TEST_MARK_DRAIN", mark.to_str().expect("a path")),
+            (
+                "TADORU_TEST_HOLD_BEFORE_EXIT",
+                exiting.to_str().expect("a path"),
+            ),
+        ];
+        let mut server = spawned(dir.path(), write.into(), &env);
+        assert!(served(dir.path(), &mut server), "{}", errors(dir.path()));
+        terminated(&server);
+        assert!(
+            appeared(&mark),
+            "read {read}: the drain of the stop did not begin"
+        );
+        terminated(&server);
+        assert!(
+            appeared(&exiting),
+            "read {read}: the drain of the second signal did not end"
+        );
+        let text = read.then(|| read_all(read_end.try_clone().expect("the read end again")));
+        let status = ended(&mut server, STOP);
+        assert_eq!(
+            status.and_then(|status| status.code()),
+            Some(1),
+            "read {read}: {}",
+            errors(dir.path())
+        );
+        let Some(text) = text else {
+            continue;
+        };
+        let text = text
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the pipe reads to its end");
+        let text = String::from_utf8_lossy(&text);
+        assert!(
+            text.contains("asked again to stop, so the stop ends here"),
+            "{}",
+            text.trim_start_matches('.')
+        );
+    }
+}
+
+/// One signal that the thread of the signals reads while the stop begins does not end the stop
+/// as a second one (review LS-C2-003). The start is held before its replay, so nothing records the
+/// signal yet. The thread reads its first value, and a hold keeps it there. The start then goes
+/// on, records the signal and begins its stop, and a second hold keeps the stop after its runtime.
+/// Only then does the thread read its second value, and the stop ends with status 0 once its hold
+/// goes. Break: the thread reads whether the signal was recorded before whether the stop began,
+/// and the one signal ends the process with status 1.
+#[cfg(debug_assertions)]
+#[test]
+fn one_signal_read_as_the_stop_begins_is_no_second_one() {
+    let (dir, _) = data_dir();
+    let early = dir.path().join("hold-early");
+    let between = dir.path().join("hold-between-reads");
+    let after = dir.path().join("hold-after-runtime");
+    let env = [
+        ("TADORU_LOG", "info"),
+        ("TADORU_TEST_HOLD_EARLY", early.to_str().expect("a path")),
+        (
+            "TADORU_TEST_HOLD_BETWEEN_READS",
+            between.to_str().expect("a path"),
+        ),
+        (
+            "TADORU_TEST_HOLD_AFTER_RUNTIME",
+            after.to_str().expect("a path"),
+        ),
+    ];
+    let mut server = spawned(dir.path(), Stdio::null(), &env);
+    assert!(
+        appeared(&early),
+        "the start was not held: {}",
+        errors(dir.path())
+    );
+    terminated(&server);
+    assert!(
+        appeared(&between),
+        "the thread did not read the signal: {}",
+        errors(dir.path())
+    );
+    std::fs::remove_file(&early).expect("the hold of the start goes");
+    assert!(
+        appeared(&after),
+        "the stop did not begin: {}",
+        errors(dir.path())
+    );
+    std::fs::remove_file(&between).expect("the hold of the thread goes");
+    // Time for a thread that took the signal for a second one to end the process.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        server.0.try_wait().expect("a status").is_none(),
+        "the one signal ended the stop: {}",
+        errors(dir.path())
+    );
+    std::fs::remove_file(&after).expect("the hold of the stop goes");
+    let status = ended(&mut server, STOP);
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(0),
+        "{}",
+        errors(dir.path())
+    );
+}
+
 /// A start whose thread of the log cannot start fails before anything else: status 1, the reason
 /// on standard error, no socket of the API, and no state root. Control: the same directory with no
 /// hold starts and serves. Break: a start that goes on without the thread, and it serves.
