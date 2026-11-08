@@ -188,7 +188,8 @@ failure path with it. The builder sets `session_storage` to a new store of sessi
 `server::sessions::Sessions`, before it publishes the configuration ("TLS settings" below). The
 new configuration has an empty store. So no client resumes a session that the old certificate
 authenticated. A reload that finds the same
-content builds nothing, so the hourly read costs no client a full handshake.
+content builds nothing, so a read of the watch of the files costs no client a full handshake
+(`11-console-parity/07-web-service.md`).
 The content is a SHA-256 digest of both files, which `certificates::load` returns beside the key.
 So the server keeps no second copy of the key text.
 Feature 06 adds a second source of certificates. The reload then carries a source generation, and a
@@ -224,7 +225,7 @@ The expiry time is the `notAfter` field of the leaf. `x509-parser` reads it (ADR
 rustls reads the field only to verify a chain and gives it to nobody. `certificates::load` reads it
 beside the other checks, and a leaf it cannot read is refused. The report is
 `tadoru_core::CertificateReport`, in `core` because the binary writes it and the API reads it.
-The listener set writes it at each commit and each hourly read.
+The listener set writes it at each commit and each read of the watch of the files.
 
 Four metrics:
 

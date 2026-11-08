@@ -3760,8 +3760,9 @@ What the cache holds at one name, and which labels below it hold something.
 
 One certificate that the encrypted listeners serve, or wait for.
 
-The server reads the files again every hour, so a certificate that certbot renews reaches the
-listeners without a revision. A certificate from ACME is ordered and renewed by the server. A
+The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
+a certificate that certbot renews reaches the listeners within about a minute, without a
+revision. A certificate from ACME is ordered and renewed by the server. A
 dashboard alerts on `ok` going false.
 
 | Field | Type | Required | Description |
@@ -3769,8 +3770,8 @@ dashboard alerts on `ok` going false.
 | `expires_at` | integer | no | When the certificate that serves now expires, in seconds since the Unix epoch. Absent while the server waits for its first ACME certificate. |
 | `file` | string | yes | The certificate file that `node.toml` names, or `pki/acme/current` for ACME. |
 | `ok` | boolean | yes | Whether `state` is `ok`. |
-| `problem` | string | no | Why the last hourly read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
-| `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last hourly read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
+| `problem` | string | no | Why the last read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
+| `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
 
 <a id="schema-certificatehealthstate"></a>
 

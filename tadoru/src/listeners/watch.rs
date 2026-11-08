@@ -1,94 +1,172 @@
-//! The hourly read of the certificate files, which serves what they hold where it changed
-//! (`08-encrypted-transports/01-dot.md`).
+//! The watch of the certificate files (`11-console-parity/07-web-service.md`, decision 326).
+//!
+//! Every 30 seconds a task reads the metadata of each file that the running revision names, after
+//! symbolic links, and reads the files themselves only where it moved from `observed` or a read is
+//! `pending`. Every hour it reads the files whatever their metadata says, for a file system that
+//! does not move the time of a change. What serves is `published`, [`super::Current::content`].
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Configurations, Listeners};
+use config::TlsFiles;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::{Certificate, Configurations, Listeners};
 use crate::certificates;
 
-/// What one hourly read of the files found, with the revision and the generation it read under.
+/// How often the watch reads the metadata of the files.
+const PERIOD: Duration = Duration::from_secs(30);
+
+/// How often the watch reads the content of the files whatever their metadata says.
+const CONTENT_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// What one period of the watch reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    /// The metadata of the paths, and the files where it moved from `observed` or a read is
+    /// pending.
+    Metadata,
+    /// The files, whatever their metadata says.
+    Content,
+}
+
+/// What one period of the watch did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Watched {
+    /// No file was read: the metadata is what the last read saw and no read is pending, or no
+    /// certificate from files serves.
+    Quiet,
+    /// The files hold what serves, so nothing was built.
+    Same,
+    /// What the files hold serves from the next handshake.
+    Served,
+    /// The files were refused, and the old certificate keeps serving. `first` says that this is
+    /// the first refusal of what this read saw, which the log writes as a warning.
+    Refused { refusal: String, first: bool },
+    /// Nothing was stored: what was read belongs to a revision or a source that no longer runs,
+    /// whose successor read its own files at its preflight, or no certificate from files serves,
+    /// as before the first commit or under ACME.
+    Stale,
+}
+
+/// What the watch keeps beside `published`, in the certificate that serves.
+#[derive(Debug, Default)]
+pub(super) struct Watch {
+    /// The metadata of the last read, from the descriptors that it opened, so a link that moves
+    /// during a read is seen as the file that the read took. The next period compares it with
+    /// the paths.
+    observed: certificates::Observed,
+    /// Whether the files may hold another content than what serves, so the next period reads them
+    /// whatever their metadata says. A refused read sets it, so a key and a certificate that
+    /// certbot replaces one after the other fail once and serve at the next period.
+    pending: bool,
+    /// What the read whose refusal was last written saw, so a refusal is written once for each
+    /// new `observed` rather than at each period.
+    warned: Option<certificates::Observed>,
+}
+
+/// What the read of a preflight saw of the files, and the digest of what it read, which its
+/// commit checks once it stored.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FilesRead {
+    pub(super) observed: certificates::Observed,
+    pub(super) content: [u8; 32],
+}
+
+impl Certificate {
+    /// What the preflight read of the files, where it read them.
+    pub(super) fn read(&self) -> Option<FilesRead> {
+        match self {
+            Self::Same { read } | Self::New { read, .. } => Some(*read),
+            Self::Unnamed | Self::Unread | Self::Acme(_) => None,
+        }
+    }
+}
+
+/// What one read of the watch found, with the revision and the source generation it read under.
 pub(super) struct Reading {
     revision: u64,
     generation: u64,
-    read: Result<certificates::Loaded, String>,
+    seen: certificates::Seen,
 }
 
 impl Listeners {
-    /// Read the certificate files of the running revision again, and serve them where their
-    /// content changed. Returns whether the certificate changed.
+    /// One period of the watch: read the files of the running revision where `look` asks, and
+    /// serve them where their content changed.
     ///
-    /// certbot renews a certificate without telling anybody, so a task calls this every hour
-    /// (`08-encrypted-transports/01-dot.md`). The files are read outside the publishing lock,
-    /// because the lock is for a pointer swap rather than for a disk. The store happens inside
-    /// it, and only if the revision the paths came from is still the running one. A revision
-    /// that landed in between read its own files at its preflight, and a store from the old
-    /// paths would undo it.
-    ///
-    /// A file that fails the checks returns the refusal and stores nothing, so the old
-    /// certificate keeps serving. The same content builds nothing, so the hourly read costs no
-    /// client a full handshake.
-    ///
-    /// One race is left. A revision whose preflight read the files a moment before this read
-    /// them stores what it read at its commit, after this store. If certbot wrote between the
-    /// two reads, the older content serves until the next hour.
-    pub(super) fn reload_certificate(&self, live: &config::Live) -> Result<bool, String> {
-        match self.read_certificate(live) {
-            Some(read) => self.store_certificate(live, read),
-            None => Ok(false),
-        }
+    /// The files are read outside the publishing lock, because the lock is for a pointer swap
+    /// rather than for a disk. The store happens inside it, and only where the revision and the
+    /// source that the paths came from still run.
+    pub(super) fn watch_certificate(&self, live: &config::Live, look: Look) -> Watched {
+        let Some(reading) = self.read_certificate(live, look) else {
+            return Watched::Quiet;
+        };
+        self.store_certificate(live, reading)
     }
 
-    /// The first half of [`Listeners::reload_certificate`]: the files the running revision names,
+    /// The first half of [`Listeners::watch_certificate`]: the files the running revision names,
     /// loaded and judged. The generation is read before the files, so a change of source while
-    /// they are read makes the result stale. `None` where the revision names no files.
-    pub(super) fn read_certificate(&self, live: &config::Live) -> Option<Reading> {
+    /// they are read makes the result stale. `None` where the revision names no files, or where
+    /// `look` reads the metadata alone and it gives no reason to read the files.
+    pub(super) fn read_certificate(&self, live: &config::Live, look: Look) -> Option<Reading> {
         let generation = self.source_generation();
         let snapshot = live.snapshot();
         let files = snapshot.node.tls_files()?;
-        let read = certificates::load(files).map_err(|refused| refused.to_string());
+        if look == Look::Metadata && !self.moved(files) {
+            return None;
+        }
         Some(Reading {
             revision: snapshot.revision,
             generation,
-            read,
+            seen: certificates::see(files),
         })
     }
 
-    /// The second half of [`Listeners::reload_certificate`]: store what the files of `revision`
-    /// hold, if that revision still runs and the content changed. A read that failed is stored
-    /// as the problem of the certificate that keeps serving.
-    pub(super) fn store_certificate(
-        &self,
-        live: &config::Live,
-        read: Reading,
-    ) -> Result<bool, String> {
+    /// Whether the files need a read: a certificate from files serves, and a read is pending or
+    /// the metadata of a path is not what the last read saw. The metadata is read before the lock.
+    fn moved(&self, files: &TlsFiles) -> bool {
+        let now = certificates::Observed::of(files);
+        let slots = self.slots();
+        slots
+            .served
+            .as_ref()
+            .filter(|served| served.acme.is_none())
+            .and_then(|served| served.current.as_ref())
+            .is_some_and(|current| current.watch.pending || current.watch.observed != now)
+    }
+
+    /// The second half of [`Listeners::watch_certificate`]: store what the files hold, if the
+    /// revision and the source they came from still run and the content changed. A read that
+    /// failed is stored as the problem of the certificate that keeps serving, and leaves a read
+    /// pending.
+    pub(super) fn store_certificate(&self, live: &config::Live, reading: Reading) -> Watched {
         let Reading {
             revision,
             generation,
-            read,
-        } = read;
+            seen: certificates::Seen { observed, loaded },
+        } = reading;
         live.while_current(|current| {
             if current.revision != revision {
-                return Ok(false);
+                return Watched::Stale;
             }
             let mut slots = self.slots();
             // A revision changed the source after the read, so what the read holds belongs to a
             // source that no longer serves. It could fill a slot that waits for ACME.
             if slots.generation != generation {
-                return Ok(false);
+                return Watched::Stale;
             }
-            let served = &mut slots.served;
             // No certificate is served before the first commit, and that commit reads the files
             // itself. A certificate from ACME is not read from the files of the revision.
-            let Some(target) = served.as_mut().filter(|served| served.acme.is_none()) else {
-                return Ok(false);
+            let Some(target) = slots.served.as_mut().filter(|served| served.acme.is_none()) else {
+                return Watched::Stale;
             };
             let Some(content) = target.current.as_ref().map(|current| current.content) else {
-                return Ok(false);
+                return Watched::Stale;
             };
-            let outcome = match read {
-                Err(problem) => Err(problem),
-                Ok(loaded) if loaded.content == content => Ok(false),
+            let outcome = match loaded {
+                Err(refused) => Err(refused.to_string()),
+                Ok(loaded) if loaded.content == content => Ok(Watched::Same),
                 Ok(loaded) => {
                     let leaf = loaded.leaf();
                     Configurations::of(loaded.key).map(|configurations| {
@@ -98,52 +176,114 @@ impl Listeners {
                             current.validity = loaded.validity;
                             current.leaf = leaf;
                         }
-                        true
+                        Watched::Served
                     })
                 }
             };
+            let mut watched = Watched::Stale;
             if let Some(current) = target.current.as_mut() {
                 current.problem = outcome.as_ref().err().cloned();
+                let watch = &mut current.watch;
+                watch.observed = observed;
+                watch.pending = outcome.is_err();
+                watched = match outcome {
+                    Ok(watched) => {
+                        watch.warned = None;
+                        watched
+                    }
+                    Err(refusal) => {
+                        let first = watch.warned != Some(observed);
+                        watch.warned = Some(observed);
+                        Watched::Refused { refusal, first }
+                    }
+                };
             }
             self.report_on(Some(target));
-            outcome
+            watched
         })
+    }
+
+    /// After the commit of a revision stored what its preflight read, keep what that read saw as
+    /// `observed`, so a file that moved since then reads at the next period, by its metadata. Where
+    /// what serves is not what the preflight read, a read of the watch stored newer files before a
+    /// commit that kept them, so a read is pending.
+    ///
+    /// It reads no file: the commit runs under the publishing lock, which a stalled mount must not
+    /// hold (review CW-C-002). Each store of the watch takes that lock too, so none comes between
+    /// the publish and this.
+    pub(super) fn check_after_commit(&self, read: FilesRead) {
+        let mut slots = self.slots();
+        let Some(current) = slots
+            .served
+            .as_mut()
+            .filter(|served| served.acme.is_none())
+            .and_then(|served| served.current.as_mut())
+        else {
+            return;
+        };
+        current.watch = Watch {
+            observed: read.observed,
+            pending: current.content != read.content,
+            warned: None,
+        };
     }
 }
 
-/// Read the TLS certificate files again every hour, and serve them where they changed.
+/// What the period that ends at `now` reads, and when the content was last read after it, where
+/// the content was last read at `content_read`.
+fn look_at(now: Instant, content_read: Instant) -> (Look, Instant) {
+    if now.duration_since(content_read) >= CONTENT_EVERY {
+        (Look::Content, now)
+    } else {
+        (Look::Metadata, content_read)
+    }
+}
+
+/// Watch the certificate files of the running revision, and serve them where their content
+/// changed.
 ///
-/// The first read is an hour after the start, because the commit that started the listeners read
-/// the files a moment ago. The read runs on the blocking pool, because it opens files.
-///
-/// A file that fails the checks leaves the old certificate serving, and the warning names the
-/// file and the reason. The next hour reads it again.
-pub(crate) fn reload_certificates(
+/// The first period ends 30 seconds after the start, because the commit that started the
+/// listeners read the files a moment ago. Each period runs on the blocking pool, because it can
+/// open files. A machine that slept through several periods reads once when it wakes.
+pub(crate) fn watch_certificates(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
     live: Arc<config::Live>,
-) {
-    const EVERY: Duration = Duration::from_secs(60 * 60);
+) -> JoinHandle<()> {
     runtime.spawn(async move {
-        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + EVERY, EVERY);
-        // A machine that slept through several hours reads the files once when it wakes, rather
-        // than once for each hour it missed. Found by review.
+        let start = Instant::now();
+        let mut every = tokio::time::interval_at(start + PERIOD, PERIOD);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut content_read = start;
         loop {
-            every.tick().await;
+            let (look, read_at) = look_at(every.tick().await, content_read);
+            content_read = read_at;
             let listeners = Arc::clone(&listeners);
             let live = Arc::clone(&live);
-            match tokio::task::spawn_blocking(move || listeners.reload_certificate(&live)).await {
-                Ok(Ok(true)) => {
+            match tokio::task::spawn_blocking(move || listeners.watch_certificate(&live, look))
+                .await
+            {
+                Ok(Watched::Served) => {
                     tracing::info!("the TLS certificate changed, and the next handshake serves it")
                 }
-                Ok(Ok(false)) => {}
-                Ok(Err(refused)) => tracing::warn!(
-                    %refused,
-                    "the TLS certificate did not reload, and the old one keeps serving"
+                Ok(Watched::Refused {
+                    refusal,
+                    first: true,
+                }) => tracing::warn!(
+                    %refusal,
+                    "the TLS certificate did not reload, and the old one keeps serving. The \
+                     server reads the files again every 30 seconds"
                 ),
-                Err(error) => tracing::error!(%error, "the TLS certificate reload stopped"),
+                Ok(Watched::Refused {
+                    refusal,
+                    first: false,
+                }) => tracing::debug!(%refusal, "the TLS certificate files are still refused"),
+                Ok(Watched::Quiet | Watched::Same | Watched::Stale) => {}
+                Err(error) => tracing::error!(%error, "the TLS certificate watch stopped a read"),
             }
         }
-    });
+    })
 }
+
+#[cfg(test)]
+mod tests;

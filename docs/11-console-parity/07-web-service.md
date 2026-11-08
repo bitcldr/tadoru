@@ -126,10 +126,19 @@ inode, the size and the time of the last change, after symbolic links. It covers
   that certbot replaces one after the other. They fail once, as a pair that does not match, and
   serve at the next period.
 
-**The race closes.** After the commit of a revision stores the certificate that its preflight read,
-it reads the metadata of the files again. Where they differ from what its preflight read, it sets
-`pending`. The watch then reloads at its next period, and the new content serves. A publish still
-checks that its revision and its source generation run (`Listeners::store_certificate`).
+**The race closes.** The read of a preflight keeps the metadata of the descriptors that it opened.
+The commit that stores what that read built makes it `observed`, so a file that moved since the
+read differs at the next period, and the watch reloads it. Where what serves is not what the
+preflight read, because a read of the watch stored newer files before a commit that kept them, the
+commit sets `pending`. A publish still checks that its revision and its source generation run
+(`Listeners::store_certificate`).
+
+- The commit reads no file itself, because it runs under the publishing lock, and a mount that
+  stalls must not hold that lock (review CW-C-002). The plan read the metadata again at the
+  commit. The next period reads it outside the lock, 30 seconds later at most.
+- A revision that names other files keeps what serves only where the source is the same. A read of
+  the old files between its preflight and its commit then never stays serving under the new ones
+  (review CW-C-001).
 
 - The hourly read stays, for a file system that does not move the time of a change.
 - A metadata read costs a `stat` of each file. It reads no key unless something changed.
@@ -789,7 +798,7 @@ brackets.
 - [x] 3a. `tadoru`: the stamp of a certificate file, and what a read of the two files saw, from the
       descriptors that it opened, dormant until task 3b. Tests: a `chmod` moves the stamp, and a
       read notes the file that it opened while its link moves. [about 100]
-- [ ] 3b. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
+- [x] 3b. `tadoru`: the watch of the metadata of the certificate files, `observed` apart from
       `published`, `pending`, and the check after the commit of a revision.
       `manual/encrypted-dns.md`, `manual/configuration.md` and `manual/troubleshooting.md`. Tests:
       - a new file at the path serves within one period

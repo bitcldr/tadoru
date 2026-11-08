@@ -479,8 +479,8 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
 - [x] The listener set of `tadoru/src/listeners.rs` binds every HTTP listener in the preflight
       and serves it after the revision publishes. The interim refusal of the three settings is
       gone. A certificate builds two configurations, one per transport, which differ in ALPN and
-      keep their own ticket keys, and a change of files stores both, at a revision and at the
-      hourly read. The settings of the HTTP listeners are one `ArcSwap` that each commit stores,
+      keep their own ticket keys, and a change of files stores both, at a revision and at a
+      read of the watch of the files. The settings of the HTTP listeners are one `ArcSwap` that each commit stores,
       so a new path or a new proxy list needs no new listener. `doh.sock` is keyed by its kind
       alone among the running listeners. A test holds the three answering after a commit and
       stopping when a revision drops them, and a second the certificate change reaching DoH.

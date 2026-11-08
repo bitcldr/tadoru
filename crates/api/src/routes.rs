@@ -483,15 +483,16 @@ pub struct DiscoveryUpgrade {
 
 /// One certificate that the encrypted listeners serve, or wait for.
 ///
-/// The server reads the files again every hour, so a certificate that certbot renews reaches the
-/// listeners without a revision. A certificate from ACME is ordered and renewed by the server. A
+/// The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
+/// a certificate that certbot renews reaches the listeners within about a minute, without a
+/// revision. A certificate from ACME is ordered and renewed by the server. A
 /// dashboard alerts on `ok` going false.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CertificateHealth {
     /// Whether `state` is `ok`.
     pub ok: bool,
     /// `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME;
-    /// `reload_failed` where the last hourly read of the files was refused; `renewal_failing`
+    /// `reload_failed` where the last read of the files was refused; `renewal_failing`
     /// where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or
     /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
     /// `renewal_failing`, and `expires_soon`.
@@ -502,7 +503,7 @@ pub struct CertificateHealth {
     /// while the server waits for its first ACME certificate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
-    /// Why the last hourly read of the files was refused, or why the last ACME order failed. A
+    /// Why the last read of the files was refused, or why the last ACME order failed. A
     /// refusal of the authority names the step, the problem type and its detail. A failure on the
     /// way, such as an authority that does not answer, names that. The certificate before it keeps
     /// serving. Absent where the last attempt worked.
@@ -8062,7 +8063,7 @@ mod tests {
     }
 
     /// A certificate entry carries its state, its file and its expiry, and a problem only where the
-    /// last hourly read was refused. The state is judged at the time of the request.
+    /// last read was refused. The state is judged at the time of the request.
     #[test]
     fn a_certificate_entry_follows_the_report() {
         use std::time::{Duration, UNIX_EPOCH};
