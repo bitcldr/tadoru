@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -168,6 +168,9 @@ pub struct ChainReply {
     message: Message<'static>,
     bound: ReplyBound,
     seen: Option<Seen>,
+    /// The bytes this reply holds in the budget of kept replies, where it may be kept open. It goes
+    /// back when the last holder drops the reply.
+    charge: Option<Charge>,
 }
 
 impl ChainReply {
@@ -178,12 +181,17 @@ impl ChainReply {
     /// chase reads, such as an NS set that a server adds, does not shorten it. Where it holds none
     /// that a chase reads, it expires at its receipt, as one of TTL 0 does: it serves the chase
     /// that asked it alone.
+    ///
+    /// The OPT record and the additional section are dropped, because no chase reads them, so what
+    /// is held is the question, the answers and the authorities.
     pub fn new(
-        message: Message<'static>,
+        mut message: Message<'static>,
         received: Instant,
         seen: Option<Seen>,
         epoch: Epoch,
     ) -> Self {
+        message.edns = None;
+        message.additionals = Vec::new();
         let asked = message.questions.first().map(|question| &question.name);
         let proof = |rtype: RecordType| {
             matches!(
@@ -209,7 +217,55 @@ impl ChainReply {
             },
             message,
             seen,
+            charge: None,
         }
+    }
+
+    /// The same reply, charged to the budget of kept replies of `chain` where it fits, so that its
+    /// leader may keep its flight open ([`ChainReply::kept`]).
+    #[must_use]
+    pub fn charged(mut self, chain: &Chain) -> Self {
+        self.charge = chain.kept.reserve(self.size_bound());
+        self
+    }
+
+    /// Whether the reply is charged, so its leader may keep its flight open until its chase ends.
+    pub fn kept(&self) -> bool {
+        self.charge.is_some()
+    }
+
+    /// An upper bound on the bytes this reply holds behind its `Arc`: the block of the `Arc`, with
+    /// the reply in it, each vector at its capacity, and the heap of each name and record at its
+    /// capacity (`Name::heap_bound`, `Record::heap_bound`), each block rounded as the allocator
+    /// rounds it (`dns_proto::heap_block`), so a vector with much room to spare is charged its room.
+    /// `BLOCK` more for each record covers the bookkeeping that `heap_block` leaves out.
+    fn size_bound(&self) -> usize {
+        const BLOCK: usize = 64;
+        let message = &self.message;
+        let vector = |capacity: usize, element: usize| {
+            dns_proto::heap_block(capacity.saturating_mul(element))
+        };
+        let record = size_of::<dns_proto::Record<'static>>();
+        let vectors = [
+            vector(message.questions.capacity(), size_of::<Question<'static>>()),
+            vector(message.answers.capacity(), record),
+            vector(message.authorities.capacity(), record),
+            vector(message.additionals.capacity(), record),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add);
+        let records = message.answers.iter().chain(&message.authorities);
+        let heap = records.fold(0usize, |sum, record| {
+            sum.saturating_add(record.heap_bound())
+                .saturating_add(BLOCK)
+        });
+        let questions = message.questions.iter().fold(0usize, |sum, question| {
+            sum.saturating_add(question.name.heap_bound())
+        });
+        dns_proto::heap_block(size_of::<Self>().saturating_add(2 * size_of::<usize>()))
+            .saturating_add(vectors)
+            .saturating_add(heap)
+            .saturating_add(questions)
     }
 
     /// The message, for the chase that asked it.
@@ -239,6 +295,68 @@ impl ChainReply {
     }
 }
 
+/// The bytes that kept chain replies hold, against a limit ([`Chain::KEPT_BYTES`] for the budget that
+/// every store shares).
+#[derive(Debug)]
+pub struct KeptBytes {
+    limit: usize,
+    used: AtomicUsize,
+}
+
+/// The budget that every chain store shares, unless one is given its own ([`Chain::with_kept`]).
+static KEPT: std::sync::LazyLock<Arc<KeptBytes>> =
+    std::sync::LazyLock::new(|| Arc::new(KeptBytes::new(Chain::KEPT_BYTES)));
+
+impl KeptBytes {
+    pub const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    /// The bytes charged now.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
+    /// Reserve `bytes`, or `None` where they do not fit. One atomic step decides, so two callers
+    /// cannot pass the limit together, and no sum overflows.
+    fn reserve(self: &Arc<Self>, bytes: usize) -> Option<Charge> {
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            let after = used
+                .checked_add(bytes)
+                .filter(|after| *after <= self.limit)?;
+            match self
+                .used
+                .compare_exchange_weak(used, after, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    return Some(Charge {
+                        kept: Arc::clone(self),
+                        bytes,
+                    });
+                }
+                Err(now) => used = now,
+            }
+        }
+    }
+}
+
+/// Bytes reserved in a [`KeptBytes`], given back when this drops.
+#[derive(Debug)]
+struct Charge {
+    kept: Arc<KeptBytes>,
+    bytes: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.kept.used.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
 /// The links one route learned.
 ///
 /// One store per route, because a link that one route learned says nothing true about a zone that
@@ -256,6 +374,8 @@ pub struct Chain {
     asking: Arc<InFlight<Heard>>,
     /// The count of flushes of this store ([`Epoch`]).
     flushed: Arc<AtomicU64>,
+    /// The budget of the replies that the open flights keep, shared by every store by default.
+    kept: Arc<KeptBytes>,
 }
 
 impl Chain {
@@ -264,6 +384,11 @@ impl Chain {
     /// A root DNSKEY set with its signature accounts for about 1 kilobyte, so this holds some four
     /// thousand zones. That is more than a homelab validates in a day.
     pub const DEFAULT_BYTES: usize = 4 * 1024 * 1024;
+
+    /// The most bytes that the open flights of every chain store keep at once, together, in the
+    /// replies they hold (`ChainReply::charged`). A leader whose reply does not fit finishes its
+    /// flight at once, as it did before flights stayed open.
+    pub const KEPT_BYTES: usize = 4 * 1024 * 1024;
 
     /// The budget of each `[[forward]]` route. Such a route answers for the zones under one name,
     /// so it holds far fewer links than the ordinary route.
@@ -307,6 +432,7 @@ impl Chain {
             bytes,
             asking: Arc::new(InFlight::quiet(Self::FLIGHTS)),
             flushed: Arc::default(),
+            kept: Arc::clone(&KEPT),
         }
     }
 
@@ -321,6 +447,14 @@ impl Chain {
             count: Arc::clone(&self.flushed),
             at: self.flushed.load(Ordering::Acquire),
         }
+    }
+
+    /// The same store, charging the replies its flights keep open to `kept` in place of the budget
+    /// that every store shares. For a test that counts what one store keeps.
+    #[must_use]
+    pub fn with_kept(mut self, kept: Arc<KeptBytes>) -> Self {
+        self.kept = kept;
+        self
     }
 
     /// Store what the chain proved about the zone at `apex`, for `lives` from `now`.
@@ -400,12 +534,16 @@ impl Chain {
     /// Join the single flight of one chain question, which a driver asks with DO and CD set.
     ///
     /// Fifty answers under one cold zone then send one DNSKEY question for it, not fifty. The
-    /// leader asks, and it stores what its chase proved **before** it hands the reply to
-    /// [`crate::Leader::finish`]. A waiter reads the store first when it wakes, so the link one
-    /// chase proved is not proved again by each waiter. It hears the reply only where the store
-    /// holds nothing yet. A waiter whose channel closes with nothing on it had a leader that went
-    /// away without a reply, and it reads the store for the same reason. That is the order
-    /// `resolver::inflight` asks of the answer cache.
+    /// leader asks, and it stores what its chase proved **before** it hands the reply on. The
+    /// chase of the pipeline hands it on with [`crate::Leader::answer`] where another chase may use
+    /// it now, and keeps the [`crate::Answered`] flight open until it ends, so a chase that joins
+    /// late is a waiter and reads the reply at once. Otherwise, and in the walk, it hands it on with
+    /// [`crate::Leader::finish`], which forgets the question. A waiter uses a reply only under the
+    /// count of flushes of its own resolution, before the end of its TTL and while the store was not
+    /// flushed since ([`ChainReply::for_chase`]), and asks alone otherwise. Its step reads the store
+    /// first, so the link one chase proved is not proved again by each waiter. A waiter whose
+    /// channel closes with nothing on it had a leader that went away without a reply, and it joins
+    /// again. That is the order `resolver::inflight` asks of the answer cache.
     pub fn ask(&self, question: &Question<'_>) -> Joined<Heard> {
         let request = Request {
             dnssec_ok: true,
@@ -1320,6 +1458,190 @@ mod tests {
             );
             assert_eq!(spent.message().answers.len(), ttls.len());
         }
+    }
+
+    /// The budget of kept replies holds at its exact edge: a reserve of what is left passes, one byte
+    /// more does not, and a charge goes back when it drops. 11.05 task 4d.
+    #[test]
+    fn the_budget_of_kept_replies_holds_at_its_edge() {
+        let kept = Arc::new(KeptBytes::new(1000));
+        let most = kept.reserve(1000).expect("all of it fits");
+        assert_eq!(kept.used(), 1000);
+        assert!(kept.reserve(1).is_none(), "nothing is left");
+        drop(most);
+        assert_eq!(kept.used(), 0);
+        let part = kept.reserve(600).expect("part of it");
+        assert!(kept.reserve(401).is_none(), "one byte more than is left");
+        let rest = kept.reserve(400).expect("the rest");
+        assert_eq!(kept.used(), 1000);
+        assert!(kept.reserve(usize::MAX).is_none(), "a sum that overflows");
+        drop((part, rest));
+        assert_eq!(kept.used(), 0);
+    }
+
+    /// Eight threads that reserve at once never pass the budget together, and every charge goes
+    /// back. 11.05 task 4d.
+    #[test]
+    fn reserves_at_once_never_pass_the_budget() {
+        let kept = Arc::new(KeptBytes::new(10_000));
+        // Each thread holds its charges until all have reserved, so none goes back early.
+        let all = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (kept, all) = (Arc::clone(&kept), Arc::clone(&all));
+                std::thread::spawn(move || {
+                    let mut held = Vec::new();
+                    for _ in 0..1000 {
+                        if let Some(charge) = kept.reserve(7) {
+                            assert!(kept.used() <= 10_000);
+                            held.push(charge);
+                        }
+                    }
+                    all.wait();
+                    held.len()
+                })
+            })
+            .collect();
+        let granted: usize = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .sum();
+        assert_eq!(granted, 10_000 / 7, "every byte that fits, and no more");
+        assert_eq!(kept.used(), 0, "each charge went back with its thread");
+    }
+
+    /// A kept reply is charged at least what it holds, its OPT record and its additional section
+    /// dropped, and the charge goes back when the last holder drops it, not before. A reply with a
+    /// large option of EDNS is charged as one without it. A large record is charged at least its
+    /// length on the wire. Past the budget, a reply is not charged, and its flight is not kept.
+    /// 11.05 task 4d.
+    #[test]
+    fn a_kept_reply_is_charged_what_it_holds_until_its_last_holder_drops_it() {
+        let kept = Arc::new(KeptBytes::new(64 * 1024));
+        let chain = Chain::default().with_kept(Arc::clone(&kept));
+        let received = Instant::now();
+
+        let plain =
+            ChainReply::new(reply_with(&[300]), received, None, chain.epoch()).charged(&chain);
+        let plain_bytes = kept.used();
+        assert!(plain.kept() && plain_bytes > 0);
+        drop(plain);
+        assert_eq!(kept.used(), 0);
+
+        let mut padded = reply_with(&[300]);
+        padded.edns = Some(
+            dns_proto::Edns::new(1232).with_extended_errors(&[dns_proto::ExtendedError::new(
+                dns_proto::InfoCode::OTHER_ERROR,
+            )
+            .with_text("x".repeat(30_000))]),
+        );
+        padded.additionals = reply_with(&[300; 50]).answers;
+        let padded = ChainReply::new(padded, received, None, chain.epoch());
+        assert!(padded.message().edns.is_none() && padded.message().additionals.is_empty());
+        let padded = padded.charged(&chain);
+        assert_eq!(
+            kept.used(),
+            plain_bytes,
+            "the option and the additionals are gone"
+        );
+        drop(padded);
+
+        let mut long = reply_with(&[]);
+        let strings: Vec<u8> = (0..40)
+            .flat_map(|_| std::iter::once(255u8).chain(std::iter::repeat_n(b'a', 255)))
+            .collect();
+        let text = Record::new(
+            name("example"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Txt(dns_proto::TxtData::new(&strings).unwrap()),
+        )
+        .into_owned();
+        let wire = text.wire_len();
+        long.answers.push(text);
+        let long = Arc::new(ChainReply::new(long, received, None, chain.epoch()).charged(&chain));
+        assert!(long.kept());
+        assert!(kept.used() >= wire, "{} below {wire}", kept.used());
+        let holder = Arc::clone(&long);
+        drop(long);
+        assert!(kept.used() >= wire, "a holder still has it");
+        drop(holder);
+        assert_eq!(kept.used(), 0);
+
+        let tight = Arc::new(KeptBytes::new(plain_bytes - 1));
+        let small = Chain::default().with_kept(tight);
+        let refused =
+            ChainReply::new(reply_with(&[300]), received, None, small.epoch()).charged(&small);
+        assert!(!refused.kept(), "past the budget");
+    }
+
+    /// A vector with much room to spare is charged its room, rounded as the allocator rounds it,
+    /// up to and past the size where a block is mapped on its own (11.05 task 4d, CR-C-003). Each
+    /// reply holds one record in a vector of a capacity near that size.
+    #[test]
+    fn a_sparse_vector_is_charged_its_room() {
+        let record = size_of::<Record<'static>>();
+        for capacity in [
+            1,
+            100,
+            128 * 1024 / record - 1,
+            128 * 1024 / record + 1,
+            4096,
+        ] {
+            let kept = Arc::new(KeptBytes::new(usize::MAX));
+            let chain = Chain::default().with_kept(Arc::clone(&kept));
+            let mut sparse = reply_with(&[]);
+            let mut answers = Vec::with_capacity(capacity);
+            answers.extend(reply_with(&[300]).answers);
+            sparse.answers = answers;
+            let room = sparse.answers.capacity() * record;
+            let reply =
+                ChainReply::new(sparse, Instant::now(), None, chain.epoch()).charged(&chain);
+            assert!(reply.kept());
+            assert!(
+                kept.used() >= dns_proto::heap_block(room),
+                "capacity {capacity}: {} below {}",
+                kept.used(),
+                dns_proto::heap_block(room)
+            );
+        }
+    }
+
+    /// The flights of one store stay inside their 256 while their replies are kept open: a join of
+    /// an open question waits and reads it at once, a new question is refused, and the slots come
+    /// back as the open flights drop. 11.05 task 4d.
+    #[tokio::test]
+    async fn open_flights_stay_inside_the_bound_of_a_store() {
+        let chain = Chain::default().with_kept(Arc::new(KeptBytes::new(usize::MAX)));
+        let question = |index: usize| Question {
+            name: name(&format!("z{index}.example")),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        let mut open = Vec::new();
+        for index in 0..Chain::FLIGHTS {
+            let Joined::Leader(leader) = chain.ask(&question(index)) else {
+                panic!("question {index} leads");
+            };
+            let reply = ChainReply::new(reply_with(&[300]), Instant::now(), None, chain.epoch())
+                .charged(&chain);
+            open.push(leader.answer(Some(Arc::new(reply))));
+        }
+        let Joined::Waiter(mut waiting) = chain.ask(&question(7)) else {
+            panic!("an open question waits");
+        };
+        assert!(matches!(waiting.recv().await, Some(Some(_))));
+        assert!(matches!(
+            chain.ask(&question(Chain::FLIGHTS)),
+            Joined::Refused
+        ));
+        open.truncate(Chain::FLIGHTS - 1);
+        assert!(matches!(
+            chain.ask(&question(Chain::FLIGHTS)),
+            Joined::Leader(_)
+        ));
+        drop(open);
+        assert!(matches!(chain.ask(&question(0)), Joined::Leader(_)));
     }
 
     /// One question in flight per chain question: the second answer that needs the same keys waits

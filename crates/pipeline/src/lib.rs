@@ -9303,6 +9303,12 @@ impl Forwarder {
         use resolver::{Chased, Joined};
         #[cfg(test)]
         let _ended = tests::Ended;
+        // The flights this chase led and answered, which stay open until it ends, so a chase that
+        // joins late reads the reply rather than ask it again (11.05 task 4d). It drops on every
+        // way out of this chase, a cancel and an unwind included, and each drop forgets its
+        // question. Declared after `_ended`, so the flights are gone before a test hears that the
+        // chase ended.
+        let mut open: Vec<resolver::Answered<resolver::Heard>> = Vec::new();
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
         let anchors = validator.anchors.load();
@@ -9319,6 +9325,8 @@ impl Forwarder {
             );
             let seen = seen.map(|(seen, flushes)| (seen, Arc::clone(flushes)));
             chase.next_blocking(deadline, move |chase| {
+                #[cfg(test)]
+                tests::in_step(&validator.chain);
                 let chains = |zone: &Name<'_>| policy.chain_store(zone, &validator.chain);
                 let trust = resolver::Trust {
                     anchors: &anchors,
@@ -9404,7 +9412,10 @@ impl Forwarder {
             #[cfg(test)]
             tests::hold_before_join(&question).await;
             for _ in 0..3 {
-                match store.ask(&question) {
+                let joined = store.ask(&question);
+                #[cfg(test)]
+                tests::after_join(&question);
+                match joined {
                     // Dropping the leader forgets the question, so a chase that joined in the
                     // meantime reads nothing, joins again and reads the store as this one did.
                     Joined::Leader(_) if read_again && stored(&question) => {
@@ -9412,9 +9423,12 @@ impl Forwarder {
                         break;
                     }
                     Joined::Leader(leader) => {
+                        // Charged, where the budget of kept replies has room, so that the flight
+                        // may stay open with it.
                         heard = route
                             .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
-                            .await;
+                            .await
+                            .map(|reply| Arc::new(reply.charged(store)));
                         led = Some(leader);
                         break;
                     }
@@ -9461,7 +9475,8 @@ impl Forwarder {
             if heard.is_err() && led.is_none() {
                 heard = route
                     .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
-                    .await;
+                    .await
+                    .map(Arc::new);
             }
             path.absorb(child, resolver::path::Purpose::Chain);
             // A chain question to a learned stub past its expire has nobody to ask, as a route with
@@ -9487,7 +9502,19 @@ impl Forwarder {
                 };
                 chase = back;
                 taken = Some(next);
-                leader.finish(heard);
+                // A reply stays with its open flight until this chase ends, where another chase can
+                // use it now. No reply, one that the budget had no room for, and one that no other
+                // chase may use, such as one of TTL 0, finish the flight at once: its waiters join
+                // again, and the next chase leads a flight that the others share.
+                let shared = heard.as_ref().is_some_and(|reply| {
+                    reply.kept() && reply.for_chase(flushes_seen, Instant::now()).is_some()
+                });
+                match shared {
+                    true => open.push(leader.answer(heard)),
+                    false => leader.finish(heard),
+                }
+                #[cfg(test)]
+                tests::answered(&question).await;
             }
         }
     }
@@ -9525,18 +9552,11 @@ impl Forwarder {
         seen: Option<tadoru_core::Seen>,
         store: &resolver::Chain,
         path: &mut resolver::Path,
-    ) -> Result<Arc<resolver::ChainReply>, Unjudged> {
+    ) -> Result<resolver::ChainReply, Unjudged> {
         let epoch = store.epoch();
         self.ask_chain(question, deadline, path)
             .await
-            .map(|message| {
-                Arc::new(resolver::ChainReply::new(
-                    message,
-                    Instant::now(),
-                    seen,
-                    epoch,
-                ))
-            })
+            .map(|message| resolver::ChainReply::new(message, Instant::now(), seen, epoch))
     }
 
     /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
@@ -23687,6 +23707,11 @@ mod tests {
         Arrives,
         /// A chase ended, after the flights it led were gone.
         Ended,
+        /// The other chase led the flight of the question and answered or finished it. That chase
+        /// then waits until the held one joined again.
+        Answered,
+        /// The test lets it go with [`let_go`].
+        Released,
     }
 
     /// A chain question at whose join the first chase to reach it waits, on this thread. A test
@@ -23697,6 +23722,9 @@ mod tests {
         until: Until,
         held: bool,
         release: Arc<tokio::sync::Notify>,
+        /// For `Until::Answered`: set when the held chase is let go, and notified when it joined.
+        released: bool,
+        joined: Arc<tokio::sync::Notify>,
     }
 
     thread_local! {
@@ -23712,6 +23740,8 @@ mod tests {
                 until,
                 held: false,
                 release: Arc::new(tokio::sync::Notify::new()),
+                released: false,
+                joined: Arc::new(tokio::sync::Notify::new()),
             });
         });
     }
@@ -23741,12 +23771,141 @@ mod tests {
                     hold.release.notify_one();
                     None
                 }
-                (true, Until::Ended) => None,
+                (true, Until::Ended | Until::Answered | Until::Released) => None,
             }
         });
         if let Some(release) = release {
             release.notified().await;
         }
+    }
+
+    /// Called by the chain loop where a chase joined the flight of `question`, as a leader or a
+    /// waiter. It tells a leader that waits in [`answered`] that the chase it let go joined.
+    pub(super) fn after_join(question: &Question<'_>) {
+        HOLDS.with(|holds| {
+            for hold in holds.borrow().iter() {
+                if hold.released && hold.question == *question {
+                    hold.joined.notify_one();
+                }
+            }
+        });
+    }
+
+    /// Called by the chain loop after the leader of `question` answered or finished it. It lets
+    /// the chase held `Until::Answered` go, and waits until it joined, so the leader goes on, and
+    /// stores its next links, only after that.
+    pub(super) async fn answered(question: &Question<'_>) {
+        let joined = HOLDS.with(|holds| {
+            let mut holds = holds.borrow_mut();
+            let hold = holds.iter_mut().find(|hold| {
+                hold.held
+                    && !hold.released
+                    && hold.until == Until::Answered
+                    && hold.question == *question
+            })?;
+            hold.released = true;
+            hold.release.notify_one();
+            Some(Arc::clone(&hold.joined))
+        });
+        if let Some(joined) = joined {
+            joined.notified().await;
+        }
+        let after = AFTER.with(|after| {
+            let mut after = after.borrow_mut();
+            let at = after.iter().position(|(asked, _)| asked == question)?;
+            Some(after.remove(at).1)
+        });
+        match after {
+            Some(After::Panic) => panic!("a test unwinds the chase after it answered {question:?}"),
+            Some(After::Run(check)) => check(),
+            None => {}
+        }
+    }
+
+    /// What the chase does once, right after it answered or finished a question, in a test.
+    enum After {
+        /// It unwinds, as a panic in its blocking step does when the step comes back.
+        Panic,
+        /// It runs a check of the test while the chase stands there.
+        Run(Box<dyn FnOnce()>),
+    }
+
+    /// What lets a held step go: a flag, and the condition its thread waits on.
+    type StepHold = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+    /// The steps held by a test, by the chain store their chase validates with. A step runs on the
+    /// blocking pool, so this is a static of the process, keyed by the store, which is the test's
+    /// own.
+    static STEPS: std::sync::Mutex<Vec<(usize, StepHold)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Hold every later step of a chase that validates with `chain`, on its blocking thread, until
+    /// the guard that this answers drops.
+    fn hold_steps(chain: &resolver::Chain) -> StepsHeld {
+        let hold: StepHold = Arc::default();
+        let key = std::ptr::from_ref(chain) as usize;
+        STEPS.lock().unwrap().push((key, Arc::clone(&hold)));
+        StepsHeld { key, hold }
+    }
+
+    /// The steps that [`hold_steps`] held. Its drop lets them go and removes its entry, on every
+    /// way out of the test, a failed assertion that unwinds included, so no blocked job keeps the
+    /// runtime from shutting down (review CR-C2-002).
+    struct StepsHeld {
+        key: usize,
+        hold: StepHold,
+    }
+
+    impl Drop for StepsHeld {
+        fn drop(&mut self) {
+            let (released, wake) = &*self.hold;
+            *released
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            wake.notify_all();
+            STEPS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|(key, hold)| !(*key == self.key && Arc::ptr_eq(hold, &self.hold)));
+        }
+    }
+
+    /// Called by the blocking step of a chase that validates with `chain`.
+    pub(super) fn in_step(chain: &resolver::Chain) {
+        let key = std::ptr::from_ref(chain) as usize;
+        let hold = STEPS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(held, _)| *held == key)
+            .map(|(_, hold)| Arc::clone(hold));
+        if let Some(hold) = hold {
+            let (released, wake) = &*hold;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+        }
+    }
+
+    thread_local! {
+        static AFTER: std::cell::RefCell<Vec<(Question<'static>, After)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Have the chase that answers `question` do `then` right after.
+    fn after_answer(question: Question<'static>, then: After) {
+        AFTER.with(|after| after.borrow_mut().push((question, then)));
+    }
+
+    /// Let the chase held `Until::Released` at the join of `question` go.
+    fn let_go(question: &Question<'_>) {
+        HOLDS.with(|holds| {
+            for hold in holds.borrow().iter() {
+                if hold.held && hold.until == Until::Released && hold.question == *question {
+                    hold.release.notify_one();
+                }
+            }
+        });
     }
 
     /// Held by the chain loop for the whole of a chase. It is its first local, so it drops last,
@@ -24071,6 +24230,449 @@ mod tests {
                 .is_none(),
             "the hold of before the probe ended"
         );
+    }
+
+    /// A chain question.
+    fn chain_question(name: &str, qtype: RecordType) -> Question<'static> {
+        Question {
+            name: Name::from_text(name).unwrap(),
+            qtype,
+            qclass: Class::IN,
+        }
+    }
+
+    /// The forwarding world of the open flights of 11.05 task 4d: a signed root and `example`, the
+    /// A set of `www.example`, an upstream whose first reply to `held` waits, and a validator whose
+    /// chain store charges its kept replies to a budget of its own.
+    struct OpenWorld {
+        service: DnsService,
+        settings: Settings,
+        validator: Arc<resolver::Validator>,
+        kept: Arc<resolver::KeptBytes>,
+        root: resolver::testing::Signed,
+        example: resolver::testing::Signed,
+        table: Table,
+        asked: Arc<Mutex<Vec<(String, RecordType)>>>,
+        came: Arc<tokio::sync::Notify>,
+    }
+
+    impl OpenWorld {
+        /// The world, with the DS set of `example` signed for other keys where `wrong`, and the
+        /// resolution of the forwarder `resolution` where it is given.
+        async fn new(
+            held: (&str, RecordType),
+            wrong: bool,
+            resolution: Option<Resolution>,
+        ) -> Self {
+            let root = resolver::testing::Signed::around_now(".");
+            let example = resolver::testing::Signed::around_now("example");
+            let other = resolver::testing::Signed::around_now("example");
+            let mut table = std::collections::HashMap::new();
+            table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            let ds = match wrong {
+                true => other.ds(),
+                false => example.ds(),
+            };
+            table.insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![ds]),
+            );
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            table.insert(
+                ("www.example.".to_string(), RecordType::A),
+                example.sign(vec![a_record("www.example")]),
+            );
+            let table: Table = Arc::new(Mutex::new(table));
+            // A held reply is never let go here: the tests that hold one end without it.
+            let (upstream, asked, came, _) =
+                held_upstream(Arc::clone(&table), (held.0.to_string(), held.1)).await;
+            let kept = Arc::new(resolver::KeptBytes::new(resolver::Chain::KEPT_BYTES));
+            let validator = Self::validator(&root, &kept);
+            let mut settings = Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                dnssec: Some(Arc::clone(&validator)),
+                ..settings()
+            };
+            if let Some(resolution) = resolution {
+                settings.forwarding.resolution = resolution;
+            }
+            let service = DnsService::new().built_with(settings.clone());
+            Self {
+                service,
+                settings,
+                validator,
+                kept,
+                root,
+                example,
+                table,
+                asked,
+                came,
+            }
+        }
+
+        /// A validator of `root` with a new chain store, charged to `kept`.
+        fn validator(
+            root: &resolver::testing::Signed,
+            kept: &Arc<resolver::KeptBytes>,
+        ) -> Arc<resolver::Validator> {
+            let mut validator = (*validating(root.anchor())).clone();
+            validator.chain = Arc::new(resolver::Chain::default().with_kept(Arc::clone(kept)));
+            Arc::new(validator)
+        }
+
+        /// A forward of `www.example A` through the policy in force, counted under the flushes
+        /// of now where `counted`.
+        async fn forward(&self, counted: bool) -> Answer<'static> {
+            let policy = self.service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            let request = Request::new(chain_question("www.example", RecordType::A));
+            let seen = counted.then(|| (self.service.flushes.seen(), &self.service.flushes));
+            forwarder.forward(&request, &policy, seen, None, true).await
+        }
+
+        /// How many times the upstream heard `name type`.
+        fn heard(&self, name: &str, qtype: RecordType) -> usize {
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(asked, rtype)| asked == name && *rtype == qtype)
+                .count()
+        }
+    }
+
+    /// The case of the DS set that 4b cannot close (11.05 task 4d, CR-P-004). Chase B is held
+    /// before its join of `example. DS`. Chase A leads it, answers, keeps it open, and waits until
+    /// B joined. The link of `example` is not stored yet, because A stores it only after the
+    /// DNSKEY set, so the second read of 4b finds nothing. B joins as a waiter, reads the open
+    /// flight, and the upstream hears each chain question once. Every kept byte goes back when
+    /// both chases end. Break: finish the flight in place of keeping it open, and B leads the DS
+    /// question again.
+    #[tokio::test]
+    async fn a_chase_that_joins_late_reads_the_open_flight() {
+        let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
+        let ds = chain_question("example", RecordType::DS);
+        hold_at(ds.clone(), Until::Answered);
+        let waited = on_wait(ds.clone());
+        let (first, second) = tokio::join!(world.forward(false), world.forward(false));
+        assert!(was_held(&ds));
+        for answer in [&first, &second] {
+            assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
+        }
+        assert!(
+            tokio::time::timeout(Duration::ZERO, waited.notified())
+                .await
+                .is_ok(),
+            "the held chase joined as a waiter"
+        );
+        for (name, qtype) in [
+            (".", RecordType::DNSKEY),
+            ("example.", RecordType::DS),
+            ("example.", RecordType::DNSKEY),
+        ] {
+            assert_eq!(world.heard(name, qtype), 1, "{name} {qtype}");
+        }
+        drop((first, second));
+        assert_eq!(world.kept.used(), 0, "every charge went back");
+    }
+
+    /// A flush while a flight is open (11.05 task 4d, CR-P-001). Chase A leads `example. DS`,
+    /// whose reply names other keys, keeps the flight open, and is held before its next join. The
+    /// operator flushes, and the upstream comes to give the right set. Chase B starts after the
+    /// flush, waits on A's open flight, does not use its reply, asks alone, and reads Secure. The
+    /// store holds the link B proved. Break: let B use any reply, and B reads Bogus.
+    #[tokio::test]
+    async fn a_chase_after_a_flush_does_not_use_an_open_flight_of_before_it() {
+        let world = OpenWorld::new(("none.", RecordType::A), true, None).await;
+        let dnskey = chain_question(".", RecordType::DNSKEY);
+        hold_at(dnskey.clone(), Until::Ended);
+        let waited = on_wait(chain_question("example", RecordType::DS));
+        let after = async {
+            while !was_held(&dnskey) {
+                tokio::task::yield_now().await;
+            }
+            world.service.flush(&cached::Flush::All);
+            world.table.lock().unwrap().insert(
+                ("example.".to_string(), RecordType::DS),
+                world.root.sign(vec![world.example.ds()]),
+            );
+            world.forward(true).await
+        };
+        let (_, second) = tokio::join!(world.forward(true), after);
+        assert_eq!(second.validation(), tadoru_core::Validation::Secure);
+        assert!(
+            tokio::time::timeout(Duration::ZERO, waited.notified())
+                .await
+                .is_ok(),
+            "B waited on the open flight"
+        );
+        assert_eq!(world.heard("example.", RecordType::DS), 2, "B asked again");
+        assert!(
+            matches!(
+                example_link(&world.service),
+                Some(resolver::Link::Secure { .. })
+            ),
+            "{:?}",
+            example_link(&world.service)
+        );
+    }
+
+    /// A chase cancelled while a flight it answered is open and another it leads still asks
+    /// (11.05 task 4d, CR-P-005 and CR-P2-004). A waiter that read the open reply keeps it, and its
+    /// charge stays counted until it lets it go; a waiter of the flight that was still asking
+    /// reads nothing; both questions are free again, and every byte goes back.
+    #[tokio::test]
+    async fn a_cancelled_chase_lets_its_flights_go() {
+        let world = OpenWorld::new((".", RecordType::DNSKEY), false, None).await;
+        let store = &world.validator.chain;
+        let ds = chain_question("example", RecordType::DS);
+        let dnskey = chain_question(".", RecordType::DNSKEY);
+        let mut first = Box::pin(world.forward(false));
+        tokio::select! {
+            _ = &mut first => panic!("the chase ended before its DNSKEY question"),
+            () = world.came.notified() => {}
+        }
+        let held = world.kept.used();
+        assert!(held > 0, "the DS reply is kept");
+        let resolver::Joined::Waiter(mut early) = store.ask(&ds) else {
+            panic!("the DS flight is open");
+        };
+        let reply = early.recv().await.expect("a reply").expect("the DS reply");
+        let resolver::Joined::Waiter(mut late) = store.ask(&dnskey) else {
+            panic!("the DNSKEY flight asks");
+        };
+        drop(first);
+        assert!(
+            late.recv().await.is_none(),
+            "the question that was asking gives nothing"
+        );
+        assert!(matches!(store.ask(&ds), resolver::Joined::Leader(_)));
+        assert!(matches!(store.ask(&dnskey), resolver::Joined::Leader(_)));
+        assert_eq!(
+            world.kept.used(),
+            held,
+            "the waiter still holds the DS reply"
+        );
+        drop((reply, early, late));
+        assert_eq!(world.kept.used(), 0);
+    }
+
+    /// A chase that unwinds with a flight open, as a panic in its blocking step does when the
+    /// step comes back to the task (11.05 task 4d, CR-P-005). The question is free again and every
+    /// byte goes back.
+    #[tokio::test]
+    async fn a_chase_that_unwinds_lets_its_flights_go() {
+        let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
+        let ds = chain_question("example", RecordType::DS);
+        after_answer(ds.clone(), After::Panic);
+        let unwound = {
+            let forward = std::panic::AssertUnwindSafe(world.forward(false));
+            panicked(forward).await
+        };
+        assert!(unwound, "the chase unwound");
+        assert!(matches!(
+            world.validator.chain.ask(&ds),
+            resolver::Joined::Leader(_)
+        ));
+        assert_eq!(world.kept.used(), 0);
+    }
+
+    /// Poll `future` to its end, and answer whether it panicked.
+    async fn panicked<F: std::future::Future>(future: std::panic::AssertUnwindSafe<F>) -> bool {
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|context| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                future.as_mut().poll(context)
+            })) {
+                Ok(std::task::Poll::Ready(_)) => std::task::Poll::Ready(false),
+                Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+                Err(_) => std::task::Poll::Ready(true),
+            }
+        })
+        .await
+    }
+
+    /// A chase that reaches its deadline with a flight open while a blocking step of it still runs
+    /// (11.05 task 4d, CR-P-005 and CR-C-005). After the DS question, every later step of the chase
+    /// is held on its blocking thread. The chase ends at its deadline, and while the step is still
+    /// held, the question is free again and every byte is back: the job holds the chase, not its
+    /// flights. Break: keep the open flights in the job's chase, and the DS flight is still open.
+    #[tokio::test]
+    async fn a_chase_at_its_deadline_lets_its_flights_go_before_its_step_ends() {
+        let resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_millis(400),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let world = OpenWorld::new(("none.", RecordType::A), false, Some(resolution)).await;
+        let ds = chain_question("example", RecordType::DS);
+        let held: std::rc::Rc<std::cell::RefCell<Option<StepsHeld>>> = std::rc::Rc::default();
+        let (slot, validator) = (std::rc::Rc::clone(&held), Arc::clone(&world.validator));
+        after_answer(
+            ds.clone(),
+            After::Run(Box::new(move || {
+                *slot.borrow_mut() = Some(hold_steps(&validator.chain));
+            })),
+        );
+        let answer = world.forward(false).await;
+        // Held until the end of the test, or until an assertion unwinds it.
+        let _hold = held.borrow_mut().take().expect("the steps were held");
+        assert_ne!(answer.validation(), tadoru_core::Validation::Secure);
+        assert!(matches!(
+            world.validator.chain.ask(&ds),
+            resolver::Joined::Leader(_)
+        ));
+        assert_eq!(world.kept.used(), 0, "while the step is still held");
+    }
+
+    /// A leader that heard nothing finishes its flight at once, while its chase still runs (11.05
+    /// task 4d, CR-P-005 and CR-C-004). The waiter that joined while it asked reads the empty
+    /// answer. Right after the finish, with the chase held there, another caller leads the
+    /// question. Break: keep an empty flight open, and that caller waits.
+    #[tokio::test]
+    async fn a_leader_that_heard_nothing_lets_its_flight_go_at_once() {
+        let resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200)),
+            resolver::RetryPolicy {
+                deadline: Duration::from_millis(1500),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let world = OpenWorld::new(("example.", RecordType::DS), false, Some(resolution)).await;
+        let ds = chain_question("example", RecordType::DS);
+        let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, validator, question) = (
+            std::rc::Rc::clone(&checked),
+            Arc::clone(&world.validator),
+            ds.clone(),
+        );
+        after_answer(
+            ds.clone(),
+            After::Run(Box::new(move || {
+                assert!(
+                    matches!(validator.chain.ask(&question), resolver::Joined::Leader(_)),
+                    "the empty flight is gone while its chase runs"
+                );
+                seen.set(true);
+            })),
+        );
+        let store = &world.validator.chain;
+        let mut first = Box::pin(world.forward(false));
+        tokio::select! {
+            _ = &mut first => panic!("the chase ended before its DS question"),
+            () = world.came.notified() => {}
+        }
+        let resolver::Joined::Waiter(mut waiting) = store.ask(&ds) else {
+            panic!("the DS flight asks");
+        };
+        let (_, heard) = tokio::join!(first, waiting.recv());
+        assert!(matches!(heard, Some(None)), "the empty answer");
+        assert!(checked.get(), "the check ran");
+        assert_eq!(world.kept.used(), 0);
+    }
+
+    /// A reply that no other chase may use is not kept open (11.05 task 4d, CR-A-002). The DS set
+    /// of `example` has a TTL of 0. Right after its leader hands it on, with its chase held there,
+    /// the question is free again and no byte is kept. Break: keep a flight open for any charged
+    /// reply, and the question waits behind a reply nobody can use.
+    #[tokio::test]
+    async fn a_reply_of_ttl_0_does_not_keep_its_flight() {
+        let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
+        if let Some(records) = world
+            .table
+            .lock()
+            .unwrap()
+            .get_mut(&("example.".to_string(), RecordType::DS))
+        {
+            for record in records.iter_mut() {
+                record.ttl = Ttl::new(0).unwrap();
+            }
+        }
+        let ds = chain_question("example", RecordType::DS);
+        let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, validator, kept, question) = (
+            std::rc::Rc::clone(&checked),
+            Arc::clone(&world.validator),
+            Arc::clone(&world.kept),
+            ds.clone(),
+        );
+        after_answer(
+            ds,
+            After::Run(Box::new(move || {
+                assert!(
+                    matches!(validator.chain.ask(&question), resolver::Joined::Leader(_)),
+                    "the flight of a reply of TTL 0 is gone"
+                );
+                assert_eq!(kept.used(), 0, "and nothing is kept");
+                seen.set(true);
+            })),
+        );
+        let answer = world.forward(false).await;
+        assert!(checked.get(), "the check ran");
+        assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
+    }
+
+    /// A reload while a flight is open (11.05 task 4d, CR-P-005, CR-P2-004 and CR-A-004). Chase A
+    /// keeps its DS flight open, held before its next join until the test lets it go. With the
+    /// chain store kept, chase B of the new policy waits on that flight and asks nothing. With a
+    /// new store, chase C of the newer policy, while A's flight is still open, leads the DS
+    /// question itself. The two stores share one budget, and every byte goes back when every chase
+    /// has ended.
+    #[tokio::test]
+    async fn a_reload_keeps_or_leaves_the_open_flights_with_the_store() {
+        let world = OpenWorld::new(("none.", RecordType::A), false, None).await;
+        let dnskey = chain_question(".", RecordType::DNSKEY);
+        hold_at(dnskey.clone(), Until::Released);
+        let waited = on_wait(chain_question("example", RecordType::DS));
+        let after = async {
+            while !was_held(&dnskey) {
+                tokio::task::yield_now().await;
+            }
+            world.service.reload(1, world.settings.clone());
+            let kept = world.forward(false).await;
+            assert!(
+                tokio::time::timeout(Duration::ZERO, waited.notified())
+                    .await
+                    .is_ok(),
+                "the kept store's flight was joined"
+            );
+            assert_eq!(world.heard("example.", RecordType::DS), 1);
+            world.service.reload(
+                2,
+                Settings {
+                    dnssec: Some(OpenWorld::validator(&world.root, &world.kept)),
+                    ..world.settings.clone()
+                },
+            );
+            let fresh = world.forward(false).await;
+            assert!(
+                tokio::time::timeout(Duration::ZERO, waited.notified())
+                    .await
+                    .is_err(),
+                "the new store's chase did not wait"
+            );
+            assert_eq!(
+                world.heard("example.", RecordType::DS),
+                2,
+                "it led the question"
+            );
+            assert!(was_held(&dnskey), "A was held all the while");
+            let_go(&dnskey);
+            (kept, fresh)
+        };
+        let (first, (kept, fresh)) = tokio::join!(world.forward(false), after);
+        for answer in [&first, &kept, &fresh] {
+            assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
+        }
+        drop((first, kept, fresh));
+        assert_eq!(world.kept.used(), 0, "the shared budget is whole again");
     }
 
     /// The race found at the landing of 11.05 task 4 (decision 377). Chase B's step read the store
