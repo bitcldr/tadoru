@@ -22,9 +22,19 @@ import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
-import { deviceOf, takesText } from "@/features/query-log/address"
+import {
+  appliedText,
+  deviceOf,
+  type OfferedDevice,
+  offeredDevices,
+  offerLines,
+  offerMatches,
+  offerText,
+  takesText,
+} from "@/features/query-log/address"
 import { offeredQuery } from "@/features/query-log/reads"
 import { probeView } from "@/lib/api/capabilities"
+import { devicesQuery } from "@/lib/api/devices"
 import {
   FILTER_PROBES,
   LOG_RANGES,
@@ -83,11 +93,15 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
 }
 
 // One IP address, in the combobox of shadcn. The list offers the busiest
-// devices of the range, and the user can type any address. The field keeps
-// the text that the user typed (takesText). A pick applies the device at once. Enter with no device highlighted, and "Apply", put the
-// text in the query string, and the page checks it before a read. An empty
-// field shows the queries of any device. `errorId` names the error under the
-// row, when the address is not valid.
+// devices of the range, each with its name where clients.toml gives one, and
+// the user can type any address. The text matches the name or the address
+// (offerMatches). The field keeps the text that the user typed (takesText). A
+// pick puts the address in the field and applies it at once (offerText).
+// Enter with no device highlighted, and "Apply", put the text in the query
+// string, or the address of the one offered device with that name
+// (appliedText), and the page checks it before a read. An empty field shows the
+// queries of any device. `errorId` names the error under the row, when the
+// address is not valid.
 function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
   const invalid = errorId !== null
   const { t } = useTranslation()
@@ -101,9 +115,14 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
     void navigate({ ...logHref({ ...filters, device: deviceOf(text) }), resetScroll: false })
   }
 
+  // A name of one offered device applies its address, and the field shows the
+  // address, also where the field does not mount again because the address is
+  // already applied.
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    apply(text)
+    const applied = appliedText(text, offered)
+    setText(applied)
+    apply(applied)
   }
 
   return (
@@ -113,8 +132,10 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
         <Combobox
           items={groups}
           value={null}
-          onValueChange={(device: string | null) => {
-            if (device !== null) apply(device)
+          itemToStringLabel={offerText}
+          filter={offerMatches}
+          onValueChange={(device: OfferedDevice | null) => {
+            if (device !== null) apply(offerText(device))
           }}
           inputValue={text}
           onInputValueChange={(value, details) => {
@@ -147,15 +168,11 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
           <ComboboxContent>
             <ComboboxEmpty>{t("queries.offered.none")}</ComboboxEmpty>
             <ComboboxList>
-              {(group: { value: string; items: string[] }) => (
+              {(group: { value: string; items: OfferedDevice[] }) => (
                 <ComboboxGroup key={group.value} items={group.items}>
                   <ComboboxLabel>{t("queries.offered.label")}</ComboboxLabel>
                   <ComboboxCollection>
-                    {(device: string) => (
-                      <ComboboxItem key={device} value={device} className="font-mono">
-                        {device}
-                      </ComboboxItem>
-                    )}
+                    {(device: OfferedDevice) => <OfferedItem key={device.address} device={device} />}
                   </ComboboxCollection>
                 </ComboboxGroup>
               )}
@@ -170,14 +187,34 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
   )
 }
 
-// The busiest devices of the range. A failed read offers none. A new range keeps the offer of the
-// range before until its own read comes.
-function useOfferedDevices(range: LogRange): string[] {
-  const { data } = useQuery(offeredQuery(range))
-  return data ?? NO_DEVICES
+// One offered device: the name, and the address under it as its description,
+// both in the mono face, as the device column of the table shows them. A
+// device with no name shows its address alone. A long name or IPv6 address
+// wraps, and never loses a part, because the address is what a pick applies.
+function OfferedItem({ device }: { device: OfferedDevice }) {
+  const { label, description } = offerLines(device)
+  return (
+    <ComboboxItem value={device} className="font-mono">
+      <span className="flex min-w-0 flex-col wrap-anywhere">
+        <span>{label}</span>
+        {description === null ? null : <span className="text-muted-foreground text-xs">{description}</span>}
+      </span>
+    </ComboboxItem>
+  )
 }
 
-const NO_DEVICES: string[] = []
+// The busiest devices of the range, with their names from GET /api/clients
+// (devicesQuery, under the key that the devices page reads too). A failed
+// read of the top list offers none. A failed read of the devices, or one in
+// flight, offers the addresses alone. A new range keeps the offer of the
+// range before until its own read comes.
+function useOfferedDevices(range: LogRange): OfferedDevice[] {
+  const { data: addresses = NO_ADDRESSES } = useQuery(offeredQuery(range))
+  const { data: policy = null } = useQuery(devicesQuery())
+  return useMemo(() => offeredDevices(addresses, policy), [addresses, policy])
+}
+
+const NO_ADDRESSES: string[] = []
 
 // A filter that waits for the server keeps its place in the bar. It is not a
 // control. A server with its parameter still shows the chip, because the

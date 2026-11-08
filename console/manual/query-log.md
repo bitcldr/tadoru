@@ -25,18 +25,33 @@ The page then shows only the queries that came from that address.
 
 The field also offers the 10 devices that sent the most queries in the time range, under
 "Busiest devices in this range". To see them, click the arrow at the right of the field, or press
-the down arrow in the field. As you type, the list keeps only the devices whose address holds the
-text. If none does, the list says "No busy device matches." You can still apply the address that
-you typed.
+the down arrow in the field. A device that has a name on the Devices page shows the name, with
+its IP address under it, for example "laptop" over `192.168.1.20`. A device with no name shows
+its IP address alone. As you type, the list keeps only the devices whose name or address holds
+the text. Capital letters and small letters match the same name. If no device matches, the list
+says "No busy device matches." You can still apply the address that you typed.
+
+The names come from the addresses and the subnets of each device on the Devices page. If two
+subnets hold the address, the narrower one gives the name. A device that only the addresses of
+this server after "Arrived on" pick shows its address alone. The address that asked does not
+tell which address of this server the query came to. The list shows the names that the devices
+have now, also for older queries. Where a router that the server trusts sends the client subnet
+option, the server names each query by that option, so the queries of the router's address can
+carry the names of other devices than the one the list shows.
 
 To pick a device of the list, click it, or move to it with the arrow keys and press Enter. The
-page shows its queries at once, with no "Apply". Escape closes the list and keeps your text.
+page shows its queries at once, with no "Apply". The field then shows the IP address of the
+device, because the page filters by the address. Escape closes the list and keeps your text.
 
 To show the queries of all devices again, clear the field, and click "Apply".
 
-The field takes one IPv4 or IPv6 address. It does not take a device name, a port or a network
+The field takes one IPv4 or IPv6 address. It does not take a port or a network
 such as `192.168.1.0/24`. If the text is not an address, the field turns red and says "Type one
 IPv4 or IPv6 address.". The page then reads nothing until you fix the address.
+
+If you type the whole name of one device of the list and click "Apply" or press Enter, the page
+applies the address of that device, and the field shows the address. If two devices of the list
+have that name, or none has, the field takes the text as an address.
 
 The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`.
 A link or a bookmark to that address opens the same filters. If your session ended, a link or a
