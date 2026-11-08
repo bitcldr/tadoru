@@ -1641,6 +1641,33 @@ mod tests {
         assert!(message.questions.is_empty());
     }
 
+    /// The answer of an UPDATE over UDP offers `edns_answer_payload` in its OPT record, under the
+    /// cap of the listener, as every answer does (`11-console-parity/06-transport-settings.md`).
+    #[tokio::test]
+    async fn the_answer_of_an_update_offers_the_setting() {
+        let service = DnsService::new().with_zones(zones());
+        let running = service.settings();
+        service.reload(
+            1,
+            crate::Settings {
+                edns_answer_payload: 1400,
+                ..running
+            },
+        );
+        let query = update("example.test", RecordType::SOA, &[], true);
+        let ctx = QueryContext {
+            max_udp_payload: 4096,
+            ..context("192.0.2.1", Transport::Udp)
+        };
+        let mut out = Vec::new();
+        assert_eq!(
+            service.handle(&query, ctx, &mut out).await,
+            Response::Answered
+        );
+        let message = Message::parse(&out).unwrap();
+        assert_eq!(message.edns.map(|edns| edns.payload_size), Some(1400));
+    }
+
     /// A response with opcode 5 is no request, and the query path drops it.
     #[tokio::test]
     async fn a_response_with_opcode_five_is_dropped() {

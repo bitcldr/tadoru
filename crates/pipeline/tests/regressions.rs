@@ -105,7 +105,11 @@ async fn a_failure_answer_stays_inside_the_udp_budget() {
     assert_eq!(ctx.transport, Transport::Udp, "the fixture is a datagram");
 
     let mut out = Vec::new();
-    let outcome = DnsService::new().handle(&bytes[3..], ctx, &mut out).await;
+    // No ceiling of the policy, so the limit of the fixture alone decides, as in the target.
+    let outcome = DnsService::new()
+        .with_answer_payload(u16::MAX)
+        .handle(&bytes[3..], ctx, &mut out)
+        .await;
 
     match outcome {
         Response::Drop => assert!(out.is_empty(), "silence means no bytes"),
@@ -130,7 +134,10 @@ async fn every_pipeline_regression_answers_or_stays_silent() {
         let query = &bytes[3..];
 
         let mut out = Vec::new();
-        let outcome = DnsService::new().handle(query, ctx, &mut out).await;
+        let outcome = DnsService::new()
+            .with_answer_payload(u16::MAX)
+            .handle(query, ctx, &mut out)
+            .await;
 
         if outcome == Response::Drop {
             assert!(out.is_empty(), "{file}: a dropped query must send nothing");

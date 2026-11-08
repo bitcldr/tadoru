@@ -88,7 +88,9 @@ pub struct QueryContext {
     pub arrived_on: SocketAddr,
     pub transport: Transport,
     /// The largest UDP response this server will send, before the peer's own
-    /// limit is taken into account. Ignored on a stream transport.
+    /// limit is taken into account. Ignored on a stream transport. A listener sets its cap, and
+    /// [`DnsService::handle`] lowers it to `edns_answer_payload` of the policy that answers, which
+    /// is also the size that the OPT record of the answer offers.
     pub max_udp_payload: u16,
     pub received_at: Instant,
     /// The address of the client behind a trusted proxy, which the proxy named in a header
@@ -540,6 +542,11 @@ pub struct Settings {
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub rates: tadoru_core::RateLimits,
+    /// The largest answer over UDP that this server sends, and the size that the OPT record of
+    /// each answer offers, from `edns_answer_payload` in `server.toml`. [`DnsService::handle`] and
+    /// [`DnsService::handle_stream`] fold it into [`QueryContext::max_udp_payload`], under the cap
+    /// of the listener (`11-console-parity/06-transport-settings.md`). 1232 by default.
+    pub edns_answer_payload: u16,
     /// What this server does with the EDNS Client Subnet option, in both directions
     /// (`05-recursive-resolver/08-ecs.md`). Off by default.
     pub subnets: tadoru_core::SubnetPolicy,
@@ -911,6 +918,7 @@ impl Default for Settings {
             encrypted_recursion: tadoru_core::Recursion::default(),
             encrypted_listener: false,
             rates: tadoru_core::RateLimits::default(),
+            edns_answer_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             subnets: tadoru_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
             forwards: tadoru_core::Forwards::default(),
@@ -5419,6 +5427,16 @@ impl DnsService {
         None => Ttl::ZERO,
     };
 
+    /// The largest answer over UDP, and the size that each answer offers: `edns_answer_payload`.
+    /// A fuzz target gives `u16::MAX`, so the cap of its input alone decides, as the cap of the
+    /// listener did before the setting.
+    #[must_use]
+    pub fn with_answer_payload(self, bytes: u16) -> Self {
+        let mut settings = self.settings();
+        settings.edns_answer_payload = bytes;
+        self.built_with(settings)
+    }
+
     /// How long a resolution failure is remembered.
     #[must_use]
     pub fn with_failure_ttl(self, ttl: Ttl) -> Self {
@@ -5485,7 +5503,7 @@ impl DnsService {
     async fn answer(
         &self,
         query: &[u8],
-        ctx: QueryContext,
+        mut ctx: QueryContext,
         out: &mut Vec<u8>,
         entry: Entry,
     ) -> Streamed {
@@ -5502,6 +5520,13 @@ impl DnsService {
         // configurations (`07-hot-reload.md`). The rate check reading one and the rest another was
         // that bug. Found by review.
         let policy = self.policy.load_full();
+
+        // The size of an answer over UDP, and the size that its OPT record offers: the setting of
+        // the policy that answers, under the cap of the listener, once and before anything reads
+        // the field. So the answer, the refusal of a rate limit, an UPDATE and a zone transfer all
+        // get it, and a revision applies it to the next query with no new socket
+        // (`11-console-parity/06-transport-settings.md`).
+        ctx.max_udp_payload = ctx.max_udp_payload.min(policy.settings.edns_answer_payload);
 
         // The claims the transport acted on, against the policy that admits this query, before
         // anything reads a claim (`08-encrypted-transports/07-proxy-protocol.md`). A revision
@@ -13447,6 +13472,8 @@ mod tests {
             1,
             Settings {
                 zones: zoned(),
+                // The server's own limit is the setting, under a cap of the listener as large.
+                edns_answer_payload: server_limit,
                 ..settings()
             },
         );
@@ -34844,6 +34871,283 @@ mod tests {
             }
             let zero = answer(&service, &carrying(&[0, 1, 0, 0])).await;
             assert_eq!(zero.rcode(), Rcode::NOERROR, "SOURCE 0 is not refused");
+        }
+    }
+
+    /// `edns_answer_payload`: the largest answer over UDP and the size that each answer offers,
+    /// under the cap of 4096 that each listener passes (RFC 6891 section 6.2.5,
+    /// `11-console-parity/06-transport-settings.md`).
+    mod answer_payload {
+        use super::*;
+
+        /// The cap of a listener of the binary, the largest datagram that its sockets read.
+        const CAP: u16 = 4096;
+
+        /// How many addresses `mid.example.test` holds: an answer of about 1300 bytes, over 1232
+        /// and under 1400.
+        const MID_RECORDS: u8 = 78;
+
+        /// How many addresses `few.example.test` holds: an answer of about 370 bytes, over 300 and
+        /// under 512.
+        const FEW_RECORDS: u8 = 20;
+
+        /// The test zone, with `mid` and `few` beside it, and `edns_answer_payload` at `payload`.
+        fn serving(payload: u16) -> DnsService {
+            let mut text = String::from(
+                "$TTL 300\n\
+                 @   IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                 @   IN NS  ns.example.test.\n\
+                 ns  IN A   192.168.1.1\n\
+                 nas IN A   192.168.1.10\n",
+            );
+            for last in 1..=MID_RECORDS {
+                text.push_str(&format!("mid IN A 10.0.1.{last}\n"));
+            }
+            for last in 1..=FEW_RECORDS {
+                text.push_str(&format!("few IN A 10.0.2.{last}\n"));
+            }
+            for last in 1..=BIG_ANSWER_RECORDS {
+                text.push_str(&format!("big IN A 10.0.0.{last}\n"));
+            }
+            DnsService::new().built_with(Settings {
+                zones: zones_from(&[("example-test", "example.test.", &text)]),
+                edns_answer_payload: payload,
+                ..settings()
+            })
+        }
+
+        fn name(label: &str) -> Vec<u8> {
+            let mut wire = Vec::new();
+            Name::from_text(&format!("{label}.example.test"))
+                .expect("a name")
+                .write(&mut wire);
+            wire
+        }
+
+        /// The answer to `query` over `transport`, with the cap of a listener of the binary,
+        /// through the entry point that the transport calls: `handle_stream` for a stream.
+        async fn ask(service: &DnsService, query: &[u8], transport: Transport) -> Vec<u8> {
+            ask_under(service, query, transport, CAP).await
+        }
+
+        /// [`ask`], under the cap `cap` of a listener.
+        async fn ask_under(
+            service: &DnsService,
+            query: &[u8],
+            transport: Transport,
+            cap: u16,
+        ) -> Vec<u8> {
+            let ctx = QueryContext {
+                max_udp_payload: cap,
+                ..context(transport)
+            };
+            let mut out = Vec::new();
+            let response = match transport.is_datagram() {
+                true => service.handle(query, ctx, &mut out).await,
+                false => match service.handle_stream(query, ctx, &mut out).await {
+                    Streamed::Once(response) => response,
+                    Streamed::Transfer(_) => panic!("no query here is a transfer"),
+                },
+            };
+            assert!(
+                matches!(response, Response::Answered | Response::AnsweredThenClose),
+                "{response:?}"
+            );
+            out
+        }
+
+        /// The payload size that the OPT record of `out` offers.
+        fn offered(out: &[u8]) -> Option<u16> {
+            let message = Message::parse(out).expect("an answer");
+            message.edns.as_ref().map(|edns| edns.payload_size)
+        }
+
+        fn truncated(out: &[u8]) -> bool {
+            Message::parse(out).expect("an answer").flags.truncated()
+        }
+
+        /// With 1400, an answer of about 1300 bytes goes over UDP whole, and its OPT record offers
+        /// 1400. With 1232 the same answer is cut with TC, and offers 1232.
+        #[tokio::test]
+        async fn the_setting_decides_what_fits_in_a_datagram() {
+            let query = query_with_edns(&name("mid"), RecordType::A, CAP);
+            let out = ask(&serving(1400), &query, Transport::Udp).await;
+            assert!(!truncated(&out), "cut at 1400");
+            assert!(
+                out.len() > 1232 && out.len() <= 1400,
+                "the fixture is {} bytes",
+                out.len()
+            );
+            assert_eq!(
+                Message::parse(&out).unwrap().answers.len(),
+                usize::from(MID_RECORDS)
+            );
+            assert_eq!(offered(&out), Some(1400));
+
+            let out = ask(&serving(1232), &query, Transport::Udp).await;
+            assert!(truncated(&out), "whole at 1232");
+            assert!(out.len() <= 1232);
+            assert_eq!(offered(&out), Some(1232));
+        }
+
+        /// A client with no OPT record gets 512 whatever the setting, so the answer of about 1300
+        /// bytes is cut. An offer of 300 is read as 512, so an answer of about 370 bytes goes
+        /// whole, where an offer read as 300 would cut it.
+        #[tokio::test]
+        async fn a_client_without_edns_gets_512_and_a_small_offer_is_raised() {
+            let service = serving(CAP);
+            let out = ask(
+                &service,
+                &query_for(&name("mid"), RecordType::A),
+                Transport::Udp,
+            )
+            .await;
+            assert!(truncated(&out));
+            assert!(out.len() <= 512);
+            assert_eq!(offered(&out), None, "no OPT record in, none out");
+
+            let out = ask(
+                &service,
+                &query_with_edns(&name("few"), RecordType::A, 300),
+                Transport::Udp,
+            )
+            .await;
+            assert!(!truncated(&out), "the offer of 300 was not read as 512");
+            assert!(
+                out.len() > 300 && out.len() <= 512,
+                "the fixture is {} bytes",
+                out.len()
+            );
+            assert_eq!(offered(&out), Some(CAP), "the server offers its own size");
+        }
+
+        /// The cap of the listener wins where it is smaller than the setting: under a cap of 1232,
+        /// a setting of 1400 and an offer of 4096 give an answer cut at 1232, whose OPT record
+        /// offers 1232, never more than the listener reads (review EP-A-003).
+        #[tokio::test]
+        async fn a_smaller_cap_of_the_listener_wins() {
+            let query = query_with_edns(&name("mid"), RecordType::A, CAP);
+            let out = ask_under(&serving(1400), &query, Transport::Udp, 1232).await;
+            assert!(truncated(&out));
+            assert!(out.len() <= 1232, "{} bytes", out.len());
+            assert_eq!(offered(&out), Some(1232));
+        }
+
+        /// Under the cap of 4096, a setting of 1400 and an offer of 1232 give an answer cut at
+        /// the offer of 1232, and its OPT record offers the setting, 1400: the size of this
+        /// server, not of the client (review EP-A-003).
+        #[tokio::test]
+        async fn a_smaller_offer_cuts_and_the_answer_still_offers_the_setting() {
+            let query = query_with_edns(&name("mid"), RecordType::A, 1232);
+            let out = ask(&serving(1400), &query, Transport::Udp).await;
+            assert!(truncated(&out));
+            assert!(out.len() <= 1232, "{} bytes", out.len());
+            assert_eq!(offered(&out), Some(1400));
+        }
+
+        /// The size that the client offers wins where it is smaller than the setting.
+        #[tokio::test]
+        async fn a_smaller_offer_of_the_client_wins() {
+            let service = serving(CAP);
+            let query = |offer| query_with_edns(&name("mid"), RecordType::A, offer);
+            let out = ask(&service, &query(1232), Transport::Udp).await;
+            assert!(truncated(&out));
+            assert!(out.len() <= 1232);
+            let out = ask(&service, &query(1400), Transport::Udp).await;
+            assert!(!truncated(&out));
+        }
+
+        /// A stream answer is never cut for the size of a datagram, and its OPT record offers the
+        /// setting, on each stream transport.
+        #[tokio::test]
+        async fn a_stream_answer_is_whole_and_offers_the_setting() {
+            let service = DnsService::new().built_with(Settings {
+                encrypted_recursion: everybody(),
+                ..serving(1400).settings()
+            });
+            let query = query_with_edns(&name("big"), RecordType::A, 512);
+            for transport in [
+                Transport::Tcp,
+                Transport::Tls,
+                Transport::Https,
+                Transport::Quic,
+            ] {
+                let out = ask(&service, &query, transport).await;
+                assert!(!truncated(&out), "{transport:?}");
+                assert_eq!(
+                    Message::parse(&out).unwrap().answers.len(),
+                    usize::from(BIG_ANSWER_RECORDS),
+                    "{transport:?}"
+                );
+                assert_eq!(offered(&out), Some(1400), "{transport:?}");
+            }
+        }
+
+        /// The REFUSED of a rate limit over DoT offers the setting, as every answer does.
+        #[tokio::test]
+        async fn the_refused_of_a_rate_limit_offers_the_setting() {
+            let service = DnsService::new().built_with(Settings {
+                rates: tadoru_core::RateLimits::new(1, Vec::new()),
+                encrypted_recursion: everybody(),
+                ..serving(1400).settings()
+            });
+            let query = query_with_edns(&name("nas"), RecordType::A, 1232);
+            ask(&service, &query, Transport::Tls).await;
+            let out = ask(&service, &query, Transport::Tls).await;
+            assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::REFUSED);
+            assert_eq!(offered(&out), Some(1400));
+        }
+
+        /// A revision applies the setting to the next query on the same service, with nothing of
+        /// the transport made again.
+        #[tokio::test]
+        async fn a_revision_applies_to_the_next_query() {
+            let service = serving(1232);
+            let query = query_with_edns(&name("mid"), RecordType::A, CAP);
+            assert!(truncated(&ask(&service, &query, Transport::Udp).await));
+            let running = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    edns_answer_payload: 1400,
+                    ..running
+                },
+            );
+            let out = ask(&service, &query, Transport::Udp).await;
+            assert!(!truncated(&out), "the revision did not apply");
+            assert_eq!(offered(&out), Some(1400));
+        }
+
+        /// Control: at the default of 1232, under the cap of 4096, the answers are those of the
+        /// cap of 1232 of before: the same bytes over UDP and over TCP, for a query that fits, one
+        /// that is cut, and one with no OPT record.
+        #[tokio::test]
+        async fn at_1232_the_answers_are_those_of_before() {
+            let service = serving(Edns::DEFAULT_PAYLOAD_SIZE);
+            for query in [
+                query_with_edns(&name("nas"), RecordType::A, CAP),
+                query_with_edns(&name("mid"), RecordType::A, CAP),
+                query_with_edns(&name("big"), RecordType::A, 1232),
+                query_for(&name("few"), RecordType::A),
+            ] {
+                for transport in [Transport::Udp, Transport::Tcp] {
+                    let now = ask(&service, &query, transport).await;
+                    let ctx = QueryContext {
+                        max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
+                        ..context(transport)
+                    };
+                    let mut before = Vec::new();
+                    service.handle(&query, ctx, &mut before).await;
+                    assert_eq!(now, before, "{transport:?}");
+                }
+            }
+            let out = ask(
+                &service,
+                &query_with_edns(&name("nas"), RecordType::A, CAP),
+                Transport::Udp,
+            )
+            .await;
+            assert_eq!(offered(&out), Some(1232));
         }
     }
 

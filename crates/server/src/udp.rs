@@ -27,8 +27,13 @@ use tracing::{Instrument, debug, trace_span, warn};
 /// An answer to it answers something the peer did not send, so an oversized
 /// datagram is dropped instead.
 ///
-/// 4096 is above every payload size a real client advertises.
-const MAX_DATAGRAM: usize = 4096;
+/// 4096 is above every payload size a real client advertises. The binary passes it to each
+/// listener as the cap of an answer, which `edns_answer_payload` lowers per query
+/// (`11-console-parity/06-transport-settings.md`).
+pub const MAX_DATAGRAM: u16 = 4096;
+
+/// [`MAX_DATAGRAM`] as a length of a buffer.
+const DATAGRAM: usize = MAX_DATAGRAM as usize;
 
 /// How long one answer can take to leave.
 ///
@@ -395,7 +400,7 @@ async fn worker(
     // recognized as oversized rather than silently cut. A datagram from a load balancer carries a
     // PROXY header in front of its DNS message, so the buffer has room for the largest header too
     // (`08-encrypted-transports/07-proxy-protocol.md`).
-    let mut query = vec![0u8; MAX_DATAGRAM + crate::proxy::LONGEST + 1];
+    let mut query = vec![0u8; DATAGRAM + crate::proxy::LONGEST + 1];
     let socket = Arc::new(socket);
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     // The query tasks belong to this worker. A `JoinSet` aborts what it holds
@@ -444,7 +449,7 @@ async fn worker(
             counters.proxy_header.increment(1);
             continue;
         };
-        if dns.len() > MAX_DATAGRAM {
+        if dns.len() > DATAGRAM {
             debug!(client = %peer, len, "dropped an oversized datagram");
             counters.oversized.increment(1);
             continue;
@@ -492,7 +497,7 @@ async fn worker(
 
         queries.spawn(
             async move {
-                let mut answer = Vec::with_capacity(MAX_DATAGRAM);
+                let mut answer = Vec::with_capacity(DATAGRAM);
                 let outcome = service.handle(&bytes, context, &mut answer).await;
 
                 // Silence is the whole response to a packet we cannot read, and to a client
@@ -849,13 +854,13 @@ mod tests {
                 worker_with(DnsService::new().with_zones(zones())).await;
             address = Some(server.to_string());
             let mut oversized = query_bytes(b"\x07example\x04test\x00");
-            oversized.resize(MAX_DATAGRAM + 500, 0);
+            oversized.resize(DATAGRAM + 500, 0);
             let query = query_bytes(b"\x07example\x04test\x00");
             let garbage = b"not dns".to_vec();
             for datagram in [&query, &garbage, &oversized, &query] {
                 client.send_to(datagram, server).await.unwrap();
             }
-            let mut buffer = [0u8; MAX_DATAGRAM];
+            let mut buffer = [0u8; DATAGRAM];
             for _ in 0..2 {
                 tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
                     .await
@@ -997,7 +1002,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let (len, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
             .await
             .expect("the local query is answered while the forward waits")
@@ -1035,13 +1040,52 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         running.abort();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let late =
             tokio::time::timeout(Duration::from_millis(500), client.recv_from(&mut buffer)).await;
         assert!(
             late.is_err(),
             "a cancelled worker answered a query it should have dropped"
         );
+    }
+
+    /// A revision of `edns_answer_payload` reaches the next datagram on the socket that runs,
+    /// under the cap of 4096 that the binary passes: the OPT record of the answer offers 1232 by
+    /// default, then the value of the revision (`11-console-parity/06-transport-settings.md`).
+    #[tokio::test]
+    async fn a_revision_of_the_answer_size_reaches_the_running_socket() {
+        let service = DnsService::new().with_zones(zones());
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        let serving = service.clone();
+        let _running = tokio::spawn(async move {
+            let _ = worker(server, serving, 4096, 0).await;
+        });
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut query = query_bytes(b"\x07example\x04test\x00");
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
+        let offered = || async {
+            client.send_to(&query, address).await.unwrap();
+            let mut buffer = [0u8; DATAGRAM];
+            let (len, _) =
+                tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
+                    .await
+                    .expect("an answer in time")
+                    .unwrap();
+            let message = Message::parse(&buffer[..len]).unwrap().into_owned();
+            message.edns.map(|edns| edns.payload_size)
+        };
+        assert_eq!(offered().await, Some(1232));
+        let running = service.settings();
+        service.reload(
+            2,
+            pipeline::Settings {
+                edns_answer_payload: 1400,
+                ..running
+            },
+        );
+        assert_eq!(offered().await, Some(1400));
     }
 
     #[tokio::test]
@@ -1052,7 +1096,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let (len, from) =
             tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
                 .await
@@ -1076,7 +1120,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let result =
             tokio::time::timeout(Duration::from_millis(300), client.recv_from(&mut buffer)).await;
         assert!(result.is_err(), "the worker must stay silent");
@@ -1102,7 +1146,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let (len, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
             .await
             .expect("the good query still gets an answer")
@@ -1159,10 +1203,10 @@ mod tests {
         let (client, address) = running_worker().await;
 
         let mut oversized = query_bytes(b"\x07example\x04test\x00");
-        oversized.resize(MAX_DATAGRAM + 500, 0);
+        oversized.resize(DATAGRAM + 500, 0);
         client.send_to(&oversized, address).await.unwrap();
 
-        let mut buffer = [0u8; MAX_DATAGRAM];
+        let mut buffer = [0u8; DATAGRAM];
         let result =
             tokio::time::timeout(Duration::from_millis(300), client.recv_from(&mut buffer)).await;
         assert!(result.is_err(), "an oversized datagram gets no answer");
@@ -1220,7 +1264,7 @@ mod tests {
             let mut datagram = header.to_vec();
             datagram.extend_from_slice(&query_bytes(b"\x07example\x04test\x00"));
             socket.send_to(&datagram, to).await.unwrap();
-            let mut buffer = [0u8; MAX_DATAGRAM];
+            let mut buffer = [0u8; DATAGRAM];
             let received =
                 tokio::time::timeout(Duration::from_millis(300), socket.recv_from(&mut buffer))
                     .await
@@ -1335,7 +1379,7 @@ mod tests {
             let service = DnsService::new().with_zones(zones());
             let _running = tokio::spawn(async move { worker(server, service, 1232, 0).await });
             let query = query_bytes(b"\x07example\x04test\x00");
-            let mut buffer = [0u8; MAX_DATAGRAM];
+            let mut buffer = [0u8; DATAGRAM];
 
             let native = UdpSocket::bind("[::1]:0").await.unwrap();
             native.send_to(&query, ("::1", port)).await.unwrap();

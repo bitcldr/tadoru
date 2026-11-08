@@ -316,6 +316,14 @@ pub struct Server {
     /// can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
     /// and 20 by default. Zero turns both limits off.
     pub rate_connections: Option<u32>,
+    /// The largest answer over UDP that this server sends to a client, in bytes, and the size that
+    /// its answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that
+    /// offers less gets that much, and never less than 512, and a client with no OPT record gets
+    /// 512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again
+    /// over TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or
+    /// forged. A larger value also lets a forged query bring back a larger answer to its victim,
+    /// so raise it only where the clients are known.
+    pub edns_answer_payload: Option<u32>,
     /// Whether queries this server sends carry part of the client's address (RFC 7871), as
     /// `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
     /// IPv6 one. Off by default. It gives a server behind one public address nothing, because its
