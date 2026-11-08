@@ -114,12 +114,13 @@ impl SearchRule {
 
 impl DnsService {
     /// What the blocking test does with one name for one client, by the steps of
-    /// [`DnsService::blocked`] in its order: the switch, `bypass` where the search has an
-    /// address, the group switch `blocking`, the built-in names, then [`judged`].
+    /// [`DnsService::blocked`] in its order: the setting `enabled` and the switch, `bypass`
+    /// where the search has an address, the group switch `blocking`, the built-in names, then
+    /// [`judged`].
     ///
-    /// The switch is read with `is_off` and not with `switch_is_off`, which writes an expired
-    /// timed disable back to `On`. A search writes nothing. The policy and the compiled sets are
-    /// read once, from the pointers that a query reads.
+    /// The two are read with `blocking_off_at`, and not with `blocking_off`, which writes an
+    /// expired timed disable back to `On`. A search writes nothing. The policy and the compiled
+    /// sets are read once, from the pointers that a query reads.
     pub fn search(&self, ask: &SearchAsk) -> Searched {
         let policy = self.policy.load();
         let held = self.sources.load();
@@ -146,7 +147,7 @@ impl DnsService {
             }
         };
         let group = settings.group_of(client);
-        let standing = if self.switch.load().is_off(Instant::now()) {
+        let standing = if self.blocking_off_at(blocking, Instant::now()) {
             Standing::Disabled
         } else if bypass == Bypass::Listed {
             Standing::Bypassed
@@ -174,7 +175,8 @@ impl DnsService {
     }
 }
 
-/// The rules of the test for one name, whatever the switch, `bypass` and the group switch say.
+/// The rules of the test for one name, whatever the setting `enabled`, the switch, `bypass` and the
+/// group switch say.
 ///
 /// The decision comes from [`judged`], which the query path calls, and the built-in names before
 /// it. The entries of the sets come from `blocklist::matches`, and the two pattern entries are

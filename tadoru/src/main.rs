@@ -2162,6 +2162,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // request never reads a set built for settings nobody is running
         // (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
         blocking: pipeline::Blocking {
+            // The setting `enabled` of `blocking.toml`. No key sets it yet, so blocking stays as
+            // the switch says (`11-console-parity/02-allow-and-block-lists.md`, tasks 7 and 8).
+            enabled: true,
             // `blocking.toml` bounds `answer_ttl_seconds` to a day, which is inside what `Ttl::new`
             // accepts, so the default is never used.
             ttl: Ttl::new(blocking.answer_ttl()).unwrap_or(pipeline::BLOCKED_TTL),

@@ -248,11 +248,16 @@ private, so the function sits on the service (review AB-A-007). Two functions, a
 one of them, so no path can read one state alone:
 
 - `DnsService::blocking_off(&self, blocking: &Blocking) -> bool`: the setting is false, or
-  `switch_is_off()` says off. The four paths of a query call it. `switch_is_off` writes back a timed
-  disable that ended, and writes its log line, as today.
-- `DnsService::blocking_off_now(&self, blocking: &Blocking, now: Instant) -> bool`: the same with
-  `self.switch.load().is_off(now)`, which writes nothing. The search calls it, as it reads the
-  switch today (`search.rs`).
+  `switch_off()` says off. The four paths of a query call it. `switch_off` writes back a timed
+  disable that ended, as before task 6. It runs first, whatever the setting says, so the switch
+  keeps its own state. A timed disable can end while the setting is false. The next query then
+  writes it back, and not the first query after the setting turns true.
+- The line of that write is "the switch is on again: the timed disable ended". It names the
+  switch, because blocking can stay off by the setting (review BE-A-001). Task 8 adds to it that
+  the setting keeps blocking off, where the setting is false.
+- `DnsService::blocking_off_at(&self, blocking: &Blocking, now: Instant) -> bool`: the same with
+  `Switch::is_off(now)`, which writes nothing. The search calls it, as it reads the switch today
+  (`search.rs`).
 
 **What each place says.**
 
@@ -1076,8 +1081,8 @@ AB-A-021).
       - the search names the allow rule as `decides`, with the origin `source`
       - the fingerprint of a block source equals a literal of today, and its stored set loads across
         the upgrade
-- [ ] 6. `pipeline`: `pipeline::Blocking` gains `enabled`. `DnsService::blocking_off` and
-      `blocking_off_now` replace each read of the switch alone: the question test, the test of an
+- [x] 6. `pipeline`: `pipeline::Blocking` gains `enabled`. `DnsService::blocking_off` and
+      `blocking_off_at` replace each read of the switch alone: the question test, the test of an
       answer, the target of a designated resolver, the standing under `resolver.arpa`, and the
       search. The binary sets `true`, so nothing changes yet. Tests: with `enabled` false in a
       policy built by hand, each of the five paths answers as with the switch off. The canary and
@@ -1095,7 +1100,8 @@ AB-A-021).
       with and without the task of the lists.
 - [ ] 8. `config` and `tadoru`: the key `enabled`, with its whole behavior. The key and its rule,
       read by `Blocking::enabled()`. The warnings at a start and at a revision that turns it
-      off. `manual/configuration.md`, `manual/blocking.md` and
+      off. The line of a timed disable that ended names the switch, and where the setting is
+      false, it says that the setting keeps blocking off. `manual/configuration.md`, `manual/blocking.md` and
       `manual/query-log.md`. Tests:
       - each pair of the setting and the switch: what a query gets, the state route, the health and
         the two gauges

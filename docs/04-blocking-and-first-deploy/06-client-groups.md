@@ -187,7 +187,8 @@ jobs, one of which implied "unconditional", which they are not.
 Per request, in this order:
 
 1. The disable switch. Blocking off means the query is answered normally
-   (`04-blocking-responses.md`).
+   (`04-blocking-responses.md`). The setting `enabled` of `blocking.toml` is read with the switch
+   at this step (`11-console-parity/02-allow-and-block-lists.md`).
 2. The bypass list, by client address. A match answers normally.
 3. The client's group. `blocking = false` answers normally.
 4. The two built-in answers, which are the canary domain and the Private Relay start-up names.

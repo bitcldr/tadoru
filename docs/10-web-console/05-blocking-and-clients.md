@@ -425,8 +425,9 @@ a task of the binary, as the cache routes do (`06-advanced-cache/04-cache-api.md
   decides, the block that `matches` marked `decides` becomes `unused`, as the table says.
 - `DnsService::search(&self, ask: &SearchAsk) -> Searched` runs the steps of `blocked` in its
   order: `bypass` where it has an address, the group switch `blocking`, the built-in names, then
-  `judged`. It reads the switch with `self.switch.load().is_off(Instant::now())`, and not with
-  `switch_is_off`, which writes an expired timed disable back to `On`. A read route writes nothing.
+  `judged`. It reads the setting `enabled` and the switch with `blocking_off_at`. That function
+  writes nothing. `blocking_off` writes an expired timed disable back to `On`, and a read route
+  writes nothing.
   It reads the compiled sets once, from the same pointer that a query holds.
   It tests the rules alone. A name that the server answers from a branch of its own before the
   rules, such as a name under `resolver.arpa`, gets the answer of the rules, not that branch. The
