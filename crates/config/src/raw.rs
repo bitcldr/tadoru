@@ -701,6 +701,28 @@ impl<'de> Deserialize<'de> for Moment {
     }
 }
 
+/// `enabled` of `blocking.toml`, where a value that is not a bool is refused with the name of the
+/// setting. The refusal of `serde` names a type alone, and a key that turns blocking off for every
+/// client is one that a refusal must name (review BK-A-003).
+fn enabled_of<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Bool(bool),
+        Other(toml::Value),
+    }
+    match Option::<Read>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Read::Bool(value)) => Ok(Some(value)),
+        Some(Read::Other(value)) => Err(serde::de::Error::custom(format!(
+            "enabled is {value}, and it takes true or false"
+        ))),
+    }
+}
+
 /// `blocking.toml`: the lists this server blocks from, and the names an operator decided
 /// about.
 ///
@@ -709,6 +731,14 @@ impl<'de> Deserialize<'de> for Moment {
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Blocking {
+    /// Whether blocking is on. `false` turns it off for every client, as a revision that a restart
+    /// keeps: no rule is tested, and the canary and Private Relay answers are off too. On by
+    /// default, and absent means on: a read gives `true` or `false`. A build older than this key
+    /// refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable`
+    /// turns blocking off in memory beside this, and blocking is in force only where both say on.
+    /// The lists stay current while it is off.
+    #[serde(default, deserialize_with = "enabled_of")]
+    pub enabled: Option<bool>,
     /// How many hours between reads of a source, where the source names no number of its own.
     /// A day by default, which is what both publishers' lists change in.
     pub refresh_hours: Option<u32>,
@@ -1116,6 +1146,7 @@ mod tests {
     /// fails the build the same way a setting does.
     fn blocking_keys() -> Vec<String> {
         let example = Blocking {
+            enabled: Some(true),
             refresh_hours: Some(24),
             min_refresh_minutes: Some(60),
             mode: Some(String::from("zero")),

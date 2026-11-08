@@ -447,7 +447,7 @@ Role: any role. On the socket, the server's own uid or root needs no credential.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
+| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
@@ -475,6 +475,7 @@ curl -s --unix-socket $S -H "$A" \
   "bypass": [],
   "canary": true,
   "cname_blocking": true,
+  "enabled": true,
   "max_compiled_bytes": null,
   "max_count_drift_percent": null,
   "max_invalid_percent": null,
@@ -528,6 +529,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
 | body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| body | `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
 | body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -631,6 +633,7 @@ Role: `operator` or `admin`. On the socket, the server's own uid or root needs n
 | body | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
 | body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| body | `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
 | body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -3566,6 +3569,7 @@ Mostly entries rather than settings. Each list is a TOML array of tables: `[[sou
 | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
 | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
 | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
@@ -3623,6 +3627,7 @@ The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A 
 | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
 | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
 | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| `enabled` | boolean | no | Whether blocking is on. `false` turns it off for every client, as a revision that a restart keeps: no rule is tested, and the canary and Private Relay answers are off too. On by default, and absent means on: a read gives `true` or `false`. A build older than this key refuses a file that holds it, whatever it says. The switch of `tadoru blocking disable` turns blocking off in memory beside this, and blocking is in force only where both say on. The lists stay current while it is off. |
 | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
 | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
 | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |

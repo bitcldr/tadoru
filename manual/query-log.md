@@ -110,7 +110,9 @@ Every row also carries `policy`, which says whether the blocking test ran at all
 a query it ran for, whether or not a rule matched it, and it also covers a query the test never
 reached. A malformed one is that, and so is a client this server does not resolve for. Neither
 had a rule skipped for it, which is what the other three values say. `bypassed` is a client in `bypass`, which the test skipped entirely.
-`disabled` is the switch that turns blocking off for a while. `group-off` is a group with
+`disabled` is a query while blocking is off for every client: the switch of
+`tadoru blocking disable` is off, or the setting `enabled = false` of `blocking.toml` says so.
+`GET /api/blocking/state` tells which of the two, and so does `tadoru blocking status`. `group-off` is a group with
 `blocking = false`, which tests nothing for the machines in it. The three columns above can be
 empty under `applied` too, so `policy` names only one reason among them.
 

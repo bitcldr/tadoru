@@ -1132,6 +1132,9 @@ mod tests {
         assert_eq!(default("NegativeTrustAnchor", "probe"), Some(json!(true)));
         assert_eq!(default("NegativeTrustAnchor", "until"), None);
         assert_eq!(default("Forward", "rebind_protection"), Some(json!(true)));
+        // A read gives `enabled` as a bool, and the schema says its default (decision 406).
+        assert_eq!(default("Blocking", "enabled"), Some(json!(true)));
+        assert_eq!(default("Blocking", "block_report"), Some(json!(true)));
     }
 
     /// One rule for the two bodies of the files of lists. A key at the top of the body has no

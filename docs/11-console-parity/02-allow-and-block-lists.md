@@ -287,12 +287,26 @@ one of them, so no path can read one state alone:
   upgrade. The command prints the switch and says that the server reports the switch alone.
   A part of the answer that it does not understand is refused after the lines that it can read,
   with a non-zero exit. After `disable` or `enable`, the refusal says that the server took the
-  change of the switch (review BE7-A-002). Until task 8 the setting is always true, and
-  `manual/blocking.md` and `manual/cli.md` say so, because a push can come between the two tasks.
+  change of the switch (review BE7-A-002).
 - The lines that `PUT /api/blocking/state` logs name the switch: "the switch turned blocking off
   for a while", "the switch turned blocking off until an enable", "the switch is on again".
 - A start with the setting false writes a warning that names the setting. So does each revision
-  that turns it off. The warnings of the switch name the switch.
+  that turns it off. The warnings of the switch name the switch. The commit of each revision
+  compares the setting with the one that the pipeline ran before it, and the first commit of a
+  start has none, so a restart that keeps the setting false warns once. A revision that turns it
+  on again logs a line at info, and one that keeps it logs nothing. The line of a timed disable
+  that ends while the setting is false says that the setting keeps blocking off (decision 400).
+- The key `enabled` reads `true` where the file leaves it out. A JSON read of `GET /api/blocking`
+  gives it as a bool, `true` or `false`, as it gives `block_report`, which the table of the routes
+  above says (decision 406, which reverses decision 403). A `PATCH` of `"enabled": true` writes
+  `enabled = true`, of `false` writes `enabled = false`, and of `null` takes the key out, so the
+  default applies. So a whole JSON read sent back with `PATCH`, which an ordinary save of the
+  console sends, writes `enabled = true` into a file that left it out. An older build refuses the
+  key whatever it says, so step 3 of "A downgrade" takes it out, and `manual/configuration.md`
+  says so. A whole file sent with `PUT`, a rollback and a restore keep the file as it is.
+- A change made while the server is stopped records the setting and runs no commit: the warning
+  comes at the next start. `tadoru config rollback` and `tadoru restore` print a line where the
+  revision that they record has the setting false (review BK-C-003).
 - The sources stay current while blocking is off. So `enabled = true` blocks at once with fresh
   sets.
 - A cluster shares `blocking.toml`, so the setting turns blocking off on every node.
@@ -1109,7 +1123,7 @@ AB-A-021).
       prints three lines, and `enable` says what keeps blocking off. `manual/api.md`,
       `manual/observability.md` and `manual/cli.md`. Tests: each report with the switch on and off,
       with and without the task of the lists.
-- [ ] 8. `config` and `tadoru`: the key `enabled`, with its whole behavior. The key and its rule,
+- [x] 8. `config` and `tadoru`: the key `enabled`, with its whole behavior. The key and its rule,
       read by `Blocking::enabled()`. The warnings at a start and at a revision that turns it
       off. The line of a timed disable that ended names the switch, and where the setting is
       false, it says that the setting keeps blocking off. `manual/configuration.md`, `manual/blocking.md` and

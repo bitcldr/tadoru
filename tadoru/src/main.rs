@@ -1652,10 +1652,43 @@ fn report_switch(switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>) {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {
             every.tick().await;
-            let off = switch.load().is_off(std::time::Instant::now());
-            gauge!(telemetry::BLOCKING_DISABLED).set(f64::from(u8::from(off)));
+            sample_switch(&switch);
         }
     });
+}
+
+/// One sample of `dns_blocking_disabled`: 1 while the switch is off, whatever the setting says.
+fn sample_switch(switch: &arc_swap::ArcSwap<tadoru_core::Switch>) {
+    let off = switch.load().is_off(std::time::Instant::now());
+    gauge!(telemetry::BLOCKING_DISABLED).set(f64::from(u8::from(off)));
+}
+
+/// Log what a revision does with the setting `enabled` of `blocking.toml`, from the setting that
+/// ran before it, or `None` at a start.
+///
+/// A start with the setting false warns, and so does each revision that turns it off, because a
+/// server that comes up with blocking off is a server that nobody notices
+/// (`11-console-parity/02-allow-and-block-lists.md`). A revision that turns it on again says so.
+/// A revision that keeps it says nothing, so a change of another file adds no line.
+fn warn_setting(before: Option<bool>, enabled: bool, revision: u64) {
+    match (before, enabled) {
+        (None, false) => tracing::warn!(
+            revision,
+            "blocking is off for every client, because the setting enabled = false of \
+             blocking.toml says so, and tadoru blocking enable does not turn it on"
+        ),
+        (Some(true), false) => tracing::warn!(
+            revision,
+            "this revision turns blocking off for every client: the setting enabled of \
+             blocking.toml is false, and tadoru blocking enable does not turn it on"
+        ),
+        (Some(false), true) => tracing::info!(
+            revision,
+            "this revision turns the setting enabled of blocking.toml on again, so blocking is in \
+             force where the switch is on"
+        ),
+        (None | Some(true), true) | (Some(false), false) => {}
+    }
 }
 
 /// Publish whether the setting `enabled` of `blocking.toml` turns blocking off, as
@@ -2660,8 +2693,17 @@ impl Reload {
         // The servers that the stubs of the revision kept, while the start loads them, so the
         // pipeline routes each stub from them.
         self.learned.commit(&snapshot.stubs);
+        // The setting `enabled` that ran before this revision, and none for the first commit of a
+        // start, whose service runs revision 0.
+        let enabled_before =
+            (self.service.revision() != 0).then(|| self.service.settings().blocking.enabled);
         self.service
             .reload(snapshot.revision, self.settings_for(snapshot));
+        warn_setting(
+            enabled_before,
+            snapshot.blocking.enabled(),
+            snapshot.revision,
+        );
         let (limits, stale, bytes) = cache_policy(settings);
         self.cache.reload(limits, stale, bytes);
 
@@ -5002,6 +5044,165 @@ mod tests {
         let text = handle.render();
         assert!(text.contains("dns_blocking_setting_disabled 0\n"), "{text}");
         assert!(!text.contains("dns_blocking_disabled "), "{text}");
+    }
+
+    /// A revision whose `blocking.toml` blocks `ads.example.com`, with the setting `enabled` as
+    /// given.
+    fn blocking_revision(revision: u64, enabled: bool) -> config::Snapshot {
+        let blocking = config::Blocking::from_text(
+            &format!("enabled = {enabled}\n\n[[block]]\nname = \"ads.example.com\"\n"),
+            std::path::Path::new("blocking.toml"),
+        )
+        .expect("a checked file");
+        config::Snapshot::new(
+            revision,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        )
+    }
+
+    /// A reload whose service reads `switch`.
+    fn reload_with_switch(
+        runtime: &tokio::runtime::Runtime,
+        config_root: &std::path::Path,
+        switch: &Arc<arc_swap::ArcSwap<tadoru_core::Switch>>,
+    ) -> Reload {
+        let base = test_reload(runtime, config_root);
+        Reload {
+            service: base.service.clone().with_switch(Arc::clone(switch)),
+            ..base
+        }
+    }
+
+    /// Each pair of the setting `enabled` and the switch: a listed name is blocked only where both
+    /// say on, `dns_blocking_setting_disabled` follows the setting alone, and
+    /// `dns_blocking_disabled` the switch alone.
+    ///
+    /// Breaks it: fill `pipeline::Blocking::enabled` with `true`, or write the gauge of the switch
+    /// from the setting.
+    #[test]
+    fn each_pair_of_the_setting_and_the_switch_gives_its_answer_and_both_gauges() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for enabled in [true, false] {
+            for switch_on in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let switch = Arc::new(arc_swap::ArcSwap::from_pointee(match switch_on {
+                    true => tadoru_core::Switch::On,
+                    false => tadoru_core::Switch::OffUntilRestart,
+                }));
+                let reload = reload_with_switch(&runtime, dir.path(), &switch);
+                let recorder =
+                    metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+                let handle = recorder.handle();
+                metrics::with_local_recorder(&recorder, || {
+                    reload.commit(&blocking_revision(1, enabled));
+                    sample_switch(&switch);
+                });
+                let text = handle.render();
+                let pair = format!("enabled = {enabled}, switch on = {switch_on}");
+                assert!(
+                    text.contains(&format!(
+                        "dns_blocking_setting_disabled {}\n",
+                        u8::from(!enabled)
+                    )),
+                    "{pair}: {text}"
+                );
+                assert!(
+                    text.contains(&format!("dns_blocking_disabled {}\n", u8::from(!switch_on))),
+                    "{pair}: {text}"
+                );
+                let answers = runtime.block_on(addresses_of(&reload.service, "ads.example.com"));
+                let blocked = answers == [dns_proto::RData::A(std::net::Ipv4Addr::UNSPECIFIED)];
+                assert_eq!(blocked, enabled && switch_on, "{pair}: {answers:?}");
+            }
+        }
+    }
+
+    /// The commit warns at a start with the setting false, says nothing for a revision that keeps
+    /// it, logs a line for a revision that turns it on, and warns for one that turns it off. A
+    /// restart that keeps the setting false is blocking off from its first commit, and warns once.
+    ///
+    /// Breaks it: warn only where the setting changes (the start says nothing), read the setting
+    /// before it from the new revision, or keep the pipeline at `true`.
+    #[test]
+    fn the_setting_warns_at_a_start_and_at_a_revision_that_turns_it_off() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On));
+        let kept = aname::tests::Kept::default();
+        let lines = |reload: &Reload, revision: u64, enabled: bool| {
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
+                reload.commit(&blocking_revision(revision, enabled));
+            });
+            kept.text()[before..]
+                .lines()
+                .filter(|line| line.contains("the setting enabled"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let blocked = |reload: &Reload| {
+            runtime.block_on(addresses_of(&reload.service, "ads.example.com"))
+                == [dns_proto::RData::A(std::net::Ipv4Addr::UNSPECIFIED)]
+        };
+
+        let reload = reload_with_switch(&runtime, dir.path(), &switch);
+        let start = lines(&reload, 1, false);
+        assert_eq!(start.len(), 1, "{start:?}");
+        assert!(start[0].contains("WARN"), "{start:?}");
+        assert!(
+            start[0].contains("blocking is off for every client"),
+            "{start:?}"
+        );
+        assert!(!blocked(&reload), "the setting false at a start");
+
+        assert_eq!(
+            lines(&reload, 2, false),
+            [""; 0],
+            "a revision that keeps it"
+        );
+        assert!(!blocked(&reload));
+
+        let on = lines(&reload, 3, true);
+        assert_eq!(on.len(), 1, "{on:?}");
+        assert!(
+            on[0].contains("INFO") && on[0].contains("on again"),
+            "{on:?}"
+        );
+        assert!(blocked(&reload), "a reload that turns the setting on");
+
+        let off = lines(&reload, 4, false);
+        assert_eq!(off.len(), 1, "{off:?}");
+        assert!(off[0].contains("WARN"), "{off:?}");
+        assert!(
+            off[0].contains("this revision turns blocking off"),
+            "{off:?}"
+        );
+        assert!(!blocked(&reload));
+
+        // A restart: a new process commits the revision that runs, as its first commit.
+        let restarted = reload_with_switch(&runtime, dir.path(), &switch);
+        let again = lines(&restarted, 4, false);
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert!(
+            again[0].contains("blocking is off for every client"),
+            "{again:?}"
+        );
+        assert!(!blocked(&restarted), "a restart keeps it off");
+
+        // And a start with the setting true says nothing about it.
+        let fresh = reload_with_switch(&runtime, dir.path(), &switch);
+        assert_eq!(lines(&fresh, 5, true), [""; 0]);
     }
 
     /// Each commit writes what runs, from the binds and the gate rather than from the revision,

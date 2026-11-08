@@ -2209,9 +2209,9 @@ async fn read_node(
         (
             status = 200,
             body = config::raw::Blocking,
-            description = "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            description = "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. The `action` of a source is `allow` for a source that allows, and `null` for one that blocks, so a source written back keeps no key that an older build refuses. `enabled` is `true` or `false`, and a whole read sent back with `PATCH` writes it, so a build older than the key refuses the file. An allow source takes no `exceptions`, so its `exceptions` is `null`. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
             headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
-            example = json!({"refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "action": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
+            example = json!({"enabled": true, "refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "action": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
         ),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -9418,6 +9418,110 @@ mod tests {
                 "task {with_task}"
             );
         }
+    }
+
+    /// Each pair of the setting `enabled` of the running revision and the switch: what the state
+    /// route and the health give, with no task of the lists. An enable while the setting is false
+    /// answers `200` with `enabled: false` and `in_force: off`, and the health keeps the field.
+    ///
+    /// Breaks it: read `enabled` from anything but the running revision, or build the field of the
+    /// health from the switch alone.
+    #[tokio::test]
+    async fn each_pair_of_the_setting_and_the_switch_reports_what_is_in_force() {
+        for enabled in [true, false] {
+            let (_dir, state, _manager, _token) = crate::testing::served();
+            let file = config::blocking::Blocking::from_text(
+                &format!("enabled = {enabled}\n"),
+                std::path::Path::new("/etc/tadoru/blocking.toml"),
+            )
+            .expect("a checked file");
+            state.live.publish(config::Snapshot::new(
+                2,
+                config::Node::default(),
+                config::Server::default(),
+                file,
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            ));
+            assert!(state.blocking.is_none(), "no task of the lists");
+            let router = crate::testing::router(state, crate::Door::Socket);
+            let health = || async {
+                let (status, body) = call(&router, get("/api/health")).await;
+                assert_eq!(status, StatusCode::OK);
+                let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+                health.get("blocking_disabled").map(ToString::to_string)
+            };
+
+            let (status, body) = call(&router, get("/api/blocking/state")).await;
+            assert_eq!(status, StatusCode::OK);
+            let (on, field) = match enabled {
+                true => (r#"{"state":"on","enabled":true,"in_force":"on"}"#, None),
+                false => (
+                    r#"{"state":"on","enabled":false,"in_force":"off"}"#,
+                    Some(r#"{"enabled":false,"in_force":"off","state":"on"}"#),
+                ),
+            };
+            assert_eq!(body, on, "enabled = {enabled}");
+            assert_eq!(health().await.as_deref(), field, "enabled = {enabled}");
+
+            let (status, body) = call(&router, put_switch(r#"{"disabled": true}"#)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                body,
+                format!(r#"{{"state":"off","enabled":{enabled},"in_force":"off"}}"#)
+            );
+            assert_eq!(
+                health().await,
+                Some(format!(
+                    r#"{{"enabled":{enabled},"in_force":"off","state":"off"}}"#
+                )),
+                "enabled = {enabled}"
+            );
+
+            // The enable turns the switch on, and the setting decides what is in force.
+            let (status, body) = call(&router, put_switch(r#"{"disabled": false}"#)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body, on, "an enable, enabled = {enabled}");
+            assert_eq!(health().await.as_deref(), field, "enabled = {enabled}");
+        }
+    }
+
+    /// A timed disable that ended while the setting is false reads `state: on` and stays off in
+    /// force, on the route and in the health.
+    ///
+    /// Breaks it: give `in_force` the switch alone.
+    #[tokio::test]
+    async fn a_timed_disable_that_ended_while_the_setting_is_false_stays_off_in_force() {
+        let (_dir, state, _manager, _token) = crate::testing::served();
+        let file = config::blocking::Blocking::from_text(
+            "enabled = false\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .expect("a checked file");
+        state.live.publish(config::Snapshot::new(
+            2,
+            config::Node::default(),
+            config::Server::default(),
+            file,
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        ));
+        let past = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("the process has been running for a second");
+        state
+            .switch
+            .store(std::sync::Arc::new(tadoru_core::Switch::OffUntil(past)));
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        let (_, body) = call(&router, get("/api/blocking/state")).await;
+        assert_eq!(body, r#"{"state":"on","enabled":false,"in_force":"off"}"#);
+        let (_, body) = call(&router, get("/api/health")).await;
+        let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(health["blocking_disabled"]["in_force"], "off", "{health}");
+        assert_eq!(health["blocking_disabled"]["state"], "on", "{health}");
     }
 
     /// The health line says nothing about the switch while it is on, and says so once it is

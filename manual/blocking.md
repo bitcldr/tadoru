@@ -798,8 +798,9 @@ refused, because `192.168.10.5` is one address inside `192.168.10.0/24` and not 
 itself.
 
 A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client this
-server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody, and that is
-the durable way to do it. Two narrower ways exist: `blocking = false` on a group, and the timed
+server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody, but the
+durable way to do that is `enabled = false` in `blocking.toml`, which names it as one setting
+([Configuration](configuration.md)). Two narrower ways exist: `blocking = false` on a group, and the timed
 disable over the API. `bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is
 refused as well, such as `::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4
 address, and the line matches no IPv4 client. `::/96` and each range inside it, such as `::/120`,
@@ -834,8 +835,9 @@ Both answers are NXDOMAIN, for every query type, and neither carries a SOA recor
 in between holds the refusal after you turn the setting off. Neither name is a list entry, so an
 `allow` entry for it changes nothing.
 
-Anything that stops filtering stops these two answers as well. `tadoru blocking disable` turns
-them off for as long as it lasts. A `bypass` address never gets them. A group with
+Anything that stops filtering stops these two answers as well. `enabled = false` in
+`blocking.toml` turns them off for every client, and `tadoru blocking disable` turns them off for
+as long as it lasts. A `bypass` address never gets them. A group with
 `blocking = false` gets them for none of its machines. A server that filters nothing must not tell
 Firefox that it does. A disable command also has to answer "is this server the cause", with no name
 left behind.
@@ -880,7 +882,13 @@ tadoru blocking enable
 ```
 
 The switch lives in the memory of a running server, not in a file. A restart always starts
-with blocking on, whatever the switch said before the restart. [The command line](cli.md) has the third
+with the switch on, whatever the switch said before the restart.
+
+To keep blocking off across a restart, write `enabled = false` in `blocking.toml`
+([Configuration](configuration.md) has the key). That is a revision: every node of a cluster takes
+it, and the history keeps it. Blocking is in force only where the setting is true and the switch
+is on, so `tadoru blocking enable` while the setting is false turns the switch on and leaves
+blocking off, and its output says so. The lists stay current while either one is off. [The command line](cli.md) has the third
 command, `tadoru blocking status`.
 
 A timed disable is bounded to 24 hours, and a duration past that is refused with the bound in
@@ -888,8 +896,8 @@ the message. An untimed disable has no bound. It is meant for a device you are d
 now, and it is safe because it is loud: `GET /api/health` names it, `tadoru blocking status`
 names it, and the metric below reads 1 while it holds.
 
-Every query that reaches the blocking test while the switch is off is logged the same as one
-nobody blocked. Its `policy` column reads `disabled` rather than `applied`. A device that keeps
+Every query that reaches the blocking test while the switch is off, or while the setting
+`enabled` is false, is logged the same as one nobody blocked. Its `policy` column reads `disabled` rather than `applied`. A device that keeps
 working while you tune the rest is a device whose queries you can still read back.
 
 A query the server refuses before that test keeps `applied`. Three kinds are refused that early:
@@ -909,9 +917,7 @@ curl -s -X PUT --unix-socket ./data/run/api.sock \
 
 The answer names three states. `state` is the switch, with `remaining_seconds` for a timed
 disable. `enabled` is the setting `enabled` of `blocking.toml` in the running revision.
-`in_force` is `on` where the switch is on and the setting is true, and `off` otherwise. This
-build has no key `enabled` in `blocking.toml` yet, so the setting is always true, and a later
-build adds the key. A `PUT`
+`in_force` is `on` where the switch is on and the setting is true, and `off` otherwise. A `PUT`
 changes the switch alone. `GET /api/health` gives the same object as `blocking_disabled` while
 blocking is not in force, and leaves the field out while it is.
 

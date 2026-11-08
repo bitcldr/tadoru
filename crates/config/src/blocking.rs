@@ -241,6 +241,7 @@ impl Entry {
 /// every entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
+    enabled: bool,
     sources: Vec<Source>,
     blocks: Vec<Entry>,
     allows: Vec<Entry>,
@@ -265,6 +266,7 @@ impl Default for Blocking {
     /// not the same thing as "this file named no number".
     fn default() -> Self {
         Self {
+            enabled: true,
             sources: Vec::new(),
             blocks: Vec::new(),
             allows: Vec::new(),
@@ -442,11 +444,9 @@ impl Blocking {
     /// switch in memory of `tadoru blocking disable`. Blocking is in force where this is true and
     /// the switch is on (`11-console-parity/02-allow-and-block-lists.md`).
     ///
-    /// No key sets it yet, so it is true for every revision. The key comes with its rule and its
-    /// warnings in one task, so the reports that read this are in place before a revision can turn
-    /// it off.
+    /// `true` where the file leaves the key out.
     pub const fn enabled(&self) -> bool {
-        true
+        self.enabled
     }
 
     /// Whether a TXT question about a blocked name answers with the list and the rule.
@@ -578,6 +578,7 @@ impl Blocking {
     /// The ceiling of `min_refresh_minutes` is whatever `refresh_hours` says, so its limit is the
     /// fixed floor alone, and its description says the rest.
     pub const RULES: &'static [Rule] = &[
+        Rule::of("enabled", &[]),
         Rule::of("refresh_hours", &[between((1, MAX_REFRESH_HOURS))]),
         Rule::of("min_refresh_minutes", &[Limit::AtLeast(1)]),
         Rule::of("mode", &[Limit::Choices(MODES)]),
@@ -689,6 +690,7 @@ impl Blocking {
                 ),
             ));
         }
+        let enabled = raw.enabled.unwrap_or(true);
         let block_report = raw.block_report.unwrap_or(true);
         let cname_blocking = raw.cname_blocking.unwrap_or(true);
         let canary = raw.canary.unwrap_or(true);
@@ -830,6 +832,7 @@ impl Blocking {
         }
 
         Ok(Self {
+            enabled,
             sources,
             blocks,
             allows,
@@ -1769,6 +1772,10 @@ impl From<&Blocking> for raw::Blocking {
                 .collect()
         };
         Self {
+            // A bool, true or false, as `block_report` (decision 406). A read sent back writes
+            // `enabled = true`, which an older build refuses: the downgrade of
+            // `manual/configuration.md` takes the key out.
+            enabled: Some(checked.enabled),
             refresh_hours: Some(
                 u32::try_from(checked.refresh.as_secs() / 3600).unwrap_or(REFRESH_HOURS),
             ),
@@ -2102,6 +2109,32 @@ url = "https://lists.example.com/l.txt"
             .to_string();
         assert!(said.contains("answer_ttl_seconds"), "{said}");
         assert!(said.contains("86401"), "{said}");
+    }
+
+    /// Blocking is on unless the file turns it off. The setting reads back as the bool it is, on
+    /// included. A value that is not a bool is refused with the key.
+    ///
+    /// Breaks it: read the key with another default, or leave it out of `From`.
+    #[test]
+    fn enabled_is_on_by_default() {
+        assert!(checked("").unwrap().enabled());
+        assert!(checked("enabled = true").unwrap().enabled());
+        let off = checked("enabled = false").unwrap();
+        assert!(!off.enabled());
+        assert_eq!(
+            raw::Blocking::from(&off).enabled,
+            Some(false),
+            "off does not read back as the default"
+        );
+        assert_eq!(
+            raw::Blocking::from(&Blocking::default()).enabled,
+            Some(true),
+            "on reads back as true"
+        );
+        let refused = toml::from_str::<raw::Blocking>("enabled = \"no\"")
+            .expect_err("a word is not a bool")
+            .to_string();
+        assert!(refused.contains("enabled"), "{refused}");
     }
 
     /// The TXT report is on unless the file turns it off.
