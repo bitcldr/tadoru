@@ -1568,12 +1568,13 @@ stopped, such as `tadoru config rollback` or `tadoru restore`, is warned of at t
 those two commands print a line too.
 
 `GET /api/blocking` gives `enabled` as `true` or `false`. A `PATCH` of `true` or `false` writes the
-key, and a `PATCH` of `null` takes it out, so the default `true` applies. A save of the console
-sends the whole form, so it writes `enabled = true` into a file that left it out.
+key, and a `PATCH` of `null` takes it out, so the default `true` applies. The console sends only
+the settings that change, so it writes the key only when somebody changes it. A whole read sent
+back with `PATCH`, as a script can do, writes `enabled = true` into a file that left it out.
 
 - Before you install an older build, remove `enabled` from `blocking.toml`, whatever it says. An
-  older build refuses the key, so it refuses the file, and an ordinary save of the console writes
-  it. Where it was `false`, turn blocking off on the older build another way: the switch after its
+  older build refuses the key, so it refuses the file. A change of the setting in the console
+  writes the key, and so does a whole read sent back with `PATCH`. Where it was `false`, turn blocking off on the older build another way: the switch after its
   start, or `bypass = ["0.0.0.0/0", "::/0"]`.
 
 `bypass = ["0.0.0.0/0", "::/0"]` does the same, but it reads as a rule for some clients. Write
