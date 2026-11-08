@@ -204,11 +204,25 @@ const LANDED_FRAME = [
   "settings.access.empty",
   "settings.access.nobody.allow_recursion",
   "settings.access.nobody.encrypted_allow_recursion",
+  "settings.access.nobody.api_trust",
   "settings.access.bang",
   "settings.access.line.allow",
   "settings.access.line.deny",
 ]
 const LANDED_FIELDS = ["server.forwarder_timeout_ms", "server.forwarder_retries"]
+
+// A viewer, the review list and a field in conflict show an empty access list
+// as the words of its key, such as "Nobody can use the resolver.", in place of
+// "Not set" (lib/drafts/values.ts, valueShape).
+test("each access field has the words of an empty list", () => {
+  const access = FIELDS.filter((field) => field.kind === "access")
+  assert.ok(access.length > 0)
+  for (const field of access) {
+    const key = `settings.access.nobody.${field.key}`
+    assert.ok(LANDED_FRAME.includes(key), key)
+    assert.equal(typeof english(key), "string", key)
+  }
+})
 
 test("each landed key of the new settings has the text of the table", () => {
   const rows = new Map(taskWordsTable(NEW_SETTINGS).map(([key, text, last]) => [key, [text, last]]))

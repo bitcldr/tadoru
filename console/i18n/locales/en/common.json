@@ -323,7 +323,8 @@
       "empty": "No entries.",
       "nobody": {
         "allow_recursion": "Nobody can use the resolver.",
-        "encrypted_allow_recursion": "Nobody can use the encrypted resolver."
+        "encrypted_allow_recursion": "Nobody can use the encrypted resolver.",
+        "api_trust": "The console and the API trust no proxy."
       },
       "bang": "Pick Deny in place of a ! before the address.",
       "line": {
@@ -920,7 +921,7 @@
       "api_trust": {
         "label": "Trusted API proxies",
         "short": "The reverse proxies whose client header the console address and the API address believe.",
-        "help": "The reverse proxies whose client header the console address and the API address believe, one address or subnet on each line. Up to 16, and empty by default."
+        "help": "The reverse proxies whose client header the console address and the API address believe. Each row allows or denies an address or a subnet. For each machine, the row with the longest prefix that holds it decides, so the order of the rows does not count. For example, allow 192.168.1.0/28 and deny 192.168.1.6: then 192.168.1.6 counts as a client, not as a proxy. A deny row must take a range out of a wider allow row, and the limit of 16 counts deny rows too. The list is empty by default, so the console and the API trust no proxy. A trusted machine can choose the address that its failed logins count under, so name the reverse proxies alone, by address or by their own small subnet. The server refuses allow rows that together hold every address of a family, such as 0.0.0.0/0, even with a deny row inside. It does not refuse a wide subnet such as 2000::/3, which lets almost any machine choose its address. A proxy that a deny row or a removal takes out loses its open connections at their next request. Then every user behind it counts under the address of the proxy."
       },
       "api_client_header": {
         "label": "API client header",
