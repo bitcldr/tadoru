@@ -1744,6 +1744,59 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     }
 
+    /// `record_expiry` of the read of one zone: `false` where `zone.toml` names none, and the key
+    /// once a `PATCH` writes it, so the console knows whether to offer the field. The list and a stub
+    /// carry none. Breaks: read the key from `[zones]` or give it a stub.
+    #[tokio::test]
+    async fn the_read_of_a_zone_gives_its_record_expiry() {
+        let (_dir, router, _manager) = four_zones_as(Role::Operator);
+        let key = |value: &serde_json::Value| value["record_expiry"].clone();
+        assert_eq!(
+            key(&row(&router, "static-zone").await),
+            serde_json::json!(false)
+        );
+        let (_, _, list) = call(&router, get("/api/zones")).await;
+        assert!(!list.contains("record_expiry"), "{list}");
+        let (status, _, answer) = call(
+            &router,
+            patch("static-zone", r#"{"record_expiry": true}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            key(&row(&router, "static-zone").await),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            key(&row(&router, "dynamic-zone").await),
+            serde_json::json!(false),
+            "another zone keeps its own key"
+        );
+        let (status, _, answer) = call(
+            &router,
+            patch("static-zone", r#"{"record_expiry": null}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            key(&row(&router, "static-zone").await),
+            serde_json::json!(false)
+        );
+
+        let body = r#"{"id": "corp-example", "name": "corp.example", "kind": "stub",
+                       "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}"#;
+        let (status, _, answer) = call(&router, post(body, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let stub = row(&router, "corp-example").await;
+        assert!(stub.get("record_expiry").is_none(), "{stub}");
+        let (status, _, answer) = call(
+            &router,
+            patch("corp-example", r#"{"record_expiry": false}"#, &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
+
     /// A stub with `primaries` gets a `zone.toml` alone, with its primaries, in one revision, and
     /// it is a learned stub. Each primary goes in as one TOML string.
     #[tokio::test]

@@ -102,6 +102,14 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub ns_ttl: Option<NsTtlRow>,
+    /// Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`,
+    /// `false` where the file names none. Only such a zone reads the mark `;expires=` of its
+    /// files, and in any other zone that text is a comment. Present for a primary zone on
+    /// `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
+    /// such key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub record_expiry: Option<bool>,
 }
 
 /// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
@@ -357,7 +365,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -423,6 +431,7 @@ pub async fn one(
                         .zone_defaults()
                         .ns_lifetime(zone.overrides()),
                 });
+                row.record_expiry = zone.map(zone::Zone::record_expiry);
                 // The row of the apex, from the copy that the witness stores at each change of
                 // its rows, so the read takes no lock that a writer holds through its sync.
                 if let Some((first, served)) =
@@ -508,6 +517,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         served_serial: None,
         first_serial: None,
         ns_ttl: None,
+        record_expiry: None,
     }
 }
 
@@ -719,6 +729,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         served_serial: None,
         first_serial: None,
         ns_ttl: None,
+        record_expiry: None,
     }
 }
 

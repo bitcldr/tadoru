@@ -2745,6 +2745,11 @@ impl ConfigManager {
     /// Whether the records and the apex of `zone` in `files` match those of `parent`, so a
     /// journal made since the parent applies to them. The rest of `zone.toml`, such as the update
     /// policy, changes no record. Review found a comment in `zone.toml` that made a zone unmarked.
+    /// `record_expiry` changes how a `;expires=` mark of the records reads, as a time or as the
+    /// text of a comment, and not which records they hold, so the journal still applies: it
+    /// states the notes of each record that it names, and the replay keeps the notes of the files
+    /// for every other record. The bound of the text does change with it, so the room of a
+    /// generation keys that bound by the `zone.toml` as staged (`room.rs`, RE-C-001).
     /// With no parent, every zone has changed, and so has a zone that only one of the two holds.
     /// The write path and the recovery of a staged generation both ask this.
     ///

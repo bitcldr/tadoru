@@ -615,9 +615,11 @@ impl ConfigManager {
     /// bound. A zone that the snapshot serves stopped, one that `marks` lists as unmarked, one that
     /// this process holds stopped or at its files, and one whose head did not settle count one
     /// whole master file. The bound of a zone that `unchanged` says the generation leaves as the
-    /// running revision `parent` holds it takes the digests of its files from `parent`, so the
-    /// bound that the writers carry needs no count. Any other zone hashes its two files. A bound
-    /// counted here is kept for the next count only with `keep`, which a dry run does not give.
+    /// running revision `parent` holds it takes the digest of its records from `parent`, so the
+    /// bound that the writers carry needs no count. Its `zone.toml` is always hashed as staged:
+    /// `record_expiry` changes how the records read, and so their bound, while the journal still
+    /// replays. Any other zone hashes its two files. A bound counted here is kept for the next
+    /// count only with `keep`, which a dry run does not give.
     fn generation_set(
         &self,
         keep: bool,
@@ -643,25 +645,39 @@ impl ConfigManager {
                 .map(|entry| (entry.path.as_path(), entry.digest))
                 .collect::<HashMap<&Path, [u8; 32]>>()
         });
+        let staged = |path: &Path| -> [u8; 32] {
+            files
+                .get(path)
+                .map_or([0; 32], |(bytes, _)| sha2::Sha256::digest(bytes).into())
+        };
         let digest = |zone: &zone::ZoneId, name: &str| {
             let path = path_of(zone, name);
             if unchanged(zone)
+                && name != crate::zones::META
                 && let Some(digest) = recorded
                     .as_ref()
                     .and_then(|recorded| recorded.get(path.as_path()))
             {
                 return *digest;
             }
-            files
-                .get(&path)
-                .map_or([0; 32], |(bytes, _)| sha2::Sha256::digest(bytes).into())
+            staged(&path)
+        };
+        // Whether the generation reads the records of `zone` as `parent` does: unchanged, and with
+        // the same `zone.toml`, whose `record_expiry` decides how a mark reads (RE-C-001).
+        let same_reading = |zone: &zone::ZoneId| {
+            let meta = path_of(zone, crate::zones::META);
+            unchanged(zone)
+                && recorded
+                    .as_ref()
+                    .and_then(|recorded| recorded.get(meta.as_path()))
+                    .is_some_and(|digest| *digest == staged(&meta))
         };
         let mut total = files.values().fold(0u64, |total, (bytes, _)| {
             total.saturating_add(length(bytes))
         });
         // A lower bound of the count of the running revision, which needs no live snapshot: its
         // files, and the term of each zone that this generation leaves as it was, with the same
-        // base, which is the same term in both counts. A zone that the generation changes counts
+        // base and the same reading, which is the same term in both counts. A zone that the generation changes counts
         // nothing in it, so it never passes the true count of the running revision.
         let mut parent_floor = parent.map(|parent| {
             parent
@@ -808,7 +824,7 @@ impl ConfigManager {
                 None => past_file(caps.file, file(&zone)),
             };
             total = total.saturating_add(room);
-            if unchanged(&zone) && parent_base(&zone) == Some(marked.base) {
+            if same_reading(&zone) && parent_base(&zone) == Some(marked.base) {
                 parent_floor = parent_floor.map(|floor| floor.saturating_add(room));
             }
         }
