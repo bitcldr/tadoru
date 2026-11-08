@@ -4447,16 +4447,16 @@ impl DnsService {
     /// a time, so a round stays inside that bound. It reads and writes no answer cache. First it
     /// drops the links of every chain store at and below the suffix, so a Bogus link that an earlier
     /// probe stored does not decide this one. While the entry acts, no answer reads those links.
-    /// The drop moves the flush epoch of each chain store (`resolver::Chain::flush`), so neither
-    /// the probe nor any chase after it uses a chain reply from before it. It also moves the count
-    /// of flushes of the whole server before and after, as a flush of the cache does, because a
-    /// chase keeps parent states that carry no epoch of their own, and only that count stops it
-    /// from writing a child from them (decision 387). The cost: each probe ends every hold of a
-    /// chase, and the resolutions in flight at that moment store nothing. That happens about every
-    /// 5 minutes for each entry with `probe` on, and only while such an entry is active. Task 4g
-    /// of `11-console-parity/05-resolver-and-forwarders.md` would fence the chain stores alone.
-    /// Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that a
-    /// revision drops before its end counts nothing.
+    /// The drop moves the flush epoch of every chain store of the policy, and marks every store as
+    /// flushing until the last removal ends (`resolver::Chain::flush_all`). So neither the probe
+    /// nor any chase after it uses a chain reply from before it. And no chase stores a link that
+    /// rests on what it read of a chain store before the drop, a reply, a link or a state it kept,
+    /// because each carries the epoch of its store (11.05 task 4g). That holds in every chain store
+    /// of the policy, for names outside the suffix too. A link that rests on evidence read after
+    /// the drop is stored. The count of flushes of the whole server does not move, so the holds of
+    /// chases stand, and the answer cache and the walk keep the writes of the resolutions in
+    /// flight. Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that
+    /// a revision drops before its end counts nothing.
     ///
     /// A probe whose trust moved while it ran decides nothing, and is Failed. At its start it notes
     /// what it rests on ([`ProbeTrust`]): the route it asks, with its servers, its trust epoch and
@@ -4488,15 +4488,10 @@ impl DnsService {
             return Probed::Skipped;
         };
         let below = cached::Flush::Below(suffix.clone());
-        // Each store moves its own flush epoch, which fences the chain replies of before the drop.
-        // The count of the server moves too, as at a flush of the cache, because the parent states
-        // that a chase keeps carry no epoch: only that count stops a chase of before the drop from
-        // writing a child from them (decision 387).
-        self.flushes.moved();
-        for chain in policy.chain_stores() {
-            chain.flush(&below);
-        }
-        self.flushes.moved();
+        // Each store moves its own flush epoch, which fences the chain replies, the links and the
+        // kept parent states of before the drop. One mark over every store, so a child of a store
+        // that the drop passed cannot rest on a parent of one that it has not reached yet.
+        resolver::Chain::flush_all(policy.chain_stores(), &below);
         // A real count of the server's flushes, so the probe's own writes stop where a flush of
         // the cache comes while it runs.
         let seen = (self.flushes.seen(), &self.flushes);
@@ -4815,7 +4810,7 @@ impl DnsService {
                 .sum(),
             // Every store: the ordinary route's, and the one each `[[forward]]` proves its own
             // links in (`07-dnssec-validation/01-chain-of-trust.md`).
-            links: policy.chain_stores().map(|chain| chain.flush(flush)).sum(),
+            links: resolver::Chain::flush_all(policy.chain_stores(), flush),
         };
         let reach = match flush {
             cached::Flush::Name(_) => cache::telemetry::REACH_NAME,
@@ -24200,12 +24195,12 @@ mod tests {
         );
     }
 
-    /// The probe of a negative trust anchor moves the count of flushes of the whole server, so a
-    /// chase hold written before it ends (11.05 task 4c, decision 387). This is the cost that
-    /// 04-trust-anchors.md states, and task 4g would turn it round: the hold would then stand.
-    /// Break: drop the move of the count around the probe's flush, and the hold stands.
+    /// The probe of a negative trust anchor fences the chain stores alone, so a chase hold written
+    /// before it still stands after it, and the count of flushes of the server does not move (11.05
+    /// task 4g, CR-A-001). Control: a flush of the cache then ends the hold. Break: move the count
+    /// around the probe's flush again, as decision 387 did, and the hold ends at the probe.
     #[tokio::test]
-    async fn a_probe_ends_the_chase_holds() {
+    async fn a_probe_leaves_the_chase_holds() {
         let (service, _, _, _, _, _, _) = flushed_forwarding().await;
         let now = Instant::now();
         let before = service.flushes.seen();
@@ -24227,14 +24222,17 @@ mod tests {
         assert!(service.holds.hold(key.clone(), hold, now, |_| true));
         let suffix = Name::from_text("example").unwrap();
         let _ = service.probe(&suffix).await;
-        assert!(service.flushes.since(before), "the count of flushes moved");
-        assert!(
+        assert!(!service.flushes.since(before), "the count of flushes stood");
+        let read = || {
             service
                 .holds
                 .read(&key, Vec::new, &service.flushes, Instant::now())
-                .is_none(),
-            "the hold of before the probe ended"
-        );
+        };
+        assert!(read().is_some(), "the hold of before the probe stands");
+        service.flush(&cached::Flush::Name(
+            Name::from_text("other.example").unwrap(),
+        ));
+        assert!(read().is_none(), "control: a flush of the cache ends it");
     }
 
     /// A chain question.

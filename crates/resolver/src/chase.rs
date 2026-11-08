@@ -21,7 +21,7 @@ use tadoru_core::{
 
 use crate::alias_chain::{ChainEnd, implies_alias};
 use crate::anchors::{Anchors, TrustAnchors};
-use crate::chain::{Above, Chain, Fence, Grounds, Link, Proved, ReplyBound};
+use crate::chain::{Above, Chain, Epoch, Fence, Grounds, Link, Proved, ReplyBound};
 use crate::delegation::Signer;
 use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
@@ -300,17 +300,24 @@ impl Kept {
     fn unproved(zone: Zone, now: Instant) -> Self {
         Self {
             zone,
-            basis: Basis { ends: Some(now) },
+            basis: Basis {
+                ends: Some(now),
+                fence: Fence::default(),
+            },
         }
     }
 }
 
-/// What a state rests on, which a state proved from it inherits: when its proof ends.
+/// What a state rests on, which a state proved from it inherits: when its proof ends, and the
+/// epochs of the stores whose evidence it was read or proved from.
 #[derive(Debug, Clone, Default)]
 struct Basis {
     /// When the proof ends. A zone proved from this state lives no longer (11.05 task 4e). `None`
     /// where nothing bounds it.
     ends: Option<Instant>,
+    /// The epochs of the evidence, each read before that evidence was read. A zone proved from
+    /// this state is not stored where a flush of one of those stores came since (11.05 task 4g).
+    fence: Fence,
 }
 
 /// A zone just established.
@@ -334,6 +341,15 @@ impl Established {
             lives,
             parent: None,
             above: Basis::default(),
+        }
+    }
+
+    /// The Bogus of DS evidence whose signer is outside: signed across a cut, or by a name that is
+    /// no zone. It rests on `fence`, the fence of what says so, and on no parent.
+    fn across(fence: Fence) -> Self {
+        Self {
+            above: Basis { ends: None, fence },
+            ..Self::alone(Zone::Bogus(Fault::SignerOutside), None)
         }
     }
 
@@ -1062,40 +1078,48 @@ impl Chase {
         false
     }
 
-    /// Whether a cut that a store or this chase knows lies strictly between `zone` and `parent`. DS
-    /// evidence for the zone is then the data of that cut's zone, and a signature by `parent`
-    /// over it is a replay.
+    /// A cut that a store or this chase knows strictly between `zone` and `parent`, with the fence
+    /// of what says it is there. DS evidence for the zone is then the data of that cut's zone, and
+    /// a signature by `parent` over it is a replay.
     fn crosses_a_cut(
         &self,
         zone: &Name<'static>,
         parent: &Name<'static>,
         trust: &Trust<'_>,
         now: Instant,
-    ) -> bool {
+    ) -> Option<Fence> {
         let mut at = zone.parent().map(Name::into_owned);
         while let Some(name) = at {
             if name == *parent {
-                return false;
+                return None;
             }
-            if self.is_cut(&name, trust, now) {
-                return true;
+            if let Some(fence) = self.cut_at(&name, trust, now) {
+                return Some(fence);
             }
             at = name.parent().map(Name::into_owned);
         }
-        false
+        None
     }
 
     /// Whether a store, or this chase, knows a zone cut at `name`.
     fn is_cut(&self, name: &Name<'static>, trust: &Trust<'_>, now: Instant) -> bool {
-        let zone = |link: &Link| !matches!(link, Link::Inside { .. });
-        trust.cuts.is_some_and(|cuts| cuts.is_cut(name))
-            || self
-                .zones
-                .get(name)
-                .is_some_and(|kept| !matches!(kept.zone, Zone::Inside(_)))
-            || (trust.chains)(name)
-                .get(name, now)
-                .is_some_and(|proved| zone(proved.link()))
+        self.cut_at(name, trust, now).is_some()
+    }
+
+    /// The fence of what knows a zone cut at `name`, where something does: the walk's cuts, which
+    /// the count of the server fences alone, a zone this chase keeps, or the link of a store, read
+    /// in the epoch of that store (11.05 task 4g).
+    fn cut_at(&self, name: &Name<'static>, trust: &Trust<'_>, now: Instant) -> Option<Fence> {
+        if trust.cuts.is_some_and(|cuts| cuts.is_cut(name)) {
+            return Some(Fence::default());
+        }
+        if let Some(kept) = self.zones.get(name)
+            && !matches!(kept.zone, Zone::Inside(_))
+        {
+            return Some(kept.basis.fence.clone());
+        }
+        let proved = (trust.chains)(name).get(name, now)?;
+        (!matches!(proved.link(), Link::Inside { .. })).then(|| fence_of(proved.epoch()))
     }
 
     /// The zone state of `name`, following `Inside` up to the apex that holds it, with that apex.
@@ -1106,16 +1130,26 @@ impl Chase {
         now: Instant,
     ) -> Result<(Name<'static>, Kept), Need> {
         let mut at = name.clone();
+        // The fences of the `Inside` states followed on the way, which the state found rests on too
+        // (review CE-A-001).
+        let mut followed = Fence::default();
         loop {
-            let kept = self.establish_kept(&at, trust, now)?;
+            let mut kept = self.establish_kept(&at, trust, now)?;
             match &kept.zone {
                 // Strictly above, so the walk up ends.
-                Zone::Inside(apex) if *apex != at && at.is_subdomain_of(apex) => at = apex.clone(),
-                Zone::Inside(_) => {
-                    let zone = Zone::Bogus(Fault::SignerOutside);
-                    return Ok((at, Kept { zone, ..kept }));
+                Zone::Inside(apex) if *apex != at && at.is_subdomain_of(apex) => {
+                    followed.join(&kept.basis.fence);
+                    at = apex.clone();
                 }
-                _ => return Ok((at, kept)),
+                Zone::Inside(_) => {
+                    kept.zone = Zone::Bogus(Fault::SignerOutside);
+                    kept.basis.fence.join(&followed);
+                    return Ok((at, kept));
+                }
+                _ => {
+                    kept.basis.fence.join(&followed);
+                    return Ok((at, kept));
+                }
             }
         }
     }
@@ -1231,7 +1265,8 @@ impl Chase {
         // the store of a reply the link rests on, since its leader began to ask: the probe of a
         // negative trust anchor flushes the links below its name that way. The store checks both
         // under the lock of its write (11.05 task 4f), the link under an anchor included.
-        let mut fence = Fence::default();
+        // The epochs of its own replies, and of what the state above it rests on (11.05 task 4g).
+        let mut fence = rests.fence;
         for bound in self.evidence(zone) {
             fence.add(bound.epoch());
         }
@@ -1257,12 +1292,19 @@ impl Chase {
         }
         // What the store holds is what this chase uses, so both judge by one expiry. A link the
         // store refused, such as one whose parent another route holds, lives for this chase alone.
+        // A link read back rests on the store it was read in, and on what this chase proved it
+        // from.
         let kept = match chain.get(zone, now) {
-            Some(proved) => kept_of(&proved, trust),
+            Some(proved) => {
+                let mut kept = kept_of(&proved, trust);
+                kept.basis.fence.join(&fence);
+                kept
+            }
             None => Kept {
                 zone: state,
                 basis: Basis {
                     ends: Some(now + lives),
+                    fence,
                 },
             },
         };
@@ -1435,14 +1477,15 @@ impl Chase {
             };
             return Ok(Established::under(state, None, apex, kept.basis));
         };
-        let outside = || Established::alone(Zone::Bogus(Fault::SignerOutside), None);
-        if self.crosses_a_cut(zone, &parent, trust, now) {
-            return Ok(outside());
+        if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
+            return Ok(Established::across(fence));
         }
         let Kept { zone: above, basis } = self.establish_kept(&parent, trust, now)?;
         let keys = match above {
             Zone::Secure { keys, .. } => keys,
-            Zone::Inside(_) => return Ok(outside()),
+            // No child hangs under a name that is no zone, but the Bogus rests on the state that
+            // says so (review CE-C-001).
+            Zone::Inside(_) => return Ok(Established::across(basis.fence)),
             other => return Ok(Established::under(other, None, parent, basis)),
         };
         // The key set is asked for before the DS set is checked, so a chase that goes on after
@@ -1515,14 +1558,15 @@ impl Chase {
             };
             return Ok(Established::under(state, None, apex, basis));
         };
-        let outside = || Established::alone(Zone::Bogus(Fault::SignerOutside), None);
-        if self.crosses_a_cut(zone, &parent, trust, now) {
-            return Ok(outside());
+        if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
+            return Ok(Established::across(fence));
         }
         let Kept { zone: above, basis } = self.establish_kept(&parent, trust, now)?;
         let keys = match above {
             Zone::Secure { keys, .. } => keys,
-            Zone::Inside(_) => return Ok(outside()),
+            // No child hangs under a name that is no zone, but the Bogus rests on the state that
+            // says so (review CE-C-001).
+            Zone::Inside(_) => return Ok(Established::across(basis.fence)),
             other => return Ok(Established::under(other, None, parent, basis)),
         };
         let proved = |proof: Proof, parent: Name<'static>| -> Established {
@@ -1668,14 +1712,23 @@ fn secure(keys: ZoneKeys, lives: Duration, now: Instant) -> Zone {
     }
 }
 
-/// The state of a link the store holds, which rests on that link until it ends.
+/// The state of a link the store holds, which rests on that link until it ends, and on the epoch
+/// of the store it was read in.
 fn kept_of(proved: &Proved, trust: &Trust<'_>) -> Kept {
     Kept {
         zone: state_of(proved.link(), proved.expires_at(), trust),
         basis: Basis {
             ends: Some(proved.expires_at()),
+            fence: fence_of(proved.epoch()),
         },
     }
+}
+
+/// A fence of the one epoch `epoch`.
+fn fence_of(epoch: &Epoch) -> Fence {
+    let mut fence = Fence::default();
+    fence.add(epoch);
+    fence
 }
 
 /// The state of a link the store holds.
@@ -2369,30 +2422,28 @@ mod tests {
         }
     }
 
-    /// A child is not stored from a parent state that the chase read before a flush (11.05 task
-    /// 4c, decision 387, review CR-C2-001). The store holds `example` as Insecure, and the chase
-    /// reads it for the first set of the answer. On the SOA question of the second set, between
-    /// that read and the write of `sub.example`, the test flushes `example` as the probe of a
-    /// negative trust anchor does, with the count of the server moved before and after, and puts
-    /// `example` back. The chase proves `sub.example` Insecure from the state it kept, and the
-    /// store holds no link of `sub.example`. Control: no flush, and the link is stored. Break: the
-    /// flush without the move of the count, and the link is stored after it.
+    /// A child is not stored from a parent state that the chase read before a flush of its store,
+    /// where the flush puts the parent back before the write (11.05 tasks 4c and 4g, decision 387,
+    /// reviews CR-C2-001 and CR-A-001). The store holds `example` Insecure, and the chase reads it
+    /// for the first set of the answer. At the SOA question of the second set, between that read
+    /// and the write of `sub.example`, the test flushes `example` as the probe of a negative trust
+    /// anchor does, and puts `example` back: Insecure, or Secure as a probe that proved it finds it.
+    /// The flush moves the epoch of the store alone, or the count of the server too. The chase
+    /// proves `sub.example` Insecure from the state it kept, and the store holds no link of
+    /// `sub.example`. Control: no flush, and the link is stored. Break: give a state that the chase
+    /// read from the store an empty fence (`kept_of`), and the cases with the epoch alone store it.
     #[test]
-    fn a_child_of_a_parent_state_of_before_a_flush_is_not_stored() {
+    fn a_child_of_a_parent_flushed_and_proved_again_is_not_stored() {
         let now = Instant::now();
-        let insecure = |world: &World| {
-            assert!(world.chain.insert(
-                name("example"),
-                Link::Insecure(Unsigned::Proved),
-                Duration::from_secs(300),
-                Above::Anchor,
-                Grounds::NONE,
-                now,
-            ));
-        };
-        for flushed in [false, true] {
+        let cases = [
+            (None, false),
+            (Some(false), false),
+            (Some(true), false),
+            (Some(false), true),
+            (Some(true), true),
+        ];
+        for (flushed, secure) in cases {
             let mut world = World::new();
-            insecure(&world);
             for (owner, apex) in [("a.example", "example"), ("b.sub.example", "sub.example")] {
                 let reply = message(
                     owner,
@@ -2403,6 +2454,24 @@ mod tests {
                 );
                 world.reply(owner, RecordType::SOA, reply);
             }
+            let world = world;
+            let put = |secure: bool| {
+                let link = match secure {
+                    true => secure_link(&world.example),
+                    false => Link::Insecure(Unsigned::Proved),
+                };
+                let lives = Duration::from_secs(300);
+                let under = Above::Anchor;
+                assert!(world.chain.insert(
+                    name("example"),
+                    link,
+                    lives,
+                    under,
+                    Grounds::NONE,
+                    now
+                ));
+            };
+            put(false);
             let reply = message(
                 "a.example",
                 RecordType::A,
@@ -2413,43 +2482,45 @@ mod tests {
             let flushes = tadoru_core::Flushes::default();
             let lookup = |_: &Name<'_>| &world.chain;
             let trust = Trust {
-                anchors: &world.anchors,
-                chains: &lookup,
-                cuts: None,
-                wall: world.wall,
-                negative: &world.negative,
-                system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
-                support: Support::default(),
-                failure_ttl: Duration::from_secs(60),
                 seen: Some((flushes.seen(), &flushes)),
+                ..world.trust(&lookup, world.wall)
             };
             let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
             let barrier = question("b.sub.example", RecordType::SOA);
             let mut crossed = false;
-            let ended = loop {
-                match chase.next(&trust, now) {
-                    Chased::Ask(asked) => {
-                        if flushed && asked == barrier {
-                            flushes.moved();
-                            world
-                                .chain
-                                .flush(&tadoru_core::cached::Flush::Below(name("example")));
-                            flushes.moved();
-                            insecure(&world);
-                            crossed = true;
-                        }
-                        let key = (asked.name.clone(), asked.qtype);
-                        chase.hear(&asked, world.replies.get(&key), None);
+            let ended = world.drive(
+                &mut chase,
+                &trust,
+                now,
+                |_| None,
+                |asked| {
+                    let Some(counted) = flushed.filter(|_| *asked == barrier) else {
+                        return;
+                    };
+                    if counted {
+                        flushes.moved();
                     }
-                    other => break other,
-                }
-            };
-            assert!(matches!(ended, Chased::Done(_)), "{flushed}: {ended:?}");
-            assert_eq!(crossed, flushed, "the barrier was crossed");
+                    world
+                        .chain
+                        .flush(&tadoru_core::cached::Flush::Below(name("example")));
+                    if counted {
+                        flushes.moved();
+                    }
+                    put(secure);
+                    crossed = true;
+                },
+            );
+            let case = format!("{flushed:?} {secure}");
+            assert!(matches!(ended, Chased::Done(_)), "{case}: {ended:?}");
+            assert_eq!(
+                crossed,
+                flushed.is_some(),
+                "{case}: the barrier was crossed"
+            );
             assert_eq!(
                 world.chain.get(&name("sub.example"), now).is_some(),
-                !flushed,
-                "{flushed}: the link of sub.example"
+                flushed.is_none(),
+                "{case}: the link of sub.example"
             );
         }
     }
@@ -2461,6 +2532,236 @@ mod tests {
             .find(|set| set.rtype() == RecordType::DNSKEY)
             .unwrap();
         Link::Secure { keys }
+    }
+
+    /// A Bogus link that DS evidence signed across a cut makes is not stored where the store that
+    /// says the cut is there was flushed between the read of the cut and the write (11.05 task 4g,
+    /// CE-P-002). The cut, `sub.example` Secure, is in a store of its own, and every other link in
+    /// the store of the world. The DS set of `x.sub.example` is signed by `example`, a replay across
+    /// the cut. The chase runs on a thread and pauses before the write of `x.sub.example`. There the
+    /// test flushes the store of the cut and puts the cut back, which leaves the store of the write
+    /// and its epoch as they were. The verdict is Bogus, and the store holds no link of
+    /// `x.sub.example`. Control: no flush, and the Bogus link is stored. Break: `cut_at` gives an
+    /// empty fence for a link of a store, and the Bogus link is stored after the flush.
+    #[test]
+    fn a_bogus_link_from_a_cut_of_before_a_flush_is_not_stored() {
+        let now = Instant::now();
+        let deep = name("x.sub.example");
+        for flushed in [false, true] {
+            let mut world = World::new();
+            let sub = Signed::new("sub.example");
+            let target = Signed::new("x.sub.example");
+            let replayed = world.example.sign(vec![target.ds()]);
+            world.answer("x.sub.example", RecordType::DS, replayed);
+            world.answer("x.sub.example", RecordType::DNSKEY, target.key_set());
+            let world = world;
+            let cuts = Chain::default();
+            let put = || {
+                let link = secure_link(&sub);
+                let under = Above::Anchor;
+                assert!(cuts.insert(name("sub.example"), link, HOUR, under, Grounds::NONE, now));
+            };
+            put();
+            let reply = message(
+                "www.x.sub.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                target.sign(vec![a("www.x.sub.example")]),
+                vec![],
+            );
+            let ended = std::thread::scope(|scope| {
+                let pause = crate::chain::pause::Pause::before_write(&world.chain, &deep);
+                let chasing = scope.spawn(|| {
+                    let sub_example = name("sub.example");
+                    let lookup = |zone: &Name<'_>| match *zone == sub_example {
+                        true => &cuts,
+                        false => &world.chain,
+                    };
+                    let trust = world.trust(&lookup, world.wall);
+                    let mut chase =
+                        Chase::new(&reply, &reply.questions[0], Speaker::Zone(deep.clone()));
+                    world.drive(&mut chase, &trust, now, |_| None, |_| {})
+                });
+                pause.reached();
+                if flushed {
+                    cuts.flush(&tadoru_core::cached::Flush::Below(name("sub.example")));
+                    put();
+                }
+                pause.release();
+                chasing.join().unwrap()
+            });
+            let Chased::Done(verdict) = ended else {
+                panic!("{flushed}: the chase ended with {ended:?}");
+            };
+            assert_eq!(verdict.validation, Validation::Bogus(Fault::SignerOutside));
+            assert_eq!(
+                world
+                    .chain
+                    .get(&deep, now)
+                    .map(|proved| proved.link().clone()),
+                (!flushed).then_some(Link::Bogus(Fault::SignerOutside)),
+                "{flushed}: the link of x.sub.example"
+            );
+        }
+    }
+
+    /// The DS evidence of `x.sub.example` in [`under_a_kept_inside`].
+    #[derive(Debug, Clone, Copy)]
+    enum Below {
+        /// A DS set signed by `sub.example`.
+        Signed,
+        /// An NSEC denial signed by `sub.example`.
+        Denied,
+        /// A NODATA reply with no proof, judged under the zone above it.
+        Unproved,
+    }
+
+    /// A chase that keeps `sub.example` as `Inside` `example`, read from the store, and then proves
+    /// `x.sub.example` from DS evidence that it hears after the question, as `below` says. Where
+    /// `flushed`, the test flushes `example` at that question, as the probe of a negative trust
+    /// anchor does, and puts `example` back Secure, as a probe that proved it finds it. The bound
+    /// of each reply is read when the chase hears it, after the flush, so the evidence of the child
+    /// itself is fresh. Answers the link that the store holds at `x.sub.example`.
+    fn under_a_kept_inside(below: Below, flushed: bool) -> Option<Link> {
+        let now = Instant::now();
+        let mut world = World::new();
+        let sub = Signed::new("sub.example");
+        let deep = Signed::new("x.sub.example");
+        let evidence = match below {
+            Below::Signed => message(
+                "x.sub.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                sub.sign(vec![deep.ds()]),
+                vec![],
+            ),
+            Below::Denied => message(
+                "x.sub.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                vec![],
+                sub.sign(vec![nsec(
+                    "x.sub.example",
+                    "z.sub.example",
+                    &[RecordType::NS],
+                )]),
+            ),
+            Below::Unproved => message(
+                "x.sub.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                vec![],
+                vec![],
+            ),
+        };
+        world.reply("x.sub.example", RecordType::DS, evidence);
+        let world = world;
+        let example = || {
+            let link = secure_link(&world.example);
+            assert!(world.chain.insert(
+                name("example"),
+                link,
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now
+            ));
+        };
+        example();
+        let inside = Link::Inside {
+            apex: name("example"),
+        };
+        let under = Above::Zone(&name("example"));
+        assert!(
+            world
+                .chain
+                .insert(name("sub.example"), inside, HOUR, under, Grounds::NONE, now)
+        );
+        let mut answers = sub.sign(vec![a("a.sub.example")]);
+        answers.extend(deep.sign(vec![a("www.x.sub.example")]));
+        let reply = message(
+            "a.sub.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            answers,
+            vec![],
+        );
+        let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+        let lookup = |_: &Name<'_>| &world.chain;
+        let trust = world.trust(&lookup, world.wall);
+        let barrier = question("x.sub.example", RecordType::DS);
+        let mut crossed = false;
+        let bound = |_: &Question<'_>| Some(ReplyBound::new(now + HOUR, &world.chain));
+        let ended = world.drive(&mut chase, &trust, now, bound, |asked| {
+            if flushed && *asked == barrier {
+                world
+                    .chain
+                    .flush(&tadoru_core::cached::Flush::Below(name("example")));
+                example();
+                crossed = true;
+            }
+        });
+        assert!(
+            matches!(ended, Chased::Done(_)),
+            "{below:?} {flushed}: {ended:?}"
+        );
+        assert_eq!(crossed, flushed, "{below:?}: the barrier was crossed");
+        world
+            .chain
+            .get(&name("x.sub.example"), now)
+            .map(|proved| proved.link().clone())
+    }
+
+    /// A Bogus child of a parent that the chase kept as `Inside` is not stored where a flush came
+    /// between the read of the parent and the write, though the evidence of the child is fresh
+    /// (11.05 task 4g, review CE-C-001). The DS set of `x.sub.example` is signed by `sub.example`,
+    /// which the chase read from the store as no zone, so `by_ds` makes the child Bogus. Control: no
+    /// flush, and the Bogus link is stored. Break: give that Bogus no fence (`Established::alone`
+    /// in the `Inside` arm of `by_ds`), and it is stored after the flush.
+    #[test]
+    fn a_bogus_child_by_ds_of_a_kept_inside_parent_is_not_stored_after_a_flush() {
+        let bogus = Some(Link::Bogus(Fault::SignerOutside));
+        assert_eq!(under_a_kept_inside(Below::Signed, false), bogus, "control");
+        assert_eq!(
+            under_a_kept_inside(Below::Signed, true),
+            None,
+            "after the flush"
+        );
+    }
+
+    /// The same for a denial: the NSEC proof of no DS at `x.sub.example` is signed by `sub.example`,
+    /// so `by_denial` makes the child Bogus (review CE-C-001). Control: no flush, and the Bogus
+    /// link is stored. Break: `Established::alone` in the `Inside` arm of `by_denial`.
+    #[test]
+    fn a_bogus_child_by_denial_of_a_kept_inside_parent_is_not_stored_after_a_flush() {
+        let bogus = Some(Link::Bogus(Fault::SignerOutside));
+        assert_eq!(under_a_kept_inside(Below::Denied, false), bogus, "control");
+        assert_eq!(
+            under_a_kept_inside(Below::Denied, true),
+            None,
+            "after the flush"
+        );
+    }
+
+    /// A child judged under the zone that `establish_apex` reaches through a kept `Inside` state
+    /// rests on that state too (11.05 task 4g, review CE-A-001). The DS reply of `x.sub.example`
+    /// holds no proof, so the chase judges it under the zone above, `sub.example`, which it kept as
+    /// `Inside` `example`, and reads `example` from the store after the flush: Secure, so the child
+    /// is Bogus. Control: no flush, and the Bogus link is stored. Break: drop the join of the fences
+    /// of the `Inside` states followed in `establish_apex`, and it is stored after the flush.
+    #[test]
+    fn a_bogus_child_under_a_followed_inside_state_is_not_stored_after_a_flush() {
+        let bogus = Some(Link::Bogus(Fault::RrsigsMissing));
+        assert_eq!(
+            under_a_kept_inside(Below::Unproved, false),
+            bogus,
+            "control"
+        );
+        assert_eq!(
+            under_a_kept_inside(Below::Unproved, true),
+            None,
+            "after the flush"
+        );
     }
 
     /// A child ends by the parent proof that the chase used, whatever parent link the store holds
