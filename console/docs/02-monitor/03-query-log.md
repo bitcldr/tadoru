@@ -129,14 +129,41 @@ shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text f
   `["stats", "top", "devices", "log", range]`. Over the items, the label of the group says
   "Busiest devices in this range". The list is only an offer: a failed read leaves it empty. A
   new range keeps the offer of the range before until its own read comes.
+- The top list gives addresses only, so the names come from `GET /api/clients`, through
+  `devicesQuery()` under `["settings", "clients"]`, which the devices page and the path panel read
+  too. The maintainer asked for this on 2026-11-07. `offeredDevices(addresses, policy)` in
+  `features/query-log/address.ts` gives each address its name with `nameAt`, by the first two
+  ranks of the server: an `addresses` entry that is the address (in the form of `addressForm`),
+  then the narrowest `subnets` entry that holds it. The third rank, `arrived_on`, picks by the
+  address of this server that a query came to, so an address alone cannot tell it. Such a device,
+  `default`, and every device while the read of the devices fails or is in flight, show the
+  address alone. The names are those of the running `clients.toml`, not those of the time of the
+  queries. The name is that of the device of the address that asked. Behind a sender that
+  `ecs_trust` lists, while `ecs_accept` is "trusted", the server names each query by the subnet of
+  its client subnet option, so the rows of that address can carry other names than the list.
+- Each item shows the name of the device, and the address under it as its description, in
+  `text-xs` and `muted-foreground` (`offerLines`). Both lines are in the mono face, as the device
+  column of the table shows the name and the address. A device with no name shows its address
+  alone, on one line.
 - The text of the field is free. The user can type any address, and the list shows only the
-  devices whose address holds the text. Where no device matches, the list says "No busy device
-  matches." The field keeps the text that the user typed. A close of the list never changes it.
+  devices whose name, in any case, or whose address holds the text (`offerMatches`, the `filter`
+  of the combobox). Where no device matches, the list says "No busy device matches." The field
+  keeps the text that the user typed. A close of the list never changes it.
 - The combobox holds no value. Base UI puts the text of the value back into the field when the
   list closes, so the field takes only the text of a typed key and of a pick (`takesText` in
   `features/query-log/address.ts`). `deviceOf` trims the text, and gives null for an empty field.
-- A pick of a device applies it at once, with no "Apply". Enter in the field, with no item
+- A pick of a device applies it at once, with no "Apply". It applies the address, and puts the
+  address in the field (`offerText`, the `itemToStringLabel` of the combobox), because the server
+  filters the log by the address, and the query string keeps it. Enter in the field, with no item
   highlighted, and "Apply" apply the text of the field. An empty field applies "Any device".
+- Where the text, trimmed and in any case, is the name of exactly one offered device, "Apply" and
+  Enter apply its address and put the address in the field (`appliedText`). Where two offered
+  devices have the name, such as one device with an IPv4 and an IPv6 address, or none has, the
+  text goes through as typed, and the check of `isAddress` refuses it.
+- The field shows the address in mono after a pick, as before, and not the name, because the
+  query string and the server filter by the address. A name that two offered devices share, or
+  that no offered device has, would still fail `isAddress` on the next "Apply". The table and the
+  path panel name the device of each row.
 - The check stays as before: the page checks `?device=` with `isAddress`. A text that is not one
   address marks the field invalid, and the error "Type one IPv4 or IPv6 address." goes under the
   whole row, named by `aria-describedby` of the field. The page reads nothing until the user
@@ -148,7 +175,7 @@ shadcn CLI adds. The maintainer asked for it on 2026-11-03, in place of a text f
   `components/ui/`.
 - Keyboard: Tab reaches the field, then "Apply". The down arrow opens the list and moves through
   the devices. Enter picks the device that is highlighted. Escape closes the list and keeps the
-  text. With the list closed, Enter applies the text.
+  text. With the list closed, Enter applies the text, through `appliedText`.
 - The field mounts again for each new `?device=`, so it shows the device of the address after a
   move, such as "Show queries of this device" in the path panel.
 
@@ -680,6 +707,10 @@ The lines that say what a result, a code or a step of the path means, with an ex
       example where it helps: a tip on the name of the column Result, a line under the result and
       under the code in the path panel, and the reason of dropped rows (the maintainer,
       2026-11-06, decision 241).
+- [x] Name the devices of the Device filter, at the request of the maintainer (2026-11-07): each
+      item shows the name from `GET /api/clients` and the address under it, the typed text
+      matches the name or the address, a pick still applies the address, and "Apply" with the
+      name of one offered device applies its address.
 
 ## Testing
 
@@ -693,7 +724,12 @@ The lines that say what a result, a code or a step of the path means, with an ex
 - `tests/lib/address-form.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one address.
 - `tests/features/query-log/address.test.ts`: `deviceOf` with spaces and an empty field. `takesText`
   with each reason of Base UI that the field takes, and with the reasons of a close, of Escape and
-  of a move in the list.
+  of a move in the list. `nameAt` with an address entry over two subnets, the narrowest subnet in
+  any order of the file, another form of an IPv6 address, a prefix of one address, and a device
+  that only `arrived_on` picks. `offeredDevices` with and without the devices. `offerLines` of a
+  named and of a bare device, `offerMatches` on the name in any case and on the address, and
+  `offerText`, which gives the address of a named device. `appliedText` with one match, a name
+  in another case, a name that two devices share, an address, and a name of no device.
 - `tests/lib/query-rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
 - `tests/features/query-log/paging.test.ts`: `pageRead` of the newest page sends no `to` and no
@@ -737,7 +773,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
   failed read of a page, and a refused cursor after a restore of the query log.
 - By hand, the device field: the list of the busiest devices, a typed address that the list does
   not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
-  that does not parse.
+  that does not parse. A named device shows its name over its address, a typed part of a name
+  keeps it in the list, and its pick puts the address in the field.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
   Tadoru of its own (DNS on port 5399, metrics off, one block rule, the accounts `admin`,
   `keeper` as `operator` and `watcher` as `viewer`, queries sent with `dig`). `pnpm serve:csp`
