@@ -55,15 +55,18 @@ Under them, the path of the test goes from top to bottom:
 1. "Device": the device that the search picked, such as "kids-tablet, picked by the address
    192.168.1.20". Under it, one line says whether the address is on the bypass list.
 2. "Group and policy": the group of the device, and whether blocking runs for it now, such as
-   "Group kids. Blocking runs".
+   "Group kids. Blocking runs". "Group kids. Blocking is off" means that blocking is off for every
+   device. The switch of the top bar turns it off, or the setting "Blocking" of the Blocking
+   settings page does.
 3. "Decision": "The rules block this name", "The rules allow this name" or "No rule covers this
    name". Under it, the kind of the rule that decides, the rule, and its list. The dot is red for a
    block and green for an allow.
 4. "What a query gets now": "Blocked", or "Answered as usual".
 
-Blocking does not always run, for example after you turn the blocking switch off. The rules still
-decide, and the page shows their decision. The dot of the decision then stays gray. The line
-"Blocking does not run for this query now, so this decision waits until it does." shows under it.
+Blocking does not always run, for example after you turn the blocking switch off, or while the
+setting "Blocking" is off. The rules still decide, and the page shows their decision. The dot of
+the decision then stays gray. The line "Blocking does not run for this query now, so this decision
+waits until it does." shows under it.
 
 The search tests the name alone. If the answer of the name holds an alias, the name that the alias
 leads to can still be blocked. The query log shows such a block.

@@ -373,7 +373,6 @@ The maintainer chose two links (decision 181):
 | `search.bypass.not-tested`    | A search by name does not test the bypass list.                                                                                                                 |
 | `search.policy.applied`       | Group {{group}}. Blocking runs                                                                                                                                  |
 | `search.policy.bypassed`      | Group {{group}}. The device skips blocking                                                                                                                      |
-| `search.policy.disabled`      | Group {{group}}. Blocking is off for now                                                                                                                        |
 | `search.policy.group-off`     | Group {{group}}. The group blocks nothing                                                                                                                       |
 | `search.policy.other`         | Group {{group}}. Policy {{policy}}                                                                                                                              |
 | `search.decision.blocked`     | The rules block this name                                                                                                                                       |
@@ -426,6 +425,9 @@ The maintainer chose two links (decision 181):
 | `search.busy`                 | Another search is running on the server. Try again in a moment.                                                                                                 |
 | `search.unavailable`          | The server cannot search now.                                                                                                                                   |
 | `search.noClient`             | clients.toml has no device {{client}} now. Pick another device.                                                                                                 |
+
+Task 9 of `03-blocklists.md` changes `search.policy.disabled`, because the setting Blocking of
+`blocking.toml` gives it too, so its row is in the words table of that file now.
 
 Each help of the table below says what its field means for a user who does not know DNS well, and
 ends with an example where that helps (decision 241).

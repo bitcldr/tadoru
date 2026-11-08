@@ -8,6 +8,7 @@
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { Problem } from "../../lib/api/problem.ts"
+import type { BlockingSettings } from "../../lib/api/settings.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { hoursOrMinutes, SECOND_MS } from "../../lib/hours.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
@@ -305,4 +306,13 @@ export function afterPass(sources: readonly SourceReport[], result: Result<PassA
 // server keeps no blocklists.", not an error. A 503 of a proxy is an error.
 export function isNotRunning(problem: Problem): boolean {
   return problem.status === 503 && problem.type.endsWith("/blocking-not-running")
+}
+
+// True where the setting `enabled = false` of blocking.toml turns blocking
+// off for every device, so the page says that no list blocks now. `null` and
+// an absent key, which a server before 11.02 task 8 gives, are on, as is
+// `true`. The design is in docs/07-parity/03-blocklists.md, "The setting
+// Blocking and the top bar".
+export function settingOffShown(blocking: Pick<BlockingSettings, "enabled">): boolean {
+  return blocking.enabled === false
 }

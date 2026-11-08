@@ -16,6 +16,7 @@ import {
   rowLabels,
   rowLines,
   ruleParts,
+  settingOffShown,
   stateInfoKey,
   stateOf,
   totalsOf,
@@ -456,4 +457,14 @@ test("afterPass of a running answer or a failure reads the whole list again", ()
   assert.equal(afterPass(sources, { ok: false, problem: PASS_FAILED }), null)
   const another = { type: "/problems/another-body", title: "Another body", status: 409 }
   assert.equal(afterPass(sources, { ok: false, problem: another }), null)
+})
+
+// The setting Blocking of blocking.toml (03-blocklists.md task 9). Only false
+// turns blocking off. A server before 11.02 task 8 sends no key, and the
+// schema allows null, so both read as on.
+test("settingOffShown is true for enabled false alone", () => {
+  assert.equal(settingOffShown({ enabled: false }), true)
+  assert.equal(settingOffShown({ enabled: true }), false)
+  assert.equal(settingOffShown({}), false)
+  assert.equal(settingOffShown({ enabled: null }), false)
 })

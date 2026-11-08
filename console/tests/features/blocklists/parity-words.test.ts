@@ -3,13 +3,14 @@
 // changes its key, and only the rows of a task that landed count. A task
 // that lands adds its number to LANDED.
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import { english, taskWordsTable } from "../../helpers.ts"
+import { english, ROOT, taskWordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/07-parity/03-blocklists.md"
 
-const LANDED = new Set(["1", "8"])
+const LANDED = new Set(["1", "8", "9"])
 
 function landedRows(): [string, string][] {
   return taskWordsTable(FEATURE)
@@ -45,4 +46,23 @@ test("each text with a count of a landed task has a form for one", () => {
     assert.equal(typeof one, "string", `${key}_one`)
     assert.notEqual(one, text, `${key}_one`)
   }
+})
+
+// The line of the setting off of task 9. The tests run no browser, so they
+// read the source of the page: it reads the setting with settingOffShown from
+// the read of blocking.toml, it uses both keys of the line, in ochre with the
+// icon of the off switch, and its link opens the setting.
+test("the line of the setting off uses its keys and links to the setting", () => {
+  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
+  const line = page.slice(page.indexOf("function SettingOff()"), page.indexOf("function StateProblem("))
+  for (const key of ["blocklists.settingOff", "blocklists.openSetting"]) {
+    assert.ok(line.includes(`t("${key}")`), key)
+  }
+  assert.match(line, /className="text-ochre /)
+  assert.match(line, /<RiShieldCrossLine aria-hidden="true"/)
+  assert.match(line, /to="\/settings\/blocking\/"\s+search=\{\{ setting: "enabled" \}\}/)
+  assert.match(page, /\{off && state\.loaded \? <SettingOff \/> : null\}/)
+  // The page reads the setting from the query of the draft of the sources.
+  assert.ok(page.includes('useQuery({ ...settingsQuery("blocking"), select: settingOff })'), "the query")
+  assert.ok(page.includes("settingOffShown(read.settings)"), "settingOffShown")
 })

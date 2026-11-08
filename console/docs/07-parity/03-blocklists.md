@@ -208,8 +208,9 @@ Each task that uses a server change removes its row in the same commit:
 - Task 4 removes "A catalog of known blocklists (11.02)".
 - Task 5c removes "An upload of a list file (11.02)", task 6 "The accept of a smaller list in the
   same upload", and task 7b "The read and the delete of an uploaded list, and `uploaded` (11.02)".
-- Task 8 removes "`enabled` and `in_force` of the blocking state and the health (11.02)", and task 9
-  "One switch in `blocking.toml` that turns blocking on and off (11.02)".
+- Task 8 removes "`enabled` and `in_force` of the blocking state and the health (11.02)". Task 0 of
+  `01-new-settings.md` removed "One switch in `blocking.toml` that turns blocking on and off
+  (11.02)", so task 9 has no row to remove.
 - Task 10b removes the two rows of the import and the export of the Rules page (C10).
 
 This feature needs nothing that the server does not plan, so it adds no row.
@@ -717,8 +718,9 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   of this file also writes the manual pages of the top bar and the status icon (decision 411).
   Task 0 of `01-new-settings.md` writes the section of the setting in `manual/settings.md`, and
   task 9 the other manual pages that name the setting.
-- Search lists already shows `policy: disabled`. Its line "Blocking is off for now" becomes
-  "Blocking is off", because the setting is not for now alone.
+- Search lists already shows `policy: disabled`. The server gives it for the switch and for the
+  setting, so its line says "Blocking is off", not "Blocking is off for now". The setting is not for
+  now alone.
 
 ### The Rules page: import and export
 
@@ -1011,8 +1013,8 @@ The manual names each control by these words.
 
 ## Tasks
 
-Tasks 0, 1 and 2 are done, and task 5a can be built now. Each other task waits for the server task
-that it names, and lands after the commit of that server task is on the server main. Each task that
+Tasks 0, 1, 2, 5a, 8 and 9 are done. Each other task waits for the server task that it names, and
+lands after the commit of that server task is on the server main. Each task that
 changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
 - [x] 0. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types` against
@@ -1191,7 +1193,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     `enabled: false` and of `enabled: true`. Each gives its phrase and its toast kind.
   - Tests of `tests/features/overview/health.test.ts`: the problem and its link. The words test of
     the switch.
-- [ ] 9. The setting Blocking (11.02 task 8, and task 0 of `01-new-settings.md`). About 200 lines.
+- [x] 9. The setting Blocking (11.02 task 8, and task 0 of `01-new-settings.md`). About 200 lines.
   - `settingOffShown`, the line of the Blocklists page, and the new text of
     `search.policy.disabled`.
   - Update `manual/blocklists.md` and `manual/search-lists.md`. Task 8 wrote the top bar in
