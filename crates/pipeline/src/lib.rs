@@ -858,6 +858,11 @@ impl Default for Group {
 /// [`Group::cname_blocking`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocking {
+    /// The setting `enabled` of `blocking.toml`: false turns blocking off for every client, as a
+    /// revision. Blocking is in force where this is true and the switch in memory is on. Each path
+    /// reads the two together, through `DnsService::blocking_off` or `blocking_off_at`, so no path
+    /// reads one state alone (`11-console-parity/02-allow-and-block-lists.md`).
+    pub enabled: bool,
     /// How long a blocked answer lives.
     pub ttl: Ttl,
     /// Whether a TXT question about a blocked name answers with the list and the rule.
@@ -881,6 +886,7 @@ impl Default for Blocking {
     /// deriving it would have made "nothing said" and "cache this for no time" the same value.
     fn default() -> Self {
         Self {
+            enabled: true,
             ttl: BLOCKED_TTL,
             report: true,
             bypass: Vec::new(),
@@ -6145,14 +6151,15 @@ impl DnsService {
 
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
         // endpoints of this node, or the NODATA of the built-in zone. It sits after the recursion
-        // gate above and the rate limits of `handle`, and before the switch, the bypass subnets
-        // and the lists below, so no blocklist entry changes the answer
+        // gate above and the rate limits of `handle`, and before the setting `enabled`, the switch,
+        // the bypass subnets and the lists below, so no blocklist entry changes the answer
         // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). A client outside
         // the recursion list never reaches here: the gate above sends it to the zone.
         if zone::under_resolver_arpa(&question.name) {
             // The row says what the blocking test of the TargetName met, as for any other
-            // question: the switch, the bypass subnets and the group come before the lists.
-            let standing = if self.switch_is_off() {
+            // question: the setting and the switch, the bypass subnets and the group come before
+            // the lists.
+            let standing = if self.blocking_off(&policy.settings.blocking) {
                 state::telemetry::Policy::Disabled
             } else if policy
                 .settings
@@ -6173,9 +6180,10 @@ impl DnsService {
             );
         }
 
-        // The switch, ahead of bypass and the lists: an operator who turned blocking off for a
-        // while means off for everybody, not off for everybody the file does not already name.
-        if self.switch_is_off() {
+        // The setting and the switch, ahead of bypass and the lists: an operator who turned
+        // blocking off means off for everybody, not off for everybody the file does not already
+        // name.
+        if self.blocking_off(&policy.settings.blocking) {
             return (None, state::telemetry::Policy::Disabled);
         }
 
@@ -6864,17 +6872,17 @@ impl DnsService {
         // This is the answer-side test moved in front of the query it is about, so it asks the
         // group the same question that test asks: a group with `cname_blocking` off does not
         // block a name for being an alias target, here either (`08-cname-cloaking.md`). A
-        // bypassed client and the disable switch read as "not blocked" inside `blocked`, so each
-        // of them chases as before.
+        // bypassed client reads as "not blocked" inside `blocked`, so it chases as before. The
+        // setting and the switch are not read inside `blocked`, so this test reads them below.
         //
         // What the client reads is still the answer-side test's own answer, because that runs on
         // the way out and replaces the chain with the blocked shape for the name that was asked.
         // This one decides whether a query leaves, not what comes back.
         //
-        // The switch is read here, because `blocked` does not: `decide` reads it above this
-        // path. Without it a local alias to a listed target stayed blocked while an operator
-        // had blocking turned off. Found by review, in the first version of this fix.
-        if !self.switch_is_off()
+        // The setting and the switch are read here, because `blocked` does not: `decide` reads
+        // them above this path. Without it a local alias to a listed target stayed blocked while
+        // an operator had blocking turned off. Found by review, in the first version of this fix.
+        if !self.blocking_off(&policy.settings.blocking)
             && deciding.asker.group.cname_blocking
             && let Some(client) = deciding.client()
             && let (Some(blocked), _) = self.blocked(
@@ -7356,18 +7364,38 @@ impl DnsService {
         }
     }
 
-    /// Whether blocking is off right now.
+    /// Whether blocking is off for a query: the setting `enabled` of this revision is false, or
+    /// the switch says off. The four paths of a query call this, with the blocking settings of
+    /// the policy that the query reads, so no path reads one state alone
+    /// (`11-console-parity/02-allow-and-block-lists.md`).
+    ///
+    /// The switch is read whatever the setting says, so a timed disable that ended is written
+    /// back to `On`, with its line, at the first query after its deadline, as it is with the
+    /// setting true. The switch keeps its own state, and the setting does not hold it off.
+    fn blocking_off(&self, blocking: &Blocking) -> bool {
+        let off = self.switch_off();
+        off || !blocking.enabled
+    }
+
+    /// [`DnsService::blocking_off`] at `now`, which writes nothing: the switch is read with
+    /// `Switch::is_off(now)` and not with `switch_off`, which writes an ended timed disable back.
+    /// The search calls this, because a search writes nothing.
+    fn blocking_off_at(&self, blocking: &Blocking, now: Instant) -> bool {
+        !blocking.enabled || self.switch.load().is_off(now)
+    }
+
+    /// Whether the switch is off right now.
     ///
     /// Nothing owns a timer (`04-blocking-responses.md`): a timed disable expires by being
     /// read, and this is the read. Past its deadline, the first call to notice writes it back
-    /// to `On` and logs the line that says blocking is back. Every later call finds `On`
+    /// to `On` and logs the line that says the switch is back on. Every later call finds `On`
     /// already there and says nothing, because the swap failed on a pointer that had moved.
     ///
     /// The gauge is not written here. `report_switch` in the binary samples it on its own clock,
     /// the same as the cache and blocklist gauges, because the switch changes while no query
     /// arrives: a disable on a quiet server left the gauge reading 0 until traffic came. Found
     /// by review.
-    fn switch_is_off(&self) -> bool {
+    fn switch_off(&self) -> bool {
         let current = self.switch.load();
         let off = current.is_off(std::time::Instant::now());
         if !off && matches!(**current, tadoru_core::Switch::OffUntil(_)) {
@@ -7375,7 +7403,7 @@ impl DnsService {
                 .switch
                 .compare_and_swap(&current, Arc::new(tadoru_core::Switch::On));
             if Arc::ptr_eq(&previous, &current) {
-                tracing::info!("blocking is on again: the timed disable ended");
+                tracing::info!("the switch is on again: the timed disable ended");
             }
         }
         off
@@ -7396,9 +7424,9 @@ impl DnsService {
     /// and passed to every set, so a server with five sources reverses the name once
     /// (`01-blocklist-engine.md`).
     ///
-    /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the switch, which
-    /// `decide` reads before this: an operator who turned blocking off means off for
-    /// everybody, group by group included.
+    /// Steps 2 to 5 of the order `06-client-groups.md` sets. Step 1 is the setting `enabled` and
+    /// the switch, which `decide` reads before this through `blocking_off`: an operator who
+    /// turned blocking off means off for everybody, group by group included.
     ///
     /// The pattern rules are the last step of each half, after the sorted sets, because a binary
     /// search over a buffer is cheaper than a pattern match (`07-regex-rules.md`). They run here
@@ -7476,7 +7504,7 @@ impl DnsService {
     ///    AAAA. The client looks up both later (RFC 9460 section 7.3), and that lookup meets the
     ///    test before the zone does, so a group that blocks either type would get no listener
     ///    address. The test runs per query, so a blocklist refresh reaches the next answer. The
-    ///    switch and the bypass subnets apply as for any other question.
+    ///    setting, the switch and the bypass subnets apply as for any other question.
     ///
     /// Two kinds of record then drop for one client, read by the address it is answered for. A
     /// client in `http_trust` loses the DoH records, because the DoH listener wants a client header
@@ -7514,7 +7542,7 @@ impl DnsService {
             return None;
         }
         let target = &set.additional().name;
-        if !self.switch_is_off() {
+        if !self.blocking_off(&settings.blocking) {
             for qtype in [RecordType::A, RecordType::AAAA] {
                 let lookup = Question {
                     name: target.clone(),
@@ -18469,6 +18497,7 @@ mod tests {
             1,
             Settings {
                 blocking: Blocking {
+                    enabled: true,
                     ttl: BLOCKED_TTL,
                     report: true,
                     bypass: bypass
@@ -18993,7 +19022,7 @@ mod tests {
             "the deadline passed, so the block is back"
         );
         // The read past the deadline wrote the pointer back, which is the swap in
-        // `switch_is_off`. Deleting that swap left this test passing on the answer alone, because
+        // `switch_off`. Deleting that swap left this test passing on the answer alone, because
         // `is_off` computes the same result every time without it. Found by review.
         assert_eq!(
             **switch.load(),
@@ -19780,6 +19809,290 @@ mod tests {
         );
     }
 
+    /// `service`, reloaded with the setting `enabled` of `blocking.toml` as given and every other
+    /// setting as it runs. A policy built by hand, as the binary builds one from the snapshot
+    /// (`11-console-parity/02-allow-and-block-lists.md`). The switch is left as it is.
+    fn set_enabled(service: &DnsService, enabled: bool) {
+        let running = settings_of(service);
+        let revision = service.policy.load().revision + 1;
+        service.reload(
+            revision,
+            Settings {
+                blocking: Blocking {
+                    enabled,
+                    ..running.blocking.clone()
+                },
+                ..running
+            },
+        );
+    }
+
+    /// The setting off answers a name that a list blocks as though nothing was configured, and
+    /// the row says `disabled`, as the switch off does. The control is the same service with the
+    /// setting on, which blocks the name.
+    ///
+    /// Breaks it: read the switch alone in the question test of `decide`.
+    #[tokio::test]
+    async fn the_setting_off_answers_a_blocked_name_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service =
+            blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+
+        set_enabled(&service, true);
+        let blocked = answer_from(&service, &query).await;
+        assert_eq!(blocked.answers[0].rdata, RData::A([0, 0, 0, 0].into()));
+
+        set_enabled(&service, false);
+        let message = answer_from(&service, &query).await;
+        // No upstream, so a name that is not blocked is NXDOMAIN, as with the switch off.
+        assert_eq!(message.rcode(), Rcode::NXDOMAIN);
+        assert!(message.answers.is_empty());
+
+        // Newest first.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].block_list, None);
+        assert_eq!(rows[0].block_rule, None);
+        assert_eq!(rows[1].policy, state::telemetry::Policy::Applied);
+        assert_eq!(rows[1].block_list.as_deref(), Some("ours"));
+    }
+
+    /// The setting off reaches the test before a chase: a local alias to a listed target goes out,
+    /// and the answer holds the alias and the address of the upstream. With the setting on, no
+    /// query leaves and the target answers blocked.
+    ///
+    /// Breaks it: read the switch alone in the test of `chase_outside`.
+    #[tokio::test]
+    async fn the_setting_off_reaches_the_test_before_a_chase() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+        let service =
+            blocking(&["outside.example.com"], &[], &[], &[]).with_upstreams(vec![upstream]);
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+
+        set_enabled(&service, true);
+        let blocked = answer_from(&service, &query).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "the query went out");
+        assert!(
+            blocked.answers.iter().any(|record| matches!(
+                record.rdata,
+                RData::A(address) if address == std::net::Ipv4Addr::UNSPECIFIED
+            )),
+            "{:?} holds no blocked address",
+            blocked.answers
+        );
+
+        set_enabled(&service, false);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "the chase was blocked");
+        let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+        assert_eq!(types, [RecordType::CNAME, RecordType::A]);
+        assert_eq!(message.answers[1].rdata, RData::A([203, 0, 113, 7].into()));
+    }
+
+    /// The setting off reaches the test of the names in an answer: an alias chain from upstream
+    /// that ends at a listed name answers as the upstream wrote it. With the setting on, the
+    /// client gets the blocked answer (`08-cname-cloaking.md`).
+    ///
+    /// Breaks it: give `decide` the switch alone, so the row reads `applied` and the answer is
+    /// tested.
+    #[tokio::test]
+    async fn the_setting_off_reaches_the_test_of_an_answer() {
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+
+        set_enabled(&service, true);
+        let blocked = answer_from(&service, &cloaked_query()).await;
+        assert_eq!(
+            blocked.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+        );
+
+        set_enabled(&service, false);
+        let message = answer_from(&service, &cloaked_query()).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+        assert_eq!(types, [RecordType::CNAME, RecordType::CNAME, RecordType::A]);
+        assert_eq!(message.answers[2].rdata, RData::A([203, 0, 113, 5].into()));
+    }
+
+    /// The setting off reaches the blocking test of the TargetName of a designated resolver: a
+    /// target that a list blocks answers the set. With the setting on, it answers NODATA.
+    ///
+    /// Breaks it: read the switch alone in `designated`.
+    #[tokio::test]
+    async fn the_setting_off_reaches_the_target_of_a_designation() {
+        let service = designating(blocking(&["dns.example.net"], &[], &[], &[]));
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+
+        set_enabled(&service, true);
+        assert_nodata(&answer_from(&service, &query).await, "the setting on");
+
+        set_enabled(&service, false);
+        let message = answer_from(&service, &query).await;
+        let types: Vec<RecordType> = message.answers.iter().map(Record::record_type).collect();
+        assert_eq!(types, [RecordType::SVCB, RecordType::SVCB]);
+    }
+
+    /// A query under `resolver.arpa` with the setting off is logged `disabled`, and `applied`
+    /// with the setting on.
+    ///
+    /// Breaks it: read the switch alone for the standing under `resolver.arpa`.
+    #[tokio::test]
+    async fn a_discovery_row_reads_disabled_with_the_setting_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = designating(
+            blocking(&["ads.example.com"], &[], &[], &[]).with_query_log(telemetry.log.clone()),
+        );
+        let query = query_for(DESIGNATION, RecordType::SVCB);
+
+        set_enabled(&service, true);
+        answer_from(&service, &query).await;
+        set_enabled(&service, false);
+        answer_from(&service, &query).await;
+
+        // Newest first.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
+        assert_eq!(
+            policies,
+            [
+                state::telemetry::Policy::Disabled,
+                state::telemetry::Policy::Applied,
+            ]
+        );
+    }
+
+    /// The setting off stops the canary, as the switch off does: the query goes upstream, and
+    /// the client reads the address of the upstream rather than the NXDOMAIN of the built-in
+    /// table. The row says `disabled`. With the setting on, the canary answers NXDOMAIN.
+    ///
+    /// Breaks it: read the switch alone in the question test of `decide`.
+    #[tokio::test]
+    async fn the_setting_off_stops_the_canary() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = blocking(&[], &[], &[], &[])
+            .with_upstreams(vec![fake_upstream([203, 0, 113, 9]).await])
+            .with_query_log(telemetry.log.clone());
+        let query = query_for(CANARY, RecordType::A);
+
+        set_enabled(&service, true);
+        let built_in = answer_from(&service, &query).await;
+        assert_eq!(built_in.rcode(), Rcode::NXDOMAIN);
+        assert!(built_in.answers.is_empty());
+
+        set_enabled(&service, false);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        let [answer] = message.answers.as_slice() else {
+            panic!("one answer from upstream: {:?}", message.answers);
+        };
+        assert_eq!(answer.rdata, RData::A([203, 0, 113, 9].into()));
+
+        // Newest first.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].policy, state::telemetry::Policy::Disabled);
+        assert_eq!(rows[0].block_origin, None, "nothing blocked this query");
+        assert_eq!(rows[1].block_origin, Some(state::telemetry::Origin::Canary));
+    }
+
+    /// The setting off stops the answer of Private Relay for a group that asked for it: both
+    /// names go upstream and read the address of the upstream. With the setting on, both answer
+    /// NXDOMAIN.
+    ///
+    /// Breaks it: read the switch alone in the question test of `decide`.
+    #[tokio::test]
+    async fn the_setting_off_stops_private_relay() {
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: group("strict"),
+                private_relay_blocked: true,
+                ..Group::default()
+            }]
+        })
+        .with_upstreams(vec![fake_upstream([203, 0, 113, 9]).await]);
+
+        set_enabled(&service, true);
+        for name in [MASK, MASK_H2] {
+            let message = answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
+            assert_eq!(message.rcode(), Rcode::NXDOMAIN, "{name:?}");
+            assert!(message.answers.is_empty(), "{name:?}");
+        }
+
+        set_enabled(&service, false);
+        for name in [MASK, MASK_H2] {
+            let message = answer_as(&service, &query_for(name, RecordType::A), "192.0.2.10").await;
+            assert_eq!(message.rcode(), Rcode::NOERROR, "{name:?}");
+            let [answer] = message.answers.as_slice() else {
+                panic!(
+                    "one answer from upstream for {name:?}: {:?}",
+                    message.answers
+                );
+            };
+            assert_eq!(answer.rdata, RData::A([203, 0, 113, 9].into()), "{name:?}");
+        }
+    }
+
+    /// A client in `bypass` reads `disabled` with the setting off, because the setting comes
+    /// before the bypass subnets, as the switch does (step 1 of `06-client-groups.md`). With the
+    /// setting on, the same client reads `bypassed`.
+    ///
+    /// Breaks it: read the setting inside `blocked`, after the bypass subnets.
+    #[tokio::test]
+    async fn a_bypassed_client_reads_disabled_with_the_setting_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = blocking(&["ads.example.com"], &[], &[], &["192.0.2.9"])
+            .with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+
+        set_enabled(&service, true);
+        answer_as(&service, &query, "192.0.2.9").await;
+        set_enabled(&service, false);
+        answer_as(&service, &query, "192.0.2.9").await;
+
+        // Newest first.
+        let rows = wait_for_rows(&telemetry.store, 2);
+        let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
+        assert_eq!(
+            policies,
+            [
+                state::telemetry::Policy::Disabled,
+                state::telemetry::Policy::Bypassed,
+            ]
+        );
+    }
+
+    /// A query writes back a timed disable that ended, whatever the setting says, so the switch
+    /// keeps its own state. With the setting on the query is blocked, and with it off it is not.
+    ///
+    /// Breaks it: read the setting first in `blocking_off`, so `||` skips the switch.
+    #[tokio::test]
+    async fn a_query_ends_a_timed_disable_whatever_the_setting() {
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        for enabled in [true, false] {
+            let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
+                std::time::Instant::now(),
+            )));
+            let service =
+                blocking(&["ads.example.com"], &[], &[], &[]).with_switch(Arc::clone(&switch));
+            set_enabled(&service, enabled);
+
+            let message = answer_from(&service, &query).await;
+            let blocked = message.answers.first().map(|record| &record.rdata)
+                == Some(&RData::A([0, 0, 0, 0].into()));
+            assert_eq!(blocked, enabled, "enabled = {enabled}");
+            assert_eq!(
+                **switch.load(),
+                tadoru_core::Switch::On,
+                "enabled = {enabled}"
+            );
+        }
+    }
+
     /// A group that blocks the TargetName gets NODATA, and another group gets the set.
     #[tokio::test]
     async fn a_group_that_blocks_the_target_gets_nodata() {
@@ -20391,6 +20704,7 @@ mod tests {
             2,
             Settings {
                 blocking: Blocking {
+                    enabled: true,
                     ttl: BLOCKED_TTL,
                     report: true,
                     bypass: Vec::new(),
@@ -50253,7 +50567,7 @@ mod tests {
         /// A search with a timed disable that ended leaves the switch as it was. A query would
         /// write it back to `On`.
         ///
-        /// Breaks it: read the switch with `switch_is_off`.
+        /// Breaks it: read the switch with `switch_off`.
         #[test]
         fn a_search_leaves_an_ended_timed_disable_as_it_was() {
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
@@ -50269,6 +50583,117 @@ mod tests {
                 "the disable ended"
             );
             assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
+        }
+
+        /// A search with the setting off reads `disabled`, ahead of the group, and leaves a
+        /// timed disable that ended as it was. With the setting on, the same search reads
+        /// `applied`, because the disable ended. The rules answer in both.
+        ///
+        /// Breaks it: read the setting not at all in `search`, or have `blocking_off_at` call
+        /// `blocking_off`, which writes the switch back.
+        #[test]
+        fn a_search_with_the_setting_off_reads_disabled_and_writes_nothing() {
+            use state::telemetry::Policy;
+            let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
+                std::time::Instant::now(),
+            )));
+            let service = grouped(&["ads.example.com"], &[], |key| {
+                vec![Group {
+                    name: group("kids"),
+                    sources: vec![key],
+                    ..Group::default()
+                }]
+            })
+            .with_switch(Arc::clone(&switch));
+            let blocked = Decision::Blocked(rule_of(
+                state::telemetry::Origin::Source,
+                Some("strict"),
+                Some("*.ads.example.com"),
+            ));
+
+            set_enabled(&service, true);
+            let on = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!(on.policy, Policy::Applied, "the disable ended");
+            assert_eq!(on.decision, blocked);
+
+            set_enabled(&service, false);
+            let off = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!(off.policy, Policy::Disabled, "the setting is off");
+            assert_eq!(
+                off.decision, blocked,
+                "the rules answer with the setting off"
+            );
+            assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
+        }
+
+        /// A search for a client of a group with `blocking = false` reads `disabled` with the
+        /// setting off, because the setting comes before the group. With the setting on, it reads
+        /// `group-off`.
+        ///
+        /// Breaks it: read the setting in `search` after the group switch.
+        #[test]
+        fn a_search_for_a_group_that_is_off_reads_disabled_with_the_setting_off() {
+            use state::telemetry::Policy;
+            let service = grouped(&["ads.example.com"], &[], |key| {
+                vec![Group {
+                    name: group("off"),
+                    sources: vec![key],
+                    blocking: false,
+                    ..Group::default()
+                }]
+            });
+
+            set_enabled(&service, true);
+            let on = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!(on.policy, Policy::GroupOff);
+
+            set_enabled(&service, false);
+            let off = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!(
+                off.policy,
+                Policy::Disabled,
+                "the setting comes before the group"
+            );
+        }
+
+        /// A search for an address in `bypass` reads `disabled` with the setting off, because the
+        /// setting comes before the bypass subnets. With the setting on, it reads `bypassed`. Both
+        /// say that the address is listed.
+        ///
+        /// Breaks it: read the setting in `search` after the bypass subnets.
+        #[test]
+        fn a_search_for_a_bypassed_address_reads_disabled_with_the_setting_off() {
+            use state::telemetry::Policy;
+            let service = grouped(&["ads.example.com"], &[], |key| {
+                vec![Group {
+                    name: group("kids"),
+                    sources: vec![key],
+                    ..Group::default()
+                }]
+            });
+            let running = settings_of(&service);
+            service.reload(
+                2,
+                Settings {
+                    blocking: Blocking {
+                        bypass: vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a net")],
+                        ..running.blocking.clone()
+                    },
+                    ..running
+                },
+            );
+
+            set_enabled(&service, true);
+            let on = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!((on.bypass, on.policy), (Bypass::Listed, Policy::Bypassed));
+
+            set_enabled(&service, false);
+            let off = search_of(&service, "ads.example.com", kids_at());
+            assert_eq!(
+                (off.bypass, off.policy),
+                (Bypass::Listed, Policy::Disabled),
+                "the setting comes before the bypass subnets"
+            );
         }
 
         /// A client found by its address is tested against `bypass`, and the same client by its
