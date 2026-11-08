@@ -318,7 +318,7 @@ fn a_full_queue_of_lines_drops_new_lines() {
     sink.entered();
     put_all(&pipe, &sink, (1..10).map(|i| format!("{i}\n")).collect());
     assert_eq!(lost(&pipe, Loss::QueueFull), 5);
-    assert_eq!(pipe.shared().full_bytes.load(Ordering::Relaxed), 0);
+    assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 0);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(sink.text(), "0\n1\n2\n3\n4\n");
@@ -336,8 +336,8 @@ fn a_full_queue_of_bytes_drops_new_lines() {
     sink.entered();
     put_all(&pipe, &sink, "bcdefg".chars().map(kib).collect());
     assert_eq!(lost(&pipe, Loss::QueueFull), 3);
-    assert_eq!(pipe.shared().full_bytes.load(Ordering::Relaxed), 3);
-    assert_eq!(pipe.shared().reserved(), 4096);
+    assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 3);
+    assert_eq!(pipe.shared().pipe.reserved(), 4096);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(
@@ -346,7 +346,7 @@ fn a_full_queue_of_bytes_drops_new_lines() {
             .map(|mark| kib(mark.chars().next().unwrap()))
             .concat()
     );
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// A small random generator, so that a failure repeats with its seed.
@@ -396,7 +396,7 @@ fn reservations_never_pass_the_bound() {
                 .for_each(|handle| handle.join().unwrap());
         });
         assert_eq!(pipe.drain(DEADLINE), Drained::Written);
-        let high = pipe.shared().high.load(Ordering::Relaxed);
+        let high = pipe.shared().pipe.high.load(Ordering::Relaxed);
         assert!(high <= 4096, "round {round}: {high} bytes reserved at once");
         let lost: u64 = [
             Loss::QueueFull,
@@ -413,7 +413,7 @@ fn reservations_never_pass_the_bound() {
             sent,
             "round {round}"
         );
-        assert_eq!(pipe.shared().reserved(), 0, "round {round}");
+        assert_eq!(pipe.shared().pipe.reserved(), 0, "round {round}");
     }
 }
 
@@ -560,7 +560,7 @@ fn a_line_larger_than_the_queue_is_refused() {
     let sink = Sink::new(true, Mode::Fine);
     let pipe = queue(4, 4096, &sink);
     put(&pipe, &"x".repeat(5000));
-    assert_eq!(pipe.shared().high.load(Ordering::Relaxed), 0);
+    assert_eq!(pipe.shared().pipe.high.load(Ordering::Relaxed), 0);
     {
         let mut line = pipe.make_writer();
         line.write_all(&[b'y'; 3000]).unwrap();
@@ -572,7 +572,7 @@ fn a_line_larger_than_the_queue_is_refused() {
     assert_eq!(lost(&pipe, Loss::TooLarge), 2);
     assert_eq!(lost(&pipe, Loss::QueueFull), 0);
     assert_eq!(sink.text(), "small\n");
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// A line that grows in a second write reserves its old buffer and its new one for the moment of
@@ -590,9 +590,9 @@ fn a_growing_line_reserves_both_of_its_buffers() {
             .unwrap();
     }
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
-    assert_eq!(pipe.shared().high.load(Ordering::Relaxed), 3000);
+    assert_eq!(pipe.shared().pipe.high.load(Ordering::Relaxed), 3000);
     assert_eq!(sink.text(), format!("{}\n", "a".repeat(1999)));
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// A sink that takes a few bytes of each write gets every line whole: the thread writes the rest
@@ -728,7 +728,7 @@ fn a_refused_write_is_counted() {
     let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
     assert_eq!(drained, Drained::Failed);
     assert_eq!(lost(&pipe, Loss::WriteFailed), 3);
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
     assert_eq!(sink.text(), "");
 }
 
@@ -819,7 +819,7 @@ fn a_panic_of_the_writer_holds_nobody() {
         }
     });
     assert_eq!(lost(&pipe, Loss::WriterGone), 3);
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
     put(&pipe, "after\n");
     assert_eq!(lost(&pipe, Loss::WriterGone), 4);
     let draining = pipe.clone();
@@ -984,7 +984,7 @@ fn the_setup_token_is_plain_text_and_no_event() {
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0], Seen::Plain);
     assert!(matches!(seen[1], Seen::Event(_)), "{seen:?}");
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// An event reaches the thread with its level, its target and a time between the moment before
@@ -1021,7 +1021,7 @@ fn an_event_carries_its_level_its_target_and_its_time() {
             written.contains("an event") && written.contains("elsewhere"),
             "{written}"
         );
-        assert_eq!(pipe.shared().reserved(), 0);
+        assert_eq!(pipe.shared().pipe.reserved(), 0);
     }
 }
 
@@ -1064,8 +1064,8 @@ fn a_long_target_is_cut_and_reserved() {
     };
     assert_eq!(meta.target.len(), TARGET);
     let line = sink.text().len();
-    assert!(pipe.shared().high.load(Ordering::Relaxed) >= TARGET + line);
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert!(pipe.shared().pipe.high.load(Ordering::Relaxed) >= TARGET + line);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// A target that does not fit in the bytes of the queue loses the line, counted, and reserves
@@ -1079,7 +1079,7 @@ fn a_target_the_queue_cannot_hold_loses_the_line() {
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(lost(&pipe, Loss::TooLarge), 1);
     assert!(pipe.shared().seen.lock().unwrap().is_empty());
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// No line holds a colour code, at any level, with a field and inside a span. Break: the text form
@@ -1142,7 +1142,7 @@ fn a_target_is_cut_before_a_multibyte_character() {
         panic!("{seen:?}");
     };
     assert_eq!(&*meta.target, &WIDE[..127]);
-    assert_eq!(pipe.shared().reserved(), 0);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
 }
 
 /// A record of the `log` crate carries its own target and level to the pipe, not the target `log`
@@ -1173,6 +1173,6 @@ fn a_record_of_the_log_crate_keeps_its_target() {
         assert_eq!(&*first.target, "rustls::client::hs", "{format:?}");
         assert_eq!(first.level, tracing::Level::WARN);
         assert_eq!(&*second.target, "elsewhere", "{format:?}");
-        assert_eq!(pipe.shared().reserved(), 0);
+        assert_eq!(pipe.shared().pipe.reserved(), 0);
     }
 }
