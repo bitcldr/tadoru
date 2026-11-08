@@ -48,6 +48,7 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "2 of 3 blocklists serve no rules"                         | Some blocklists have no rules, so they block nothing                                 |
 | "Blocking is off until 21:40"                              | Someone turned blocking off for a time                                               |
 | "Blocking is off"                                          | Someone turned blocking off, with no end time                                        |
+| "Blocking is off in blocking.toml"                         | The setting Blocking turns blocking off for every device, until it turns on again    |
 | "Blocking is in the state paused"                          | A newer server reports a state that the console does not know. Blocking may not work |
 | "The certificate cert.pem expires in 6 days"               | Renew the TLS certificate soon                                                       |
 | "The certificate cert.pem has expired"                     | Encrypted DNS clients refuse the server now                                          |
@@ -67,6 +68,11 @@ The problems of blocking follow the blocking switch in the top bar at once. For 
 21:40" at once, with no wait for the next read. Click "Turn on", and the problem goes away at once. When a timed
 off ends, the problem goes away at its end time. These problems have no link, because the switch
 is in the top bar of the same page.
+
+"Blocking is off in blocking.toml" is the one problem of blocking with a link. The switch cannot
+turn blocking on while the setting is off, so the link opens the Blocking settings page at the
+setting Blocking. While the setting is off, the panel shows only this problem of
+blocking, whatever the switch says.
 
 If blocking ends on another day, the time has the date too, for example "Blocking is off until
 2026-10-19 17:00".

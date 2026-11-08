@@ -17,16 +17,19 @@ export type HealthLevel = "failing" | "degraded" | "normal"
 // `detail` holds words of the server, such as why a certificate failed. The
 // popup shows them as they come, under the words of the console. `help` is
 // the line of help where it depends on more than the key, such as the state
-// of a zone (decision 241).
+// of a zone (decision 241). `setting` is the key of ?setting= of the link,
+// so the settings page opens at that setting (ADR-064).
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
   href?: HealthPage
+  setting?: string
   help?: Phrase
 }
 
 // The pages that a problem of the status icon links to.
-export type HealthPage = "/blocklists/" | "/settings/dns/" | "/settings/node/" | "/settings/history/"
+export type HealthPage =
+  "/blocklists/" | "/settings/blocking/" | "/settings/dns/" | "/settings/node/" | "/settings/history/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 
@@ -56,7 +59,8 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       href: "/blocklists/",
     })
   }
-  // No link, because the switch is in the top bar of the same page (ADR-020).
+  // The switch is in the top bar of the same page, so it gets no link
+  // (ADR-020.5). The setting of blocking.toml links to its field.
   if (current) {
     const problem = blockingProblem(switchAt(current, now), now)
     if (problem) problems.push(problem)
@@ -143,8 +147,19 @@ export function healthLevel(problems: readonly HealthProblem[]): HealthLevel {
 
 // `on` is no problem. `off` gives its end time, if it has one. The time has
 // the date too when the disable ends on another day. A state that the console
-// does not know is degraded and named, because blocking may not work.
+// does not know is degraded and named, because blocking may not work. The
+// setting off of blocking.toml is one problem, whatever the switch says,
+// because the switch of the top bar cannot turn blocking on then.
 function blockingProblem(current: Switch, now: number): HealthProblem | null {
+  if (current.kind === "setting-off") {
+    return {
+      key: "overview.health.blockingSetting",
+      level: "degraded",
+      values: {},
+      href: "/settings/blocking/",
+      setting: "enabled",
+    }
+  }
   if (current.kind === "on") return null
   if (current.kind === "other") {
     return { key: "overview.health.blockingState", level: "degraded", values: { state: current.state } }

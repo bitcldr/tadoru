@@ -71,6 +71,8 @@ blocks names now:
   turns on again, such as "Turns on at 21:40".
 - "Blocking" and another word, with a yellow-brown shield with a cross and "Turn on": a newer
   server sent a state that this console does not know.
+- "Blocking off" and "Set in blocking.toml", with a yellow-brown shield with a cross: the setting
+  Blocking turns blocking off. Read "When the setting turns blocking off" below.
 - A gray bar: the console did not read the state yet.
 
 To turn blocking off, you must be an operator or an administrator:
@@ -84,6 +86,11 @@ server turns blocking on by itself, and the switch shows "Blocking on" again.
 
 To turn blocking on before the end, click "Turn on". The message "Blocking is on" shows.
 
+The state on the screen can be up to 15 seconds old. If somebody turned the setting Blocking off in
+that time, the message of your change says so. "Turn on" gives "The switch is on. blocking.toml
+still turns blocking off.". A choice of the menu gives "The switch is off. blocking.toml also turns
+blocking off, so blocking stays off after the switch turns on.".
+
 A viewer sees the state and the countdown, but no menu and no "Turn on" button.
 
 A restart of the server turns blocking on, also after "Turn off until you turn it on". If you want
@@ -96,12 +103,30 @@ keeps the last state, with a gray warning icon before it, because the state can 
 pointer on the text or the icon to see the problem. The console tries again by itself.
 
 After you change the state with the keyboard, the focus moves to the new button: "Turn on" after a
-choice, and "Blocking on" after "Turn on".
+choice, and "Blocking on" after "Turn on". If the answer says that the setting Blocking is off, the
+focus moves to "Blocking off".
 
 On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" are hidden, and the
 shield shows the state: a plain shield when blocking is on, and a shield with a cross when it is
 off. The countdown and "Turn on" stay. To see the time at which blocking turns
 on, put the pointer on the countdown, or move to it with the Tab key.
+
+#### When the setting turns blocking off
+
+The setting Blocking of the Blocking settings page turns blocking off for every device. It is a
+saved change, so History lists it and a restart keeps it. The switch of the top bar cannot turn it
+on. While the setting is off, the switch shows "Blocking off" and "Set in blocking.toml", with no
+countdown and no menu.
+
+Click the switch to open a small panel with the title "blocking.toml turns blocking off". It says
+why, and it has the link "Open the setting", which opens the Blocking settings page at the setting.
+If the switch is off too, the panel says until when, such as "The switch of this bar is off too,
+until 21:40.". An operator or an administrator then gets "Turn the switch on". Click it, and
+blocking runs again as soon as the setting turns on. The message "The switch is on. blocking.toml
+still turns blocking off." shows. A viewer sees the same panel with no button.
+
+On a narrow screen, the two words are hidden, and the shield with a cross shows. Tap it to open the
+panel.
 
 ## Search the console
 

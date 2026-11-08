@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
-import type { Switch } from "../../../lib/blocking/switch.ts"
+import type { InnerSwitch, Switch } from "../../../lib/blocking/switch.ts"
 import {
   healthLevel,
   healthProblems,
@@ -178,6 +178,58 @@ test("a Switch in a state the console does not know is degraded and names the st
   assert.deepEqual(healthProblems(BASE, NOW, other), [
     { key: "overview.health.blockingState", level: "degraded", values: { state: "paused" } },
   ])
+})
+
+// The setting enabled = false of blocking.toml is one problem, whatever the
+// switch says. It links to the setting, because the switch of the top bar
+// cannot turn blocking on then.
+const SETTING_PROBLEM = {
+  key: "overview.health.blockingSetting",
+  level: "degraded",
+  values: {},
+  href: "/settings/blocking/",
+  setting: "enabled",
+} as const
+
+test("a Switch of the setting off gives the problem of the setting and its link, with the switch on or off", () => {
+  const inners: InnerSwitch[] = [
+    { kind: "on" },
+    { kind: "off", until: NOW + 60_000 },
+    { kind: "off", until: null },
+    { kind: "other", state: "paused" },
+  ]
+  for (const inner of inners) {
+    assert.deepEqual(healthProblems(BASE, NOW, { kind: "setting-off", inner }), [SETTING_PROBLEM], inner.kind)
+  }
+})
+
+test("blocking_disabled with enabled false gives the problem of the setting while the provider has no Switch", () => {
+  // The server gives remaining_seconds only for a timed off of the switch.
+  const disabled: NonNullable<Health["blocking_disabled"]>[] = [
+    { state: "on", enabled: false, in_force: "off" },
+    { state: "off", enabled: false, in_force: "off", remaining_seconds: 60 },
+    { state: "off", enabled: false, in_force: "off" },
+  ]
+  for (const state of disabled) {
+    const read = { health: { ...BASE, blocking_disabled: state }, readAt: NOW }
+    assert.deepEqual(lineProblems(read, NOW, null), [SETTING_PROBLEM], JSON.stringify(state))
+  }
+})
+
+test("the Switch of the provider wins over blocking_disabled with enabled false", () => {
+  const read = {
+    health: { ...BASE, blocking_disabled: { state: "on" as const, enabled: false, in_force: "off" as const } },
+    readAt: NOW,
+  }
+  assert.deepEqual(lineProblems(read, NOW, { kind: "on" }), [])
+})
+
+test("the problem of the setting has its own line of help, and the clock does not tick for it", () => {
+  assert.deepEqual(problemHelp(SETTING_PROBLEM), { key: "overview.health.help.blockingSetting", values: {} })
+  const timed: Switch = { kind: "setting-off", inner: { kind: "off", until: NOW + 5000 } }
+  assert.equal(needsClock({ health: BASE, readAt: NOW }, timed), false)
+  // The end of the switch under the setting does not change the problem.
+  assert.deepEqual(lineProblems({ health: BASE, readAt: NOW }, NOW + 5000, timed), [SETTING_PROBLEM])
 })
 
 // The overview keeps the health answer with the time of its read, and builds

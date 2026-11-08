@@ -111,6 +111,15 @@
     "stale": "The last read of the state failed, so it can be old.",
     "loading": "Reading the state of blocking",
     "turnOn": "Turn on",
+    "settingOff": "Set in blocking.toml",
+    "setting": {
+      "title": "blocking.toml turns blocking off",
+      "detail": "The setting Blocking of the Blocking page turns blocking off for every device, and a restart keeps it off. The switch of this bar cannot turn it on.",
+      "open": "Open the setting",
+      "innerTill": "The switch of this bar is off too, until {{time}}.",
+      "innerUntilOn": "The switch of this bar is off too, until you turn it on.",
+      "turnInnerOn": "Turn the switch on"
+    },
     "choice": {
       "fiveMinutes": "Turn off for 5 minutes",
       "thirtyMinutes": "Turn off for 30 minutes",
@@ -123,7 +132,9 @@
       "offHours": "Blocking is off for {{count, number}} hours",
       "offHours_one": "Blocking is off for {{count, number}} hour",
       "offUntilOn": "Blocking is off until you turn it on",
-      "on": "Blocking is on"
+      "on": "Blocking is on",
+      "onSettingOff": "The switch is on. blocking.toml still turns blocking off.",
+      "offSettingOff": "The switch is off. blocking.toml also turns blocking off, so blocking stays off after the switch turns on."
     }
   },
   "userMenu": {
@@ -1251,6 +1262,7 @@
       "blockingOff": "Blocking is off",
       "blockingTill": "Blocking is off until {{time}}",
       "blockingState": "Blocking is in the state {{state}}",
+      "blockingSetting": "Blocking is off in blocking.toml",
       "dnssec": "DNSSEC validation fails",
       "clock": "The clock of the server is wrong",
       "discovery": "Encrypted DNS is not advertised",
@@ -1270,6 +1282,7 @@
         "blockingOff": "Devices get the real answer for every name, also for ads and trackers. The switch at the top of the page turns blocking on again.",
         "blockingTill": "Until then, devices get the real answer for every name, also for ads and trackers.",
         "blockingState": "The console does not know this state, so it cannot say whether blocking works. The switch at the top of the page shows the state.",
+        "blockingSetting": "Devices get the real answer for every name, also for ads and trackers, until the setting Blocking of the Blocking page turns blocking on again. The switch at the top of the page cannot turn it on.",
         "certificate": {
           "expired": "Devices that use encrypted DNS (DoT, DoH or DoQ) do not trust this server until a new certificate serves. The browser also warns on this console. Put a new certificate file in place, or check ACME, the way the server gets a certificate by itself, in This node.",
           "expires_soon": "When it expires, devices that use encrypted DNS (DoT, DoH or DoQ) stop trusting this server. Put a new file in place, or check that ACME, the way the server gets a certificate by itself, renews it.",

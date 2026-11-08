@@ -73,7 +73,9 @@ test("the popup is named by its title, and fits a screen of 360 px", () => {
 test("the popup lists the problems with their links, and since when the server runs", () => {
   const source = sourceOf(STATUS)
   assert.match(source, /problems\.map\(/)
-  assert.match(source, /<NavLink to=\{problem\.href\}/)
+  assert.match(source, /<NavLink\s+to=\{problem\.href\}/)
+  // A problem that names a setting opens the settings page at it (ADR-064).
+  assert.match(source, /search=\{problem\.setting === undefined \? undefined : \{ setting: problem\.setting \}\}/)
   assert.match(source, /runningPhrase\(read\.info, read\.readAt\)/)
 })
 
