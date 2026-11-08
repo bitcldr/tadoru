@@ -144,56 +144,31 @@ pub(super) enum Seen {
     Plain,
 }
 
-/// What the producers and the thread of the log share.
-pub(super) struct Shared {
+/// The budget of one queue: its bounds, and what it holds now.
+pub(super) struct Budget {
     bounds: Bounds,
     /// The bytes reserved now, never past `bounds.bytes`.
     reserved: AtomicUsize,
     /// The lines in the queue now.
     queued: AtomicUsize,
-    /// The lines lost since the last warning that was written, for each [`Loss`].
-    pending: [AtomicU64; 4],
-    /// The lines lost since the start, for each [`Loss`]. Never reset.
-    total: [AtomicU64; 4],
-    /// The subscriber of a test, which runs no global one.
-    #[cfg(test)]
-    pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
-    /// The items that the thread of the log took, in order.
-    #[cfg(test)]
-    pub(super) seen: Mutex<Vec<Seen>>,
     /// The most bytes ever reserved at once.
     #[cfg(test)]
     pub(super) high: AtomicUsize,
-    /// The losses of [`Loss::QueueFull`] where the bytes and not the lines were used up.
+    /// The refusals where the bytes and not the lines were used up.
     #[cfg(test)]
     pub(super) full_bytes: AtomicU64,
 }
 
-impl Shared {
+impl Budget {
     fn new(bounds: Bounds) -> Self {
         Self {
             bounds,
             reserved: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
-            pending: Default::default(),
-            total: Default::default(),
-            #[cfg(test)]
-            dispatch: std::sync::OnceLock::new(),
-            #[cfg(test)]
-            seen: Mutex::new(Vec::new()),
             #[cfg(test)]
             high: AtomicUsize::new(0),
             #[cfg(test)]
             full_bytes: AtomicU64::new(0),
-        }
-    }
-
-    /// Count one line lost for `loss`.
-    fn lose(&self, loss: Loss) {
-        self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
-        // No thread is left to write the warning of a gone writer.
-        if loss != Loss::WriterGone {
-            self.pending[loss.index()].fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -242,6 +217,45 @@ impl Shared {
         self.queued.load(Ordering::Relaxed) < self.bounds.lines / 2
             && self.reserved.load(Ordering::Relaxed) < self.bounds.bytes / 2
     }
+}
+
+/// What the producers and the thread of the log share.
+pub(super) struct Shared {
+    /// The budget of the pipe.
+    pub(super) pipe: Budget,
+    /// The lines lost since the last warning that was written, for each [`Loss`].
+    pending: [AtomicU64; 4],
+    /// The lines lost since the start, for each [`Loss`]. Never reset.
+    total: [AtomicU64; 4],
+    /// The subscriber of a test, which runs no global one.
+    #[cfg(test)]
+    pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
+    /// The items that the thread of the log took, in order.
+    #[cfg(test)]
+    pub(super) seen: Mutex<Vec<Seen>>,
+}
+
+impl Shared {
+    fn new(bounds: Bounds) -> Self {
+        Self {
+            pipe: Budget::new(bounds),
+            pending: Default::default(),
+            total: Default::default(),
+            #[cfg(test)]
+            dispatch: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Count one line lost for `loss`.
+    fn lose(&self, loss: Loss) {
+        self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
+        // No thread is left to write the warning of a gone writer.
+        if loss != Loss::WriterGone {
+            self.pending[loss.index()].fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     fn has_pending(&self) -> bool {
         self.pending
@@ -288,6 +302,7 @@ impl Held {
         }
         let target = target.get(..end).unwrap_or_default();
         shared
+            .pipe
             .reserve(target.len(), 0)
             .inspect_err(|&loss| shared.lose(loss))?;
         let mut held = Self::new(shared);
@@ -311,7 +326,9 @@ impl Held {
     fn extend(&mut self, more: &[u8]) -> Result<(), Loss> {
         let need = self.bytes.len().saturating_add(more.len());
         if need > self.bytes.capacity() {
-            self.shared.reserve(need, self.reserved + self.target)?;
+            self.shared
+                .pipe
+                .reserve(need, self.reserved + self.target)?;
             let old = self.reserved;
             self.reserved += need;
             self.bytes.reserve_exact(need - self.bytes.len());
@@ -320,10 +337,11 @@ impl Held {
             let capacity = self.bytes.capacity();
             if capacity > need {
                 self.shared
+                    .pipe
                     .reserve(capacity - need, self.reserved + self.target)?;
                 self.reserved += capacity - need;
             }
-            self.shared.release(old);
+            self.shared.pipe.release(old);
             self.reserved -= old;
         }
         self.bytes.extend_from_slice(more);
@@ -341,7 +359,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.shared.release(self.reserved + self.target);
+        self.shared.pipe.release(self.reserved + self.target);
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
         }
@@ -478,7 +496,7 @@ impl Pipe {
         if held.bytes.is_empty() {
             return held.settle(None);
         }
-        self.shared.queued.fetch_add(1, Ordering::Relaxed);
+        self.shared.pipe.queued.fetch_add(1, Ordering::Relaxed);
         let piece = match meta {
             Some(meta) => Piece::Event(Event { meta, line: held }),
             None => Piece::Plain(held),
@@ -488,7 +506,7 @@ impl Pipe {
             Err(TrySendError::Full(piece)) => (piece, Loss::QueueFull),
             Err(TrySendError::Disconnected(piece)) => (piece, Loss::WriterGone),
         };
-        self.shared.queued.fetch_sub(1, Ordering::Relaxed);
+        self.shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
         if let Piece::Event(Event { line: held, .. }) | Piece::Plain(held) = piece {
             held.settle(Some(loss));
         }
@@ -720,10 +738,10 @@ impl<W: Write> Out<W> {
 
 /// Write one line, and the warning of a loss where one waits and the queue has room.
 fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, held: Held) {
-    shared.queued.fetch_sub(1, Ordering::Relaxed);
+    shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
     let failed = out.write(&held.bytes).is_err();
     held.settle(failed.then_some(Loss::WriteFailed));
-    if shared.has_pending() && shared.has_room() {
+    if shared.has_pending() && shared.pipe.has_room() {
         report(shared, out);
     }
 }

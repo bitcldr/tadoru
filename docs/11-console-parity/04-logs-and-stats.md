@@ -880,7 +880,11 @@ top. The estimate of each is in brackets.
       - the level, the target and the time of an event, in each form
       - no line holds a colour code of the formatter
       - control: every test of the pipe passes unchanged [about 250]
-- [ ] 5. `tadoru`: the distributor and `log-out`, with its queue, its budget, the handoff of the
+- [x] 5a. `tadoru`: the budget of a queue as a type of its own, `Budget`, and the pipe named as
+      such in `Shared`, with no change of behavior, so the distributor of 5b adds a second budget
+      and no move of code (review LO-C-003). Tests: control: every test of the pipe passes, with
+      the new names [about 100]
+- [ ] 5b. `tadoru`: the distributor and `log-out`, with its queue, its budget, the handoff of the
       reservations and the new reasons of `dns_log_dropped_total`. `manual/observability.md`, with
       an alert for each reason, and `manual/troubleshooting.md` (review LG-A-013). Tests:
       - a standard output that stops reading: its lines drop as `stdout_full`, the thread `log` does
