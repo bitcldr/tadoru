@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 61, node: 44, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 63, node: 44, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -209,8 +209,33 @@ const LANDED_FRAME = [
   "settings.access.bang",
   "settings.access.line.allow",
   "settings.access.line.deny",
+  "settingsSections.server.payload",
 ]
-const LANDED_FIELDS = ["server.forwarder_timeout_ms", "server.forwarder_retries"]
+const LANDED_FIELDS = [
+  "server.forwarder_timeout_ms",
+  "server.forwarder_retries",
+  "server.edns_answer_payload",
+  "server.edns_upstream_payload",
+]
+
+// The limits and the input of a field with a unit put the words of
+// settings.unit.<unit> after the number (features/settings/field.tsx and
+// value.tsx). Each unit of the table of fields has its words in the table of
+// the frame, and the two EDNS sizes of 07.01 task 8a say "bytes".
+test("each unit of a field has the words of the table of the frame, and the EDNS sizes say bytes", () => {
+  const rows = new Map(wordsTable(FORMS))
+  for (const unit of new Set(FIELDS.map((field) => field.unit))) {
+    if (unit === undefined) continue
+    const key = `settings.unit.${unit}`
+    assert.ok(rows.has(key), `the table of the frame has no ${key}`)
+    assert.equal(english(key), rows.get(key), key)
+  }
+  for (const key of ["edns_answer_payload", "edns_upstream_payload"]) {
+    const field = FIELDS.find((entry) => entry.file === "server" && entry.key === key)
+    assert.equal(field?.unit, "bytes", key)
+    assert.equal(english(`settings.unit.${field.unit}`), "bytes", key)
+  }
+})
 
 // A viewer, the review list and a field in conflict show an empty access list
 // as the words of its key, such as "Nobody can use the resolver.", in place of

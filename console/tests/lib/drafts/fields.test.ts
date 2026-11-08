@@ -9,6 +9,7 @@ import {
   limitsPhrase,
   SECTIONS,
   type SettingsFile,
+  sizeInWords,
   TABS,
 } from "../../../lib/drafts/fields.ts"
 import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
@@ -97,6 +98,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "max_concurrent_resolutions",
       "lame_interval_minutes",
     ],
+    payload: ["edns_answer_payload", "edns_upstream_payload"],
     forwarding: ["forward"],
     cache: [
       "cache_bytes",
@@ -190,7 +192,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // Until its entry lands, the page shows the setting read-only in "Other
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: { edns_answer_payload: "07.01 task 8" },
+  server: {},
   node: {},
   blocking: {},
 }
@@ -315,6 +317,21 @@ test("enabled is a switch of BlockingPatch, first in the tab Answers", () => {
   assert.equal(ruled.restart, false)
 })
 
+// 07.01 task 8a: the section "Message size over UDP" of the tab Resolving,
+// right after Upstreams, holds the two sizes of EDNS, each in bytes.
+test("the section payload holds the two EDNS sizes in bytes, after Upstreams on the tab Resolving", () => {
+  const resolving = TABS.server.find((group) => group.id === "resolving")
+  assert.deepEqual(resolving?.sections, ["resolution", "upstreams", "payload", "forwarding"])
+  const payload = fieldsOf("server").filter((field) => field.section === "payload")
+  assert.deepEqual(
+    payload.map((field) => [field.key, field.kind, field.unit]),
+    [
+      ["edns_answer_payload", "whole", "bytes"],
+      ["edns_upstream_payload", "whole", "bytes"],
+    ],
+  )
+})
+
 // A switch whose on is the default sends on as null (decision 410), so the
 // default of the server must be on.
 test("onIsDefault is only enabled, a switch whose default in the read schema is true", () => {
@@ -380,7 +397,7 @@ test("only a whole field has a unit, and its description names that unit", () =>
 // The tests below read the descriptions of the server. Each counts the
 // fields that it checked, so a new wording that no pattern finds fails the
 // test, and does not pass with nothing checked.
-const MIN_UNIT = 22
+const MIN_UNIT = 24
 
 test("each whole field whose description says `in <unit>` has that unit", () => {
   let checked = 0
@@ -504,4 +521,35 @@ test("limitsPhrase gives a field that inherits its range and no default", () => 
   assert.deepEqual(limitsPhrase(fieldOf("forwarder_retries")), [
     { key: "settings.limits.range", values: { least: 0, most: 10 } },
   ])
+})
+
+test("limitsPhrase gives each EDNS size the range of the server in bytes, then the default", () => {
+  for (const key of ["edns_answer_payload", "edns_upstream_payload"]) {
+    assert.deepEqual(
+      limitsPhrase(fieldOf(key)),
+      [
+        { key: "settings.limits.rangeUnit", values: { least: 512, most: 4096, unit: "bytes" } },
+        { key: "settings.limits.fallback", values: { value: 1232 } },
+      ],
+      key,
+    )
+  }
+})
+
+// A size in bytes shows its size in words, such as "67.1 MB", only where the
+// count is large: the memory of the cache and of the zone cuts, and the two
+// limits of a blocklist. A size of a message, such as 1232, stays in bytes.
+test("only the four large sizes in bytes show their size in words", () => {
+  assert.deepEqual(
+    FIELDS.filter((field) => field.inWords === true).map((field) => field.key),
+    ["cache_bytes", "delegation_bytes", "max_source_bytes", "max_compiled_bytes"],
+  )
+  for (const field of FIELDS.filter((entry) => entry.inWords === true)) assert.equal(field.unit, "bytes", field.key)
+})
+
+test("sizeInWords gives the size of a large field, and nothing for an EDNS size", () => {
+  assert.equal(sizeInWords(fieldOf("edns_answer_payload"), 1232, "en"), null)
+  assert.equal(sizeInWords(fieldOf("edns_upstream_payload"), 4096, "en"), null)
+  assert.equal(sizeInWords(fieldOf("cache_bytes"), 67108864, "en"), "67.1 MB")
+  assert.equal(sizeInWords(fieldOf("retention_mib"), 64, "en"), null)
 })

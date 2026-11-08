@@ -29,7 +29,7 @@ test("the DNS page has the five tabs that the maintainer asked for", () => {
   assert.deepEqual(
     TABS.server.map((tab) => [tab.id, tab.sections]),
     [
-      ["resolving", ["resolution", "upstreams", "forwarding"]],
+      ["resolving", ["resolution", "upstreams", "payload", "forwarding"]],
       ["cacheAndDnssec", ["cache", "dnssec", "subnet"]],
       ["safety", ["rebinding", "rateLimits"]],
       ["privacy", ["privacy"]],

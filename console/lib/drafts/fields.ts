@@ -9,6 +9,7 @@
 // settingsFields.<file>.<key>.label, .short and .help. The design is in
 // docs/04-server/01-forms.md.
 
+import { formatBytes } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
 
 // The four lists of blocking.toml are no fields: the Blocklists page and the
@@ -55,9 +56,13 @@ export type Field = {
   // setting only while it is off. The switch is then the way back to the
   // default, and the field has no "Use the default" (decision 410).
   onIsDefault?: true
+  // A large size in bytes that also shows its size in words, such as
+  // "67.1 MB", after its unit (sizeInWords). A small size, such as 1232
+  // bytes of a message, stays a count of bytes.
+  inWords?: true
 }
 
-type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits" | "onIsDefault"> & { readOnly?: true }
+type Entry = Pick<Field, "key" | "kind" | "unit" | "inherits" | "onIsDefault" | "inWords"> & { readOnly?: true }
 
 // One tab of a settings page: its id in ?tab=, the key of its label in
 // common.json, and its sections in the order of the page. The maintainer
@@ -71,7 +76,7 @@ function tab(file: SettingsFile, id: string, sections: readonly string[]): TabGr
 
 export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
   server: [
-    tab("server", "resolving", ["resolution", "upstreams", "forwarding"]),
+    tab("server", "resolving", ["resolution", "upstreams", "payload", "forwarding"]),
     tab("server", "cacheAndDnssec", ["cache", "dnssec", "subnet"]),
     tab("server", "safety", ["rebinding", "rateLimits"]),
     tab("server", "privacy", ["privacy"]),
@@ -158,10 +163,13 @@ export const FIELDS: readonly Field[] = [
     whole("max_concurrent_resolutions"),
     whole("lame_interval_minutes", "minutes"),
   ]),
+  // The largest message over UDP: the answer to a client, and the answer
+  // that a query upstream asks for (docs/07-parity/01-new-settings.md).
+  ...section("server", "payload", [whole("edns_answer_payload", "bytes"), whole("edns_upstream_payload", "bytes")]),
   ...section("server", "forwarding", [table("forward")]),
   ...section("server", "cache", [
-    whole("cache_bytes", "bytes"),
-    whole("delegation_bytes", "bytes"),
+    { ...whole("cache_bytes", "bytes"), inWords: true },
+    { ...whole("delegation_bytes", "bytes"), inWords: true },
     whole("minimum_ttl", "seconds"),
     whole("maximum_ttl", "seconds"),
     whole("failure_ttl", "seconds"),
@@ -297,11 +305,11 @@ export const FIELDS: readonly Field[] = [
   ...section("blocking", "never", [list("bypass")]),
   ...section("blocking", "reading", [whole("refresh_hours", "hours"), whole("min_refresh_minutes", "minutes")]),
   ...section("blocking", "checks", [
-    whole("max_source_bytes", "bytes"),
+    { ...whole("max_source_bytes", "bytes"), inWords: true },
     whole("max_invalid_percent", "percent"),
     whole("min_rules"),
     whole("min_share_percent", "percent"),
-    whole("max_compiled_bytes", "bytes"),
+    { ...whole("max_compiled_bytes", "bytes"), inWords: true },
     whole("max_count_drift_percent", "percent"),
   ]),
 ]
@@ -359,4 +367,11 @@ function countedPhrase(counted: string, { least, most }: Field): Phrase | null {
   if (low !== undefined) return { key: `${key}.least`, values: { count: low } }
   if (most !== undefined) return { key: `${key}.most`, values: { count: most } }
   return null
+}
+
+// The size in words after the unit of a field with inWords, such as
+// "67.1 MB", or null for every other field and for a value that is no number.
+export function sizeInWords(field: Field, value: unknown, lang: string): string | null {
+  if (field.inWords !== true || typeof value !== "number") return null
+  return formatBytes(value, lang)
 }

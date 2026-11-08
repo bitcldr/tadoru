@@ -1,7 +1,6 @@
 import { Trans, useTranslation } from "react-i18next"
 
-import { formatBytes } from "@/lib/format"
-import type { Field } from "@/lib/drafts/fields"
+import { type Field, sizeInWords } from "@/lib/drafts/fields"
 import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/values"
 
 // One value of a setting as text, by the shape of valueShape: "On" or
@@ -75,16 +74,13 @@ export function ValueView(props: { value: unknown; field?: Field; sent?: boolean
   }
 }
 
-// The unit after a whole number, and the size in words for a size in bytes,
-// such as "64 MiB".
+// The unit after a whole number, and the size in words for a large size in
+// bytes, such as "67.1 MB" (sizeInWords of lib/drafts/fields.ts).
 export function Unit({ field, input }: { field: Field; input: Input }) {
   const { t, i18n } = useTranslation()
   if (field.unit === undefined) return null
   const parsed = valueOf(field, input)
-  const bytes =
-    field.unit === "bytes" && parsed.ok && typeof parsed.value === "number"
-      ? formatBytes(parsed.value, i18n.language)
-      : null
+  const bytes = parsed.ok ? sizeInWords(field, parsed.value, i18n.language) : null
   return (
     <span className="text-muted-foreground flex gap-x-3 text-sm">
       <span>{t(`settings.unit.${field.unit}`)}</span>

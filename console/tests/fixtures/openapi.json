@@ -13421,6 +13421,14 @@
             "maximum": 4096,
             "minimum": 512
           },
+          "edns_upstream_payload": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The size that this server offers in the OPT record of each query that it sends, to a\nforwarder and to each server of the walk, in bytes. 512 to 4096, and 1232 by default. A\nserver that answers more than fits gets the answer cut, and this server asks again over\nTCP. A value above 1232 invites answers that are fragmented on the way, and a fragment can\nbe lost or forged.",
+            "default": 1232,
+            "maximum": 4096,
+            "minimum": 512
+          },
           "failure_ttl": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -13785,6 +13793,13 @@
             "type": ["integer", "null"],
             "format": "int32",
             "description": "The largest answer over UDP that this server sends to a client, in bytes, and the size that\nits answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that\noffers less gets that much, and never less than 512, and a client with no OPT record gets\n512 (RFC 1035 section 4.2.1). An answer that does not fit is cut, and the client asks again\nover TCP. A value above 1232 can be fragmented on the way, and a fragment can be lost or\nforged. A larger value also lets a forged query bring back a larger answer to its victim,\nso raise it only where the clients are known.",
+            "maximum": 4096,
+            "minimum": 512
+          },
+          "edns_upstream_payload": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The size that this server offers in the OPT record of each query that it sends, to a\nforwarder and to each server of the walk, in bytes. 512 to 4096, and 1232 by default. A\nserver that answers more than fits gets the answer cut, and this server asks again over\nTCP. A value above 1232 invites answers that are fragmented on the way, and a fragment can\nbe lost or forged.",
             "maximum": 4096,
             "minimum": 512
           },
