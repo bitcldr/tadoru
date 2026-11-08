@@ -460,6 +460,23 @@ What was built, in `crates/resolver/src/chain.rs`:
   through the store, and the machine still hears replies, not links. Review asked for the flight to
   hand the link instead. That was rejected, because `Chase::hear` reads a reply, and a DS reply
   proves no link until the DNSKEY question after it is answered too.
+- `Heard` holds a `ChainReply`: the reply, its `ReplyBound`, and the count of flushes that the
+  resolution of its leader started under. The bound is the end of the least TTL of the records a
+  chase reads in it, from its receipt (the answers at the name asked and the SOA, NSEC and NSEC3
+  records, with their signatures), and the `Epoch` of its store, read before the leader asked.
+  Each store has a flush epoch of its own, which `Chain::flush` moves before and after it removes
+  links. A chase that did not ask uses a reply only under the same count of the server, before
+  that end, and while the store was not flushed since (`ChainReply::for_chase`), and otherwise asks
+  alone, once. So no reply from before a flush serves a chase after it. The probe of a negative
+  trust anchor flushes the links below its name that way, and moves the count of the whole server
+  as well, because a parent state that a chase keeps carries no epoch (decision 387; task 4g of
+  11.05 would carry it).
+  A chase gives `Chase::hear` the bound of each reply. A link it proves from a reply lives no
+  longer than that end, however late it proves it, and is not stored where the store of the reply
+  was flushed since. A Bogus link keeps `failure_ttl`. A reply of TTL 0 serves the chase that asked
+  it alone (11.05 task 4c).
+- A chase that would lead a DS or DNSKEY question reads the store again first, and asks nothing
+  where the link is there by then (11.05 task 4b).
 
 ### One machine, two drivers
 
@@ -500,7 +517,14 @@ impl Chase {
     pub fn new(reply: &Message<'_>, question: &Question<'_>, speaker: Speaker) -> Self;
     pub fn next(&mut self, trust: &Trust<'_>, now: Instant) -> Chased;
     /// `None` where the question got no reply.
-    pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>);
+    /// `bound` is the end of its TTL and the epoch of its store (`ChainReply::bound`), where the
+    /// driver knows them.
+    pub fn hear(
+        &mut self,
+        asked: &Question<'_>,
+        reply: Option<&Message<'_>>,
+        bound: Option<ReplyBound>,
+    );
 }
 
 /// What the machine reads beside the reply.
@@ -1277,7 +1301,10 @@ answer. A link below this one rests on it. Leaving it lets a later answer trust 
 whose parent nobody proved again. And a chase whose resolution started before a flush stores no
 link, which is the `Seen` rule of every other store. Review by Codex found both. It also found that
 a chase which joins a flight started before a flush hears that reply and stores what it proves.
-That stands: the answer cache has the same window, where a waiter serves the leader's answer.
+That stood until 11.05 task 4c. A chain reply now carries the count of flushes of its leader's
+resolution and the epoch of its store, and a chase of another count, or after a flush of the
+store, asks alone rather than use it. A waiter of the answer cache still serves the leader's
+answer.
 
 ### The switch
 

@@ -21,7 +21,7 @@ use tadoru_core::{
 
 use crate::alias_chain::{ChainEnd, implies_alias};
 use crate::anchors::{Anchors, TrustAnchors};
-use crate::chain::{Above, Chain, Link};
+use crate::chain::{Above, Chain, Link, ReplyBound};
 use crate::delegation::Signer;
 use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
@@ -233,8 +233,9 @@ pub struct Chase {
     speaker: Speaker,
     /// The NSEC and NSEC3 sets of the reply, which prove a wildcard answer.
     evidence: Evidence,
-    /// The replies to the chain questions, by owner and type. `None` where no reply came.
-    heard: HashMap<(Name<'static>, RecordType), Option<Message<'static>>>,
+    /// The replies to the chain questions, by owner and type, each with its bound where a driver
+    /// gave one. `None` where no reply came.
+    heard: HashMap<(Name<'static>, RecordType), Option<HeardReply>>,
     /// The chain questions whose route is a zone that this server holds as primary.
     local: HashSet<(Name<'static>, RecordType)>,
     /// The zones this chase established. The store keeps them too, where their parent is there.
@@ -249,6 +250,9 @@ pub struct Chase {
     /// A Need before that drops it, so a chase that goes on counts each item once.
     tally: Option<Tally>,
 }
+
+/// A reply that a chase heard, with its bound where the driver gave one.
+type HeardReply = (Message<'static>, Option<ReplyBound>);
 
 /// What a reply claims, which the chase judges.
 #[derive(Debug, Clone)]
@@ -505,8 +509,17 @@ impl Chase {
         self.local.insert(key);
     }
 
-    /// The reply to a chain question, or `None` where the question got no reply.
-    pub fn hear(&mut self, asked: &Question<'_>, reply: Option<&Message<'_>>) {
+    /// The reply to a chain question, or `None` where the question got no reply. `bound` is when
+    /// the TTL of the reply runs out and the epoch of its store (`ChainReply::bound`), where the
+    /// driver knows them: a link that this chase proves from the reply lives no longer than that
+    /// TTL, however late it proves it, and is not stored where the store was flushed since. `None`
+    /// bounds nothing beyond the TTLs themselves.
+    pub fn hear(
+        &mut self,
+        asked: &Question<'_>,
+        reply: Option<&Message<'_>>,
+        bound: Option<ReplyBound>,
+    ) {
         let key = (asked.name.clone().into_owned(), asked.qtype);
         if self
             .pending
@@ -516,7 +529,7 @@ impl Chase {
             self.pending = None;
         }
         self.heard
-            .insert(key, reply.map(|reply| reply.clone().into_owned()));
+            .insert(key, reply.map(|reply| (reply.clone().into_owned(), bound)));
     }
 
     /// A question to ask, within the budget. The question asked last and not heard yet is not
@@ -1101,11 +1114,31 @@ impl Chase {
             Wall::Unconfirmed(_) => lives.min(INDETERMINATE_TTL),
             Wall::Checked(_) | Wall::Implausible => lives,
         };
+        // What rests on a reply lives no longer than the TTL of that reply from its receipt, so a
+        // chase that read a reply late does not start its life again. A Bogus link keeps
+        // `failure_ttl`: it is a memory of a failure, not a proof from the reply.
+        let (state, lives) = match (self.evidence_end(zone), state) {
+            (Some(end), state) if !matches!(state, Zone::Bogus(_)) => {
+                let left = end.saturating_duration_since(now);
+                let state = match state {
+                    Zone::Secure { keys, expires_at } => Zone::Secure {
+                        keys,
+                        expires_at: expires_at.min(end),
+                    },
+                    other => other,
+                };
+                (state, lives.min(left))
+            }
+            (_, state) => (state, lives),
+        };
         // A flush since this resolution started drops the link, as it drops every other write of
         // such a resolution. The answer still goes to the clients that asked.
+        // So does a flush of the store of a reply the link rests on, since its leader began to ask:
+        // the probe of a negative trust anchor flushes the links below its name that way.
         let flushed = trust
             .seen
-            .is_some_and(|(seen, flushes)| flushes.since(seen));
+            .is_some_and(|(seen, flushes)| flushes.since(seen))
+            || !self.evidence(zone).all(ReplyBound::holds);
         if let Some(link) = link.filter(|_| !flushed) {
             // The parent's link from the store of the route that holds the parent, where that is
             // another store than this zone's.
@@ -1428,13 +1461,29 @@ impl Chase {
         Ok(answer_set(reply, zone, RecordType::DNSKEY))
     }
 
+    /// The bounds of the replies that `zone` rests on in this chase: its DS reply and its DNSKEY
+    /// reply, where a driver gave their bounds.
+    fn evidence(&self, zone: &Name<'static>) -> impl Iterator<Item = &ReplyBound> {
+        [RecordType::DS, RecordType::DNSKEY]
+            .into_iter()
+            .filter_map(|rtype| match self.heard.get(&(zone.clone(), rtype)) {
+                Some(Some((_, bound))) => bound.as_ref(),
+                _ => None,
+            })
+    }
+
+    /// The earliest end of TTL of the replies that `zone` rests on in this chase.
+    fn evidence_end(&self, zone: &Name<'static>) -> Option<Instant> {
+        self.evidence(zone).map(ReplyBound::expires_at).min()
+    }
+
     /// The reply to `name type`, or the question to ask for it. No reply is unresolvable.
     fn reply(&self, name: &Name<'static>, rtype: RecordType) -> Result<&Message<'static>, Need> {
         if self.local.contains(&(name.clone(), rtype)) {
             return Err(Need::Local);
         }
         match self.heard.get(&(name.clone(), rtype)) {
-            Some(Some(reply)) => Ok(reply),
+            Some(Some((reply, _))) => Ok(reply),
             Some(None) => Err(Need::Unresolvable),
             None => Err(Need::Ask(Question {
                 name: name.clone(),
@@ -1998,7 +2047,7 @@ mod tests {
                         }
                         let key = (question.name.clone(), question.qtype);
                         let reply = self.replies.get(&key).or(self.fallback.as_ref());
-                        chase.hear(&question, reply);
+                        chase.hear(&question, reply, None);
                         asked.push(question);
                         assert!(asked.len() <= MOST_QUESTIONS, "the budget holds");
                     }
@@ -2022,6 +2071,32 @@ mod tests {
             routed.is_subdomain_of(apex)
         }
 
+        /// [`World::run`], with each reply heard with `bound` and each step at `now`, as a driver
+        /// that read the replies earlier than it steps.
+        fn run_heard(&self, chase: &mut Chase, now: Instant, bound: Option<ReplyBound>) -> Chased {
+            let lookup = |_: &Name<'_>| &self.chain;
+            let trust = Trust {
+                anchors: &self.anchors,
+                chains: &lookup,
+                cuts: None,
+                wall: self.wall,
+                negative: &self.negative,
+                system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+                support: Support::default(),
+                failure_ttl: Duration::from_secs(60),
+                seen: None,
+            };
+            loop {
+                match chase.next(&trust, now) {
+                    Chased::Ask(question) => {
+                        let key = (question.name.clone(), question.qtype);
+                        chase.hear(&question, self.replies.get(&key), bound.clone());
+                    }
+                    other => return other,
+                }
+            }
+        }
+
         /// The verdict on `reply` to `qname qtype`, and the questions asked.
         fn judge(
             &self,
@@ -2034,6 +2109,163 @@ mod tests {
                 (Chased::Done(verdict), questions) => (verdict, questions),
                 (other, _) => panic!("the chase ended with {other:?}"),
             }
+        }
+    }
+
+    /// A link lives no longer than the TTL of the replies it rests on, counted from their receipt,
+    /// however late the step that proves it runs (11.05 task 4c). The key sets of the test world
+    /// give a link of 3600 seconds. Heard to run out 5 seconds after the step, both links end then.
+    /// Heard to have run out before the step, or with a TTL of 0 (run out at the step itself),
+    /// neither link is stored. The verdict is Secure in every case: the chase uses what it heard.
+    /// Control: no end given, and the links live their TTL. Break: drop the cap in `establish`,
+    /// and the links live 3600 seconds in every case.
+    #[test]
+    fn a_link_lives_no_longer_than_the_replies_it_rests_on() {
+        let now = Instant::now();
+        let five = Duration::from_secs(5);
+        let cases = [
+            (None, Some(now + Duration::from_secs(3600))),
+            (Some(now + five), Some(now + five)),
+            (Some(now - five), None),
+            (Some(now), None),
+        ];
+        for (expires_at, link_ends) in cases {
+            let world = World::new();
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let bound = expires_at.map(|end| ReplyBound::new(end, &world.chain));
+            let ended = world.run_heard(&mut chase, now, bound);
+            let Chased::Done(verdict) = ended else {
+                panic!("{expires_at:?}: the chase ended with {ended:?}");
+            };
+            assert_eq!(verdict.validation, Validation::Secure, "{expires_at:?}");
+            for apex in [".", "example"] {
+                assert_eq!(
+                    world
+                        .chain
+                        .get(&name(apex), now)
+                        .map(|proved| proved.expires_at()),
+                    link_ends,
+                    "{expires_at:?}: the link of {apex}"
+                );
+            }
+        }
+    }
+
+    /// A link is not stored where the store of a reply it rests on was flushed since the reply's
+    /// leader began to ask, as the probe of a negative trust anchor flushes the links below its
+    /// name (11.05 task 4c, CR-A-001). The verdict is Secure: the chase uses what it heard.
+    /// Control: no flush, and both links are stored. Break: drop the check of the epoch at the
+    /// write in `establish`, and the links are stored after the flush.
+    #[test]
+    fn a_link_is_not_stored_from_evidence_of_before_a_flush_of_its_store() {
+        let now = Instant::now();
+        for flushed in [false, true] {
+            let world = World::new();
+            let bound = ReplyBound::new(now + Duration::from_secs(300), &world.chain);
+            if flushed {
+                world
+                    .chain
+                    .flush(&tadoru_core::cached::Flush::Below(name("elsewhere")));
+            }
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let ended = world.run_heard(&mut chase, now, Some(bound));
+            let Chased::Done(verdict) = ended else {
+                panic!("{flushed}: the chase ended with {ended:?}");
+            };
+            assert_eq!(verdict.validation, Validation::Secure, "{flushed}");
+            for apex in [".", "example"] {
+                assert_eq!(
+                    world.chain.get(&name(apex), now).is_some(),
+                    !flushed,
+                    "{flushed}: the link of {apex}"
+                );
+            }
+        }
+    }
+
+    /// A child is not stored from a parent state that the chase read before a flush (11.05 task
+    /// 4c, decision 387, review CR-C2-001). The store holds `example` as Insecure, and the chase
+    /// reads it for the first set of the answer. On the SOA question of the second set, between
+    /// that read and the write of `sub.example`, the test flushes `example` as the probe of a
+    /// negative trust anchor does, with the count of the server moved before and after, and puts
+    /// `example` back. The chase proves `sub.example` Insecure from the state it kept, and the
+    /// store holds no link of `sub.example`. Control: no flush, and the link is stored. Break: the
+    /// flush without the move of the count, and the link is stored after it.
+    #[test]
+    fn a_child_of_a_parent_state_of_before_a_flush_is_not_stored() {
+        let now = Instant::now();
+        let insecure = |world: &World| {
+            assert!(world.chain.insert(
+                name("example"),
+                Link::Insecure(Unsigned::Proved),
+                Duration::from_secs(300),
+                Above::Anchor,
+                now,
+            ));
+        };
+        for flushed in [false, true] {
+            let mut world = World::new();
+            insecure(&world);
+            for (owner, apex) in [("a.example", "example"), ("b.sub.example", "sub.example")] {
+                let reply = message(
+                    owner,
+                    RecordType::SOA,
+                    Rcode::NOERROR,
+                    vec![],
+                    vec![soa(apex)],
+                );
+                world.reply(owner, RecordType::SOA, reply);
+            }
+            let reply = message(
+                "a.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                vec![a("a.example"), a("b.sub.example")],
+                vec![],
+            );
+            let flushes = tadoru_core::Flushes::default();
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = Trust {
+                anchors: &world.anchors,
+                chains: &lookup,
+                cuts: None,
+                wall: world.wall,
+                negative: &world.negative,
+                system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+                support: Support::default(),
+                failure_ttl: Duration::from_secs(60),
+                seen: Some((flushes.seen(), &flushes)),
+            };
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let barrier = question("b.sub.example", RecordType::SOA);
+            let mut crossed = false;
+            let ended = loop {
+                match chase.next(&trust, now) {
+                    Chased::Ask(asked) => {
+                        if flushed && asked == barrier {
+                            flushes.moved();
+                            world
+                                .chain
+                                .flush(&tadoru_core::cached::Flush::Below(name("example")));
+                            flushes.moved();
+                            insecure(&world);
+                            crossed = true;
+                        }
+                        let key = (asked.name.clone(), asked.qtype);
+                        chase.hear(&asked, world.replies.get(&key), None);
+                    }
+                    other => break other,
+                }
+            };
+            assert!(matches!(ended, Chased::Done(_)), "{flushed}: {ended:?}");
+            assert_eq!(crossed, flushed, "the barrier was crossed");
+            assert_eq!(
+                world.chain.get(&name("sub.example"), now).is_some(),
+                !flushed,
+                "{flushed}: the link of sub.example"
+            );
         }
     }
 
@@ -2221,7 +2453,7 @@ mod tests {
             match chase.next(&trust, now) {
                 Chased::Ask(question) => {
                     let heard = world.replies.get(&(question.name.clone(), question.qtype));
-                    chase.hear(&question, heard);
+                    chase.hear(&question, heard, None);
                 }
                 Chased::Done(verdict) => {
                     assert_eq!(verdict.validation, Validation::Secure);

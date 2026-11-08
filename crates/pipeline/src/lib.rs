@@ -4452,6 +4452,14 @@ impl DnsService {
     /// a time, so a round stays inside that bound. It reads and writes no answer cache. First it
     /// drops the links of every chain store at and below the suffix, so a Bogus link that an earlier
     /// probe stored does not decide this one. While the entry acts, no answer reads those links.
+    /// The drop moves the flush epoch of each chain store (`resolver::Chain::flush`), so neither
+    /// the probe nor any chase after it uses a chain reply from before it. It also moves the count
+    /// of flushes of the whole server before and after, as a flush of the cache does, because a
+    /// chase keeps parent states that carry no epoch of their own, and only that count stops it
+    /// from writing a child from them (decision 387). The cost: each probe ends every hold of a
+    /// chase, and the resolutions in flight at that moment store nothing. That happens about every
+    /// 5 minutes for each entry with `probe` on, and only while such an entry is active. Task 4g
+    /// of `11-console-parity/05-resolver-and-forwarders.md` would fence the chain stores alone.
     /// Each probe that ends moves [`telemetry::NTA_PROBES`] under its outcome. A probe that a
     /// revision drops before its end counts nothing.
     ///
@@ -4485,10 +4493,19 @@ impl DnsService {
             return Probed::Skipped;
         };
         let below = cached::Flush::Below(suffix.clone());
+        // Each store moves its own flush epoch, which fences the chain replies of before the drop.
+        // The count of the server moves too, as at a flush of the cache, because the parent states
+        // that a chase keeps carry no epoch: only that count stops a chase of before the drop from
+        // writing a child from them (decision 387).
+        self.flushes.moved();
         for chain in policy.chain_stores() {
             chain.flush(&below);
         }
-        let outcome = match forwarder.probe(validator, &question, &policy).await {
+        self.flushes.moved();
+        // A real count of the server's flushes, so the probe's own writes stop where a flush of
+        // the cache comes while it runs.
+        let seen = (self.flushes.seen(), &self.flushes);
+        let outcome = match forwarder.probe(validator, &question, &policy, seen).await {
             Some(states) => Probed::of(&states),
             // A reply that holds an alias, which the probe does not follow.
             None => Probed::Failed,
@@ -9331,6 +9348,9 @@ impl Forwarder {
                     .get(&question.name, Instant::now())
                     .is_some()
         };
+        // The count of flushes this resolution started under, which a reply carries, so a chase of
+        // another count does not use it (`resolver::ChainReply::for_chase`).
+        let flushes_seen = seen.map(|(seen, _)| seen);
         // The question this chase did not ask because the store held its link. The step after
         // reads that link. Where it asks the same question again, the link went in between, so the
         // question goes out rather than the store being read in a loop.
@@ -9392,12 +9412,23 @@ impl Forwarder {
                         break;
                     }
                     Joined::Leader(leader) => {
-                        heard = route.ask_chain_until(&question, deadline, &mut child).await;
+                        heard = route
+                            .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
+                            .await;
                         led = Some(leader);
                         break;
                     }
                     Joined::Waiter(mut waiting) => {
+                        #[cfg(test)]
+                        tests::waiting(&question);
                         match tokio::time::timeout_at(deadline, waiting.recv()).await {
+                            // A reply of a leader that started under another count of flushes,
+                            // or past its TTL, is no evidence for this chase, which asks alone.
+                            Ok(Some(Some(reply)))
+                                if reply.for_chase(flushes_seen, Instant::now()).is_none() =>
+                            {
+                                break;
+                            }
                             Ok(Some(Some(reply))) => {
                                 heard = Ok(reply);
                                 break;
@@ -9428,7 +9459,9 @@ impl Forwarder {
                 continue;
             }
             if heard.is_err() && led.is_none() {
-                heard = route.ask_chain_until(&question, deadline, &mut child).await;
+                heard = route
+                    .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
+                    .await;
             }
             path.absorb(child, resolver::path::Purpose::Chain);
             // A chain question to a learned stub past its expire has nobody to ask, as a route with
@@ -9441,7 +9474,11 @@ impl Forwarder {
                 return (Err(Unjudged::StubExpired), Some(chase));
             }
             let heard = heard.ok();
-            chase.hear(&question, heard.as_deref());
+            chase.hear(
+                &question,
+                heard.as_deref().map(resolver::ChainReply::message),
+                heard.as_deref().map(resolver::ChainReply::bound),
+            );
             if let Some(leader) = led {
                 // A late step stored nothing yet, and the waiters judge the reply themselves.
                 let Ok((back, next)) = step(chase).await else {
@@ -9478,14 +9515,28 @@ impl Forwarder {
     }
 
     /// [`Self::ask_chain`], with the reply shared, as the single flight of the chain store hands
-    /// it on.
+    /// it on: its TTL counts from now, and it carries `seen`, the count of flushes that the
+    /// resolution of the chase that asked started under, and the epoch of `store`, the store of
+    /// its flight, read before it asks.
     async fn ask_chain_until(
         &self,
         question: &Question<'static>,
         deadline: tokio::time::Instant,
+        seen: Option<tadoru_core::Seen>,
+        store: &resolver::Chain,
         path: &mut resolver::Path,
-    ) -> Result<Arc<Message<'static>>, Unjudged> {
-        self.ask_chain(question, deadline, path).await.map(Arc::new)
+    ) -> Result<Arc<resolver::ChainReply>, Unjudged> {
+        let epoch = store.epoch();
+        self.ask_chain(question, deadline, path)
+            .await
+            .map(|message| {
+                Arc::new(resolver::ChainReply::new(
+                    message,
+                    Instant::now(),
+                    seen,
+                    epoch,
+                ))
+            })
     }
 
     /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
@@ -9577,6 +9628,7 @@ impl Forwarder {
         validator: &resolver::Validator,
         question: &Question<'static>,
         policy: &Arc<Policy>,
+        seen: (tadoru_core::Seen, &Arc<tadoru_core::Flushes>),
     ) -> Option<Vec<Option<tadoru_core::Validation>>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
         let validator = validator.ignoring_negative_anchors();
@@ -9638,7 +9690,7 @@ impl Forwarder {
                     chase,
                     &request,
                     policy,
-                    None,
+                    Some(seen),
                     deadline,
                     None,
                     &mut resolver::Path::off(),
@@ -23712,6 +23764,313 @@ mod tests {
                 }
             });
         }
+    }
+
+    thread_local! {
+        static WAITS: std::cell::RefCell<Vec<(Question<'static>, Arc<tokio::sync::Notify>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// What a test awaits to learn that a chase joined the flight of `question` as a waiter.
+    fn on_wait(question: Question<'static>) -> Arc<tokio::sync::Notify> {
+        let joined = Arc::new(tokio::sync::Notify::new());
+        WAITS.with(|waits| waits.borrow_mut().push((question, Arc::clone(&joined))));
+        joined
+    }
+
+    /// Called by the chain loop where a chase joined the flight of `question` as a waiter.
+    pub(super) fn waiting(question: &Question<'_>) {
+        WAITS.with(|waits| {
+            for (waited, joined) in waits.borrow().iter() {
+                if waited == question {
+                    joined.notify_one();
+                }
+            }
+        });
+    }
+
+    /// The table of a scripted upstream, which a test can change while it serves.
+    type Table = Arc<Mutex<std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>>>;
+
+    /// A scripted upstream over `table`, whose first reply to `held` waits until `release` is
+    /// notified, after it notified `came`. That reply is the one of the table when the query came.
+    async fn held_upstream(
+        table: Table,
+        held: (String, RecordType),
+    ) -> (
+        Upstream,
+        Arc<Mutex<Vec<(String, RecordType)>>>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+    ) {
+        let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let came = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (log, arrived, freed) = (Arc::clone(&asked), Arc::clone(&came), Arc::clone(&release));
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            let mut holding = true;
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let question = &query.questions[0];
+                let key = (question.name.to_string().to_lowercase(), question.qtype);
+                let served = table.lock().unwrap().clone();
+                let out = scripted_reply(&served, &[], &log, &buffer[..len]);
+                if holding && key == held {
+                    holding = false;
+                    arrived.notify_one();
+                    let (socket, freed) = (Arc::clone(&socket), Arc::clone(&freed));
+                    tokio::spawn(async move {
+                        freed.notified().await;
+                        let _ = socket.send_to(&out, from).await;
+                    });
+                } else {
+                    let _ = socket.send_to(&out, from).await;
+                }
+            }
+        });
+        (Upstream::udp([local]), asked, came, release)
+    }
+
+    /// A signed root, a signed `example` whose DS set the root signs for other keys than its
+    /// own, the A set of `www.example` and the SOA set of `example`, behind an upstream whose
+    /// first reply to `example. DS` waits. The service forwards there and validates. Answers the
+    /// root, the zone, the table and the upstream, with what `held_upstream` gives.
+    async fn flushed_forwarding() -> (
+        DnsService,
+        resolver::testing::Signed,
+        resolver::testing::Signed,
+        Table,
+        Arc<Mutex<Vec<(String, RecordType)>>>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+    ) {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let other = resolver::testing::Signed::around_now("example");
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+        table.insert(
+            ("example.".to_string(), RecordType::DS),
+            root.sign(vec![other.ds()]),
+        );
+        table.insert(
+            ("example.".to_string(), RecordType::DNSKEY),
+            example.key_set(),
+        );
+        table.insert(
+            ("www.example.".to_string(), RecordType::A),
+            example.sign(vec![a_record("www.example")]),
+        );
+        table.insert(
+            ("example.".to_string(), RecordType::SOA),
+            example.sign(vec![probe_soa()]),
+        );
+        let table: Table = Arc::new(Mutex::new(table));
+        let (upstream, asked, came, release) =
+            held_upstream(Arc::clone(&table), ("example.".to_string(), RecordType::DS)).await;
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![upstream]),
+            dnssec: Some(validating(root.anchor())),
+            ..settings()
+        });
+        (service, root, example, table, asked, came, release)
+    }
+
+    /// The SOA record of `example`.
+    fn probe_soa() -> Record<'static> {
+        Record::new(
+            Name::from_text("example").unwrap(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: Name::from_text("ns.example").unwrap(),
+                rname: Name::from_text("admin.example").unwrap(),
+                serial: 1,
+                refresh: 1,
+                retry: 1,
+                expire: 1,
+                minimum: 300,
+            }),
+        )
+    }
+
+    /// The link of `example` in the store of the ordinary route.
+    fn example_link(service: &DnsService) -> Option<resolver::Link> {
+        let policy = service.policy.load_full();
+        let chain = &policy.settings.dnssec.as_ref().unwrap().chain;
+        chain
+            .get(&Name::from_text("example").unwrap(), Instant::now())
+            .map(|proved| proved.link().clone())
+    }
+
+    /// A flush between two chases of one question (11.05 task 4c, CR-P-001). Chase A starts and
+    /// asks `example. DS`, whose reply names keys that `example` does not have. While A waits, the
+    /// operator flushes, and the upstream comes to give the right DS set. Chase B starts after the
+    /// flush and waits on A's flight. A's reply is from a leader of before the flush, so B does not
+    /// use it: B asks alone, gets the right set, and reads Secure. A reads Bogus and stores nothing,
+    /// because its resolution saw the flush. The store holds the link that B proved. Break: let
+    /// B use any reply (`ChainReply::for_chase` always gives the message), and B reads Bogus.
+    #[tokio::test]
+    async fn a_chase_after_a_flush_does_not_use_a_reply_of_before_it() {
+        let (service, root, example, table, asked, came, release) = flushed_forwarding().await;
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let ds = Question {
+            name: Name::from_text("example").unwrap(),
+            qtype: RecordType::DS,
+            qclass: Class::IN,
+        };
+        let joined = on_wait(ds);
+        let first = forwarder.forward(
+            &request,
+            &policy,
+            Some((service.flushes.seen(), &service.flushes)),
+            None,
+            true,
+        );
+        let after = async {
+            came.notified().await;
+            service.flush(&cached::Flush::All);
+            table.lock().unwrap().insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            let second = forwarder.forward(
+                &request,
+                &policy,
+                Some((service.flushes.seen(), &service.flushes)),
+                None,
+                true,
+            );
+            let free = async {
+                joined.notified().await;
+                release.notify_one();
+            };
+            tokio::join!(second, free).0
+        };
+        let (first, second) = tokio::join!(first, after);
+        assert!(
+            matches!(first.validation(), tadoru_core::Validation::Bogus(_)),
+            "{:?}",
+            first.validation()
+        );
+        assert_eq!(second.validation(), tadoru_core::Validation::Secure);
+        let ds_asked = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, qtype)| name == "example." && *qtype == RecordType::DS)
+            .count();
+        assert_eq!(ds_asked, 2, "B asked again");
+        assert!(
+            matches!(example_link(&service), Some(resolver::Link::Secure { .. })),
+            "{:?}",
+            example_link(&service)
+        );
+    }
+
+    /// The probe of a negative trust anchor fences the chain replies of before its flush (11.05
+    /// task 4c, CR-P2-003 and CR-A-001). Chase A starts and asks `example. DS`, whose reply is
+    /// wrong; while it waits, the probe of `example` starts, flushes the links below `example`, and
+    /// the upstream comes to give the right set. The probe waits on A's flight, does not use A's
+    /// reply, asks alone, and finds the chain Fixed. A reads Bogus and stores nothing, because the
+    /// flush moved the epoch of the store after A began to ask. The store holds the link the probe
+    /// proved. Break: let `Chain::flush` leave the epoch, and A stores its Bogus link, which the
+    /// probe then reads: Broken.
+    #[tokio::test]
+    async fn a_probe_fences_the_chain_replies_of_before_its_flush() {
+        let (service, root, example, table, _, came, release) = flushed_forwarding().await;
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let ds = Question {
+            name: Name::from_text("example").unwrap(),
+            qtype: RecordType::DS,
+            qclass: Class::IN,
+        };
+        let joined = on_wait(ds);
+        let first = forwarder.forward(
+            &request,
+            &policy,
+            Some((service.flushes.seen(), &service.flushes)),
+            None,
+            true,
+        );
+        let probing = async {
+            came.notified().await;
+            table.lock().unwrap().insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            let suffix = Name::from_text("example").unwrap();
+            let probe = service.probe(&suffix);
+            let free = async {
+                joined.notified().await;
+                release.notify_one();
+            };
+            tokio::join!(probe, free).0
+        };
+        let (first, probed) = tokio::join!(first, probing);
+        assert!(
+            matches!(first.validation(), tadoru_core::Validation::Bogus(_)),
+            "{:?}",
+            first.validation()
+        );
+        assert_eq!(probed, Probed::Fixed);
+        assert!(
+            matches!(example_link(&service), Some(resolver::Link::Secure { .. })),
+            "{:?}",
+            example_link(&service)
+        );
+    }
+
+    /// The probe of a negative trust anchor moves the count of flushes of the whole server, so a
+    /// chase hold written before it ends (11.05 task 4c, decision 387). This is the cost that
+    /// 04-trust-anchors.md states, and task 4g would turn it round: the hold would then stand.
+    /// Break: drop the move of the count around the probe's flush, and the hold stands.
+    #[tokio::test]
+    async fn a_probe_ends_the_chase_holds() {
+        let (service, _, _, _, _, _, _) = flushed_forwarding().await;
+        let now = Instant::now();
+        let before = service.flushes.seen();
+        let generation = Generation::new(1);
+        let key = (
+            tadoru_core::Partition::from(generation),
+            Name::from_text("held.example").unwrap(),
+            RecordType::A,
+            Class::IN,
+            None,
+        );
+        let hold = ChaseHold {
+            until: now + Duration::from_secs(60),
+            seen: before,
+            epochs: Vec::new(),
+            generation,
+            bogus: None,
+        };
+        assert!(service.holds.hold(key.clone(), hold, now, |_| true));
+        let suffix = Name::from_text("example").unwrap();
+        let _ = service.probe(&suffix).await;
+        assert!(service.flushes.since(before), "the count of flushes moved");
+        assert!(
+            service
+                .holds
+                .read(&key, Vec::new, &service.flushes, Instant::now())
+                .is_none(),
+            "the hold of before the probe ended"
+        );
     }
 
     /// The race found at the landing of 11.05 task 4 (decision 377). Chase B's step read the store

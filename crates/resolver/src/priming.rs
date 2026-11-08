@@ -803,14 +803,14 @@ impl Iteration {
                         walk,
                         Outcome::of_reply(keys.rcode(), !keys.answers.is_empty()),
                     );
-                    chase.hear(&asked, Some(&keys));
+                    chase.hear(&asked, Some(&keys), None);
                 }
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
                     return (chase, Err(PrimingError::NoSocketsLeft { limit }));
                 }
                 Err(error) => {
                     record(walk, error_outcome(&error));
-                    chase.hear(&asked, None);
+                    chase.hear(&asked, None, None);
                 }
             }
         }

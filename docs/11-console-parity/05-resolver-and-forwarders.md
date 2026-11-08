@@ -835,6 +835,17 @@ top. The estimate of each is in brackets.
       asks, so it asks nothing that another chase stored after its step read the store (the race
       found at the landing of task 4, decision 377). Tests: a chase held between its step and its
       join, until the other chase ended, asks nothing that the other chase stored.
+- [x] 4c. `resolver` and `pipeline`: a chain reply carries the end of its TTL, the count of
+      flushes of its leader and the flush epoch of its store, which `Chain::flush` moves. A chase
+      that did not ask uses it only within all three, and a link lives no longer than the replies
+      it rests on and is not stored after a flush of their store. The probe of a negative trust
+      anchor moves the epochs of the stores and the count of the whole server (decisions 385 to
+      387, reviews CR-P-001, CR-P-003, CR-P2-001, CR-P2-003, CR-A-001, CR-A-007, CR-C2-001).
+      Tests: a reply serves another chase within its TTL, its flushes and its epoch; a link lives
+      no longer than its replies, a TTL of 0 included, and is not stored from evidence of before a
+      flush of its store; a child of a parent state read before a flush is not stored; a chase
+      after a flush does not use a reply of before it; a probe fences the chain replies of before
+      its flush and ends the holds of chases; a walk asks alone past a reply it must not use.
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
       scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
       exchange, and the path of a race. Tests with fake upstreams:

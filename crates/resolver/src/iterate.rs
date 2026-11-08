@@ -302,10 +302,10 @@ enum Flight {
     /// stored the links.
     Led(
         crate::inflight::Leader<crate::chain::Heard>,
-        Arc<Message<'static>>,
+        Arc<crate::chain::ChainReply>,
     ),
     /// Another walk asked, or this one asked alone.
-    Heard(Arc<Message<'static>>),
+    Heard(Arc<crate::chain::ChainReply>),
 }
 
 /// What one validating resolution carries from reply to reply.
@@ -2891,6 +2891,9 @@ impl Iteration {
                 chase.next(&trust, std::time::Instant::now())
             })
         };
+        // The count of flushes that guards the writes of this walk, which a chain reply carries, so
+        // a chase of another count does not use it (`ChainReply::for_chase`).
+        let flushes_seen = judging.seen.filter(|_| self.flushes.is_some());
         // A step the leader already took, so it stored its links before it handed the reply on.
         let mut taken: Option<Chased> = None;
         loop {
@@ -2913,7 +2916,7 @@ impl Iteration {
                 Chased::Unresolvable => return (chase, Err(IterationError::Spent(Bound::Chain))),
             };
             let reply = match self
-                .chain_flight(walk, &validator, &question, deadline)
+                .chain_flight(walk, &validator, &question, flushes_seen, deadline)
                 .await
             {
                 Ok(reply) => reply,
@@ -2921,7 +2924,7 @@ impl Iteration {
             };
             match reply {
                 Flight::Led(leader, reply) => {
-                    chase.hear(&question, Some(&reply));
+                    chase.hear(&question, Some(reply.message()), Some(reply.bound()));
                     if Instant::now() >= deadline {
                         return (chase, Err(IterationError::DeadlineSpent));
                     }
@@ -2937,29 +2940,47 @@ impl Iteration {
                     taken = Some(next);
                     leader.finish(Some(reply));
                 }
-                Flight::Heard(reply) => chase.hear(&question, Some(&reply)),
+                Flight::Heard(reply) => {
+                    chase.hear(&question, Some(reply.message()), Some(reply.bound()));
+                }
             }
         }
     }
 
     /// The reply to one chain question through the single flight of the chain store. A waiter
     /// whose flight ended with nothing joins again, twice at most, and then asks on its own. A
-    /// wait ends at the deadline.
+    /// wait ends at the deadline. A reply of a leader of another count of flushes than `seen`, or
+    /// past its TTL, is no evidence for this walk, which asks on its own.
     async fn chain_flight(
         &self,
         walk: &mut Walk,
         validator: &Validator,
         question: &Question<'static>,
+        seen: Option<tadoru_core::Seen>,
         deadline: Instant,
     ) -> Result<Flight, IterationError> {
+        let shared = |message, epoch| {
+            Arc::new(crate::chain::ChainReply::new(
+                message,
+                std::time::Instant::now(),
+                seen,
+                epoch,
+            ))
+        };
         for _ in 0..3 {
             match validator.chain.ask(question) {
                 crate::inflight::Joined::Leader(leader) => {
-                    let reply = Arc::new(self.chain_reply(walk, question, deadline).await?);
+                    let epoch = validator.chain.epoch();
+                    let reply = shared(self.chain_reply(walk, question, deadline).await?, epoch);
                     return Ok(Flight::Led(leader, reply));
                 }
                 crate::inflight::Joined::Waiter(mut waiting) => {
                     match tokio::time::timeout_at(deadline, waiting.recv()).await {
+                        Ok(Some(Some(reply)))
+                            if reply.for_chase(seen, std::time::Instant::now()).is_none() =>
+                        {
+                            break;
+                        }
                         Ok(Some(Some(reply))) => return Ok(Flight::Heard(reply)),
                         // The leader heard nothing. That stays on the flight until the leader
                         // leaves, so this waits for that, or the next join read it again.
@@ -2980,8 +3001,9 @@ impl Iteration {
                 crate::inflight::Joined::Refused => break,
             }
         }
+        let epoch = validator.chain.epoch();
         let reply = self.chain_reply(walk, question, deadline).await?;
-        Ok(Flight::Heard(Arc::new(reply)))
+        Ok(Flight::Heard(shared(reply, epoch)))
     }
 
     /// The reply to one chain question, from a nested walk with DO and CD set. The walk judges
@@ -4678,6 +4700,71 @@ mod tests {
         let verdict = walked.verdict.unwrap();
         assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
         assert_eq!(verdict.sets.len(), 1);
+    }
+
+    /// A reply to `example. DNSKEY` whose one record has a TTL of `ttl`.
+    fn keys_reply(ttl: u32) -> Message<'static> {
+        let query = Message::query(
+            1,
+            dns_proto::Opcode::QUERY,
+            Question {
+                name: name("example"),
+                qtype: RecordType::DNSKEY,
+                qclass: Class::IN,
+            },
+        );
+        let mut reply = Message::response_to(&query, 1232).into_owned();
+        let mut record = a("example", ip(9));
+        record.ttl = dns_proto::Ttl::new(ttl).unwrap();
+        reply.answers = vec![record];
+        reply
+    }
+
+    /// A walk that waits on a chain flight whose reply it must not use asks alone (11.05 task 4c,
+    /// CR-A-003): the reply of a leader of another count of flushes, and one of TTL 0. Control: a
+    /// reply of the same count within its TTL is what the walk gets. Break: drop the check of
+    /// `for_chase` in `chain_flight`, and the walk takes the first two.
+    #[tokio::test]
+    async fn a_walk_asks_alone_past_a_chain_reply_it_must_not_use() {
+        let namespace = Namespace::new(&[], Limits::default());
+        let validator = validator(crate::anchors::TrustAnchors::built_in(
+            std::time::SystemTime::now(),
+        ));
+        let flushes = tadoru_core::Flushes::default();
+        let before = flushes.seen();
+        flushes.moved();
+        let after = flushes.seen();
+        let question = Question {
+            name: name("example"),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        };
+        for (seen, ttl, used) in [(before, 300, false), (after, 0, false), (after, 300, true)] {
+            let crate::inflight::Joined::Leader(leader) = validator.chain.ask(&question) else {
+                panic!("the test leads");
+            };
+            let reply = Arc::new(crate::chain::ChainReply::new(
+                keys_reply(ttl),
+                std::time::Instant::now(),
+                Some(seen),
+                validator.chain.epoch(),
+            ));
+            let mut walk = Walk::new(Limits::default());
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let flight = namespace.iteration.chain_flight(
+                &mut walk,
+                &validator,
+                &question,
+                Some(after),
+                deadline,
+            );
+            let (got, ()) = tokio::join!(flight, async {
+                tokio::task::yield_now().await;
+                leader.finish(Some(Arc::clone(&reply)));
+            });
+            let took = matches!(&got, Ok(Flight::Heard(heard)) if Arc::ptr_eq(heard, &reply));
+            assert_eq!(took, used, "seen {seen:?}, TTL {ttl}");
+        }
     }
 
     /// An answer can meet one set twice, for two names below one DNAME, and that is the same set.
