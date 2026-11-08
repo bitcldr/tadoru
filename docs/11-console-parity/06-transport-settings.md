@@ -609,6 +609,25 @@ entry leaves out a proxy.
 
 `api_trust` has one reader, `trusts` in `api/src/guard.rs`, which takes `AccessList::allows`.
 
+What task 6 built, for `http_trust`:
+
+- `Node::http_trust` returns the `AccessList`. `http_proxies` in `config/src/node.rs` checks the
+  count of 64 first, deny entries counted, so a long list never reaches `AccessList::new` (review
+  AL-A-005). Then `access_list` checks each entry as task 4 does and calls `new`. The writer of
+  `node.toml` writes `entries()`, so `GET /api/node` and a `PATCH` keep every sign. The refusal
+  of a whole family is task 7, so `["0.0.0.0/0"]` still loads.
+- `pipeline::Settings::http_trust` and `server::https::Http` hold the list. The binary builds
+  both from one revision, as before. `Http::trusts` calls `AccessList::allows`, and the accept of
+  a plain or a TLS listener, `relay` after a PROXY header, and HTTP/3 all call `trusts`. So the
+  three listeners of a proxy read one decision, and no reader keeps ranges of its own.
+- `Relays::trusted_by` and `designated` call `AccessList::allows` too, in place of their own
+  search of the ranges. `allows` takes the canonical form, so a claim of `::ffff:198.51.100.7`
+  meets the deny entry of `198.51.100.7`. A peer in the mapped form is still dropped at the
+  accept, before any list is read (`server/src/lib.rs`, `peer_of`).
+- `manual/configuration.md` gives the list of allow entries alone to write for an older build,
+  which keeps out the proxy that the deny entry left out. Deleting the deny entries would make it
+  a trusted proxy. The test of that page reads the example of `http_trust` too.
+
 **Why four lists.** The item names three. `encrypted_allow_recursion` is the same type as
 `allow_recursion` (ADR-060), so it reads the same entries. A list that takes `!` where its twin
 refuses it is a trap. Every other list of client rules keeps its form. Among them are `rate_bypass`,
@@ -780,7 +799,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       (review AT-A-001). Option a refuses allow entries that cover all IPv4 unicast or all of
       `2000::/3`. Option b refuses an allow entry shorter than a floor. Option c keeps the limit as
       documented. The same rule then holds for `http_trust` and `proxy_protocol_from`. [about 120]
-- [ ] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
+- [x] 6. `config`, `server`, `pipeline` and `tadoru`: `http_trust` holds an `AccessList`, with its
       three readers. `docs/00-project/01-architecture.md` names the type. `manual/configuration.md`
       and `manual/encrypted-dns.md`. Tests:
       - a proxy inside a denied range: its header is not believed, at the accept and at `trusted_by`

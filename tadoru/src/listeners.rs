@@ -483,9 +483,12 @@ impl Listeners {
     ) -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<String>) {
         // The defaults of `node.toml`, which the first commit replaces before any HTTP listener
         // runs. The header name is a constant, so it is a valid one.
-        let http =
-            server::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new())
-                .unwrap_or_else(|_| unreachable!("a header name this code wrote"));
+        let http = server::https::Http::new(
+            String::from("/dns-query"),
+            "X-Forwarded-For",
+            tadoru_core::AccessList::default(),
+        )
+        .unwrap_or_else(|_| unreachable!("a header name this code wrote"));
         let (stopped, stopping) = tokio::sync::mpsc::unbounded_channel();
         (
             Arc::new(Self {
@@ -797,7 +800,7 @@ impl Listeners {
         match server::https::Http::new(
             snapshot.node.http_path().to_owned(),
             snapshot.node.http_client_header(),
-            snapshot.node.http_trust().to_vec(),
+            snapshot.node.http_trust().clone(),
         ) {
             Ok(http) => self.http.store(Arc::new(
                 http.with_http3(snapshot.node.http3_listen().to_vec()),
@@ -2726,7 +2729,7 @@ pub(crate) mod tests {
         service.reload(
             1,
             pipeline::Settings {
-                http_trust: snapshot.node.http_trust().to_vec(),
+                http_trust: snapshot.node.http_trust().clone(),
                 http_client_header: Box::from(snapshot.node.http_client_header()),
                 ..running
             },

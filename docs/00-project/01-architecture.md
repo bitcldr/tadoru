@@ -94,10 +94,11 @@ Dependency rules that prevent cycles (from external review):
   binary crate, not by depending on `zone`.
 - The request pipeline lives in its own crate; `server` only adapts bytes from a
   transport into calls on the pipeline.
-- `server` reads the ranges of `http_trust`, the proxies whose client header a DNS over HTTPS
-  listener believes (`08-encrypted-transports/02-doh.md`), as `dns_proto::IpNet` (ADR-073). It
-  depends on `tadoru-core` for `Transport`, and `core` is the pure crate under the pipeline, so
-  this adds no edge the pipeline does not already have.
+- `server` reads `http_trust`, the proxies whose client header a DNS over HTTPS listener
+  believes (`08-encrypted-transports/02-doh.md`), as a `tadoru_core::AccessList`, whose entries
+  can deny a range (ADR-342). It took `dns_proto::IpNet` ranges before (ADR-073). It depends on
+  `tadoru-core` for `Transport` and `AccessList`, and `core` is the pure crate under the
+  pipeline, so this adds no edge the pipeline does not already have.
 - `config` and `state` are separate crates because they are separate technologies with
   separate failure modes (ADR-012). Neither exposes a universal storage trait; both
   offer concrete types whose public APIs speak domain types only (ADR-006, ADR-011).
@@ -162,6 +163,8 @@ Dependency rules that prevent cycles (from external review):
 - The recursion access list follows that same split. `tadoru_core::Recursion` answers whether a
   client gets recursion, and `config` reads `allow_recursion` from `node.toml` and refuses what an
   operator cannot have meant (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
+  `Recursion`, `api_trust` and `http_trust` hold a `tadoru_core::AccessList`: allow and deny
+  entries, where the longest prefix decides (`11-console-parity/06-transport-settings.md`).
 
 ## Request flow
 

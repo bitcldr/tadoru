@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 37] = [
+const SEEDS: [Seed; 38] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -92,6 +92,12 @@ const SEEDS: [Seed; 37] = [
         "api-trust-deny",
         NODE,
         r#"{"api_trust": ["192.168.1.0/24", "!192.168.1.0/28", "192.168.1.8/29"]}"#,
+        None,
+    ),
+    seed(
+        "http-trust-deny",
+        NODE,
+        r#"{"http_trust": ["198.51.100.0/24", "!198.51.100.0/28", "198.51.100.8/29"]}"#,
         None,
     ),
     seed(
@@ -270,15 +276,17 @@ fn seeds_are_written_and_hold() {
     }
 }
 
-/// The seeds `recursion-deny` and `api-trust-deny` send the lists that take deny entries, each
-/// with an allow entry, a deny entry and a narrower allow entry. The `PATCH` writes each string as
-/// sent, with its `!` and in its order, the written `node.toml` reads back as the same entries
-/// (ADR-342 point 6), and it is a `node.toml` that the server reads.
+/// The seeds `recursion-deny`, `api-trust-deny` and `http-trust-deny` send the lists that take
+/// deny entries, each with an allow entry, a deny entry and a narrower allow entry. The `PATCH`
+/// writes each string as sent, with its `!` and in its order, the written `node.toml` reads back
+/// as the same entries (ADR-342 point 6), and it is a `node.toml` that the server reads. A list of
+/// proxies does not believe a peer that its deny entry holds, and believes one that the narrower
+/// allow entry gives back.
 #[test]
 fn a_patch_of_deny_entries_keeps_every_sign() {
     /// Each setting that a seed sends, with its three entries.
     type Sent = &'static [(&'static str, [&'static str; 3])];
-    let lists: [(&str, Sent); 2] = [
+    let lists: [(&str, Sent); 3] = [
         (
             "recursion-deny",
             &[
@@ -297,6 +305,13 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
             &[(
                 "api_trust",
                 ["192.168.1.0/24", "!192.168.1.0/28", "192.168.1.8/29"],
+            )],
+        ),
+        (
+            "http-trust-deny",
+            &[(
+                "http_trust",
+                ["198.51.100.0/24", "!198.51.100.0/28", "198.51.100.8/29"],
             )],
         ),
     ];
@@ -333,23 +348,18 @@ fn a_patch_of_deny_entries_keeps_every_sign() {
         let path = dir.path().join("node.toml");
         std::fs::write(&path, &written).expect("node.toml written");
         let node = config::Node::read(&path).expect("the server reads it");
-        if name == "api-trust-deny" {
-            let entries: Vec<String> = node
-                .api_trust()
-                .entries()
-                .iter()
-                .map(ToString::to_string)
-                .collect();
+        // Each list of proxies, with a peer that the deny entry holds and one that the narrower
+        // allow entry gives back.
+        let proxies = match name {
+            "api-trust-deny" => Some((node.api_trust(), "192.168.1.3", "192.168.1.9")),
+            "http-trust-deny" => Some((node.http_trust(), "198.51.100.3", "198.51.100.9")),
+            _ => None,
+        };
+        if let Some((list, denied, allowed)) = proxies {
+            let entries: Vec<String> = list.entries().iter().map(ToString::to_string).collect();
             assert_eq!(entries, settings[0].1, "{written}");
-            assert!(
-                !node
-                    .api_trust()
-                    .allows("192.168.1.3".parse().expect("an address"))
-            );
-            assert!(
-                node.api_trust()
-                    .allows("192.168.1.9".parse().expect("an address"))
-            );
+            assert!(!list.allows(denied.parse().expect("an address")), "{name}");
+            assert!(list.allows(allowed.parse().expect("an address")), "{name}");
         }
     }
 }

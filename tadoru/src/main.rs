@@ -2271,7 +2271,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The proxies whose HTTP header names the client, and the header. The listeners read them
         // to decide, and `handle` checks each decision against the policy that admits the query
         // (`08-encrypted-transports/07-proxy-protocol.md`).
-        http_trust: snapshot.node.http_trust().to_vec(),
+        http_trust: snapshot.node.http_trust().clone(),
         http_client_header: Box::from(snapshot.node.http_client_header()),
         // The encrypted endpoints this node names at `_dns.resolver.arpa`, from its listeners
         // (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).

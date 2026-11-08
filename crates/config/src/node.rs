@@ -143,7 +143,7 @@ pub struct Node {
     http_listen: Vec<SocketAddr>,
     http_socket: bool,
     http_path: String,
-    http_trust: Vec<dns_proto::IpNet>,
+    http_trust: tadoru_core::AccessList,
     http_client_header: String,
     quic_listen: Vec<SocketAddr>,
     http3_listen: Vec<SocketAddr>,
@@ -292,8 +292,11 @@ impl Node {
         &self.http_path
     }
 
-    /// The proxies whose client header the server believes.
-    pub fn http_trust(&self) -> &[dns_proto::IpNet] {
+    /// The proxies whose client header the HTTP listeners believe: a sender that
+    /// [`tadoru_core::AccessList::allows`] (ADR-342), so a deny entry takes a proxy out of a wider
+    /// entry. The accept of `server`, `Relays::trusted_by` and the discovery of designated
+    /// resolvers in `pipeline` read this one list.
+    pub fn http_trust(&self) -> &tadoru_core::AccessList {
         &self.http_trust
     }
 
@@ -815,7 +818,7 @@ impl Node {
         };
         let http_trust = match raw.http_trust {
             None => defaults.http_trust,
-            Some(entries) => client_ranges(file, "http_trust", &entries)?,
+            Some(entries) => http_proxies(file, &entries)?,
         };
         let http_client_header = match raw.http_client_header {
             None => defaults.http_client_header,
@@ -1153,7 +1156,7 @@ impl Default for Node {
             http_listen: Vec::new(),
             http_socket: false,
             http_path: String::from(HTTP_PATH),
-            http_trust: Vec::new(),
+            http_trust: tadoru_core::AccessList::default(),
             http_client_header: String::from(HTTP_CLIENT_HEADER),
             quic_listen: Vec::new(),
             http3_listen: Vec::new(),
@@ -1799,6 +1802,16 @@ fn recursion_list(
     access_list(file, setting, entries).map(tadoru_core::Recursion::of)
 }
 
+/// `http_trust`, read and checked: [`MAX_ALLOW_RECURSION`] entries at most, deny entries counted,
+/// read by [`access_list`].
+///
+/// The count comes first, so a long list never reaches [`tadoru_core::AccessList::new`], which
+/// compares every pair of entries (review AL-A-005).
+fn http_proxies(file: &Path, entries: &[String]) -> Result<tadoru_core::AccessList, ConfigError> {
+    within_the_limit(file, "http_trust", entries)?;
+    access_list(file, "http_trust", entries)
+}
+
 /// A list of `setting` whose entries can start with `!` to deny their range (ADR-342): the entries
 /// of [`client_ranges`], read into a [`tadoru_core::AccessList`]. The caller checks the count of
 /// the entries before it calls this.
@@ -1868,7 +1881,14 @@ impl From<&Node> for raw::Node {
             http_listen: Some(node.http_listen.iter().map(ToString::to_string).collect()),
             http_socket: Some(node.http_socket),
             http_path: Some(node.http_path.clone()),
-            http_trust: Some(node.http_trust.iter().map(ToString::to_string).collect()),
+            // Each entry with its sign, so a deny entry survives each write of a generation.
+            http_trust: Some(
+                node.http_trust
+                    .entries()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             http_client_header: Some(node.http_client_header.clone()),
             quic_listen: Some(node.quic_listen.iter().map(ToString::to_string).collect()),
             http3_listen: Some(node.http3_listen.iter().map(ToString::to_string).collect()),
@@ -2745,7 +2765,7 @@ mod tests {
         );
         assert!(node.http_socket());
         assert_eq!(node.http_path(), "/resolve");
-        assert_eq!(node.http_trust().len(), 2);
+        assert_eq!(node.http_trust().entries().len(), 2);
         assert_eq!(node.http_client_header(), "X-Real-IP");
 
         let defaults = parse("").unwrap();
@@ -2753,7 +2773,7 @@ mod tests {
         assert!(defaults.http_listen().is_empty());
         assert!(!defaults.http_socket());
         assert_eq!(defaults.http_path(), "/dns-query");
-        assert!(defaults.http_trust().is_empty());
+        assert!(defaults.http_trust().entries().is_empty());
         assert_eq!(defaults.http_client_header(), "X-Forwarded-For");
     }
 
@@ -3713,16 +3733,34 @@ mod tests {
         }
     }
 
-    /// A list of named proxies with a deny entry inside one of their ranges is read. The denied
-    /// address is not believed, the rest of the range is, and the list survives a write and a
-    /// read of a generation with every sign, through the file shape, the value that `GET
-    /// /api/node` shows, and a `PATCH` of that value (ADR-342 point 6).
+    /// A list of named proxies with a deny entry inside one of their ranges is read, in
+    /// `api_trust` and in `http_trust`. The denied address is not believed, the rest of the range
+    /// is, and the list survives a write and a read of a generation with every sign, through the
+    /// file shape, the value that `GET /api/node` shows, and a `PATCH` of that value (ADR-342
+    /// point 6).
     #[test]
-    fn api_trust_takes_a_deny_entry_inside_a_proxy_range() {
+    fn the_lists_of_proxies_take_a_deny_entry_inside_a_proxy_range() {
+        for (setting, read) in [
+            (
+                "api_trust",
+                Node::api_trust as fn(&Node) -> &tadoru_core::AccessList,
+            ),
+            ("http_trust", Node::http_trust),
+        ] {
+            a_list_of_proxies_keeps_its_deny_entries(setting, read);
+        }
+    }
+
+    /// The checks of the test above, for the list of `setting`, which `read` gives back.
+    fn a_list_of_proxies_keeps_its_deny_entries(
+        setting: &str,
+        read: fn(&Node) -> &tadoru_core::AccessList,
+    ) {
         let expected = ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"];
-        let text = r#"api_trust = ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"]"#;
-        let node = parse(text).unwrap();
-        let list = node.api_trust();
+        let text =
+            format!(r#"{setting} = ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"]"#);
+        let node = parse(&text).unwrap();
+        let list = read(&node);
         for (peer, trusted) in [
             ("192.168.1.5", true),
             ("192.168.1.6", false),
@@ -3732,7 +3770,11 @@ mod tests {
             ("fd00::65", true),
             ("fd00::66", false),
         ] {
-            assert_eq!(list.allows(peer.parse().unwrap()), trusted, "{peer}");
+            assert_eq!(
+                list.allows(peer.parse().unwrap()),
+                trusted,
+                "{setting} {peer}"
+            );
         }
         let entries: Vec<String> = list.entries().iter().map(ToString::to_string).collect();
         assert_eq!(entries, expected);
@@ -3744,7 +3786,7 @@ mod tests {
             "the round trip changed it\n{shape}"
         );
 
-        let shown = crate::setting_value_of(FILE, text, "api_trust")
+        let shown = crate::setting_value_of(FILE, &text, setting)
             .unwrap()
             .expect("a value");
         let shown: Vec<&str> = shown
@@ -3765,12 +3807,12 @@ mod tests {
             "",
             &crate::Payload::Set {
                 path: FILE.into(),
-                setting: "api_trust".to_owned(),
+                setting: setting.to_owned(),
                 value: value.to_string(),
             },
         )
         .unwrap();
-        assert_eq!(parse(&edited).unwrap().api_trust(), list, "{edited}");
+        assert_eq!(read(&parse(&edited).unwrap()), list, "{edited}");
     }
 
     /// The lists of allow entries alone that `manual/configuration.md` gives for an older build
@@ -3809,6 +3851,7 @@ mod tests {
             let node = parse(block).unwrap_or_else(|error| panic!("{error}\n{block}"));
             match setting {
                 "api_trust" => node.api_trust().entries().to_vec(),
+                "http_trust" => node.http_trust().entries().to_vec(),
                 "allow_recursion" => node.recursion().entries().to_vec(),
                 _ => node.encrypted_recursion().entries().to_vec(),
             }
@@ -3855,16 +3898,21 @@ mod tests {
         }
         assert_eq!(
             checked,
-            ["api_trust", "allow_recursion", "encrypted_allow_recursion"],
+            [
+                "api_trust",
+                "http_trust",
+                "allow_recursion",
+                "encrypted_allow_recursion"
+            ],
             "the page gives one list for an older build for each"
         );
     }
 
-    /// A deny entry of `api_trust` meets the checks of an allow entry, and the list meets the
-    /// refusals of [`tadoru_core::AccessList::new`], each of them naming the setting, as the
-    /// recursion lists do.
+    /// A deny entry of `api_trust` or `http_trust` meets the checks of an allow entry, and the
+    /// list meets the refusals of [`tadoru_core::AccessList::new`], each of them naming the
+    /// setting, as the recursion lists do.
     #[test]
-    fn what_api_trust_refuses_of_deny_entries() {
+    fn what_the_lists_of_proxies_refuse_of_deny_entries() {
         for (entries, said) in [
             (
                 r#""10.0.0.0/8", "!10.1.0.1/16""#,
@@ -3891,13 +3939,15 @@ mod tests {
                 "named twice",
             ),
         ] {
-            let error = parse(&format!("api_trust = [{entries}]"))
-                .expect_err(entries)
-                .to_string();
-            assert!(
-                error.contains("api_trust") && error.contains(said),
-                "api_trust = [{entries}]: {error}"
-            );
+            for setting in ["api_trust", "http_trust"] {
+                let error = parse(&format!("{setting} = [{entries}]"))
+                    .expect_err(entries)
+                    .to_string();
+                assert!(
+                    error.contains(setting) && error.contains(said),
+                    "{setting} = [{entries}]: {error}"
+                );
+            }
         }
     }
 
@@ -3933,6 +3983,35 @@ mod tests {
         full.extend(denies(MAX_API_TRUST - 1));
         let node = parse(&format!("api_trust = [{}]", full.join(", "))).unwrap();
         assert_eq!(node.api_trust().entries().len(), MAX_API_TRUST);
+    }
+
+    /// The limit of 64 entries of `http_trust` counts both kinds, and a list over it is refused
+    /// with the error of the count before [`tadoru_core::AccessList::new`] runs (review AL-A-005).
+    /// The list of 65 is deny entries alone, which that call refuses for another reason, so the
+    /// error of the count shows that the count came first.
+    #[test]
+    fn the_limit_of_http_trust_counts_deny_entries_before_the_list() {
+        let denies = |count: usize| -> Vec<String> {
+            (0..count).map(|n| format!("\"!10.0.{n}.0/24\"")).collect()
+        };
+        let error = parse(&format!(
+            "http_trust = [{}]",
+            denies(MAX_ALLOW_RECURSION + 1).join(", ")
+        ))
+        .expect_err("a list past the cap");
+        assert_eq!(error.setting.as_deref(), Some("http_trust"));
+        assert!(
+            error
+                .problem
+                .contains(&format!("holds {} entries", MAX_ALLOW_RECURSION + 1)),
+            "{}",
+            error.problem
+        );
+        // 64 entries with deny entries among them is read.
+        let mut full = vec!["\"10.0.0.0/8\"".to_owned()];
+        full.extend(denies(MAX_ALLOW_RECURSION - 1));
+        let node = parse(&format!("http_trust = [{}]", full.join(", "))).unwrap();
+        assert_eq!(node.http_trust().entries().len(), MAX_ALLOW_RECURSION);
     }
 
     #[test]

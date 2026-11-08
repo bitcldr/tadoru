@@ -198,6 +198,13 @@ fn seeds() -> Vec<Seed> {
             "api_trust",
             Some("[\"192.168.1.0/28\", \"!192.168.1.6\", \"fd00::/64\", \"!fd00::66\"]"),
         ),
+        gives(
+            "node-set-http-trust-deny",
+            1,
+            node,
+            "http_trust",
+            Some("[\"10.0.0.0/29\", \"!10.0.0.5\", \"fd00::/64\", \"!fd00::66\"]"),
+        ),
         gives("blocking-set", 2, blocking, "refresh_hours", Some("12")),
         gives("blocking-set-source", 2, blocking, "source", Some(source)),
         gives("blocking-unset-source", 2, TWO_SOURCES, "source", None),
