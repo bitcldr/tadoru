@@ -109,7 +109,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
-| 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | No             |
+| 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | No             |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | No             |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
@@ -245,8 +245,12 @@ names three lists in its item, and adds `encrypted_allow_recursion`, because it 
 - `http_trust` and `api_trust` refuse a list whose allow entries hold every address of a family.
   The words of the server show under the field, as for any refusal.
 - A `viewer` sees one line for each entry, with the word "Allow" or "Deny" before it. An empty
-  list says "Nobody can use the resolver.", because it lets nobody resolve. "Use the default"
-  works as it does for a list.
+  list shows the words of `settings.access.nobody.<key>`, and not "Not set", in the view of a
+  viewer, the review list and a field in conflict. `allow_recursion` says "Nobody can use the
+  resolver.", because it lets nobody resolve. `encrypted_allow_recursion` says "Nobody can use the
+  encrypted resolver.". `api_trust` says "The console and the API trust no proxy.". `http_trust`
+  says "The server believes no client header behind a proxy.". "Use the default" works as it does
+  for a list.
 - At 360 px, a row keeps its three parts on one line. The select takes its own width, the input
   takes the rest, and "Remove" becomes an icon button with the same name.
 - The other lists of client addresses keep the kind `list`. They are `rate_bypass`,
@@ -491,6 +495,8 @@ The words of the frame:
 | `settings.access.empty`                            | No entries.                                                                                                                  |
 | `settings.access.nobody.allow_recursion`           | Nobody can use the resolver.                                                                                                 |
 | `settings.access.nobody.encrypted_allow_recursion` | Nobody can use the encrypted resolver.                                                                                       |
+| `settings.access.nobody.api_trust`                 | The console and the API trust no proxy.                                                                                      |
+| `settings.access.nobody.http_trust`                | The server believes no client header behind a proxy.                                                                         |
 | `settings.access.bang`                             | Pick Deny in place of a ! before the address.                                                                                |
 | `settings.access.line.allow`                       | Allow <entry>{{entry}}</entry>                                                                                               |
 | `settings.access.line.deny`                        | Deny <entry>{{entry}}</entry>                                                                                                |
@@ -763,9 +769,20 @@ Server feature 11.06:
     screen. `invalidRows` gives the marks of the rows. `mineShown` of `lib/drafts/conflicts.ts`
     shows "Your value" of an input that does not parse as the line of each row: "Allow" or "Deny"
     by the choice of the row, and the entry as typed.
-- [ ] 7. `api_trust` as an access list, after 11.06 task 5. `http_trust` as an access list, after
-      11.06 task 6, and its new help after task 7. About 60 lines. Tests:
+- [x] 7a. `api_trust` as an access list, after 11.06 task 5, with its new help and the words of
+      its empty list. About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the kinds of the fields
+  - `tests/features/settings/words.test.ts`: each access field has the words of an empty list
+  - As built: the fixture and `lib/api/gen/` come from server 5273df60. The kind, the rules and
+    the component of task 6 serve `api_trust` with no change. Its refusals are those of the
+    recursion lists, and two more: more than 16 entries, and allow entries that together hold
+    every address of a family, with no deny entry applied. The server names the list alone in
+    each, so a refusal marks every row. An empty list says "The console and the API trust no
+    proxy.".
+- [ ] 7b. `http_trust` as an access list, after 11.06 task 6, and the words of its empty list.
+      Its new help after task 7. About 60 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the kinds of the fields
+  - `tests/features/settings/words.test.ts`: each access field has the words of an empty list
 - [ ] 8. The section "Message size over UDP", after 11.06 tasks 8 and 9. The section "Connections
       and buffers" with the three TCP waits, after task 10, and the backlog and the two buffers
       with the unit `KiB`, after task 12. About 200 lines. Tests:
@@ -841,8 +858,10 @@ Server feature 11.09:
   `viewer`:
   - An access list: add a deny row, save, read again, and see the row with "Deny". Make each
     refusal: a deny that changes nothing, an allow and a deny of one range, a list of deny rows
-    alone, and `0.0.0.0/0` in `http_trust`. Type a `!` before an address. Leave an empty row
-    before a refused row, and see the mark on the refused row.
+    alone, and `0.0.0.0/0` in `http_trust`. In `api_trust`, make `0.0.0.0/0` with a deny row
+    inside it, and 17 entries. While the server names no index, every row of the list gets the
+    mark of an error. Type a `!` before an address. Leave an empty row before a refused row, and
+    see the mark on the refused row once the server names its index.
   - An inherited value: leave "Wait for one forwarder" empty, change "Wait for one upstream", and
     see the line follow the edit. Empty that field, and see the line go.
   - A secret: set a password before the file, save the file, change the password to a wrong one

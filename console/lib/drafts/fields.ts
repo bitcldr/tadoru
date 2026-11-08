@@ -266,7 +266,7 @@ export const FIELDS: readonly Field[] = [
     whole("cache_snapshot_minutes", "minutes"),
     { ...list("console_listen"), readOnly: true },
     { ...list("api_listen"), readOnly: true },
-    list("api_trust"),
+    access("api_trust"),
     text("api_client_header"),
   ]),
   // The two addresses show only while the draft holds the mode address
