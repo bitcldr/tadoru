@@ -439,7 +439,7 @@ The priming of `02-root-priming.md` does the same for the root.
 
 What was built, in `crates/resolver/src/chain.rs`:
 
-- `Chain::insert(apex, link, lives, above, now)` takes what proved the link as `above`:
+- `Chain::insert(apex, link, lives, above, grounds, now)` takes what proved the link as `above`:
   `Above::Anchor`, or `Above::Zone` with the parent whose DS set or denial the chase read. The link
   ends no later than the link of that parent. A link whose parent is not held live, or is not above
   `apex`, is refused, because nothing bounds it. The store holds the rule "a link never outlives
@@ -478,9 +478,16 @@ What was built, in `crates/resolver/src/chain.rs`:
   A chase gives `Chase::hear` the bound of each reply. A link it proves from a reply lives no
   longer than that end, however late it proves it, and is not stored where the store of the reply
   was flushed since. A Bogus link keeps `failure_ttl`. A reply of TTL 0 serves the chase that asked
-  it alone (11.05 task 4c). One window remains: a chase that read the counts just before a flush
-  can still insert its link after the flush has ended, because the counts are not read under the
-  lock that orders the insert against the removal. Task 4f of 11.05 closes it.
+  it alone (11.05 task 4c).
+- `Chain::insert` checks the epochs of the evidence (`Fence`), the count of the server and its own
+  epoch under the write lock of the shard it writes, which a flush takes to remove from that shard
+  (`Grounds`, 11.05 task 4f). A write whose check comes before a flush is put before the flush
+  removes it, and one whose check comes after is refused. Its own epoch is read before the parent,
+  so a flush that removes the parent before the write stops the child too. A flush marks its store
+  as running from its first move to its second, and an epoch read in between holds nothing: such a
+  read can see a shard that the flush has not reached yet, and its write can land in one that the
+  flush already passed. The refusal is store-wide: a flush of any name refuses the writes that read
+  the store before it. The next chase proves the zone again.
 - A chase that would lead a DS or DNSKEY question reads the store again first, and asks nothing
   where the link is there by then (11.05 task 4b).
 - In the chase of the pipeline, a leader that heard a reply keeps its flight open with the reply
@@ -1323,8 +1330,13 @@ a chase which joins a flight started before a flush hears that reply and stores 
 That stood until 11.05 task 4c. A chain reply now carries the count of flushes of its leader's
 resolution and the epoch of its store, and a chase of another count, or after a flush of the
 store, asks alone rather than use it. A waiter of the answer cache still serves the leader's
-answer. The window of a write that read the counts just before a flush stays until task 4f of
-11.05.
+answer. Since 11.05 task 4f the store makes these checks under the lock of the write, so a flush
+that ends between a check and its write cannot let the link through. One limit stays. The count of
+the server cannot tell a read during a flush, because nothing marks a flush of the cache as running.
+A resolution that starts while a flush of the cache runs can read DS evidence from the cuts of the
+walk before that store is flushed, and write a link into a chain store that the flush already
+passed. A checked proof can bring back what the flush removed that way. The evidence of the chain
+stores themselves is fenced by their epochs, which tell such a read.
 
 ### The switch
 

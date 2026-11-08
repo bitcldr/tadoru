@@ -115,16 +115,185 @@ pub type Heard = Option<Arc<ChainReply>>;
 /// one store, such as the probe of a negative trust anchor below its name, then fences the evidence
 /// of that store alone, and leaves the answer cache, the holds of chases and every other store as
 /// they were.
+///
+/// An epoch read while a flush of its store runs holds nothing (11.05 task 4f). Evidence read then
+/// can come from a shard that the flush has not reached yet, and a link written from it can land in
+/// a shard that the flush already passed, where it would survive the flush. The count of the flushes
+/// that run tells such a read, where two flushes at once leave the count itself even.
 #[derive(Debug, Clone)]
 pub struct Epoch {
-    count: Arc<AtomicU64>,
-    at: u64,
+    flushing: Arc<Flushing>,
+    /// The count when it was read, or `None` where a flush ran then.
+    at: Option<u64>,
 }
 
 impl Epoch {
-    /// Whether no flush of the store came since this epoch was read.
+    /// Whether this epoch was read while no flush ran, and no flush of the store came since.
     pub fn holds(&self) -> bool {
-        self.count.load(Ordering::Acquire) == self.at
+        self.at
+            .is_some_and(|at| self.flushing.count.load(Ordering::SeqCst) == at)
+    }
+
+    /// Whether two epochs are of one store, read at one count.
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.flushing, &other.flushing) && self.at == other.at
+    }
+}
+
+/// The two counts of the flushes of one store: how many began or ended, and how many run now.
+#[derive(Debug, Default)]
+struct Flushing {
+    count: AtomicU64,
+    running: AtomicU64,
+}
+
+/// One step of the counts of a flush, or of the read of an epoch. The orders below are the whole
+/// protocol, and the test of every order runs them step by step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// A flush marks itself running.
+    Mark,
+    /// A flush moves the count.
+    Move,
+    /// A flush ends its mark.
+    Unmark,
+}
+
+impl Flushing {
+    /// The start of a flush: the mark comes before the move, so a read that sees the moved count
+    /// sees the mark too.
+    const START: [Part; 2] = [Part::Mark, Part::Move];
+
+    /// The end of a flush: the move comes before the end of the mark, so a read that sees no mark
+    /// sees the moved count.
+    const END: [Part; 2] = [Part::Move, Part::Unmark];
+
+    fn step(&self, part: Part) {
+        match part {
+            Part::Mark => self.running.fetch_add(1, Ordering::SeqCst),
+            Part::Move => self.count.fetch_add(1, Ordering::SeqCst),
+            Part::Unmark => self.running.fetch_sub(1, Ordering::SeqCst),
+        };
+    }
+
+    /// The read of an epoch: the count, then whether a flush runs. In the opposite order of the
+    /// start, so a read that sees the count a flush moved sees its mark.
+    const READ: [Look; 2] = [Look::Count, Look::Running];
+
+    fn look(&self, look: Look, reading: &mut Reading) {
+        match look {
+            Look::Count => reading.at = Some(self.count.load(Ordering::SeqCst)),
+            Look::Running => reading.running = self.running.load(Ordering::SeqCst) != 0,
+        }
+    }
+
+    /// The epoch now, or `None` where a flush runs.
+    fn read(&self) -> Option<u64> {
+        let mut reading = Reading::default();
+        for look in Self::READ {
+            self.look(look, &mut reading);
+        }
+        reading.epoch()
+    }
+}
+
+/// One step of the read of an epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Count,
+    Running,
+}
+
+/// What the read of an epoch saw so far.
+#[derive(Debug, Default)]
+struct Reading {
+    at: Option<u64>,
+    running: bool,
+}
+
+impl Reading {
+    /// The count it saw, where it saw no flush that runs.
+    fn epoch(&self) -> Option<u64> {
+        self.at.filter(|_| !self.running)
+    }
+}
+
+/// One flush of a store from its start to its end. The start moves the count and marks the flush
+/// as running. The end, in `drop`, moves the count again and ends the mark, so a removal that
+/// unwinds still ends it, and the store does not stay flushing for good.
+#[derive(Debug)]
+struct Mark<'a>(&'a Flushing);
+
+impl<'a> Mark<'a> {
+    fn new(flushing: &'a Flushing) -> Self {
+        for part in Flushing::START {
+            flushing.step(part);
+        }
+        Self(flushing)
+    }
+}
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        for part in Flushing::END {
+            self.0.step(part);
+        }
+    }
+}
+
+/// The epochs of the stores whose evidence one write of a link rests on, each read before that
+/// evidence was read. The write holds only where every one of them holds.
+#[derive(Debug, Clone, Default)]
+pub struct Fence(Vec<Epoch>);
+
+impl Fence {
+    /// A fence of no epoch, which always holds.
+    pub const EMPTY: Self = Self(Vec::new());
+
+    /// Add `epoch`, where the fence does not hold it yet. Two epochs of one store at two counts
+    /// both stay, and the fence then cannot hold: one of them was read before a flush that the other
+    /// came after.
+    pub fn add(&mut self, epoch: &Epoch) {
+        if !self.0.iter().any(|held| held.same(epoch)) {
+            self.0.push(epoch.clone());
+        }
+    }
+
+    /// Add every epoch of `other`.
+    pub fn join(&mut self, other: &Self) {
+        for epoch in &other.0 {
+            self.add(epoch);
+        }
+    }
+
+    /// Whether every epoch holds.
+    pub fn holds(&self) -> bool {
+        self.0.iter().all(Epoch::holds)
+    }
+}
+
+/// What makes a write of a link valid beyond the link above it: the [`Fence`] of the evidence that
+/// proved it, and the count of flushes of the server that its resolution started under, where the
+/// driver lends one. [`Chain::insert`] checks both under the lock of the shard it writes, so a
+/// flush that ends between the check and the write cannot let the link through (11.05 task 4f).
+#[derive(Debug, Clone, Copy)]
+pub struct Grounds<'a> {
+    pub fence: &'a Fence,
+    pub seen: Option<(Seen, &'a tadoru_core::Flushes)>,
+}
+
+impl Grounds<'static> {
+    /// No evidence to fence, for a caller that read none: a test, or a link put in by hand.
+    pub const NONE: Self = Self {
+        fence: &Fence::EMPTY,
+        seen: None,
+    };
+}
+
+impl Grounds<'_> {
+    /// Whether the write may go. Called under the write lock of the shard.
+    fn holds(&self) -> bool {
+        self.fence.holds() && !self.seen.is_some_and(|(seen, flushes)| flushes.since(seen))
     }
 }
 
@@ -153,6 +322,11 @@ impl ReplyBound {
     /// Whether no flush of the store of the reply came since its leader began to ask.
     pub fn holds(&self) -> bool {
         self.epoch.holds()
+    }
+
+    /// The epoch of the store of the reply, read before its leader asked.
+    pub fn epoch(&self) -> &Epoch {
+        &self.epoch
     }
 }
 
@@ -372,8 +546,8 @@ pub struct Chain {
     bytes: usize,
     /// One DNSKEY or DS question in flight per zone, however many answers wait for it.
     asking: Arc<InFlight<Heard>>,
-    /// The count of flushes of this store ([`Epoch`]).
-    flushed: Arc<AtomicU64>,
+    /// The counts of the flushes of this store ([`Epoch`]).
+    flushing: Arc<Flushing>,
     /// The budget of the replies that the open flights keep, shared by every store by default.
     kept: Arc<KeptBytes>,
 }
@@ -431,7 +605,7 @@ impl Chain {
             hasher: RandomState::new(),
             bytes,
             asking: Arc::new(InFlight::quiet(Self::FLIGHTS)),
-            flushed: Arc::default(),
+            flushing: Arc::default(),
             kept: Arc::clone(&KEPT),
         }
     }
@@ -441,11 +615,13 @@ impl Chain {
         self.bytes
     }
 
-    /// The epoch of this store now, for the evidence that a chase begins to read from it.
+    /// The epoch of this store now, for the evidence that a chase begins to read from it. The count
+    /// is read before the flushes that run: a flush marks itself running before it moves the count,
+    /// so a read of the count it moved sees the mark.
     pub fn epoch(&self) -> Epoch {
         Epoch {
-            count: Arc::clone(&self.flushed),
-            at: self.flushed.load(Ordering::Acquire),
+            flushing: Arc::clone(&self.flushing),
+            at: self.flushing.read(),
         }
     }
 
@@ -468,16 +644,25 @@ impl Chain {
     /// - A Secure link whose keys are not the DNSKEY set at `apex`.
     /// - An `Inside` link whose zone is not the parent named in `above`.
     ///
-    /// A Bogus link lives [`Self::MOST_FAILURE`] at most. Answers whether the link is held
-    /// afterwards.
+    /// A Bogus link lives [`Self::MOST_FAILURE`] at most.
+    ///
+    /// The store also refuses a link whose `grounds` do not hold, or that a flush of this store
+    /// reached between the read of its parent and its write. It checks both under the write lock of
+    /// the shard, which a flush takes to remove from that shard. So a check that comes before a
+    /// flush puts the link before the flush removes it, and a check after it refuses the link (11.05
+    /// task 4f). Answers whether the link is held afterwards.
     pub fn insert(
         &self,
         apex: Name<'static>,
         link: Link,
         lives: Duration,
         above: Above<'_>,
+        grounds: Grounds<'_>,
         now: Instant,
     ) -> bool {
+        // Before the parent is read, so a flush that removes the parent before the write fences
+        // the write too.
+        let own = self.epoch();
         let fits = match (&link, above) {
             (Link::Secure { keys }, _) => {
                 keys.rtype() == RecordType::DNSKEY && *keys.name() == apex
@@ -520,7 +705,12 @@ impl Chain {
             return false;
         }
         let tick = self.tick(now);
+        #[cfg(test)]
+        pause::before_write(self, &apex);
         let mut shard = self.write(&apex);
+        if !(own.holds() && grounds.holds()) {
+            return false;
+        }
         shard.put(apex, link, expires_at, now, tick)
     }
 
@@ -565,13 +755,15 @@ impl Chain {
     /// answer. A link below this one rests on it. Leaving it lets a later answer trust a child
     /// whose parent nobody proved again.
     ///
-    /// It moves the epoch of the store before and after it removes anything ([`Epoch`]), so no
-    /// reply of the store from before it serves a chase after it, and a chase that read evidence
-    /// before it stores no link from that evidence.
+    /// It moves the epoch of the store before and after it removes anything, and marks itself as
+    /// running between the two ([`Epoch`]). So no reply of the store from before it serves a chase
+    /// after it, and a chase that read evidence before it, or while it ran, stores no link from that
+    /// evidence.
     pub fn flush(&self, flush: &tadoru_core::cached::Flush) -> usize {
-        self.flushed.fetch_add(1, Ordering::AcqRel);
+        let _mark = Mark::new(&self.flushing);
         let removed = self.remove(flush);
-        self.flushed.fetch_add(1, Ordering::AcqRel);
+        #[cfg(test)]
+        pause::after_removal(self, flush);
         removed
     }
 
@@ -891,11 +1083,177 @@ impl Shard {
 /// recently used.
 type Worth = (bool, u32, std::cmp::Reverse<usize>, u64);
 
+/// Pauses at two points of a store, for the tests that hold a write or a flush there: before the
+/// write lock of [`Chain::insert`], and after the removal of [`Chain::flush`], before its end.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+pub(crate) mod pause {
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use dns_proto::Name;
+    use tadoru_core::cached::Flush;
+
+    use super::Chain;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Point {
+        Write,
+        Removal,
+    }
+
+    /// Where a pause stops: the point, the name, and the address of the store.
+    type Place = (Point, Name<'static>, usize);
+
+    #[derive(Debug, Default)]
+    struct Gate {
+        /// Whether the code reached the pause, and whether the test released it.
+        state: Mutex<(bool, bool)>,
+        turn: Condvar,
+    }
+
+    static GATES: Mutex<Vec<(Place, Arc<Gate>)>> = Mutex::new(Vec::new());
+
+    /// A pause that a test holds. Dropping it releases the pause and forgets it, so a test whose
+    /// assert fails leaves no thread held.
+    #[derive(Debug)]
+    pub(crate) struct Pause {
+        place: Place,
+        gate: Arc<Gate>,
+    }
+
+    impl Pause {
+        /// A pause of `chain` before it takes the write lock for `apex`.
+        pub(crate) fn before_write(chain: &Chain, apex: &Name<'_>) -> Self {
+            Self::at((Point::Write, apex.clone().into_owned(), address(chain)))
+        }
+
+        /// A pause of `chain` after it removed what a flush at `name` names, before the flush
+        /// ends.
+        pub(crate) fn after_removal(chain: &Chain, name: &Name<'_>) -> Self {
+            Self::at((Point::Removal, name.clone().into_owned(), address(chain)))
+        }
+
+        fn at(place: Place) -> Self {
+            let gate = Arc::new(Gate::default());
+            GATES
+                .lock()
+                .unwrap()
+                .push((place.clone(), Arc::clone(&gate)));
+            Self { place, gate }
+        }
+
+        /// Wait until the code reaches the pause, ten seconds at most.
+        pub(crate) fn reached(&self) {
+            self.reached_within(Duration::from_secs(10));
+        }
+
+        /// Wait until the code reaches the pause, `limit` at most. The lock of the gate goes
+        /// before the assert, so a pause that is never reached leaves the gate whole, and the drop
+        /// of the pause can still release it.
+        fn reached_within(&self, limit: Duration) {
+            let state = self
+                .gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (state, waited) = self
+                .gate
+                .turn
+                .wait_timeout_while(state, limit, |(arrived, _)| !*arrived)
+                .unwrap_or_else(PoisonError::into_inner);
+            let arrived = state.0 && !waited.timed_out();
+            drop(state);
+            assert!(arrived, "the pause was reached");
+        }
+
+        /// Let the code go on. A poisoned gate is released too, because a drop during an unwind
+        /// calls it.
+        pub(crate) fn release(&self) {
+            self.gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1 = true;
+            self.gate.turn.notify_all();
+        }
+    }
+
+    impl Drop for Pause {
+        fn drop(&mut self) {
+            self.release();
+            if let Ok(mut gates) = GATES.lock() {
+                gates.retain(|(place, _)| *place != self.place);
+            }
+        }
+    }
+
+    fn address(chain: &Chain) -> usize {
+        std::ptr::from_ref(chain) as usize
+    }
+
+    /// Stop here where a test holds a pause of `chain` before the write of `apex`.
+    pub(super) fn before_write(chain: &Chain, apex: &Name<'_>) {
+        wait(&(Point::Write, apex.clone().into_owned(), address(chain)));
+    }
+
+    /// Stop here where a test holds a pause of `chain` after the removal of `flush`.
+    pub(super) fn after_removal(chain: &Chain, flush: &Flush) {
+        let name = match flush {
+            Flush::All => Name::root(),
+            Flush::Below(name) | Flush::Name(name) => name.clone(),
+        };
+        wait(&(Point::Removal, name, address(chain)));
+    }
+
+    fn wait(place: &Place) {
+        let gate = GATES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(held, _)| held == place)
+            .map(|(_, gate)| Arc::clone(gate));
+        let Some(gate) = gate else {
+            return;
+        };
+        let mut state = gate.state.lock().unwrap();
+        state.0 = true;
+        gate.turn.notify_all();
+        while !state.1 {
+            state = gate.turn.wait(state).unwrap();
+        }
+    }
+
+    /// A pause that is never reached fails its wait, and its drop during that unwind releases the
+    /// gate and forgets the place, so the test that failed holds no thread and leaves no pause for
+    /// the next one (review CE-C-002). The write at that place then goes through at once. Break:
+    /// assert with the lock of the gate held, and release with `unwrap`: the drop panics during the
+    /// unwind, and the test process aborts.
+    #[test]
+    fn a_pause_that_is_never_reached_lets_go_when_it_fails() {
+        let chain = Chain::default();
+        let apex = Name::from_text("never.barrier.test").unwrap();
+        let pause = Pause::before_write(&chain, &apex);
+        let gate = Arc::clone(&pause.gate);
+        let place = pause.place.clone();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            pause.reached_within(Duration::from_millis(20));
+        }));
+        assert!(failed.is_err(), "the wait failed");
+        let state = *gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(state, (false, true), "not reached, and released");
+        let held = GATES.lock().unwrap().iter().any(|(held, _)| *held == place);
+        assert!(!held, "the place is forgotten");
+        before_write(&chain, &apex);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, RData, Record, RecordType, Ttl};
+    use tadoru_core::cached::Flush;
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).expect("a name this test wrote")
@@ -934,7 +1292,14 @@ mod tests {
     fn a_link_is_held_until_it_expires() {
         let now = Instant::now();
         let chain = Chain::default();
-        assert!(chain.insert(name("."), keys(".", 2, 32), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 2, 32),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
 
         let found = chain.get(&name("."), now).expect("the root");
         assert_eq!(*found.link(), keys(".", 2, 32));
@@ -953,12 +1318,20 @@ mod tests {
         let now = Instant::now();
         let chain = Chain::default();
         let short = Duration::from_secs(60);
-        assert!(chain.insert(name("."), keys(".", 1, 32), short, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 1, 32),
+            short,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert!(chain.insert(
             name("com"),
             keys("com", 1, 32),
             HOUR,
             Above::Zone(&name(".")),
+            Grounds::NONE,
             now
         ));
         assert!(chain.insert(
@@ -966,6 +1339,7 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&name("com")),
+            Grounds::NONE,
             now
         ));
 
@@ -983,13 +1357,304 @@ mod tests {
 
     /// A flush removes the link at a name, or every link at and below it, or every link there is.
     /// A link above the name stays: it is another zone's, and a chase asks for it again on its own.
+    /// A fence of the one epoch `epoch`.
+    fn fence_of(epoch: &Epoch) -> Fence {
+        let mut fence = Fence::default();
+        fence.add(epoch);
+        fence
+    }
+
+    /// The check of a write and its put are one step under the lock of the shard, so a flush that
+    /// runs to its end between the old place of the check and the write stops the write (11.05 task
+    /// 4f, CR-C-002). A thread inserts a link and pauses before the write lock, and the test moves
+    /// one input of the check alone:
+    ///
+    /// - own: a flush of the store that the link goes into, with no fence and no count;
+    /// - fence: a flush of another store, whose epoch the fence holds;
+    /// - count: the count of flushes of the server, moved twice, with no store flushed.
+    ///
+    /// Then the release: the link is not stored. Control: the same with nothing moved, and it is.
+    /// Breaks, each of which makes its case store: drop the check of the own epoch, of the fence,
+    /// or of the count, or make the whole check before the pause.
+    #[test]
+    fn a_flush_between_the_check_and_the_write_stores_nothing() {
+        let now = Instant::now();
+        let zone = name("write.barrier.test");
+        for case in ["own", "fence", "count"] {
+            for moved in [false, true] {
+                let store = Chain::default();
+                let other = Chain::default();
+                let flushes = tadoru_core::Flushes::default();
+                let fence = match case {
+                    "fence" => fence_of(&other.epoch()),
+                    _ => Fence::default(),
+                };
+                let grounds = Grounds {
+                    fence: &fence,
+                    seen: (case == "count").then(|| (flushes.seen(), &flushes)),
+                };
+                std::thread::scope(|scope| {
+                    let pause = pause::Pause::before_write(&store, &zone);
+                    let writer = scope.spawn(|| {
+                        store.insert(zone.clone(), insecure(), HOUR, Above::Anchor, grounds, now)
+                    });
+                    pause.reached();
+                    if moved {
+                        match case {
+                            "own" => {
+                                store.flush(&Flush::Below(name("elsewhere.test")));
+                            }
+                            "fence" => {
+                                other.flush(&Flush::All);
+                            }
+                            _ => {
+                                flushes.moved();
+                                flushes.moved();
+                            }
+                        }
+                    }
+                    pause.release();
+                    let stored = writer.join().unwrap();
+                    assert_eq!(stored, !moved, "{case} {moved}: the answer of the write");
+                    assert_eq!(
+                        store.get(&zone, now).is_some(),
+                        !moved,
+                        "{case} {moved}: the link"
+                    );
+                });
+            }
+        }
+    }
+
+    /// A flush that removes the parent between its read in `insert` and the write of the child
+    /// stops the child, which would hang in the store under no parent (11.05 task 4f). Control: no
+    /// flush, and the child is stored under its parent. Break: drop the check of the epoch that
+    /// `insert` reads before the parent, and the child is stored alone.
+    #[test]
+    fn a_flush_between_the_parent_read_and_the_write_stores_nothing() {
+        let now = Instant::now();
+        let parent = name("parent.barrier.test");
+        let child = name("child.parent.barrier.test");
+        for flushed in [false, true] {
+            let store = Chain::default();
+            let above = Grounds::NONE;
+            assert!(store.insert(parent.clone(), insecure(), HOUR, Above::Anchor, above, now));
+            std::thread::scope(|scope| {
+                let pause = pause::Pause::before_write(&store, &child);
+                let writer = scope.spawn(|| {
+                    let under = Above::Zone(&parent);
+                    store.insert(child.clone(), insecure(), HOUR, under, Grounds::NONE, now)
+                });
+                pause.reached();
+                if flushed {
+                    store.flush(&Flush::Below(parent.clone()));
+                }
+                pause.release();
+                assert_eq!(writer.join().unwrap(), !flushed, "{flushed}: the write");
+                assert_eq!(
+                    store.get(&child, now).is_some(),
+                    !flushed,
+                    "{flushed}: the child"
+                );
+                assert_eq!(
+                    store.get(&parent, now).is_some(),
+                    !flushed,
+                    "{flushed}: the parent"
+                );
+            });
+        }
+    }
+
+    /// An epoch read while a flush of its store runs holds nothing, so a link written from it
+    /// before the flush ends is refused, even into a shard that the flush already passed (11.05
+    /// task 4f). The flush pauses after its removal and before its end. With one flush, and with two
+    /// at once, which leave the count even. Control: an epoch read after the flushes end stores.
+    /// Break 1: read the count whatever runs, and the link of one flush is stored and survives it.
+    /// Break 2: take an even count as quiet, and the link of two flushes is.
+    #[test]
+    fn an_epoch_read_while_a_flush_runs_holds_nothing() {
+        let now = Instant::now();
+        let zone = name("read.barrier.test");
+        for count in [1, 2] {
+            let store = Chain::default();
+            let names = [name("one.barrier.test"), name("two.barrier.test")];
+            std::thread::scope(|scope| {
+                let mut pauses = Vec::new();
+                for flushed in &names[..count] {
+                    let pause = pause::Pause::after_removal(&store, flushed);
+                    let below = Flush::Below(flushed.clone());
+                    let store = &store;
+                    scope.spawn(move || store.flush(&below));
+                    pause.reached();
+                    pauses.push(pause);
+                }
+                let epoch = store.epoch();
+                assert!(!epoch.holds(), "{count}: the epoch of a flush that runs");
+                let bound = ReplyBound::new(now + HOUR, &store);
+                assert!(!bound.holds(), "{count}: the bound of a reply asked then");
+                let fence = fence_of(&epoch);
+                let grounds = Grounds {
+                    fence: &fence,
+                    seen: None,
+                };
+                let written =
+                    store.insert(zone.clone(), insecure(), HOUR, Above::Anchor, grounds, now);
+                assert!(!written, "{count}: the write while the flushes run");
+                drop(pauses);
+            });
+            assert!(
+                store.get(&zone, now).is_none(),
+                "{count}: no link after the flushes"
+            );
+            let fence = fence_of(&store.epoch());
+            let grounds = Grounds {
+                fence: &fence,
+                seen: None,
+            };
+            assert!(
+                store.insert(zone.clone(), insecure(), HOUR, Above::Anchor, grounds, now),
+                "{count}: control, a fresh epoch stores"
+            );
+        }
+    }
+
+    /// One step of a run of [`every_order_of_flushes_reads_and_writes_keeps_the_fence`]: a part of
+    /// the start or of the end of a flush, its removal, a look of the read of the epoch, or the
+    /// write.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Start(usize, usize),
+        Remove(usize),
+        End(usize, usize),
+        Read(usize),
+        Write,
+    }
+
+    /// Every order of two flushes of a store S and of the read of an epoch of S and the write of a
+    /// link into another store D, fenced by that epoch, each split into the steps that the code
+    /// takes one after another (11.05 task 4f, review CE-A-004): the two parts of the start of a
+    /// flush (`Flushing::START`), its removal, the two parts of its end (`Flushing::END`), the two
+    /// looks of the read (`Flushing::READ`) and the write. 13! / (5! 5! 3!) orders. The epoch
+    /// stands for the evidence that a chase reads from S right after it, and the first flush
+    /// removes that evidence. A link held at the end rests on evidence of after the removal, or was
+    /// written before the first flush moved the count. A link is held where each flush ended before
+    /// the read began or began after the write. After every run, a fresh epoch stores. Breaks: swap the two
+    /// parts of `START`, or the two looks of `READ`, and an order holds a link from evidence of
+    /// before the removal. Each break of `an_epoch_read_while_a_flush_runs_holds_nothing` fails an
+    /// order too.
+    #[test]
+    fn every_order_of_flushes_reads_and_writes_keeps_the_fence() {
+        fn orders(left: &mut [Vec<Step>], run: &mut Vec<Step>, all: &mut Vec<Vec<Step>>) {
+            if left.iter().all(Vec::is_empty) {
+                all.push(run.clone());
+                return;
+            }
+            for lane in 0..left.len() {
+                if left[lane].is_empty() {
+                    continue;
+                }
+                let step = left[lane].remove(0);
+                run.push(step);
+                orders(left, run, all);
+                run.pop();
+                left[lane].insert(0, step);
+            }
+        }
+        let flush = |at: usize| {
+            vec![
+                Step::Start(at, 0),
+                Step::Start(at, 1),
+                Step::Remove(at),
+                Step::End(at, 0),
+                Step::End(at, 1),
+            ]
+        };
+        let read = vec![Step::Read(0), Step::Read(1), Step::Write];
+        let mut left = vec![flush(0), flush(1), read];
+        let mut all = Vec::new();
+        orders(&mut left, &mut Vec::new(), &mut all);
+        assert_eq!(all.len(), 72_072, "13! / (5! 5! 3!) orders");
+        let now = Instant::now();
+        let child = name("child.order.test");
+        let reaches = [
+            Flush::Below(name("order.test")),
+            Flush::Below(name("other.test")),
+        ];
+        let (mut kept, mut refused) = (0, 0);
+        for run in all {
+            let (evidence, store) = (
+                Chain::with_shards(1, 1 << 20),
+                Chain::with_shards(1, 1 << 20),
+            );
+            let mut reading = Reading::default();
+            for step in &run {
+                match *step {
+                    Step::Start(_, part) => evidence.flushing.step(Flushing::START[part]),
+                    Step::Remove(at) => {
+                        evidence.remove(&reaches[at]);
+                    }
+                    Step::End(_, part) => evidence.flushing.step(Flushing::END[part]),
+                    Step::Read(look) => evidence.flushing.look(Flushing::READ[look], &mut reading),
+                    Step::Write => {
+                        let epoch = Epoch {
+                            flushing: Arc::clone(&evidence.flushing),
+                            at: reading.epoch(),
+                        };
+                        let fence = fence_of(&epoch);
+                        let grounds = Grounds {
+                            fence: &fence,
+                            seen: None,
+                        };
+                        store.insert(child.clone(), insecure(), HOUR, Above::Anchor, grounds, now);
+                    }
+                }
+            }
+            let at = |wanted: Step| run.iter().position(|step| *step == wanted).unwrap();
+            let (read, write) = (at(Step::Read(0)), at(Step::Write));
+            let held = store.get(&child, now).is_some();
+            // A flush begins, for a write, when it moves the count.
+            let moved = Flushing::START.iter().position(|part| *part == Part::Move);
+            let begun = at(Step::Start(0, moved.unwrap()));
+            let fresh = at(Step::Remove(0)) < read || begun > write;
+            assert!(
+                !held || fresh,
+                "{run:?}: a link from evidence of before the removal"
+            );
+            let clear = |flush| at(Step::End(flush, 1)) < read || at(Step::Start(flush, 0)) > write;
+            if clear(0) && clear(1) {
+                assert!(held, "{run:?}: a write that no flush overlapped");
+            }
+            match held {
+                true => kept += 1,
+                false => refused += 1,
+            }
+            let fence = fence_of(&evidence.epoch());
+            let grounds = Grounds {
+                fence: &fence,
+                seen: None,
+            };
+            assert!(
+                store.insert(child.clone(), insecure(), HOUR, Above::Anchor, grounds, now),
+                "{run:?}: a fresh epoch stores after the flushes"
+            );
+        }
+        assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
+    }
+
     #[test]
     fn a_flush_removes_the_links_it_names() {
         use tadoru_core::cached::Flush;
         let now = Instant::now();
         let filled = || {
             let chain = Chain::with_shards(1, Chain::DEFAULT_BYTES);
-            assert!(chain.insert(name("."), keys(".", 1, 32), HOUR, Above::Anchor, now));
+            assert!(chain.insert(
+                name("."),
+                keys(".", 1, 32),
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now
+            ));
             for apex in ["com", "example.com", "www.example.com"] {
                 let parent = name(apex).parent().map(Name::into_owned).unwrap();
                 assert!(chain.insert(
@@ -997,6 +1662,7 @@ mod tests {
                     keys(apex, 1, 32),
                     HOUR,
                     Above::Zone(&parent),
+                    Grounds::NONE,
                     now
                 ));
             }
@@ -1032,13 +1698,21 @@ mod tests {
         let public = Chain::default();
         let private = Chain::new(Chain::FORWARD_BYTES);
         let short = Duration::from_secs(60);
-        assert!(public.insert(name("."), keys(".", 1, 32), short, Above::Anchor, now));
+        assert!(public.insert(
+            name("."),
+            keys(".", 1, 32),
+            short,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         let parent = public.get(&name("."), now).unwrap();
         assert!(private.insert(
             name("corp"),
             keys("corp", 1, 32),
             HOUR,
             Above::Held(&name("."), &parent),
+            Grounds::NONE,
             now
         ));
         assert_eq!(
@@ -1051,6 +1725,7 @@ mod tests {
                 keys("lab", 1, 32),
                 HOUR,
                 Above::Held(&name("."), &parent),
+                Grounds::NONE,
                 now + short
             ),
             "a dead parent"
@@ -1060,6 +1735,7 @@ mod tests {
             Link::Bogus(Fault::Signature),
             HOUR,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
         let bogus = public.get(&name("bad"), now).unwrap();
@@ -1069,6 +1745,7 @@ mod tests {
                 keys("x.bad", 1, 32),
                 HOUR,
                 Above::Held(&name("bad"), &bogus),
+                Grounds::NONE,
                 now
             ),
             "a Bogus parent"
@@ -1086,15 +1763,24 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&name("com")),
+            Grounds::NONE,
             now
         ));
 
-        assert!(chain.insert(name("com"), keys("com", 1, 32), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("com"),
+            keys("com", 1, 32),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert!(!chain.insert(
             name("example.org"),
             insecure(),
             HOUR,
             Above::Zone(&name("com")),
+            Grounds::NONE,
             now
         ));
         assert!(!chain.insert(
@@ -1102,6 +1788,7 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&name("com")),
+            Grounds::NONE,
             now
         ));
         let later = now + HOUR;
@@ -1110,6 +1797,7 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&name("com")),
+            Grounds::NONE,
             later
         ));
         assert!(chain.get(&name("example.com"), now).is_none());
@@ -1121,7 +1809,14 @@ mod tests {
         let now = Instant::now();
         let chain = Chain::default();
         let bogus = Link::Bogus(Fault::DsMismatch);
-        assert!(chain.insert(name("broken.test"), bogus, HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("broken.test"),
+            bogus,
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         let held = chain.get(&name("broken.test"), now).unwrap();
         assert_eq!(held.expires_at(), now + Chain::MOST_FAILURE);
     }
@@ -1139,6 +1834,7 @@ mod tests {
             keys("example.com", 1, 32),
             HOUR,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
         let www = name("www.example.com");
@@ -1147,14 +1843,29 @@ mod tests {
             inside("example.com"),
             HOUR,
             Above::Zone(&example),
+            Grounds::NONE,
             now
         ));
-        assert!(!chain.insert(www.clone(), inside("com"), HOUR, Above::Zone(&example), now));
-        assert!(!chain.insert(www, inside("example.com"), HOUR, Above::Anchor, now));
+        assert!(!chain.insert(
+            www.clone(),
+            inside("com"),
+            HOUR,
+            Above::Zone(&example),
+            Grounds::NONE,
+            now
+        ));
+        assert!(!chain.insert(
+            www,
+            inside("example.com"),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         let deeper = name("a.www.example.com");
         let under_inside = Above::Zone(&name("www.example.com"));
         assert!(
-            !chain.insert(deeper, insecure(), HOUR, under_inside, now),
+            !chain.insert(deeper, insecure(), HOUR, under_inside, Grounds::NONE, now),
             "nothing hangs under a name that is not a zone"
         );
     }
@@ -1166,12 +1877,20 @@ mod tests {
         let now = Instant::now();
         let chain = Chain::default();
         let (open, broken) = (name("open.test"), name("broken.test"));
-        assert!(chain.insert(open.clone(), insecure(), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            open.clone(),
+            insecure(),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert!(chain.insert(
             broken.clone(),
             Link::Bogus(Fault::DsMismatch),
             HOUR,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
 
@@ -1182,6 +1901,7 @@ mod tests {
             signed("a.open.test"),
             HOUR,
             Above::Zone(&open),
+            Grounds::NONE,
             now
         ));
         assert!(chain.insert(
@@ -1189,6 +1909,7 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&open),
+            Grounds::NONE,
             now
         ));
         assert!(!chain.insert(
@@ -1196,6 +1917,7 @@ mod tests {
             insecure(),
             HOUR,
             Above::Zone(&broken),
+            Grounds::NONE,
             now
         ));
         let bogus = Link::Bogus(Fault::RrsigsMissing);
@@ -1204,6 +1926,7 @@ mod tests {
             bogus,
             HOUR,
             Above::Zone(&broken),
+            Grounds::NONE,
             now
         ));
     }
@@ -1218,6 +1941,7 @@ mod tests {
             keys("example.org", 1, 32),
             HOUR,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
         let addresses = RecordSet::new(vec![Record::new(
@@ -1228,7 +1952,14 @@ mod tests {
         )])
         .unwrap();
         let link = Link::Secure { keys: addresses };
-        assert!(!chain.insert(name("example.com"), link, HOUR, Above::Anchor, now));
+        assert!(!chain.insert(
+            name("example.com"),
+            link,
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
     }
 
     #[test]
@@ -1240,6 +1971,7 @@ mod tests {
             keys(".", 1, 32),
             Duration::ZERO,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
         assert!(chain.is_empty());
@@ -1250,9 +1982,23 @@ mod tests {
     fn a_new_link_replaces_the_old_one() {
         let now = Instant::now();
         let chain = Chain::with_shards(1, 0);
-        assert!(chain.insert(name("."), keys(".", 4, 256), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 4, 256),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         let large = chain.accounted_bytes();
-        assert!(chain.insert(name("."), keys(".", 1, 32), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 1, 32),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert_eq!(chain.len(), 1);
         assert_eq!(
             *chain.get(&name("."), now).unwrap().link(),
@@ -1267,12 +2013,20 @@ mod tests {
     fn a_link_past_its_share_of_a_shard_is_refused() {
         let now = Instant::now();
         let chain = Chain::with_shards(1, 0);
-        assert!(chain.insert(name("."), keys(".", 20, 520), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 20, 520),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert!(!chain.insert(
             name("hostile.test"),
             keys("hostile.test", 200, 520),
             HOUR,
             Above::Anchor,
+            Grounds::NONE,
             now
         ));
     }
@@ -1284,7 +2038,14 @@ mod tests {
         let chain = Chain::with_shards(2, 0);
         for n in 0..20_000 {
             let zone = format!("z{n}.attacker.test");
-            chain.insert(name(&zone), keys(&zone, 1, 64), HOUR, Above::Anchor, now);
+            chain.insert(
+                name(&zone),
+                keys(&zone, 1, 64),
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now,
+            );
         }
 
         assert!(chain.accounted_bytes() <= 2 * Chain::MIN_SHARD_BYTES);
@@ -1301,12 +2062,20 @@ mod tests {
     fn the_top_of_the_tree_survives_a_flood_of_deep_zones() {
         let now = Instant::now();
         let chain = Chain::with_shards(1, 0);
-        assert!(chain.insert(name("."), keys(".", 2, 256), HOUR, Above::Anchor, now));
+        assert!(chain.insert(
+            name("."),
+            keys(".", 2, 256),
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            now
+        ));
         assert!(chain.insert(
             name("com"),
             keys("com", 1, 256),
             HOUR,
             Above::Zone(&name(".")),
+            Grounds::NONE,
             now
         ));
         for _ in 0..3 {
@@ -1315,7 +2084,14 @@ mod tests {
         for n in 0..20_000u64 {
             let at = now + Duration::from_millis(n);
             let zone = name(&format!("z{n}.attacker.test"));
-            chain.insert(zone, insecure(), HOUR, Above::Zone(&name(".")), at);
+            chain.insert(
+                zone,
+                insecure(),
+                HOUR,
+                Above::Zone(&name(".")),
+                Grounds::NONE,
+                at,
+            );
         }
 
         assert!(
@@ -1333,7 +2109,14 @@ mod tests {
         let chain = Chain::with_shards(1, 0);
         for n in 0..5_000 {
             let zone = format!("z{n}.attacker.test");
-            chain.insert(name(&zone), keys(&zone, 1, 64), HOUR, Above::Anchor, now);
+            chain.insert(
+                name(&zone),
+                keys(&zone, 1, 64),
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now,
+            );
         }
 
         let shard = lock_read(&chain.shards[0]);

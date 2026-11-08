@@ -56,9 +56,12 @@ pub struct Flushed {
 /// while the removal ran, and read a cut the removal had not reached yet, is dropped too. A
 /// resolution that starts after the flush reads only what the flush left.
 ///
-/// The test runs before the write takes the store's lock. A flush that moves the count and then
-/// passes that store in the moment between the two lets one answer through. The window is one lock
-/// acquisition, and a second flush removes what it let through.
+/// Most stores make the test before the write takes their lock. A flush that moves the count and
+/// then passes that store in the moment between the two lets one answer through. The window is one
+/// lock acquisition, and a second flush removes what it let through. The chain store of `resolver`
+/// makes it under the lock of its write, so no flush lets a link through that way. What no store
+/// can tell is a count read while a flush runs: a resolution that starts then can read a store that
+/// the flush has not reached yet, and write into one that it already passed.
 #[derive(Debug, Default)]
 pub struct Flushes(AtomicU64);
 

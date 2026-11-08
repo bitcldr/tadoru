@@ -865,7 +865,7 @@ top. The estimate of each is in brackets.
       replaced with other keys that end later; the child can then live past T1 (review CR-C-001,
       older than tasks 4c and 4d). Test: prove a child, replace the parent in the store between the
       validation and the insertion, and assert that the child ends by T1.
-- [ ] 4f. `resolver`: the flush count is checked under the lock that orders the insert against the
+- [x] 4f. `resolver`: the flush count is checked under the lock that orders the insert against the
       flush. Today a chase reads the count, a flush moves it, removes the links and moves it again,
       and the chase then inserts its old link, which a new chase reads from the store (review
       CR-C-002, older than tasks 4c and 4d). Test: a barrier between the check and the insert, a
