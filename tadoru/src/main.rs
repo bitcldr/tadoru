@@ -1307,7 +1307,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
 
     // certbot renews the certificate without telling anybody, so the files are read again every
     // hour (`08-encrypted-transports/01-dot.md`).
-    reload_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
+    listeners::reload_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
 
     // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
     // the source is ACME and no certificate serves, and renews before the end of the one that does
@@ -1630,43 +1630,6 @@ fn printed_token(pipe: &logging::Pipe, token: &tadoru_core::Secret, file: &std::
         token.expose(),
         file.display()
     ));
-}
-
-/// Read the TLS certificate files again every hour, and serve them where they changed.
-///
-/// The first read is an hour after the start, because the commit that started the listeners read
-/// the files a moment ago. The read runs on the blocking pool, because it opens files.
-///
-/// A file that fails the checks leaves the old certificate serving, and the warning names the
-/// file and the reason. The next hour reads it again.
-fn reload_certificates(
-    runtime: &tokio::runtime::Handle,
-    listeners: Arc<listeners::Listeners>,
-    live: Arc<config::Live>,
-) {
-    const EVERY: Duration = Duration::from_secs(60 * 60);
-    runtime.spawn(async move {
-        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + EVERY, EVERY);
-        // A machine that slept through several hours reads the files once when it wakes, rather
-        // than once for each hour it missed. Found by review.
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            every.tick().await;
-            let listeners = Arc::clone(&listeners);
-            let live = Arc::clone(&live);
-            match tokio::task::spawn_blocking(move || listeners.reload_certificate(&live)).await {
-                Ok(Ok(true)) => {
-                    tracing::info!("the TLS certificate changed, and the next handshake serves it")
-                }
-                Ok(Ok(false)) => {}
-                Ok(Err(refused)) => tracing::warn!(
-                    %refused,
-                    "the TLS certificate did not reload, and the old one keeps serving"
-                ),
-                Err(error) => tracing::error!(%error, "the TLS certificate reload stopped"),
-            }
-        }
-    });
 }
 
 /// Publish whether blocking is off, every ten seconds.
