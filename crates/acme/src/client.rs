@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
+use tadoru_core::retry::retry_after;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::RootCertStore;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -273,47 +274,6 @@ async fn connect(target: &Target) -> Result<tokio::net::TcpStream, ClientError> 
         }
     }
     Err(failed(last))
-}
-
-/// The wait that a `Retry-After` value asks for at `now`: a number of seconds, or an HTTP date
-/// (RFC 9110 section 10.2.3). A date in the past is no wait. A value that does not read is none.
-fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let at = http_date(value)?;
-    let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
-    Some(Duration::from_secs(at.saturating_sub(now)))
-}
-
-/// An IMF-fixdate, such as `Sun, 06 Nov 1994 08:49:37 GMT`, in seconds since 1970 (RFC 9110
-/// section 5.6.7). The two obsolete forms are not read, and a `Retry-After` in one is none.
-fn http_date(value: &str) -> Option<u64> {
-    let parts: Vec<&str> = value.split(' ').collect();
-    let [_, day, month, year, clock, "GMT"] = parts.as_slice() else {
-        return None;
-    };
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = MONTHS.iter().position(|name| name == month)? as i64 + 1;
-    let day: i64 = day.parse().ok()?;
-    let year: i64 = year.parse().ok()?;
-    let mut clock = clock.split(':').map(|part| part.parse::<i64>().ok());
-    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
-    if clock.next().is_some()
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-        || !(1970..=9999).contains(&year)
-    {
-        return None;
-    }
-    let seconds =
-        crate::der::days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-    u64::try_from(seconds).ok()
 }
 
 #[cfg(test)]
