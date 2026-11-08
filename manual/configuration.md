@@ -1543,6 +1543,42 @@ This file is shared, and it holds mostly entries rather than settings. A fresh i
 empty, so nothing is blocked until you name a list. Deleting the file is the same as an
 empty one.
 
+One setting turns blocking off for every client:
+
+```toml
+enabled = false
+```
+
+| Key       | Default | Range     | What it does                              |
+| --------- | ------- | --------- | ----------------------------------------- |
+| `enabled` | `true`  | On or off | Whether this server blocks for any client |
+
+With `enabled = false`, no rule is tested for any client, and the canary and Private Relay
+answers are off too. Each query that reaches the blocking test reads `disabled` in the query log.
+It is a revision, so a restart keeps it, and every node of a cluster takes it. The lists stay current while it is off, so
+`enabled = true` blocks again at once, with fresh lists.
+
+`tadoru blocking disable` is a second state beside this one: a switch in memory that a restart
+turns back on. Blocking is in force only where the setting is true and the switch is on. So
+`tadoru blocking enable` turns the switch on, and blocking stays off while the setting is false.
+`tadoru blocking status`, `GET /api/blocking/state` and `GET /api/health` say which of the two
+keeps blocking off. A start with `enabled = false` logs a warning that names the setting, and so
+does each revision that turns it off while the server runs. A change made with the server
+stopped, such as `tadoru config rollback` or `tadoru restore`, is warned of at the next start, and
+those two commands print a line too.
+
+`GET /api/blocking` gives `enabled` as `true` or `false`. A `PATCH` of `true` or `false` writes the
+key, and a `PATCH` of `null` takes it out, so the default `true` applies. A save of the console
+sends the whole form, so it writes `enabled = true` into a file that left it out.
+
+- Before you install an older build, remove `enabled` from `blocking.toml`, whatever it says. An
+  older build refuses the key, so it refuses the file, and an ordinary save of the console writes
+  it. Where it was `false`, turn blocking off on the older build another way: the switch after its
+  start, or `bypass = ["0.0.0.0/0", "::/0"]`.
+
+`bypass = ["0.0.0.0/0", "::/0"]` does the same, but it reads as a rule for some clients. Write
+`enabled = false` where you mean off for everybody.
+
 Two settings decide how often a list is read:
 
 ```toml

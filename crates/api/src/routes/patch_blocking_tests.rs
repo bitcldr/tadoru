@@ -470,6 +470,11 @@ async fn a_body_that_blocking_cannot_take_is_refused() {
             "mode",
         ),
         (
+            r#"{"enabled": "no"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "enabled",
+        ),
+        (
             r#"{"max_source_bytes": 18446744073709551615}"#,
             StatusCode::BAD_REQUEST,
             "max_source_bytes was sent as a number past what TOML holds. A whole number goes \
@@ -652,6 +657,7 @@ answer_ttl_seconds = 2\n\
 block_report = true\n\
 canary = true\n\
 cname_blocking = true\n\
+enabled = true\n\
 min_refresh_minutes = 60\n\
 private_relay = \"allow\"\n\
 refresh_hours = 24\n\
@@ -698,6 +704,99 @@ async fn a_read_sent_back_to_the_shipped_file_uncomments_its_defaults() {
         }
     }
     assert!(woken >= 5, "{written}");
+    // `enabled` is one of them: the read gives it as a bool, so it is written (decision 406).
+    assert!(
+        written.lines().any(|line| line == "enabled = true"),
+        "{written}"
+    );
+}
+
+/// The lines of `blocking.toml` that set `enabled`, past the comments.
+fn enabled_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with("enabled"))
+        .collect()
+}
+
+/// `GET /api/blocking` and `GET /api/blocking/state` of the running revision, the second as its
+/// field `enabled`.
+async fn enabled_of(socket: &axum::Router) -> (serde_json::Value, serde_json::Value) {
+    let read = call(socket, ask("GET", &[], "", true)).await.json();
+    let mut state = Request::builder()
+        .uri("/api/blocking/state")
+        .body(Body::empty())
+        .unwrap();
+    state.extensions_mut().insert(crate::Local {
+        uid: 998,
+        pid: None,
+    });
+    let state = call(socket, state).await.json();
+    (read["enabled"].clone(), state["enabled"].clone())
+}
+
+/// The setting `enabled` reads as a bool, `true` where the file leaves it out (decision 406). Over
+/// the shipped file: a `PATCH` of `false`, `true` and `null`, each a revision, with the file, the
+/// read and the state route after each. `false` and `true` write their line, and `null` takes it
+/// out, so the commented line of the shipped file stays. A whole JSON read sent back with `PATCH`
+/// writes `enabled = true`, and the text read sent back with `PUT` keeps the file.
+///
+/// Breaks it: write `None` for true in `From`, or leave a `null` of the body in the file.
+#[tokio::test]
+async fn the_setting_enabled_reads_as_a_bool_and_a_patch_writes_what_it_sends() {
+    let (_dir, state, manager, _) = crate::testing::served();
+    let shipped = config::defaults::ConfigFile::ALL
+        .iter()
+        .find(|file| file.name() == "blocking.toml")
+        .unwrap()
+        .default_text();
+    replaced(&manager, shipped);
+    let socket = crate::testing::router(state, crate::Door::Socket);
+    assert_eq!(enabled_of(&socket).await, (json!(true), json!(true)));
+
+    let mut revision = running(&manager);
+    for (body, line, read) in [
+        (
+            r#"{"enabled": false}"#,
+            Some("enabled = false"),
+            json!(false),
+        ),
+        (r#"{"enabled": true}"#, Some("enabled = true"), json!(true)),
+        (
+            r#"{"enabled": false}"#,
+            Some("enabled = false"),
+            json!(false),
+        ),
+        (r#"{"enabled": null}"#, None, json!(true)),
+    ] {
+        let answer = call(&socket, patch(&[], body, true)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{body}: {}", answer.body);
+        revision += 1;
+        assert_eq!(running(&manager), revision, "{body}");
+        let file = text(&manager).unwrap();
+        assert_eq!(
+            enabled_lines(&file),
+            line.into_iter().collect::<Vec<_>>(),
+            "{body}"
+        );
+        assert_eq!(enabled_of(&socket).await, (read.clone(), read), "{body}");
+    }
+    // The `null` put the commented line of the shipped file back.
+    assert!(text(&manager).unwrap().contains("# enabled = true"));
+
+    // The whole JSON read, sent back with `PATCH`, writes the setting it holds, as every other.
+    let whole = call(&socket, ask("GET", &[], "", true)).await.json();
+    assert_eq!(whole["enabled"], json!(true));
+    let answer = call(&socket, patch(&[], &whole.to_string(), true)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(enabled_lines(&text(&manager).unwrap()), ["enabled = true"]);
+
+    // The text read, sent back with `PUT`, keeps the file as it is.
+    let before = text(&manager).unwrap();
+    let read = call(&socket, ask("GET", &[("accept", "text/plain")], "", true)).await;
+    assert_eq!(read.body, before);
+    let put = call(&socket, ask("PUT", &[], &read.body, true)).await;
+    assert_eq!(put.status, StatusCode::OK, "{}", put.body);
+    assert_eq!(text(&manager).unwrap(), before);
 }
 
 /// The refusals of a body of `server.toml`, `node.toml` and a zone keep the words that name

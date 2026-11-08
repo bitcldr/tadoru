@@ -249,6 +249,9 @@ skips, such as `.notes` or `notes~`. The restore says so on a line of its own, w
 revision it records, which leaves that file out. A file at that path in the config root is left as
 it is, and none is made where there was none.
 
+A restore of a revision with `enabled = false` in `blocking.toml` says on a line of its own that
+blocking is off for every client. The server warns of it again at its next start.
+
 An older generation of the archive, which a rollback can make active again, is checked with less
 than the newest one. It is not refused because a `[[forward]]` or a stub zone sits below a cut
 that its zone files lack, because an update can have added that cut to the journal of the zone. Its

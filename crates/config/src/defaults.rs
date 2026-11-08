@@ -1180,6 +1180,18 @@ const BLOCKING: &str = r#"#: blocking.toml - the lists this server blocks from.
 #: names, and blocks what they hold. A blocked name answers 0.0.0.0 for an A
 #: question and :: for AAAA.
 
+#: Whether blocking is on {{{
+
+#: Whether this server blocks at all. false turns blocking off for every
+#: client, and a restart keeps it off: no rule is tested, and the canary and
+#: Private Relay answers below are off too. The lists stay current, so true
+#: blocks again at once. tadoru blocking disable is the switch in memory beside
+#: this, and blocking is in force only where both say on.
+
+# enabled = true
+
+#: }}}
+
 #: How often a list is read {{{
 
 #: How many hours between reads of a list that names no number of its own.
@@ -1674,6 +1686,7 @@ mod tests {
             "a default written in blocking.toml answers a blocked name differently"
         );
         assert_eq!(written.answer_ttl(), default.answer_ttl());
+        assert_eq!(written.enabled(), default.enabled());
         assert_eq!(written.block_report(), default.block_report());
         assert_eq!(written.cname_blocking(), default.cname_blocking());
         assert_eq!(written.canary(), default.canary());
@@ -1695,6 +1708,7 @@ mod tests {
                 String::from("bypass"),
                 String::from("canary"),
                 String::from("cname_blocking"),
+                String::from("enabled"),
                 String::from("max_compiled_bytes"),
                 String::from("max_count_drift_percent"),
                 String::from("max_invalid_percent"),

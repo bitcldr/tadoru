@@ -189,7 +189,9 @@ pub enum BlockingCommand {
         /// `enable` with nothing said here. Bounded to 24 hours.
         duration: Option<String>,
     },
-    /// Turn the switch on again, and print the three lines of `status`.
+    /// Turn the switch on again, and print the three lines of `status`. This may not turn blocking
+    /// on: while the setting `enabled` of `blocking.toml` is false, blocking stays off, and the
+    /// third line says so.
     Enable,
     /// Print three lines: the switch and how much longer it is off, the setting `enabled` of
     /// `blocking.toml`, and whether blocking is in force.
@@ -3540,6 +3542,9 @@ fn restore_reporting(
         .map_err(|error| format!("the files are restored, and {error}"))?;
     crate::challenges::report(&reconciled, report)
         .map_err(|error| format!("the files are restored, and the report failed: {error}"))?;
+    if let Some(line) = setting_off_line(&snapshot.blocking) {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+    }
     restore_step("after the reconcile")?;
 
     // Last, so everything before it is done. A failure here leaves a server that
@@ -7951,6 +7956,13 @@ fn apply(roots: &Roots, from: &str, as_file: Option<&str>) -> Result<(), String>
 /// older generation, which is checked against its own record first, so this reads
 /// nothing from the damaged one.
 fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
+    print!("{}", rolled_back_offline(roots, revision)?);
+    Ok(())
+}
+
+/// What [`rollback`] prints: the revision that it recorded, and a line where that revision turns
+/// blocking off with the setting `enabled` of `blocking.toml`.
+fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String, String> {
     let claim = claim(roots, CONFIG_WAY_OUT)?;
     let manager = open(roots)?;
 
@@ -7966,10 +7978,31 @@ fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
         Err(config::CommandError::AlreadyApplied(applied)) => applied.revision,
         Err(error) => return Err(error.to_string()),
     };
+    let mut said = format!("revision {applied} holds what revision {revision} held\n");
+    let blocking = match running_bytes(&manager, config::blocking::FILE)? {
+        Some(bytes) => config::Blocking::from_text(
+            &String::from_utf8_lossy(&bytes),
+            Path::new(config::blocking::FILE),
+        )
+        .map_err(|error| error.to_string())?,
+        None => config::Blocking::default(),
+    };
     drop(claim);
+    if let Some(line) = setting_off_line(&blocking) {
+        said.push_str(line);
+        said.push('\n');
+    }
+    Ok(said)
+}
 
-    println!("revision {applied} holds what revision {revision} held");
-    Ok(())
+/// The line of an offline command that records a revision with the setting `enabled = false` of
+/// `blocking.toml`. No commit of a server runs for such a revision, so its warning comes at the
+/// next start, and the command says so now (`11-console-parity/02-allow-and-block-lists.md`).
+fn setting_off_line(blocking: &config::Blocking) -> Option<&'static str> {
+    (!blocking.enabled()).then_some(
+        "warning: this revision turns blocking off for every client with the setting enabled = \
+         false of blocking.toml, and the server warns of it again at its next start",
+    )
 }
 
 /// What the running generation holds for this file, if it holds it at all.
@@ -10116,6 +10149,98 @@ mod tests {
         let manager = ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
         (dir, roots)
+    }
+
+    /// A `blocking.toml` change with the setting `enabled` as given, submitted as the filesystem.
+    fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool, at: i64) -> u64 {
+        let command = config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: PathBuf::from("blocking.toml"),
+                content: format!("enabled = {enabled}\n"),
+            },
+        };
+        manager.submit(command, at).unwrap().revision
+    }
+
+    /// An offline rollback to a revision with the setting `enabled = false` records it and says
+    /// that blocking is off for every client, because no server commit runs to warn of it. A
+    /// rollback to a revision with the setting true says nothing of it. The revision that runs
+    /// after it holds the setting, which is what the next start reads.
+    ///
+    /// Breaks it: print no line, or read the setting of the revision before the rollback.
+    #[test]
+    fn an_offline_rollback_to_the_setting_false_says_that_blocking_is_off() {
+        let (_dir, roots) = adopted();
+        {
+            let manager = ConfigManager::open(&roots).unwrap();
+            assert_eq!(blocking_revision(&manager, "off", false, 100), 2);
+            assert_eq!(blocking_revision(&manager, "on", true, 110), 3);
+        }
+        let off = rolled_back_offline(&roots, 2).unwrap();
+        assert!(
+            off.starts_with("revision 4 holds what revision 2 held\n"),
+            "{off}"
+        );
+        assert!(
+            off.contains("turns blocking off for every client with the setting enabled = false"),
+            "{off}"
+        );
+        let manager = ConfigManager::open(&roots).unwrap();
+        assert!(!manager.snapshot_of(4).unwrap().blocking.enabled());
+        drop(manager);
+
+        let on = rolled_back_offline(&roots, 3).unwrap();
+        assert_eq!(on, "revision 5 holds what revision 3 held\n");
+        let manager = ConfigManager::open(&roots).unwrap();
+        assert!(manager.snapshot_of(5).unwrap().blocking.enabled());
+    }
+
+    /// A restore of an archive whose running revision has the setting `enabled = false` says that
+    /// blocking is off for every client, and the revision that the next start serves holds the
+    /// setting. A restore of the setting true says nothing of it.
+    ///
+    /// Breaks it: print no line after the restore, or read the setting from the state root before
+    /// the restore.
+    #[test]
+    fn a_restore_of_the_setting_false_says_so_and_the_next_start_serves_it() {
+        for enabled in [false, true] {
+            let (dir, roots) = adopted();
+            {
+                let manager = ConfigManager::open(&roots).unwrap();
+                assert_eq!(blocking_revision(&manager, "setting", enabled, 100), 2);
+            }
+            let archive = dir.path().join("backup.tar.gz");
+            backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+            let fresh = tempfile::tempdir().unwrap();
+            let elsewhere = |name: &str| Decided {
+                path: fresh.path().join(name),
+                source: Source::Flag,
+            };
+            let new_machine = Roots {
+                config: elsewhere("config"),
+                state: elsewhere("state"),
+                runtime: elsewhere("run"),
+            };
+            let mut report = Vec::new();
+            restore_reporting(&new_machine, &archive, None, true, "0.1.0", &mut report).unwrap();
+            let report = String::from_utf8(report).unwrap();
+            assert_eq!(
+                report.contains("turns blocking off for every client"),
+                !enabled,
+                "enabled = {enabled}: {report}"
+            );
+            let manager = ConfigManager::open(&new_machine).unwrap();
+            let running = manager.generations().current().unwrap().unwrap();
+            assert_eq!(
+                manager.snapshot_of(running).unwrap().blocking.enabled(),
+                enabled,
+                "the revision that the next start serves"
+            );
+        }
     }
 
     /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged

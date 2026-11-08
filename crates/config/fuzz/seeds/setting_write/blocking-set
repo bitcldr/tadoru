@@ -16,6 +16,18 @@
 #: names, and blocks what they hold. A blocked name answers 0.0.0.0 for an A
 #: question and :: for AAAA.
 
+#: Whether blocking is on {{{
+
+#: Whether this server blocks at all. false turns blocking off for every
+#: client, and a restart keeps it off: no rule is tested, and the canary and
+#: Private Relay answers below are off too. The lists stay current, so true
+#: blocks again at once. tadoru blocking disable is the switch in memory beside
+#: this, and blocking is in force only where both say on.
+
+# enabled = true
+
+#: }}}
+
 #: How often a list is read {{{
 
 #: How many hours between reads of a list that names no number of its own.

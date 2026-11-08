@@ -7397,7 +7397,7 @@ impl DnsService {
     /// back to `On`, with its line, at the first query after its deadline, as it is with the
     /// setting true. The switch keeps its own state, and the setting does not hold it off.
     fn blocking_off(&self, blocking: &Blocking) -> bool {
-        let off = self.switch_off();
+        let off = self.switch_off(blocking);
         off || !blocking.enabled
     }
 
@@ -7415,11 +7415,15 @@ impl DnsService {
     /// to `On` and logs the line that says the switch is back on. Every later call finds `On`
     /// already there and says nothing, because the swap failed on a pointer that had moved.
     ///
+    /// The line names the switch, and where the setting `enabled` of `blocking` is false, it says
+    /// that the setting keeps blocking off, so nobody reads it as blocking in force (decision 400
+    /// of `11-console-parity/02-allow-and-block-lists.md`).
+    ///
     /// The gauge is not written here. `report_switch` in the binary samples it on its own clock,
     /// the same as the cache and blocklist gauges, because the switch changes while no query
     /// arrives: a disable on a quiet server left the gauge reading 0 until traffic came. Found
     /// by review.
-    fn switch_off(&self) -> bool {
+    fn switch_off(&self, blocking: &Blocking) -> bool {
         let current = self.switch.load();
         let off = current.is_off(std::time::Instant::now());
         if !off && matches!(**current, tadoru_core::Switch::OffUntil(_)) {
@@ -7427,7 +7431,13 @@ impl DnsService {
                 .switch
                 .compare_and_swap(&current, Arc::new(tadoru_core::Switch::On));
             if Arc::ptr_eq(&previous, &current) {
-                tracing::info!("the switch is on again: the timed disable ended");
+                match blocking.enabled {
+                    true => tracing::info!("the switch is on again: the timed disable ended"),
+                    false => tracing::info!(
+                        "the switch is on again: the timed disable ended, and the setting \
+                         enabled = false of blocking.toml keeps blocking off"
+                    ),
+                }
             }
         }
         off
@@ -20125,6 +20135,85 @@ mod tests {
                 **switch.load(),
                 tadoru_core::Switch::On,
                 "enabled = {enabled}"
+            );
+        }
+    }
+
+    /// A timed disable that ends while the setting is false leaves blocking off in force: the
+    /// query that ends it is not blocked, nor is the next one. Its line names the switch and says
+    /// that the setting keeps blocking off. With the setting true, the line says the switch alone
+    /// and the next query is blocked (decision 400).
+    ///
+    /// Breaks it: write the line of the setting true for both, or read the switch alone for the
+    /// next query.
+    #[tokio::test]
+    async fn a_timed_disable_that_ends_while_the_setting_is_false_stays_off_in_force() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl Write for Kept {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Kept;
+            fn make_writer(&'a self) -> Kept {
+                self.clone()
+            }
+        }
+
+        let query = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+        for enabled in [false, true] {
+            let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
+                std::time::Instant::now(),
+            )));
+            let service =
+                blocking(&["ads.example.com"], &[], &[], &[]).with_switch(Arc::clone(&switch));
+            set_enabled(&service, enabled);
+            let kept = Kept::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(kept.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let guard = tracing::subscriber::set_default(subscriber);
+            tracing::callsite::rebuild_interest_cache();
+            let first = answer_from(&service, &query).await;
+            let next = answer_from(&service, &query).await;
+            drop(guard);
+            let logged = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+            let ended: Vec<&str> = logged
+                .lines()
+                .filter(|line| line.contains("the timed disable ended"))
+                .collect();
+
+            assert_eq!(
+                **switch.load(),
+                tadoru_core::Switch::On,
+                "enabled = {enabled}"
+            );
+            let blocked = |message: &Message<'_>| {
+                message.answers.first().map(|record| &record.rdata)
+                    == Some(&RData::A([0, 0, 0, 0].into()))
+            };
+            assert_eq!(
+                (blocked(&first), blocked(&next)),
+                (enabled, enabled),
+                "enabled = {enabled}"
+            );
+            let [line] = ended.as_slice() else {
+                panic!("one line of the end, enabled = {enabled}: {logged}");
+            };
+            assert!(line.contains("the switch is on again"), "{line}");
+            assert_eq!(
+                line.contains("the setting enabled = false of blocking.toml keeps blocking off"),
+                !enabled,
+                "{line}"
             );
         }
     }

@@ -1163,8 +1163,7 @@ A duration is a number and a unit: `10m` for minutes, `2h` for hours, `600s` for
 timed disable longer than a day is refused, with the bound in the message.
 
 Each of the three prints three lines: the switch, the setting `enabled` of `blocking.toml`, and
-whether blocking is in force. This build has no key `enabled` yet, so the second line always says
-that the setting is true, and a later build adds the key. Blocking is in force where the switch is on and the setting is true.
+whether blocking is in force. Blocking is in force where the switch is on and the setting is true.
 Where it is not, the third line says what keeps it off. So an `enable` while the setting is false
 turns the switch on and then prints that the setting keeps blocking off. A server of an older
 build reports the switch alone, until its restart after an upgrade, and the second line says so.
