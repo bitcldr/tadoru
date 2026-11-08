@@ -2458,6 +2458,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "x509-parser",
  "zone",

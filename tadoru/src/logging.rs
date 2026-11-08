@@ -228,10 +228,12 @@ where
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
-        match self.json_on.load(Ordering::Relaxed) {
-            true => self.json.on_event(event, ctx),
-            false => self.text.on_event(event, ctx),
-        }
+        pipe::with_log_target(log_target(event), || {
+            match self.json_on.load(Ordering::Relaxed) {
+                true => self.json.on_event(event, ctx),
+                false => self.text.on_event(event, ctx),
+            }
+        })
     }
 
     fn on_enter(&self, id: &span::Id, ctx: Context<'_, S>) {
@@ -253,6 +255,27 @@ where
         self.text.on_id_change(old, new, ctx.clone());
         self.json.on_id_change(old, new, ctx);
     }
+}
+
+/// The target of the record of the `log` crate that `event` carries, where it is one. The bridge
+/// gives such an event the target `log` and puts the target of the record in the field `log.target`.
+fn log_target(event: &tracing::Event<'_>) -> Option<String> {
+    struct Find(Option<String>);
+    impl tracing::field::Visit for Find {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "log.target" {
+                self.0 = Some(value.to_owned());
+            }
+        }
+
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+    }
+    if event.metadata().target() != "log" {
+        return None;
+    }
+    let mut find = Find(None);
+    event.record(&mut find);
+    find.0
 }
 
 /// The handles that change the log after it starts.
@@ -362,7 +385,10 @@ where
         format.unwrap_or(found.1) == LogFormat::Json,
     ));
     let forms = Forms {
-        text: tracing_subscriber::fmt::layer().with_writer(writer.clone()),
+        // No colour codes in either form: the journal and `docker logs` keep them as text.
+        text: tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(writer.clone()),
         json: tracing_subscriber::fmt::layer()
             .json()
             .flatten_event(true)

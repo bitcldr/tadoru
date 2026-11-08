@@ -100,7 +100,9 @@ gets its own variant, so the thread `log` can send each to its own place:
   line of the log. A test sends a token and holds that standard output has it, and that the ring and
   the file never do.
 - An `Event` carries the time of the moment the writer took it, in milliseconds since 1970, its
-  level, its target and its octets. `make_writer_for` gives the writer the level and the target of
+  level, its target and its octets. A target is cut to 128 bytes, and an event reserves it in the
+  budget of the pipe with its line. The target of a record of the `log` crate is the one the record
+  names, not the target `log` of the bridge. `make_writer_for` gives the writer the level and the target of
   the event, so no line is formatted twice.
 
 ### The sinks of a line
@@ -144,7 +146,8 @@ a thread that logs --try_send--> Pipe (16,384 items, 8 MiB) --> log (never waits
 to 8 MiB (`pipe.rs`). Each queue has a bound in items and a bound in bytes. Each bound in bytes is a
 budget of its own:
 
-1. A thread that logs reserves the bytes of its line in the budget of the pipe, as today (`Held`).
+1. A thread that logs reserves the bytes of its line in the budget of the pipe, as today (`Held`),
+   and for an event the bytes of its target too, which the target cut to 128 bytes bounds.
 2. The thread `log` moves the octets into one `Arc<Vec<u8>>`, with no copy. Before it hands the
    line to a sink queue, it reserves the length of the line in the budget of that queue. A
    reservation that fails drops the line for that sink, and counts it.
@@ -870,7 +873,7 @@ top. The estimate of each is in brackets.
       - with `store_names` off, a reply in another case at `warn`: no question name in the log
       - with it on, the line names the question, as today [about 150]
 - [x] 3b. `tadoru`: the log keeps the HTTP and QUIC libraries at `info` by default, so their frame dumps leave a log at `debug` or `trace`, and `TADORU_LOG` that names a library brings it back (the maintainer, 2026-11-07, decision 374). `manual/observability.md`. Tests: at `log_level = "debug"`, an event of target `h2` at debug is dropped and one of target `tadoru` is kept; with `TADORU_LOG=debug`, the `h2` event is dropped too, and with `TADORU_LOG=debug,h2=debug` it is kept (ADR-348); a revision that changes `log_level` keeps the quiet directives
-- [ ] 4. `tadoru`: the three kinds of item of the pipe, the metadata of an event through
+- [x] 4. `tadoru`: the three kinds of item of the pipe, the metadata of an event through
       `make_writer_for`, and the text form with no colour codes. No new sink.
       `manual/observability.md` (review LG-A-023). Tests (review LG-P-001):
       - the setup token reaches standard output, and is not an `Event`
