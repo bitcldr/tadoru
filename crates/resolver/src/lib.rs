@@ -62,7 +62,7 @@ pub use assemble::{
 pub use budget::{DEFAULT_MAX_SOCKETS, SocketBudget};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
-pub use chain::{Above, Chain, Heard, Link, Proved};
+pub use chain::{Above, Chain, ChainReply, Epoch, Heard, Link, Proved, ReplyBound};
 pub use chase::{
     Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
 };

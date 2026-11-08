@@ -3918,7 +3918,7 @@ mod dnssec_transports {
             match chase.next(&trust, std::time::Instant::now()) {
                 Chased::Ask(question) => {
                     let heard = ask(question.clone()).await;
-                    chase.hear(&question, heard.as_ref().ok());
+                    chase.hear(&question, heard.as_ref().ok(), None);
                 }
                 Chased::Done(verdict) => return Ok(Some(verdict.validation)),
                 Chased::Unresolvable => return Err("the chase could not decide".to_string()),

@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use dns_proto::{Message, Name, Question, RecordType};
+use dns_proto::{Message, Name, Question, RData, RecordType};
+use tadoru_core::cached::Seen;
 use tadoru_core::{Fault, RecordSet, Unsigned};
 
 use crate::inflight::{InFlight, Joined};
@@ -105,7 +106,138 @@ impl Proved {
 
 /// What a chain question got, handed to everybody who waited on it: the reply, or `None` where no
 /// reply came.
-pub type Heard = Option<Arc<Message<'static>>>;
+pub type Heard = Option<Arc<ChainReply>>;
+
+/// The count of flushes of one chain store when a chase began to read evidence from it, with the
+/// count itself, so the evidence can tell whether a flush of that store came since.
+///
+/// One count per store, moved by [`Chain::flush`] before and after it removes links. A flush of
+/// one store, such as the probe of a negative trust anchor below its name, then fences the evidence
+/// of that store alone, and leaves the answer cache, the holds of chases and every other store as
+/// they were.
+#[derive(Debug, Clone)]
+pub struct Epoch {
+    count: Arc<AtomicU64>,
+    at: u64,
+}
+
+impl Epoch {
+    /// Whether no flush of the store came since this epoch was read.
+    pub fn holds(&self) -> bool {
+        self.count.load(Ordering::Acquire) == self.at
+    }
+}
+
+/// What bounds the use of a chain reply: when its TTL runs out, from its receipt, and the epoch of
+/// the store it came through. A chase that heard it stores no link from it past either.
+#[derive(Debug, Clone)]
+pub struct ReplyBound {
+    expires_at: Instant,
+    epoch: Epoch,
+}
+
+impl ReplyBound {
+    /// A bound of `expires_at`, on the evidence of `chain` from now on.
+    pub fn new(expires_at: Instant, chain: &Chain) -> Self {
+        Self {
+            expires_at,
+            epoch: chain.epoch(),
+        }
+    }
+
+    /// When the TTL of the reply runs out. What a chase proves from it lives no longer.
+    pub fn expires_at(&self) -> Instant {
+        self.expires_at
+    }
+
+    /// Whether no flush of the store of the reply came since its leader began to ask.
+    pub fn holds(&self) -> bool {
+        self.epoch.holds()
+    }
+}
+
+/// The reply to a chain question, as its flight hands it on: the message, its bound, and the count
+/// of flushes that the resolution of its leader started under.
+///
+/// A chase that did not ask uses the reply only within all three (`11-console-parity/05-resolver-
+/// and-forwarders.md`, tasks 4c and 4d). A flush of the server since the leader started, or of the
+/// store since the leader began to ask, makes it Stale. Its TTL counts from its receipt, so a chase
+/// that reads it late does not start its life again.
+#[derive(Debug)]
+pub struct ChainReply {
+    message: Message<'static>,
+    bound: ReplyBound,
+    seen: Option<Seen>,
+}
+
+impl ChainReply {
+    /// `message`, received at `received`, by a leader whose resolution started under `seen` and
+    /// that began to ask in `epoch` of its store. It expires at its receipt plus the least TTL of
+    /// the records a chase reads in it: the answers at the name asked, with their signatures, and
+    /// the SOA, NSEC and NSEC3 records of the authority section, with theirs. A record that no
+    /// chase reads, such as an NS set that a server adds, does not shorten it. Where it holds none
+    /// that a chase reads, it expires at its receipt, as one of TTL 0 does: it serves the chase
+    /// that asked it alone.
+    pub fn new(
+        message: Message<'static>,
+        received: Instant,
+        seen: Option<Seen>,
+        epoch: Epoch,
+    ) -> Self {
+        let asked = message.questions.first().map(|question| &question.name);
+        let proof = |rtype: RecordType| {
+            matches!(
+                rtype,
+                RecordType::SOA | RecordType::NSEC | RecordType::NSEC3
+            )
+        };
+        let read = message
+            .answers
+            .iter()
+            .filter(|record| Some(&record.name) == asked)
+            .chain(message.authorities.iter().filter(|record| {
+                proof(match &record.rdata {
+                    RData::Rrsig(rrsig) => rrsig.type_covered(),
+                    _ => record.record_type(),
+                })
+            }));
+        let least = read.map(|record| record.ttl.seconds()).min().unwrap_or(0);
+        Self {
+            bound: ReplyBound {
+                expires_at: received + Duration::from_secs(u64::from(least)),
+                epoch,
+            },
+            message,
+            seen,
+        }
+    }
+
+    /// The message, for the chase that asked it.
+    pub fn message(&self) -> &Message<'static> {
+        &self.message
+    }
+
+    /// When the least TTL of the reply runs out. What a chase proves from it lives no longer.
+    pub fn expires_at(&self) -> Instant {
+        self.bound.expires_at
+    }
+
+    /// The bound of the reply, for the chase that hears it ([`crate::Chase::hear`]).
+    pub fn bound(&self) -> ReplyBound {
+        self.bound.clone()
+    }
+
+    /// The message, for a chase that did not ask it and whose resolution started under `seen`, or
+    /// `None` where that chase must ask again: the flushes of the server moved between the two
+    /// starts, the store was flushed since the leader began to ask, or the reply expired by `now`.
+    /// Equality of counts, not order, because a count of flushes has no order. A chase that started
+    /// before a flush the leader started after asks again too, which costs a query and nothing
+    /// else.
+    pub fn for_chase(&self, seen: Option<Seen>, now: Instant) -> Option<&Message<'static>> {
+        (self.seen == seen && now < self.bound.expires_at && self.bound.holds())
+            .then_some(&self.message)
+    }
+}
 
 /// The links one route learned.
 ///
@@ -122,6 +254,8 @@ pub struct Chain {
     bytes: usize,
     /// One DNSKEY or DS question in flight per zone, however many answers wait for it.
     asking: Arc<InFlight<Heard>>,
+    /// The count of flushes of this store ([`Epoch`]).
+    flushed: Arc<AtomicU64>,
 }
 
 impl Chain {
@@ -172,12 +306,21 @@ impl Chain {
             hasher: RandomState::new(),
             bytes,
             asking: Arc::new(InFlight::quiet(Self::FLIGHTS)),
+            flushed: Arc::default(),
         }
     }
 
     /// The budget this store was built with.
     pub fn budget(&self) -> usize {
         self.bytes
+    }
+
+    /// The epoch of this store now, for the evidence that a chase begins to read from it.
+    pub fn epoch(&self) -> Epoch {
+        Epoch {
+            count: Arc::clone(&self.flushed),
+            at: self.flushed.load(Ordering::Acquire),
+        }
     }
 
     /// Store what the chain proved about the zone at `apex`, for `lives` from `now`.
@@ -283,7 +426,19 @@ impl Chain {
     /// `Flush::Name` reaches the names below it too, unlike the answer cache, where a name is one
     /// answer. A link below this one rests on it. Leaving it lets a later answer trust a child
     /// whose parent nobody proved again.
+    ///
+    /// It moves the epoch of the store before and after it removes anything ([`Epoch`]), so no
+    /// reply of the store from before it serves a chase after it, and a chase that read evidence
+    /// before it stores no link from that evidence.
     pub fn flush(&self, flush: &tadoru_core::cached::Flush) -> usize {
+        self.flushed.fetch_add(1, Ordering::AcqRel);
+        let removed = self.remove(flush);
+        self.flushed.fetch_add(1, Ordering::AcqRel);
+        removed
+    }
+
+    /// The removal of [`Chain::flush`].
+    fn remove(&self, flush: &tadoru_core::cached::Flush) -> usize {
         use tadoru_core::cached::Flush;
         let name = match flush {
             Flush::All => {
@@ -1058,6 +1213,113 @@ mod tests {
         );
         assert_eq!(Chain::with_shards(32, Chain::FORWARD_BYTES).shards.len(), 4);
         assert_eq!(Chain::with_shards(32, 1).shards.len(), 1);
+    }
+
+    /// A reply to `example. DNSKEY` with one record of each TTL in `ttls`, in the answers.
+    fn reply_with(ttls: &[u32]) -> Message<'static> {
+        let query = Message::query(
+            1,
+            dns_proto::Opcode::QUERY,
+            Question {
+                name: name("example"),
+                qtype: RecordType::DNSKEY,
+                qclass: Class::IN,
+            },
+        );
+        let mut reply = Message::response_to(&query, 1232).into_owned();
+        reply.answers = ttls
+            .iter()
+            .map(|&ttl| {
+                dns_proto::Record::new(
+                    name("example"),
+                    Class::IN,
+                    dns_proto::Ttl::new(ttl).unwrap(),
+                    dns_proto::RData::A([192, 0, 2, 1].into()),
+                )
+            })
+            .collect();
+        reply
+    }
+
+    /// A chain reply expires at its receipt plus the least TTL of the records a chase reads, and
+    /// serves another chase only before that, under the same count of flushes, and while its store
+    /// was not flushed since. One of TTL 0, or with no records, serves the chase that asked it
+    /// alone. 11.05 task 4c.
+    #[test]
+    fn a_chain_reply_serves_another_chase_within_its_ttl_and_its_flushes() {
+        let flushes = tadoru_core::Flushes::default();
+        let before = flushes.seen();
+        flushes.moved();
+        let after = flushes.seen();
+        let received = Instant::now();
+        let second = Duration::from_secs(1);
+        let chain = Chain::default();
+
+        let reply = ChainReply::new(
+            reply_with(&[300, 60]),
+            received,
+            Some(before),
+            chain.epoch(),
+        );
+        assert_eq!(reply.expires_at(), received + Duration::from_secs(60));
+        assert!(reply.for_chase(Some(before), received).is_some());
+        assert!(
+            reply
+                .for_chase(Some(before), received + 59 * second)
+                .is_some()
+        );
+        assert!(
+            reply
+                .for_chase(Some(before), received + 60 * second)
+                .is_none(),
+            "past its least TTL"
+        );
+        assert!(
+            reply.for_chase(Some(after), received).is_none(),
+            "a flush between the starts"
+        );
+        assert!(reply.for_chase(None, received).is_none(), "no count");
+
+        // A flush of the store since the leader began to ask: Stale, though the TTL and the count of
+        // the server hold.
+        let fenced = ChainReply::new(reply_with(&[300]), received, Some(before), chain.epoch());
+        assert!(fenced.for_chase(Some(before), received).is_some());
+        chain.flush(&tadoru_core::cached::Flush::Below(name("other")));
+        assert!(
+            fenced.for_chase(Some(before), received).is_none(),
+            "a flush of the store"
+        );
+        assert!(reply.for_chase(Some(before), received).is_none());
+        let fresh = ChainReply::new(reply_with(&[300]), received, Some(before), chain.epoch());
+        assert!(
+            fresh.for_chase(Some(before), received).is_some(),
+            "after the flush"
+        );
+
+        // A record that no chase reads, an NS set in the authority section, does not shorten it.
+        let mut padded = reply_with(&[300]);
+        padded.authorities.push(Record::new(
+            name("example"),
+            Class::IN,
+            Ttl::new(1).unwrap(),
+            RData::Ns(name("ns.example")),
+        ));
+        let padded = ChainReply::new(padded, received, None, chain.epoch());
+        assert_eq!(padded.expires_at(), received + Duration::from_secs(300));
+
+        let uncounted = ChainReply::new(reply_with(&[60]), received, None, chain.epoch());
+        assert!(uncounted.for_chase(None, received).is_some());
+        assert!(uncounted.for_chase(Some(before), received).is_none());
+
+        for ttls in [&[0, 300][..], &[]] {
+            let spent = ChainReply::new(reply_with(ttls), received, Some(before), chain.epoch());
+            assert_eq!(spent.expires_at(), received, "{ttls:?}");
+            assert!(
+                spent.for_chase(Some(before), received).is_none(),
+                "{ttls:?}"
+            );
+            assert_eq!(spent.message().answers.len(), ttls.len());
+        }
     }
 
     /// One question in flight per chain question: the second answer that needs the same keys waits
