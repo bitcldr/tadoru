@@ -472,9 +472,18 @@ What was built, in `crates/resolver/src/chain.rs`:
   links. A chase that did not ask uses a reply only under the same count of the server, before
   that end, and while the store was not flushed since (`ChainReply::for_chase`), and otherwise asks
   alone, once. So no reply from before a flush serves a chase after it. The probe of a negative
-  trust anchor flushes the links below its name that way, and moves the count of the whole server
-  as well, because a parent state that a chase keeps carries no epoch (decision 387; task 4g of
-  11.05 would carry it).
+  trust anchor flushes the links below its name that way, in every chain store of the policy, and
+  moves no count of the server (11.05 task 4g). Each state that a chase keeps carries the epochs
+  of the stores it rests on, the `Inside` states it followed included, and each link a chase reads
+  from a store carries the epoch of that store, read before the link (`Proved::epoch`). A child
+  proved from a parent state of before a flush is then not stored, even where the flush put the
+  parent back. So is a Bogus link from a cut that a store knew before the flush, or from a parent
+  that the chase kept as no zone. A probe refuses each write that rests on evidence from before
+  its flush, in every chain store of the policy, names outside its suffix included. A write that
+  rests on evidence read after the flush is stored. The holds of chases, and the writes of the
+  answer cache and of the walk, stay. A flush of several stores marks them all before it removes from any, and ends every mark
+  after the last removal (`Chain::flush_all`), so a child of a store that the flush already passed
+  cannot rest on a parent of a store that it has not reached yet.
   A chase gives `Chase::hear` the bound of each reply. A link it proves from a reply lives no
   longer than that end, however late it proves it, and is not stored where the store of the reply
   was flushed since. A Bogus link keeps `failure_ttl`. A reply of TTL 0 serves the chase that asked

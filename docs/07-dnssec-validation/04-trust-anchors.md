@@ -881,16 +881,16 @@ The chain stores are different. Before each probe, `DnsService::probe` drops the
 suffix from every chain store. A Bogus link lives up to 300 seconds, which is as long as the probe
 interval. Without the drop, the failure of the last probe decides the next one, and a fixed zone is
 never lifted. No answer reads those links while the NTA acts, so the drop costs no answer. The drop
-moves the flush epoch of each chain store, so no chain reply from before it serves the probe or a
-chase after it. It also moves the count of flushes of the whole server, before and after, as a
-flush of the cache does. A chase keeps the parent states it read, and they carry no epoch of their
-own, so only that count stops a chase of before the drop from writing a child from them (decision
-387). The cost: each probe ends every hold of a chase, and the resolutions in flight at that moment
-store nothing in the answer cache or the stores. That happens about every 5 minutes for each entry
-with `probe` on, and only while such an entry is active. Task 4g of
-`11-console-parity/05-resolver-and-forwarders.md` would carry the epochs of the parent evidence
-into each write, so that a probe fences the chain stores alone. The flush at a lift drops the
-links that the probe proved, so the first answer after a lift proves them again.
+moves the flush epoch of every chain store of the policy, and marks every store as flushing until
+its last removal ends, so no chain reply from before it serves the probe or a chase after it. Each
+state that a chase keeps carries the epochs of the stores it was read from, so no chase writes a
+child from a parent of before the drop either (11.05 task 4g). The cost: in every chain store of
+the policy, names outside the suffix included, a write that rests on evidence from before the drop
+is refused, and the next chase proves that zone again. A write that rests on evidence read after
+the drop is stored.
+The count of flushes of the whole server does not move, so the holds of chases stand, and the answer
+cache and the walk keep the writes of the resolutions in flight. The flush at a lift drops the links
+that the probe proved, so the first answer after a lift proves them again.
 
 A probe reads the policy once, at its start, and notes what it rests on, a `ProbeTrust`:
 

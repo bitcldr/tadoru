@@ -86,11 +86,12 @@ impl Link {
     }
 }
 
-/// A live link, and until when it holds.
+/// A live link, until when it holds, and the epoch of its store read before the read of the link.
 #[derive(Debug, Clone)]
 pub struct Proved {
     link: Arc<Link>,
     expires_at: Instant,
+    epoch: Epoch,
 }
 
 impl Proved {
@@ -102,6 +103,12 @@ impl Proved {
     pub fn expires_at(&self) -> Instant {
         self.expires_at
     }
+
+    /// The epoch of the store before the link was read. What a chase proves from the link is
+    /// stored only while it holds (11.05 task 4g).
+    pub fn epoch(&self) -> &Epoch {
+        &self.epoch
+    }
 }
 
 /// What a chain question got, handed to everybody who waited on it: the reply, or `None` where no
@@ -111,10 +118,10 @@ pub type Heard = Option<Arc<ChainReply>>;
 /// The count of flushes of one chain store when a chase began to read evidence from it, with the
 /// count itself, so the evidence can tell whether a flush of that store came since.
 ///
-/// One count per store, moved by [`Chain::flush`] before and after it removes links. A flush of
-/// one store, such as the probe of a negative trust anchor below its name, then fences the evidence
-/// of that store alone, and leaves the answer cache, the holds of chases and every other store as
-/// they were.
+/// One count per store, moved by [`Chain::flush_all`] before and after it removes links. A flush of
+/// the chain stores, such as the probe of a negative trust anchor below its name, then fences the
+/// evidence of those stores alone, and leaves the answer cache and the holds of chases as they
+/// were.
 ///
 /// An epoch read while a flush of its store runs holds nothing (11.05 task 4f). Evidence read then
 /// can come from a shard that the flush has not reached yet, and a link written from it can land in
@@ -692,6 +699,8 @@ impl Chain {
             Above::Held(parent, held) if held.expires_at > now => Some((parent, held.clone())),
             Above::Held(..) => return false,
         };
+        // The epoch that the parent was read in, from this store or from another.
+        let mut read = None;
         if let Some((parent, held)) = parent {
             if !strictly_below(&apex, parent) {
                 return false;
@@ -700,6 +709,7 @@ impl Chain {
                 return false;
             }
             expires_at = expires_at.min(held.expires_at);
+            read = Some(held.epoch);
         }
         if expires_at <= now {
             return false;
@@ -708,17 +718,19 @@ impl Chain {
         #[cfg(test)]
         pause::before_write(self, &apex);
         let mut shard = self.write(&apex);
-        if !(own.holds() && grounds.holds()) {
+        if !(own.holds() && read.is_none_or(|read| read.holds()) && grounds.holds()) {
             return false;
         }
         shard.put(apex, link, expires_at, now, tick)
     }
 
-    /// The live link at `apex`, where the store holds one.
+    /// The live link at `apex`, where the store holds one, with the epoch of the store read before
+    /// the link.
     pub fn get(&self, apex: &Name<'_>, now: Instant) -> Option<Proved> {
+        let epoch = self.epoch();
         let tick = self.tick(now);
         let apex = apex.clone().into_owned();
-        self.read(&apex).live(&apex, now, tick)
+        self.read(&apex).live(&apex, now, tick, epoch)
     }
 
     /// Join the single flight of one chain question, which a driver asks with DO and CD set.
@@ -759,12 +771,41 @@ impl Chain {
     /// running between the two ([`Epoch`]). So no reply of the store from before it serves a chase
     /// after it, and a chase that read evidence before it, or while it ran, stores no link from that
     /// evidence.
+    ///
+    /// This store alone. A flush of several stores goes through [`Chain::flush_all`], so that one
+    /// mark covers them all: one call of this per store leaves the race between stores that
+    /// `flush_all` closes.
     pub fn flush(&self, flush: &tadoru_core::cached::Flush) -> usize {
-        let _mark = Mark::new(&self.flushing);
-        let removed = self.remove(flush);
-        #[cfg(test)]
-        pause::after_removal(self, flush);
-        removed
+        Self::flush_all([self], flush)
+    }
+
+    /// [`Chain::flush`] over every store of `stores` at once, and how many links went in all.
+    ///
+    /// Every store is marked as flushing before any removal, and every mark ends after the last
+    /// removal (11.05 task 4g, CE-P-001). One flush after another would leave a race between the
+    /// stores: a chase could write a child into a store that the flush already passed, from a parent
+    /// of a store that the flush had not reached yet, and the child would survive. With one mark over
+    /// all of them, an epoch of any store read during the flush holds nothing, and one read before it
+    /// no longer holds after its first move.
+    pub fn flush_all<'a>(
+        stores: impl IntoIterator<Item = &'a Chain>,
+        flush: &tadoru_core::cached::Flush,
+    ) -> usize {
+        let stores: Vec<&Chain> = stores.into_iter().collect();
+        // Dropped at the end, after every removal, or on an unwind.
+        let _marks: Vec<Mark<'_>> = stores
+            .iter()
+            .map(|store| Mark::new(&store.flushing))
+            .collect();
+        stores
+            .iter()
+            .map(|store| {
+                let removed = store.remove(flush);
+                #[cfg(test)]
+                pause::after_removal(store, flush);
+                removed
+            })
+            .sum()
     }
 
     /// The removal of [`Chain::flush`].
@@ -904,7 +945,7 @@ impl Shard {
             + self.sample.capacity() * size_of::<Arc<Name<'static>>>()
     }
 
-    fn live(&self, apex: &Name<'static>, now: Instant, tick: u64) -> Option<Proved> {
+    fn live(&self, apex: &Name<'static>, now: Instant, tick: u64, epoch: Epoch) -> Option<Proved> {
         let held = self.zones.get(apex)?;
         if held.expires_at <= now {
             return None;
@@ -916,6 +957,7 @@ impl Shard {
         Some(Proved {
             link: Arc::clone(&held.link),
             expires_at: held.expires_at,
+            epoch,
         })
     }
 
@@ -1516,6 +1558,71 @@ mod tests {
                 "{count}: control, a fresh epoch stores"
             );
         }
+    }
+
+    /// A flush of every store marks them all before it removes from any, so a child written into
+    /// a store that the flush already passed, from a parent of a store that it has not reached yet,
+    /// is refused (11.05 task 4g, CE-P-001). Store S holds the parent, and the test reads it, as a
+    /// chase keeps it. `Chain::flush_all` over D and then S pauses after the removal of D. The test
+    /// writes the child into D under the parent it read: refused, and no child after the flush.
+    /// After the flush, the parent read before it refuses the child with no fence too, by its own
+    /// epoch. Control: with the parent put back and read again, the child is stored. Break 1: end
+    /// the mark of each store after its own removal, as one flush after another does, and the child
+    /// is stored and survives the flush of S. Break 2: drop the check of the epoch of a parent of
+    /// another store in `insert`, and the write with no fence is stored.
+    #[test]
+    fn a_flush_of_every_store_fences_a_parent_of_a_store_not_reached_yet() {
+        let now = Instant::now();
+        let parent = name("parent.cross.test");
+        let child = name("child.parent.cross.test");
+        let (first, second) = (Chain::default(), Chain::default());
+        let put = || {
+            let link = insecure();
+            assert!(second.insert(
+                parent.clone(),
+                link,
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now
+            ));
+        };
+        put();
+        let held = second.get(&parent, now).unwrap();
+        std::thread::scope(|scope| {
+            let pause = pause::Pause::after_removal(&first, &parent);
+            let flushing =
+                scope.spawn(|| Chain::flush_all([&first, &second], &Flush::Below(parent.clone())));
+            pause.reached();
+            let fence = fence_of(held.epoch());
+            let grounds = Grounds {
+                fence: &fence,
+                seen: None,
+            };
+            let under = Above::Held(&parent, &held);
+            let written = first.insert(child.clone(), insecure(), HOUR, under, grounds, now);
+            assert!(!written, "the write between the two removals");
+            pause.release();
+            assert_eq!(flushing.join().unwrap(), 1, "the flush removed the parent");
+        });
+        assert!(first.get(&child, now).is_none(), "no child after the flush");
+        let under = Above::Held(&parent, &held);
+        assert!(
+            !first.insert(child.clone(), insecure(), HOUR, under, Grounds::NONE, now),
+            "a parent of another store read before the flush, with no fence"
+        );
+        put();
+        let held = second.get(&parent, now).unwrap();
+        let fence = fence_of(held.epoch());
+        let grounds = Grounds {
+            fence: &fence,
+            seen: None,
+        };
+        let under = Above::Held(&parent, &held);
+        assert!(
+            first.insert(child.clone(), insecure(), HOUR, under, grounds, now),
+            "control: the child of a parent read after the flush"
+        );
     }
 
     /// One step of a run of [`every_order_of_flushes_reads_and_writes_keeps_the_fence`]: a part of

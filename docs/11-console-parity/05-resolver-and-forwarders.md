@@ -839,13 +839,14 @@ top. The estimate of each is in brackets.
       flushes of its leader and the flush epoch of its store, which `Chain::flush` moves. A chase
       that did not ask uses it only within all three, and a link lives no longer than the replies
       it rests on and is not stored after a flush of their store. The probe of a negative trust
-      anchor moves the epochs of the stores and the count of the whole server (decisions 385 to
-      387, reviews CR-P-001, CR-P-003, CR-P2-001, CR-P2-003, CR-A-001, CR-A-007, CR-C2-001).
-      Tests: a reply serves another chase within its TTL, its flushes and its epoch; a link lives
-      no longer than its replies, a TTL of 0 included, and is not stored from evidence of before a
-      flush of its store; a child of a parent state read before a flush is not stored; a chase
-      after a flush does not use a reply of before it; a probe fences the chain replies of before
-      its flush and ends the holds of chases; a walk asks alone past a reply it must not use.
+      anchor moves the epochs of the stores, and until task 4g the count of the whole server too
+      (decisions 385 to 387, reviews CR-P-001, CR-P-003, CR-P2-001, CR-P2-003, CR-A-001,
+      CR-A-007, CR-C2-001). Tests: a reply serves another chase within its TTL, its flushes and
+      its epoch; a link lives no longer than its replies, a TTL of 0 included, and is not stored
+      from evidence of before a flush of its store; a child of a parent state read before a flush
+      is not stored; a chase after a flush does not use a reply of before it; a probe fences the
+      chain replies of before its flush and, until task 4g, ends the holds of chases; a walk asks
+      alone past a reply it must not use.
 - [x] 4d. `resolver` and `pipeline`: a chase keeps each flight that it led and answered open until
       it ends, where another chase could use the reply now, so a chase that joins late reads the
       reply in place of asking it again, a DS set included. A budget of 4 MiB bounds the kept
@@ -870,7 +871,7 @@ top. The estimate of each is in brackets.
       and the chase then inserts its old link, which a new chase reads from the store (review
       CR-C-002, older than tasks 4c and 4d). Test: a barrier between the check and the insert, a
       flush that runs to its end there, then the release: the link is not stored.
-- [ ] 4g. `resolver` and `pipeline`: the epochs of the parent evidence are carried into each
+- [x] 4g. `resolver` and `pipeline`: the epochs of the parent evidence are carried into each
       write, so a probe of a negative trust anchor fences the chain stores alone and no longer
       moves the count of flushes of the whole server. Today a chase keeps parent states in
       `Chase::zones`, read from replies or from the store, with no epoch, so only that count stops
@@ -878,6 +879,13 @@ top. The estimate of each is in brackets.
       reviews CR-A-001 and CR-C2-001). Tests: flush and restore a parent P between a chase's read of
       P and its write of a child, with only the epoch of the store moved: no Insecure child is
       stored; a chase hold written before a probe still stands after it.
+- [ ] 4h. `core` and `pipeline`: the count of flushes of the server sees a read during a flush.
+      `Flushes` gains a count of the flushes that run, as each chain store has, and
+      `DnsService::flush` begins and ends a flush around its removals. Today a resolution that
+      starts during a cache flush reads a count that holds until the second move. DS evidence from
+      the `Delegations` of the walk, read before that store is flushed, can then prove a link that
+      outlives the flush. The link is a checked proof, never a Bogus one (plan O1 of tasks 4e to
+      4g). Test: a read of the count between the two moves of a flush does not hold. [about 120]
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
       scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
       exchange, and the path of a race. Tests with fake upstreams:
