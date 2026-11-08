@@ -144,22 +144,24 @@ a time zone such as UTC+5:30, it misses every bucket.
 ### The status icon
 
 `healthProblems(health, now)` in `features/overview/health.ts` gives a list of
-`{ key, level, values, href? }`. An empty list means "All systems normal". `now` is the clock of
+`{ key, level, values, href?, setting? }`. `setting` is the key of `?setting=` of the link, so the
+settings page opens at that setting (ADR-064). An empty list means "All systems normal". `now` is the clock of
 the browser. It gives the end time of a timed disable, and the days left of a certificate.
 `healthLevel(problems)` gives the worst level: `failing`, `degraded` or `normal`.
 
-| Part of `Health`                     | Problem                            | Level    | Link                 |
-| ------------------------------------ | ---------------------------------- | -------- | -------------------- |
-| `blocking.ok` false                  | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`       |
-| `blocking_disabled` with a time      | "Blocking is off until 21:40"      | degraded | none (ADR-020)       |
-| `blocking_disabled` with no time     | "Blocking is off"                  | degraded | none (ADR-020)       |
-| `blocking_disabled` in another state | Its `state`                        | degraded | none (ADR-020)       |
-| `certificates[]` with `ok` false     | Its `state` and the days left      | by state | `/settings/node/`    |
-| `dnssec.ok` false                    | "DNSSEC validation fails"          | failing  | `/settings/dns/`     |
-| `clock.state` is `wrong`             | "The clock of the server is wrong" | failing  | none                 |
-| `discovery.ok` false                 | "Encrypted DNS is not advertised"  | degraded | `/settings/node/`    |
-| `zones[]` not empty                  | The zone and its `reason`          | degraded | none                 |
-| `last_failure.revision` > `revision` | "A change was refused"             | degraded | `/settings/history/` |
+| Part of `Health`                         | Problem                            | Level    | Link                                  |
+| ---------------------------------------- | ---------------------------------- | -------- | ------------------------------------- |
+| `blocking.ok` false                      | "2 of 3 blocklists serve no rules" | failing  | `/blocklists/`                        |
+| `blocking_disabled` with a time          | "Blocking is off until 21:40"      | degraded | none (ADR-020)                        |
+| `blocking_disabled` with no time         | "Blocking is off"                  | degraded | none (ADR-020)                        |
+| `blocking_disabled` in another state     | Its `state`                        | degraded | none (ADR-020)                        |
+| `blocking_disabled` with `enabled` false | "Blocking is off in blocking.toml" | degraded | `/settings/blocking/?setting=enabled` |
+| `certificates[]` with `ok` false         | Its `state` and the days left      | by state | `/settings/node/`                     |
+| `dnssec.ok` false                        | "DNSSEC validation fails"          | failing  | `/settings/dns/`                      |
+| `clock.state` is `wrong`                 | "The clock of the server is wrong" | failing  | none                                  |
+| `discovery.ok` false                     | "Encrypted DNS is not advertised"  | degraded | `/settings/node/`                     |
+| `zones[]` not empty                      | The zone and its `reason`          | degraded | none                                  |
+| `last_failure.revision` > `revision`     | "A change was refused"             | degraded | `/settings/history/`                  |
 
 - A certificate that is `expired` is failing. The states `expires_soon`, `reload_failed`,
   `renewal_failing` and `waiting_for_acme` are degraded.
@@ -958,6 +960,7 @@ The second line of each problem of the status icon, in the muted color under it 
 | `overview.health.help.blockingOff`                  | Devices get the real answer for every name, also for ads and trackers. The switch at the top of the page turns blocking on again.                                                                                                                                                                                                                                                                                                      |
 | `overview.health.help.blockingTill`                 | Until then, devices get the real answer for every name, also for ads and trackers.                                                                                                                                                                                                                                                                                                                                                     |
 | `overview.health.help.blockingState`                | The console does not know this state, so it cannot say whether blocking works. The switch at the top of the page shows the state.                                                                                                                                                                                                                                                                                                      |
+| `overview.health.help.blockingSetting`              | Devices get the real answer for every name, also for ads and trackers, until the setting Blocking of the Blocking page turns blocking on again. The switch at the top of the page cannot turn it on.                                                                                                                                                                                                                                   |
 | `overview.health.help.certificate.expired`          | Devices that use encrypted DNS (DoT, DoH or DoQ) do not trust this server until a new certificate serves. The browser also warns on this console. Put a new certificate file in place, or check ACME, the way the server gets a certificate by itself, in This node.                                                                                                                                                                   |
 | `overview.health.help.certificate.expires_soon`     | When it expires, devices that use encrypted DNS (DoT, DoH or DoQ) stop trusting this server. Put a new file in place, or check that ACME, the way the server gets a certificate by itself, renews it.                                                                                                                                                                                                                                  |
 | `overview.health.help.certificate.reload_failed`    | The server reads the certificate files again each hour. It refused the last read, so the old certificate still serves. The gray words above say why. Fix the file or its key, such as its owner or its mode, and the next hourly read serves it.                                                                                                                                                                                       |

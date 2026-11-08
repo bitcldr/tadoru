@@ -2,6 +2,7 @@ import { RiArrowDownSLine, RiErrorWarningLine, RiShieldCrossLine, RiShieldLine }
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { SwitchSettingOff } from "@/components/shell/blocking-setting"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -11,9 +12,9 @@ import { useSession } from "@/contexts/session"
 import { useNow } from "@/hooks/use-now"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { BlockingChange } from "@/lib/api/blocking"
-import { CHOICES, changedPhrase, countdownOf, endPhrase, type Switch, switchAt } from "@/lib/blocking/switch"
+import { CHOICES, changedPhrase, countdownOf, endOf, endPhrase, type Switch, switchAt } from "@/lib/blocking/switch"
 import { problemMessage } from "@/lib/feedback/problem-message"
-import { failed, saved } from "@/lib/feedback/toast"
+import { failed, info, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 
 // The ring of a part that the keyboard reaches and that is not a button.
@@ -25,11 +26,13 @@ const FOCUS_RING = "focus-visible:ring-ring/50 rounded-md outline-none focus-vis
 // state and the countdown, with no menu and no button (ADR-007). At 360 px,
 // the words "Blocking on" and "Blocking off" are only for screen readers, and
 // the end time moves into the tooltip of the countdown. The design is in
-// docs/03-filter/01-blocking-switch.md.
+// docs/03-filter/01-blocking-switch.md. While the setting of blocking.toml
+// turns blocking off, SwitchSettingOff takes the place of the switch.
 //
 // After a change works, the focus moves to the control that took the place
-// of the old one: "Turn on" after a choice of the menu, and the menu button
-// after "Turn on". So a keyboard user does not lose the place.
+// of the old one: "Turn on" after a choice of the menu, the menu button after
+// "Turn on", and the button of the popover of the setting where the answer
+// says that the setting is off. So a keyboard user does not lose the place.
 export function BlockingSwitch() {
   const { t } = useTranslation()
   const session = useSession()
@@ -38,10 +41,11 @@ export function BlockingSwitch() {
   const alive = useUnmountSignal()
   const menuButton = useRef<HTMLButtonElement>(null)
   const turnOnButton = useRef<HTMLButtonElement>(null)
+  const settingButton = useRef<HTMLButtonElement>(null)
   // True from a change that works until the new control has the focus.
   const refocus = useRef(false)
 
-  const until = current?.kind === "off" ? current.until : null
+  const until = endOf(current)
   // The clock stops while no timed off runs, so right after a change it can
   // be older than the answer.
   const now = Math.max(useNow(until !== null), answeredAt)
@@ -59,26 +63,31 @@ export function BlockingSwitch() {
   const writer = session !== null && canWrite(session.identity.role)
 
   // The change gets no signal: it runs to its end, and its toast says what
-  // happened, also after the switch has closed.
-  const run = async (next: BlockingChange) => {
+  // happened, also after the switch has closed. The toast comes from the
+  // answer, which can say that the setting of blocking.toml is off. It gives
+  // true where the change worked.
+  const run = async (next: BlockingChange): Promise<boolean> => {
     const signal = alive()
     setBusy(true)
     const result = await change(next)
     if (result.ok) {
       refocus.current = true
-      const words = changedPhrase(next)
-      saved(t(words.key, words.values))
+      const { phrase, kind } = changedPhrase(next, result.data)
+      const show = kind === "info" ? info : saved
+      show(t(phrase.key, phrase.values))
     } else {
       failed(result.problem, t)
     }
     if (!signal.aborted) setBusy(false)
+    return result.ok
   }
 
   const kind = shown?.kind ?? null
   useEffect(() => {
     // A button that waits for the change cannot take the focus yet.
     if (!refocus.current || busy) return
-    const target = kind === "on" ? menuButton.current : turnOnButton.current
+    const target =
+      kind === "on" ? menuButton.current : kind === "setting-off" ? settingButton.current : turnOnButton.current
     if (!target) return
     refocus.current = false
     target.focus()
@@ -109,6 +118,18 @@ export function BlockingSwitch() {
   // that the state can be old, with the problem in its tooltip.
   const stale = problem === null ? null : <StaleMark title={problemMessage(problem, t).title} />
 
+  if (shown.kind === "setting-off") {
+    return (
+      <SwitchSettingOff
+        shown={shown}
+        stale={stale}
+        writer={writer}
+        busy={busy}
+        trigger={settingButton}
+        onChange={run}
+      />
+    )
+  }
   if (shown.kind === "on") {
     return <SwitchOn stale={stale} writer={writer} busy={busy} menuButton={menuButton} onChange={run} />
   }
@@ -131,7 +152,7 @@ type SwitchProps = {
   // True for an operator and an admin, who can change the state.
   writer: boolean
   busy: boolean
-  onChange: (change: BlockingChange) => Promise<void>
+  onChange: (change: BlockingChange) => Promise<boolean>
 }
 
 // Blocking is on. A writer gets the menu of the choices to turn it off.
@@ -188,7 +209,7 @@ function SwitchOff({
   turnOnButton,
   onChange,
 }: SwitchProps & {
-  shown: Exclude<Switch, { kind: "on" }>
+  shown: Exclude<Switch, { kind: "on" } | { kind: "setting-off" }>
   now: number
   turnOnButton: React.RefObject<HTMLButtonElement | null>
 }) {

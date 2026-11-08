@@ -147,6 +147,13 @@ test("the blocking switch draws another icon for off than for on", () => {
   assert.doesNotMatch(off, /<RiShieldLine\b/)
   assert.match(on, /max-sm:sr-only/)
   assert.match(off, /max-sm:sr-only/)
+  // The setting off of blocking.toml draws the shield with a cross too, and
+  // hides its two words under 640 px.
+  const setting = sourceOf("components/shell/blocking-setting.tsx")
+  assert.match(setting, /<RiShieldCrossLine aria-hidden="true" className="text-ochre/)
+  assert.doesNotMatch(setting, /<RiShieldLine\b/)
+  assert.match(setting, /\{t\("blocking\.off"\)\}/)
+  assert.match(setting, /max-sm:sr-only">\{t\("blocking\.settingOff"\)\}/)
 })
 
 // The token that the server shows once has a label on the screen, as each

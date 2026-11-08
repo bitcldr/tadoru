@@ -16,6 +16,10 @@ type BlockingState = NonNullable<Health["blocking_disabled"]>["state"]
 
 const FEATURE = "docs/02-monitor/02-overview.md"
 
+// The setting enabled of blocking.toml: on, and off, which gives the problem
+// of the setting (03-blocklists.md task 8).
+const SETTINGS = [true, false]
+
 // The parts of the page that are built: the range control, the status icon,
 // the cards, the chart, the top lists, the donuts, the waiting panels and the
 // line of a panel with no queries.
@@ -74,18 +78,20 @@ test("each key that the helpers give has a text", () => {
   const keys = [
     ...healthProblems(sick, 0, null).map((problem) => problem.key),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
-      [3600, null].flatMap((remaining_seconds) =>
-        lineProblems(
-          {
-            health: {
-              ...sick,
-              blocking_disabled: { state, remaining_seconds, enabled: true, in_force: "off" as const },
+      SETTINGS.flatMap((enabled) =>
+        [3600, null].flatMap((remaining_seconds) =>
+          lineProblems(
+            {
+              health: {
+                ...sick,
+                blocking_disabled: { state, remaining_seconds, enabled, in_force: "off" as const },
+              },
+              readAt: 0,
             },
-            readAt: 0,
-          },
-          0,
-          null,
-        ).map((problem) => problem.key),
+            0,
+            null,
+          ).map((problem) => problem.key),
+        ),
       ),
     ),
     ...SERIES.flatMap((series) => [series.label, series.meaning]),
@@ -123,17 +129,19 @@ test("each problem that the helpers give has its line of help", () => {
   const problems = [
     ...lineProblems({ health: sick, readAt: 0, info }, 0, null),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
-      [3600, null].flatMap((remaining_seconds) =>
-        lineProblems(
-          {
-            health: {
-              ...sick,
-              blocking_disabled: { state, remaining_seconds, enabled: true, in_force: "off" as const },
+      SETTINGS.flatMap((enabled) =>
+        [3600, null].flatMap((remaining_seconds) =>
+          lineProblems(
+            {
+              health: {
+                ...sick,
+                blocking_disabled: { state, remaining_seconds, enabled, in_force: "off" as const },
+              },
+              readAt: 0,
             },
-            readAt: 0,
-          },
-          0,
-          null,
+            0,
+            null,
+          ),
         ),
       ),
     ),
@@ -148,6 +156,7 @@ test("each problem that the helpers give has its line of help", () => {
     "restart",
     "blockingOff",
     "blockingTill",
+    "blockingSetting",
     "blockingState",
     "certificate.other",
     "zone.stopped",

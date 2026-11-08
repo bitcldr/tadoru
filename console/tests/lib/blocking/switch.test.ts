@@ -1,12 +1,31 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { setBlockingState } from "../../../lib/api/blocking.ts"
-import { CHOICES, changedPhrase, countdownOf, endPhrase, switchAt, switchOf } from "../../../lib/blocking/switch.ts"
+import { type BlockingState, setBlockingState } from "../../../lib/api/blocking.ts"
+import {
+  CHOICES,
+  changedPhrase,
+  countdownOf,
+  endOf,
+  endPhrase,
+  innerPhrase,
+  switchAt,
+  switchOf,
+} from "../../../lib/blocking/switch.ts"
 import { json, laterWord, stubFetch, withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC.
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
+
+// An answer of a server before 11.02 task 7, with no `enabled` and no
+// `in_force`.
+function older(state: Pick<BlockingState, "state" | "remaining_seconds">): BlockingState {
+  return state as BlockingState
+}
+
+// The answers of a PUT, with the setting of blocking.toml on and off.
+const SETTING_ON: BlockingState = { state: "on", enabled: true, in_force: "on" }
+const SETTING_OFF: BlockingState = { state: "on", enabled: false, in_force: "off" }
 
 test("switchOf gives on, and leaves out a time left", () => {
   assert.deepEqual(switchOf({ state: "on", enabled: true, in_force: "on" }, NOW), { kind: "on" })
@@ -127,30 +146,128 @@ test("each choice sends the body of the page map", async () => {
   ])
 })
 
-test("changedPhrase gives the words of the toast of each change", () => {
-  assert.deepEqual(changedPhrase({ kind: "off", seconds: 300 }), {
-    key: "blocking.changed.offMinutes",
-    values: { count: 5 },
-  })
-  assert.deepEqual(changedPhrase({ kind: "off", seconds: 1800 }), {
-    key: "blocking.changed.offMinutes",
-    values: { count: 30 },
-  })
-  assert.deepEqual(changedPhrase({ kind: "off", seconds: 3600 }), {
-    key: "blocking.changed.offHours",
-    values: { count: 1 },
-  })
-  assert.deepEqual(changedPhrase({ kind: "off", seconds: 7200 }), {
-    key: "blocking.changed.offHours",
-    values: { count: 2 },
-  })
-  assert.deepEqual(changedPhrase({ kind: "off-until-on" }), { key: "blocking.changed.offUntilOn", values: {} })
-  assert.deepEqual(changedPhrase({ kind: "on" }), { key: "blocking.changed.on", values: {} })
+test("changedPhrase gives the words of the toast of each change, as saved, while the setting is on", () => {
+  const words = (change: Parameters<typeof changedPhrase>[0]) => {
+    const changed = changedPhrase(change, SETTING_ON)
+    assert.equal(changed.kind, "saved")
+    return changed.phrase
+  }
+  assert.deepEqual(words({ kind: "off", seconds: 300 }), { key: "blocking.changed.offMinutes", values: { count: 5 } })
+  assert.deepEqual(words({ kind: "off", seconds: 1800 }), { key: "blocking.changed.offMinutes", values: { count: 30 } })
+  assert.deepEqual(words({ kind: "off", seconds: 3600 }), { key: "blocking.changed.offHours", values: { count: 1 } })
+  assert.deepEqual(words({ kind: "off", seconds: 7200 }), { key: "blocking.changed.offHours", values: { count: 2 } })
+  assert.deepEqual(words({ kind: "off-until-on" }), { key: "blocking.changed.offUntilOn", values: {} })
+  assert.deepEqual(words({ kind: "on" }), { key: "blocking.changed.on", values: {} })
 })
 
 test("changedPhrase rounds a time that is not whole minutes up to the next minute", () => {
-  assert.deepEqual(changedPhrase({ kind: "off", seconds: 90 }), {
+  assert.deepEqual(changedPhrase({ kind: "off", seconds: 90 }, SETTING_ON).phrase, {
     key: "blocking.changed.offMinutes",
     values: { count: 2 },
   })
+})
+
+// The bar can be 15 seconds old, so the answer of the PUT, not the state on
+// the screen, says whether the setting turns blocking off.
+test("changedPhrase gives the info toast of the setting off where the answer has enabled false", () => {
+  const offAnswer: BlockingState = { state: "off", enabled: false, in_force: "off", remaining_seconds: 300 }
+  assert.deepEqual(changedPhrase({ kind: "on" }, SETTING_OFF), {
+    phrase: { key: "blocking.changed.onSettingOff", values: {} },
+    kind: "info",
+  })
+  assert.deepEqual(changedPhrase({ kind: "off", seconds: 300 }, offAnswer), {
+    phrase: { key: "blocking.changed.offSettingOff", values: {} },
+    kind: "info",
+  })
+  assert.deepEqual(changedPhrase({ kind: "off-until-on" }, { ...offAnswer, remaining_seconds: null }), {
+    phrase: { key: "blocking.changed.offSettingOff", values: {} },
+    kind: "info",
+  })
+})
+
+test("changedPhrase reads an answer with no enabled, of an older server, as the setting on", () => {
+  assert.deepEqual(changedPhrase({ kind: "on" }, older({ state: "on" })), {
+    phrase: { key: "blocking.changed.on", values: {} },
+    kind: "saved",
+  })
+  assert.deepEqual(changedPhrase({ kind: "off-until-on" }, older({ state: "off" })), {
+    phrase: { key: "blocking.changed.offUntilOn", values: {} },
+    kind: "saved",
+  })
+})
+
+test("switchOf with enabled true gives the switch alone, on and off", () => {
+  assert.deepEqual(switchOf({ state: "on", enabled: true, in_force: "on" }, NOW), { kind: "on" })
+  assert.deepEqual(switchOf({ state: "off", enabled: true, in_force: "off", remaining_seconds: 60 }, NOW), {
+    kind: "off",
+    until: NOW + 60_000,
+  })
+})
+
+test("switchOf with no enabled, of an older server, gives the switch alone, on and off", () => {
+  assert.deepEqual(switchOf(older({ state: "on" }), NOW), { kind: "on" })
+  assert.deepEqual(switchOf(older({ state: "off", remaining_seconds: 60 }), NOW), { kind: "off", until: NOW + 60_000 })
+  assert.deepEqual(switchOf(older({ state: "off" }), NOW), { kind: "off", until: null })
+})
+
+test("switchOf with enabled false gives the setting off with the switch inside, on and off", () => {
+  assert.deepEqual(switchOf({ state: "on", enabled: false, in_force: "off" }, NOW), {
+    kind: "setting-off",
+    inner: { kind: "on" },
+  })
+  assert.deepEqual(switchOf({ state: "off", enabled: false, in_force: "off", remaining_seconds: 60 }, NOW), {
+    kind: "setting-off",
+    inner: { kind: "off", until: NOW + 60_000 },
+  })
+  assert.deepEqual(switchOf({ state: "off", enabled: false, in_force: "off" }, NOW), {
+    kind: "setting-off",
+    inner: { kind: "off", until: null },
+  })
+  assert.deepEqual(switchOf({ state: "off", enabled: false, in_force: "off", remaining_seconds: 0 }, NOW), {
+    kind: "setting-off",
+    inner: { kind: "on" },
+  })
+  assert.deepEqual(switchOf({ state: laterWord("paused"), enabled: false, in_force: "off" }, NOW), {
+    kind: "setting-off",
+    inner: { kind: "other", state: "paused" },
+  })
+})
+
+test("switchAt turns a timed off that ends under the setting into on, and the setting stays off", () => {
+  const timed = { kind: "setting-off", inner: { kind: "off", until: NOW } } as const
+  assert.deepEqual(switchAt(timed, NOW), { kind: "setting-off", inner: { kind: "on" } })
+  assert.deepEqual(switchAt(timed, NOW + 1), { kind: "setting-off", inner: { kind: "on" } })
+})
+
+test("switchAt keeps the setting off as it is before the end, with no end, and with the switch on", () => {
+  const before = { kind: "setting-off", inner: { kind: "off", until: NOW + 1 } } as const
+  assert.equal(switchAt(before, NOW), before)
+  const endless = { kind: "setting-off", inner: { kind: "off", until: null } } as const
+  assert.equal(switchAt(endless, NOW), endless)
+  const on = { kind: "setting-off", inner: { kind: "on" } } as const
+  assert.equal(switchAt(on, NOW), on)
+})
+
+test("endOf gives the end of a timed off, also under the setting", () => {
+  assert.equal(endOf({ kind: "off", until: NOW }), NOW)
+  assert.equal(endOf({ kind: "setting-off", inner: { kind: "off", until: NOW } }), NOW)
+  assert.equal(endOf({ kind: "off", until: null }), null)
+  assert.equal(endOf({ kind: "setting-off", inner: { kind: "off", until: null } }), null)
+  assert.equal(endOf({ kind: "setting-off", inner: { kind: "on" } }), null)
+  assert.equal(endOf({ kind: "on" }), null)
+  assert.equal(endOf(null), null)
+})
+
+test("innerPhrase says until when the switch under the setting is off", () => {
+  // 2026-10-19 01:40 UTC is 21:40 in New York (UTC-4 in October).
+  const until = Date.UTC(2026, 9, 19, 1, 40, 0)
+  withZone("America/New_York", () => {
+    assert.deepEqual(innerPhrase({ kind: "off", until }), {
+      key: "blocking.setting.innerTill",
+      values: { time: "21:40" },
+    })
+  })
+  assert.deepEqual(innerPhrase({ kind: "off", until: null }), { key: "blocking.setting.innerUntilOn", values: {} })
+  assert.equal(innerPhrase({ kind: "on" }), null)
+  assert.equal(innerPhrase({ kind: "other", state: "paused" }), null)
 })

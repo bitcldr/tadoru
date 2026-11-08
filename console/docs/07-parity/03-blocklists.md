@@ -41,8 +41,8 @@ form of the picker of a catalog. "Decisions" at the end holds what the maintaine
 | Server 11.02 task | What it adds                                                  | On the server main |
 | ----------------- | ------------------------------------------------------------- | ------------------ |
 | 4 and 5           | `action` of a source, and `action` of each `SourceReport`     | Yes (`b6dc7bf9c`)  |
-| 7                 | `enabled` and `in_force` of the state route and of the health | No                 |
-| 8                 | The key `enabled` of `blocking.toml`                          | No                 |
+| 7                 | `enabled` and `in_force` of the state route and of the health | Yes (`07ba841fc`)  |
+| 8                 | The key `enabled` of `blocking.toml`                          | Yes (`22fc8f279`)  |
 | 13                | `next_at` of each `SourceReport`                              | No                 |
 | 14 and 15         | `GET /api/blocking/catalog`                                   | No                 |
 | 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | No                 |
@@ -708,12 +708,15 @@ The field "Blocking" goes on the Blocking settings page (ADR-069.7, decision 365
   - At 360 px, "Blocking off" and "Set in blocking.toml" are `sr-only`, as the words of the switch
     are today. The icon opens the popover.
 - The status icon of the overview: `healthProblems` gives "Blocking is off in blocking.toml" for a
-  `setting-off` switch, and for a `blocking_disabled` with `enabled: false`. That problem has the
-  link "Open the setting", because the switch of the top bar cannot fix it. ADR-020.5 keeps no link
-  for the switch alone.
-- Server task 7 sends `enabled: true` until server task 8 reads the key. So task 8 of this file
-  builds the kind and its words. Task 0 of `01-new-settings.md` writes the section of the setting
-  in `manual/settings.md`, and the other manual pages that name the setting come with task 9.
+  `setting-off` switch, and for a `blocking_disabled` with `enabled: false`. That problem links to
+  the setting, as each problem with a link does, because the switch of the top bar cannot fix it.
+  ADR-020.5 keeps no link for the switch alone. Its line of help,
+  `overview.health.help.blockingSetting`, is in the table of `02-monitor/02-overview.md` with the
+  help of each problem of the icon (decision 241).
+- Server tasks 7 and 8 are on the server main, so the server reads the key and sends it. So task 8
+  of this file also writes the manual pages of the top bar and the status icon (decision 411).
+  Task 0 of `01-new-settings.md` writes the section of the setting in `manual/settings.md`, and
+  task 9 the other manual pages that name the setting.
 - Search lists already shows `policy: disabled`. Its line "Blocking is off for now" becomes
   "Blocking is off", because the setting is not for now alone.
 
@@ -1177,10 +1180,10 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     group and two groups. Its line is `blocklists.review.deleteLine`. Each fact with its label.
   - Tests of `blocklists.test.ts`: `deleteList` sends the tag and a key. Each answer of the delete:
     a `200`, a `404`, a `409`, a `422`, and the unknown outcome with the same key.
-- [ ] 8. The top bar and the status icon (11.02 task 7). About 300 lines.
+- [x] 8. The top bar and the status icon (11.02 task 7). About 300 lines.
   - The kind `setting-off` of `Switch`, the popover of the top bar, `changedPhrase(change, answer)`,
-    and the problem of the status icon. The manual pages wait for task 9, which names the field of
-    task 0 of `01-new-settings.md`.
+    and the problem of the status icon. Update `manual/the-console.md` and `manual/overview.md`, because
+    the server already reads the key (decision 411).
   - Remove the row of `enabled` and `in_force`.
   - Tests of `tests/lib/blocking/switch.test.ts`: `switchOf` with `enabled` false, absent and true,
     each with the switch on and off. `switchAt` of a timed off that ends under the setting.
