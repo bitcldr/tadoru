@@ -651,6 +651,7 @@ it is about one machine.
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
 | `edns_answer_payload`         | `1232`             | 512 to 4096 bytes                        | The largest answer over UDP that this server sends, and the size its answers offer. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
+| `edns_upstream_payload`       | `1232`             | 512 to 4096 bytes                        | The size that each query to a forwarder or a server of the walk offers. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
 | `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
 | `ecs_exclude`                 | `[]`               | Up to 64 names                           | Zones whose servers never hear part of a client's address                                                                       |
@@ -718,6 +719,27 @@ signed answer over UDP on a network you know, such as a LAN with no tunnel. On a
 fragments, a larger answer can be lost, so the client waits and retries, or a fragment can be
 forged. A larger value also lets a forged query bring back a larger answer to its victim, so raise
 it only where the clients are known.
+
+`edns_upstream_payload` is the size that this server offers in the OPT record of each query that
+it sends: to a forwarder, to each server of the walk in the recursive mode, and to the name
+servers that the check of a DNS-01 challenge of ACME asks, 1232 bytes by default. A server that has
+a larger answer cuts it with the TC bit set, and this server asks again over TCP. The networks to
+the clients and to the internet differ, so the two sizes are two settings: a LAN can carry 4096
+bytes where the path upstream drops fragments. A change applies to the next query, with no
+restart.
+
+Above 1232, an answer from upstream can be fragmented on the way, and a fragment can be forged
+into the answer. On a path that drops fragments, every answer larger than the path carries is lost,
+each time: the server does not fall back to TCP or to a smaller size when an answer does not
+arrive, so the query waits and fails. A validated name whose zone needs a large DNSKEY answer then
+fails too. Raise the value only where you know the path to the upstream carries it.
+
+A server that does not take EDNS answers FORMERR or NOTIMP with no OPT record. It is asked once more
+with no OPT record only where the query does not need the record: validation off, no DNSSEC OK
+bit and no client subnet option in the query, and a plain UDP or TCP upstream. Otherwise the
+refusal fails that attempt.
+[An upstream that does not take EDNS](troubleshooting.md#an-upstream-that-does-not-take-edns)
+says more.
 
 ### Encrypted forwarders
 

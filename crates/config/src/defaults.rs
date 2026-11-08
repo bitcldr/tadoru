@@ -621,6 +621,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # edns_answer_payload = 1232
 
+#: The size that this server offers in each query that it sends, to a forwarder
+#: and to each server of the walk, in bytes. A server cuts an answer that does
+#: not fit, and this server asks again over TCP. Above 1232, an answer can be
+#: fragmented on the way, and a fragment can be lost or forged.
+#:
+#: Between 512 and 4096.
+
+# edns_upstream_payload = 1232
+
 #: Whether queries this server sends carry part of the client's address, so a
 #: content network can answer from a server near that client. "off", or two
 #: prefix lengths such as "24/56": the bits of an IPv4 client and of an IPv6
@@ -1732,15 +1741,15 @@ mod tests {
         // 40, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 40);
-        // `root_hints` is not among the 45. Its default is the list built into the server, which
+        // `root_hints` is not among the 46. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 45, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 46, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            45
+            46
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

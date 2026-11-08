@@ -135,11 +135,12 @@ fn probe_with(
 }
 
 /// A client with the outbound rules of `node` and the case of `server`, as the binary builds the
-/// clients of the resolver: the source ports it never uses, the addresses it sends from, the
-/// budget of sockets of the run, and the random case of each name where `server.toml` asks for
-/// it, with the marks of `shared`.
+/// clients of the resolver: the size that each query offers (`edns_upstream_payload`), the source
+/// ports it never uses, the addresses it sends from, the budget of sockets of the run, and the
+/// random case of each name where `server.toml` asks for it, with the marks of `shared`.
 fn client_of(server: &config::Server, node: &config::Node, shared: &Shared) -> UpstreamClient {
     let client = UpstreamClient::new()
+        .with_payload_size(server.edns_upstream_payload())
         .with_excluded_ports(node.exclude_ports())
         .with_sources(node.outbound_addresses())
         .with_budget(shared.sockets.clone());
@@ -352,6 +353,13 @@ mod tests {
         truncate: bool,
         /// The address that each query over UDP came from.
         sources: Vec<IpAddr>,
+        /// Cut an answer over UDP that is longer than the size that its query offers, 512 where
+        /// it offers none, as a server that keeps to RFC 6891 section 6.2.5 does.
+        sized: bool,
+        /// The size that each query over UDP offered, `None` where it had no OPT record.
+        offers: Vec<Option<u16>>,
+        /// How many queries came over TCP.
+        over_tcp: usize,
     }
 
     /// The answer of `answering` to the query `bytes`, over UDP or not.
@@ -366,6 +374,13 @@ mod tests {
         }
         let mut out = Vec::new();
         reply.write(&mut out).unwrap();
+        let room = usize::from(query.effective_payload_size(u16::MAX));
+        if udp && answering.sized && out.len() > room {
+            reply.answers.clear();
+            reply.flags = reply.flags.with_truncated(true);
+            out.clear();
+            reply.write(&mut out).unwrap();
+        }
         out
     }
 
@@ -392,6 +407,10 @@ mod tests {
                 let answering = {
                     let mut answering = by_udp.lock().unwrap();
                     answering.sources.push(from.ip());
+                    let offered = Message::parse(&buffer[..len])
+                        .ok()
+                        .and_then(|query| query.edns.map(|edns| edns.payload_size));
+                    answering.offers.push(offered);
                     answering.clone()
                 };
                 let reply = answer(&answering, &buffer[..len], true);
@@ -401,7 +420,11 @@ mod tests {
         tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             while let Ok((mut stream, _)) = tcp.accept().await {
-                let answering = answering.lock().unwrap().clone();
+                let answering = {
+                    let mut answering = answering.lock().unwrap();
+                    answering.over_tcp += 1;
+                    answering.clone()
+                };
                 tokio::spawn(async move {
                     let mut length = [0; 2];
                     if stream.read_exact(&mut length).await.is_err() {
@@ -451,7 +474,7 @@ mod tests {
                 authoritative,
                 records,
                 truncate,
-                sources: Vec::new(),
+                ..Answering::default()
             };
         };
 
@@ -554,6 +577,47 @@ mod tests {
         let _ = probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await;
         let sources = answering.lock().unwrap().sources.clone();
         assert_eq!(sources, [IpAddr::from([127, 0, 0, 2])]);
+    }
+
+    /// The probe offers `edns_upstream_payload` (review EU-C-001). At 512, a TXT answer of more
+    /// than 512 bytes, cut over UDP by a server that keeps to the size offered, comes whole over
+    /// TCP, and the probe passes. At 4096 the same answer comes whole over UDP.
+    #[tokio::test]
+    async fn a_probe_offers_the_setting_and_a_cut_answer_goes_on_over_tcp() {
+        let owner = "_acme-challenge.example.test.";
+        // Twenty values of one owner, as several orders of one name can leave: over 512 bytes.
+        let mut records: Vec<Record<'static>> = (0..20)
+            .map(|n| txt(owner, &format!("another-value-of-an-order-{n:02}")))
+            .collect();
+        records.push(txt(owner, "the-value"));
+        for (size, over_tcp) in [(512u16, 1), (4096, 0)] {
+            let answering = Arc::new(Mutex::new(Answering {
+                authoritative: true,
+                records: records.clone(),
+                sized: true,
+                ..Answering::default()
+            }));
+            let port = responder(Arc::clone(&answering)).await;
+            let raw: config::raw::Server =
+                toml::from_str(&format!("edns_upstream_payload = {size}\n")).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let node = config::Node::default();
+            let shared = Shared::default();
+            let probe = probe_with(move || client_of(&server, &node, &shared), port);
+            let wanted = Expect::Txt {
+                owner: owner.to_owned(),
+                value: String::from("the-value"),
+            };
+            assert_eq!(
+                probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await,
+                Probed::Passed,
+                "{size}"
+            );
+            let answering = answering.lock().unwrap().clone();
+            assert_eq!(answering.offers, [Some(size)], "{size}");
+            assert_eq!(answering.over_tcp, over_tcp, "{size}");
+        }
     }
 
     /// A TXT record split into strings holds the value they make together, and a record of class

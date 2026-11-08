@@ -325,6 +325,12 @@ pub struct Server {
     /// forged. A larger value also lets a forged query bring back a larger answer to its victim,
     /// so raise it only where the clients are known.
     pub edns_answer_payload: Option<u32>,
+    /// The size that this server offers in the OPT record of each query that it sends, to a
+    /// forwarder and to each server of the walk, in bytes. 512 to 4096, and 1232 by default. A
+    /// server that answers more than fits gets the answer cut, and this server asks again over
+    /// TCP. A value above 1232 invites answers that are fragmented on the way, and a fragment can
+    /// be lost or forged.
+    pub edns_upstream_payload: Option<u32>,
     /// Whether queries this server sends carry part of the client's address (RFC 7871), as
     /// `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
     /// IPv6 one. Off by default. It gives a server behind one public address nothing, because its

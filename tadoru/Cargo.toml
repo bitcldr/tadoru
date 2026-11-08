@@ -109,8 +109,9 @@ rcgen.workspace = true
 # A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
 http.workspace = true
 bytes.workspace = true
-# The signed root of `resolver::testing`, for the tests of the anchor task.
-resolver = { workspace = true, features = ["test-signing"] }
+# The signed root of `resolver::testing`, for the tests of the anchor task, and the routes of a
+# walk to a server on loopback, for the test of the size that the walk offers.
+resolver = { workspace = true, features = ["test-signing", "test-routes"] }
 # The hooks of `config` that make a zone due for a checkpoint in the tests of the update loop, and
 # that make a step of a cut or a remake of a journal fail in the tests of the command line.
 config = { workspace = true, features = ["test-support"] }
