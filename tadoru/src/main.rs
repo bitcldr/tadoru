@@ -1305,9 +1305,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     report_log_loss(runtime.handle(), pipe.clone());
     report_journals(runtime.handle(), Arc::clone(&manager));
 
-    // certbot renews the certificate without telling anybody, so the files are read again every
-    // hour (`08-encrypted-transports/01-dot.md`).
-    listeners::reload_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
+    // certbot renews the certificate without telling anybody, so a watch reads the metadata of the
+    // files every 30 seconds, and their content where it moved and every hour
+    // (`11-console-parity/07-web-service.md`).
+    listeners::watch_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
 
     // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
     // the source is ACME and no certificate serves, and renews before the end of the one that does
@@ -2517,13 +2518,7 @@ impl Reload {
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
         // The files are judged whenever they are named, so a bad file is a refused revision rather
         // than a failed handshake (`08-encrypted-transports/01-dot.md`).
-        let certificate = snapshot
-            .node
-            .tls_files()
-            .map(certificates::load)
-            .transpose()
-            .map_err(|refused| refused.to_string())?;
-        let certificate = self.listeners.certificate_for(snapshot, certificate)?;
+        let certificate = self.listeners.certificate_for(snapshot)?;
         Ok(Checked { certificate })
     }
 

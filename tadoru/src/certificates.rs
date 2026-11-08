@@ -167,7 +167,6 @@ impl Stamp {
 /// The stamps of the two files, as one look saw them. `None` for a file that did not open, or
 /// that a read did not reach because the file before it was refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code, reason = "the watch of task 3b reads it"))]
 pub(crate) struct Observed {
     certificate: Option<Stamp>,
     key: Option<Stamp>,
@@ -176,7 +175,6 @@ pub(crate) struct Observed {
 impl Observed {
     /// The metadata of the two paths now, by `stat`, which opens no file and reads no key. A path
     /// that does not stat is `None`.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the watch of task 3b calls it"))]
     pub(crate) fn of(files: &TlsFiles) -> Self {
         let stamp = |path: &Path| {
             std::fs::metadata(path)
@@ -192,10 +190,6 @@ impl Observed {
 
 /// What one read of the two files saw, and what it built of them.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the watch of task 3b reads `observed`")
-)]
 pub(crate) struct Seen {
     /// The metadata of the descriptors that the read opened, not of the paths. So a link that
     /// moves during the read is seen as the file that the read took.
@@ -204,6 +198,7 @@ pub(crate) struct Seen {
 }
 
 /// Read both files and build the key that a handshake signs with.
+#[cfg(test)]
 pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
     see(files).loaded
 }

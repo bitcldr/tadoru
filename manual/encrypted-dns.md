@@ -86,8 +86,24 @@ A file that breaks a rule refuses the change, and [A certificate file the server
 lists every reason.
 
 When certbot renews the certificate, it gives the new key the group and the group mode of the old
-one. certbot does this from version 0.29.0 on. The server reads both files every hour, so a renewal serves within the hour, with nothing to
-restart.
+one. certbot does this from version 0.29.0 on.
+
+A renewal serves within about a minute, with nothing to restart. Every 30 seconds, the server looks
+at the metadata of both files, after the links: the device, the inode, the size, and the time of
+the last change. It reads the files only where one of them moved. A move of a link to a new file in
+`archive/` counts, and so does a `chmod`.
+
+- certbot replaces the key, and then the certificate. Where the server looks between the two, it
+  finds a key that is not the key of the certificate. The log shows the warning
+  `the TLS certificate did not reload` once, and the old certificate keeps serving. The server
+  reads both files again at each look, and the pair serves at the look after the certificate
+  moved.
+- A file that is still wrong warns once, not at each look. A new change of the file warns again.
+- A file with the same content changes nothing, so no client pays a full handshake for it.
+- A change of `node.toml` reads the files itself. Where certbot moved them while that change was
+  applied, the next look reads them again.
+- The server also reads both files every hour, for a file system that does not move the time of
+  a change.
 
 ### In a container
 
@@ -396,7 +412,7 @@ kdig +tls-ca +tls-hostname=dns.example.net @dns.example.net example.com A
 
 `tadoru health` lists the certificate under `certificates`. Its `state` is one of six words. `ok`
 is a certificate in order. `expires_soon` expires inside 14 days, or inside a sixth of its lifetime
-for a certificate from ACME. `reload_failed` says that the last hourly read of the files was
+for a certificate from ACME. `reload_failed` says that the last read of the files was
 refused, and `expired` is a certificate past its date. A certificate from ACME has two more states:
 `waiting_for_acme` before the first certificate, and `renewal_failing` after an order that failed.
 Where two hold, the worse one shows: `expired`, then `reload_failed` or `renewal_failing`, then

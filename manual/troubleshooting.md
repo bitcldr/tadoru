@@ -1975,9 +1975,11 @@ setting and the file:
 tadoru: ./data/config, setting configuration: node.toml: tls_private_key_file names /etc/letsencrypt/live/dns.example.net/privkey.pem, with mode 0644. Remove the bits 0004
 ```
 
-The server also reads both files every hour. A file that is wrong then leaves the old certificate
-serving. The log shows the warning `the TLS certificate did not reload`, with the same line in it.
-The warning comes again every hour until the file is right.
+The server also looks at both files every 30 seconds, and reads them where one changed. A file that
+is wrong then leaves the old certificate serving. The log shows the warning `the TLS certificate
+did not reload` once, with the same line in it, and the health report shows `reload_failed`. The
+server reads the files again at each look until they are right, and warns again only after a new
+change of a file. It also reads them every hour, for a file system that does not record a change.
 
 | The refusal says                                   | What to change                                                         |
 | -------------------------------------------------- | ---------------------------------------------------------------------- |

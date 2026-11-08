@@ -151,7 +151,7 @@ The expiry date is not a rule. A server with an expired certificate serves it, a
 refuses it.
 
 The health report lists the certificate under `certificates`. Its `state` is `ok`, `expires_soon`
-inside 14 days, `reload_failed` where the last hourly read was refused, or `expired`. Three
+inside 14 days, `reload_failed` where the last read of the files was refused, or `expired`. Three
 metrics follow DNS over TLS. The gauge `dns_tls_certificate_expiry_seconds` is the Unix time at
 which the certificate expires. The counter `dns_tls_handshake_failures_total` counts the
 handshakes that did not finish, by `reason`: `timeout`, `protocol`, `eof`, or `no_certificate` where no certificate serves yet. The gauge
@@ -160,8 +160,9 @@ revision removes the two files, the expiry gauge keeps its last value until the 
 The health report then lists no certificate.
 
 A revision that changes either file serves the new certificate from the next handshake. The
-server also reads both files again every hour, so a certificate that certbot renews serves
-without a revision, if the renewed files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
+server also looks at both files every 30 seconds and reads them where one changed, so a
+certificate that certbot renews serves within about a minute without a revision, if the renewed
+files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
 TLS sessions, so a phone that reconnects resumes its session rather than starting a new one. A
 session of DNS over TLS or DNS over HTTPS resumes for 12 hours at most
 ([encrypted DNS](encrypted-dns.md)).

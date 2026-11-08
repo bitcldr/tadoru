@@ -30,7 +30,7 @@ use crate::certificates;
 
 mod watch;
 
-pub(crate) use watch::reload_certificates;
+pub(crate) use watch::watch_certificates;
 
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
 /// from a proxy, plain HTTP from a proxy on `doh.sock`, DNS over QUIC, DNS over HTTPS on HTTP/3,
@@ -147,14 +147,16 @@ enum Certificate {
     Unnamed,
     /// The files hold what is served now. The configuration stays, and so do its sessions and
     /// ticket keys, so no client pays a full handshake for a revision that changed something else.
-    Same,
+    /// `read` is what the read of the preflight saw, which the commit checks after it.
+    Same { read: watch::FilesRead },
     /// No preflight read the files of this revision, so the commit leaves the certificate and its
     /// problem as they are. Only a commit whose candidate belongs to another revision gets this.
-    /// Review found that `Same` there cleared a refused hourly read that nothing had repeated.
+    /// Review found that `Same` there cleared a refused read of the files that nothing had
+    /// repeated.
     Unread,
     /// The files changed, and these configurations replace the ones served.
     New {
-        content: [u8; 32],
+        read: watch::FilesRead,
         validity: tadoru_core::Validity,
         leaf: rustls::pki_types::CertificateDer<'static>,
         configurations: Configurations,
@@ -242,8 +244,8 @@ struct Candidate {
 
 /// What the four encrypted transports serve, and the generation of its source, under one lock.
 ///
-/// Every writer of the slots takes this lock: a revision, the hourly read of the files, and the
-/// ACME task. A revision that changes the source of the certificate or its entries adds one to
+/// Every writer of the slots takes this lock: a revision, the watch of the files, and the ACME
+/// task. A revision that changes the source of the certificate or its entries adds one to
 /// the generation. A writer that read the generation before slow work checks it here before it
 /// writes, so a result of an old source never overwrites the certificate of a newer one
 /// (`08-encrypted-transports/06-acme.md`). The accept loops do not take this lock.
@@ -309,7 +311,8 @@ struct Served {
 
 /// The certificate that serves.
 struct Current {
-    /// The digest of the files it came from, which the next preflight compares.
+    /// The digest of the files it came from, which the next preflight and each read of the watch
+    /// compare. The design calls it `published`.
     content: [u8; 32],
     /// The certificate file of the revision that serves it, for the health report.
     file: std::path::PathBuf,
@@ -318,8 +321,11 @@ struct Current {
     /// The leaf, which the discovery part of the health report checks for the name and the
     /// addresses (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
     leaf: rustls::pki_types::CertificateDer<'static>,
-    /// Why the last hourly read of the files failed. `None` after a read that worked.
+    /// Why the last read of the watch failed. `None` after a read that worked.
     problem: Option<String>,
+    /// What the watch of the files knows of them. The default for a certificate from ACME, which
+    /// the watch does not read.
+    watch: watch::Watch,
 }
 
 impl Served {
@@ -661,24 +667,33 @@ impl Listeners {
         Ok(())
     }
 
-    /// What the commit does to the certificate, with the configuration built where it changed.
+    /// What the commit does to the certificate, with the configuration built where it changed,
+    /// from a read of the files that `snapshot` names. Part of the check half of the preflight: it
+    /// reads the files and what serves, and binds nothing.
     ///
-    /// `loaded` is what the caller loaded from the files the snapshot names, and `None` where it
-    /// names none. The caller loads it because the judgement of a file belongs to the binary, and
-    /// this set only serves what passed. Part of the check half of the preflight: it reads what
-    /// serves and binds nothing.
-    pub(crate) fn certificate_for(
+    /// A read that the files refuse refuses the revision, so a bad file is a refused revision
+    /// rather than a failed handshake. The judgement of a file belongs to `certificates`, and this
+    /// set only serves what passed. The read notes the metadata of what it opened, which the watch
+    /// compares with the paths from the commit on (`11-console-parity/07-web-service.md`).
+    pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
+        let seen = snapshot.node.tls_files().map(certificates::see);
+        self.certificate_seen(snapshot, seen)
+    }
+
+    /// [`Listeners::certificate_for`], with what the caller read of the files, and `None` where
+    /// the snapshot names none.
+    fn certificate_seen(
         &self,
         snapshot: &Snapshot,
-        loaded: Option<certificates::Loaded>,
+        seen: Option<certificates::Seen>,
     ) -> Result<Built, String> {
-        self.certificate_of(snapshot, loaded).map(Built)
+        self.certificate_of(snapshot, seen).map(Built)
     }
 
     fn certificate_of(
         &self,
         snapshot: &Snapshot,
-        loaded: Option<certificates::Loaded>,
+        seen: Option<certificates::Seen>,
     ) -> Result<Certificate, String> {
         if let Some(acme) = snapshot.node.acme() {
             return Ok(Certificate::Acme(AcmeEntries {
@@ -686,24 +701,33 @@ impl Listeners {
                 directory: acme.directory().to_owned(),
             }));
         }
-        let Some(loaded) = loaded else {
+        let Some(certificates::Seen { observed, loaded }) = seen else {
             return Ok(Certificate::Unnamed);
         };
+        let loaded = loaded.map_err(|refused| refused.to_string())?;
         // A certificate from ACME is never the same as the files, even with the same octets: the
-        // change back to files has to leave ACME mode, or the hourly reload skips the slot.
-        let content = |served: &Option<Served>| {
-            served
-                .as_ref()
-                .filter(|served| served.acme.is_none())
-                .and_then(|served| served.current.as_ref())
-                .map(|current| current.content)
+        // change back to files has to leave ACME mode, or the watch skips the slot. Nor is one of
+        // other files: a read of the watch can store what the old files hold between this read
+        // and the commit, and the commit must not keep it for the new ones (review CW-C-001).
+        let same = {
+            let slots = self.slots();
+            slots.source == SourceKey::of(&snapshot.node)
+                && slots
+                    .served
+                    .as_ref()
+                    .filter(|served| served.acme.is_none())
+                    .and_then(|served| served.current.as_ref())
+                    .is_some_and(|current| current.content == loaded.content)
         };
-        let same = content(&self.slots().served) == Some(loaded.content);
+        let read = watch::FilesRead {
+            observed,
+            content: loaded.content,
+        };
         if same {
-            return Ok(Certificate::Same);
+            return Ok(Certificate::Same { read });
         }
         Ok(Certificate::New {
-            content: loaded.content,
+            read,
             validity: loaded.validity,
             leaf: loaded.leaf(),
             configurations: Configurations::of(loaded.key)?,
@@ -763,7 +787,11 @@ impl Listeners {
             .node
             .tls_files()
             .map(|files| files.certificate().to_path_buf());
+        let read = certificate.read();
         let lives = self.publish(certificate, file, SourceKey::of(&snapshot.node));
+        if let Some(read) = read {
+            self.check_after_commit(read);
+        }
         // The settings of the HTTP listeners, before any of them starts. The configuration checked
         // the header name, so a failure keeps the settings that run and says so.
         match server::https::Http::new(
@@ -970,7 +998,7 @@ impl Listeners {
     /// read.
     ///
     /// `file` is the certificate file the revision names. The preflight read it, so a problem
-    /// that an hourly read left behind is over.
+    /// that a read of the watch left behind is over.
     fn publish(
         &self,
         certificate: Certificate,
@@ -1004,7 +1032,7 @@ impl Listeners {
                 }
             }
             (Certificate::Unread, Some(_)) => {}
-            (Certificate::Same, Some(file)) => {
+            (Certificate::Same { .. }, Some(file)) => {
                 if let Some(current) = served.as_mut().and_then(|served| served.current.as_mut()) {
                     current.file = file;
                     current.problem = None;
@@ -1012,7 +1040,7 @@ impl Listeners {
             }
             (
                 Certificate::New {
-                    content,
+                    read,
                     validity,
                     leaf,
                     configurations,
@@ -1026,11 +1054,12 @@ impl Listeners {
                 target.acme_problem = None;
                 target.store(configurations);
                 target.current = Some(Current {
-                    content,
+                    content: read.content,
                     file,
                     validity,
                     leaf,
                     problem: None,
+                    watch: watch::Watch::default(),
                 });
             }
         }
@@ -1319,6 +1348,7 @@ impl Listeners {
             validity: loaded.validity,
             leaf,
             problem: None,
+            watch: watch::Watch::default(),
         });
         let served = slots.served.as_ref();
         self.report_on(served);
@@ -1654,13 +1684,22 @@ pub(crate) mod tests {
 
     impl Listeners {
         /// The two parts of the preflight that this set runs, in the order of `Reload::bind_for`:
-        /// the certificate of `loaded`, then the bind.
+        /// the certificate of `loaded`, then the bind. The metadata of the read is that of the
+        /// paths now.
         pub(crate) fn bind_for(
             &self,
             snapshot: &Snapshot,
             loaded: Option<certificates::Loaded>,
         ) -> Result<(), String> {
-            let certificate = self.certificate_for(snapshot, loaded)?;
+            let seen = loaded.map(|loaded| certificates::Seen {
+                observed: snapshot
+                    .node
+                    .tls_files()
+                    .map(certificates::Observed::of)
+                    .unwrap_or_default(),
+                loaded: Ok(loaded),
+            });
+            let certificate = self.certificate_seen(snapshot, seen)?;
             self.bind_checked(snapshot, certificate)
         }
     }
@@ -1900,7 +1939,7 @@ pub(crate) mod tests {
     }
 
     /// A snapshot with one plain address, these TLS addresses, and the two certificate files.
-    fn serving_tls(
+    pub(crate) fn serving_tls(
         revision: u64,
         plain: SocketAddr,
         tls: &[SocketAddr],
@@ -1940,10 +1979,10 @@ pub(crate) mod tests {
     }
 
     /// A self-signed certificate for `dns.example.test` and its key, made in memory.
-    struct Made {
-        chain: String,
-        key: String,
-        leaf: rustls::pki_types::CertificateDer<'static>,
+    pub(crate) struct Made {
+        pub(crate) chain: String,
+        pub(crate) key: String,
+        pub(crate) leaf: rustls::pki_types::CertificateDer<'static>,
     }
 
     /// Two certificates, so a test can swap one for the other.
@@ -1952,7 +1991,7 @@ pub(crate) mod tests {
     /// copy of a socket that a parallel test binds at that moment. The other test then finds
     /// the port it gave back still held until the process ends. Found by the tests of this
     /// file, which failed nearly every run beside a test that ran `make.sh`.
-    fn made(which: usize) -> &'static Made {
+    pub(crate) fn made(which: usize) -> &'static Made {
         static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
         let all = MADE.get_or_init(|| {
             (0..2)
@@ -2015,7 +2054,7 @@ pub(crate) mod tests {
 
     /// The leaf certificate of a TLS connection whose DNS query was answered, or `None` where
     /// the query was not.
-    async fn leaf_over_tls(
+    pub(crate) async fn leaf_over_tls(
         address: SocketAddr,
     ) -> Option<rustls::pki_types::CertificateDer<'static>> {
         let mut roots = rustls::RootCertStore::empty();
@@ -2270,8 +2309,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The hourly reload serves a changed file from the next handshake. A broken file is refused,
-    /// and the certificate before it keeps serving.
+    /// A read of the content, as the hourly one, serves a changed file from the next handshake. A
+    /// broken file is refused, and the certificate before it keeps serving.
     #[tokio::test]
     async fn a_reload_serves_changed_files_and_keeps_the_old_for_broken_ones() {
         let (listeners, _stopping) = Listeners::new(
@@ -2296,13 +2335,16 @@ pub(crate) mod tests {
         let live = config::Live::new(first);
 
         assert_eq!(
-            listeners.reload_certificate(&live),
-            Ok(false),
+            listeners.watch_certificate(&live, watch::Look::Content),
+            watch::Watched::Same,
             "nothing changed"
         );
 
         place(made(1).chain.as_bytes(), made(1).key.as_bytes());
-        assert_eq!(listeners.reload_certificate(&live), Ok(true));
+        assert_eq!(
+            listeners.watch_certificate(&live, watch::Look::Content),
+            watch::Watched::Served
+        );
         assert_eq!(
             leaf_over_tls(encrypted).await,
             Some(made(1).leaf.clone()),
@@ -2310,9 +2352,11 @@ pub(crate) mod tests {
         );
 
         place(b"not a certificate", made(1).key.as_bytes());
-        let refusal = listeners
-            .reload_certificate(&live)
-            .expect_err("a broken file is refused");
+        let watch::Watched::Refused { refusal, .. } =
+            listeners.watch_certificate(&live, watch::Look::Content)
+        else {
+            panic!("a broken file is refused");
+        };
         assert!(refusal.contains("tls_certificate_file"), "{refusal}");
         assert_eq!(
             leaf_over_tls(encrypted).await,
@@ -2326,7 +2370,10 @@ pub(crate) mod tests {
         assert_eq!(report[0].file, chain);
         assert_eq!(report[0].problem.as_deref(), Some(refusal.as_str()));
         place(made(1).chain.as_bytes(), made(1).key.as_bytes());
-        assert_eq!(listeners.reload_certificate(&live), Ok(false));
+        assert_eq!(
+            listeners.watch_certificate(&live, watch::Look::Content),
+            watch::Watched::Same
+        );
         assert_eq!(listeners.certificate_report().load()[0].problem, None);
     }
 
@@ -2359,7 +2406,9 @@ pub(crate) mod tests {
             &second_chain,
             &second_key,
         ));
-        let read = listeners.read_certificate(&live).unwrap();
+        let read = listeners
+            .read_certificate(&live, watch::Look::Content)
+            .unwrap();
         live.publish(serving_tls(
             2,
             plain,
@@ -2368,7 +2417,10 @@ pub(crate) mod tests {
             &first_key,
         ));
 
-        assert_eq!(listeners.store_certificate(&live, read), Ok(false));
+        assert_eq!(
+            listeners.store_certificate(&live, read),
+            watch::Watched::Stale
+        );
         assert!(
             Arc::ptr_eq(&before, &listeners.served_configuration().unwrap()),
             "a reload of a revision that left replaced the certificate"
@@ -2407,7 +2459,9 @@ pub(crate) mod tests {
                 &encrypted,
                 &files(&file_chain, &file_key),
             ));
-            let read = listeners.read_certificate(&live).unwrap();
+            let read = listeners
+                .read_certificate(&live, watch::Look::Content)
+                .unwrap();
             let to_acme = serving_all(2, plain, &encrypted, ACME);
             listeners.bind_for(&to_acme, None).unwrap();
             listeners.commit(&to_acme, &service);
@@ -2417,7 +2471,10 @@ pub(crate) mod tests {
                 );
             }
 
-            assert_eq!(listeners.store_certificate(&live, read), Ok(false));
+            assert_eq!(
+                listeners.store_certificate(&live, read),
+                watch::Watched::Stale
+            );
             if issued {
                 assert_eq!(
                     leaf_over_tls(encrypted.tls).await,
@@ -3372,7 +3429,7 @@ pub(crate) mod tests {
     }
 
     /// A change back from ACME to files leaves ACME mode, even where the files hold the octets
-    /// that ACME stored. The hourly reload reads the files again from then on.
+    /// that ACME stored. The watch reads the files again from then on.
     #[tokio::test]
     async fn a_change_back_to_files_leaves_acme_mode() {
         let (listeners, _stopping) = Listeners::new(
