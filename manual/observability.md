@@ -20,16 +20,19 @@ The server keeps no log file of its own, and it rotates nothing. Rotation and re
 the journal or to the container runtime. No line holds a password or a private key. The setup token
 of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
 
-Each line is best effort, at every level, at the start, at the stop and for errors. The lines wait
-in a queue of 16 384 lines and 8 MiB, which takes up to about 9 MiB of memory, and one thread
-writes them to standard output. A reader that stops reading, such as a paused terminal or a stuck
-log collector, holds that thread alone. The server goes on answering, and a stop still ends. Where
-the queue is full, a new line is dropped whole, and is not written later. When the queue has room
-again, the log says how many lines it dropped, with the line `the log dropped lines, because
-standard output did not take them`. A stop gives the queue 2 seconds, and a second signal gives it
-half a second. Lines that still wait then are lost, and no counter counts them. The users and the
-changes of the configuration are not log lines: `auth.sqlite` and the command ledger keep them
-whatever happens to the log.
+Each line is best effort, at every level, at the start, at the stop and for errors. A line first
+waits in a queue of 16 384 lines and 8 MiB, the pipe. One thread, `log`, takes each line from the
+pipe and hands it to a second queue of 16 384 lines and 8 MiB, which a second thread, `log-out`,
+writes to standard output. The two queues take up to about 19 MiB of memory: 16 MiB of lines, and
+about 3 MiB of slots and headers. A reader that stops reading, such as a paused terminal or a stuck
+log collector, holds `log-out` alone. The thread `log` and the pipe go on, the server goes on
+answering, and a stop still ends. Where the queue of standard output is full, a new line is dropped
+whole for standard output, and is not written later. When that queue has room again, the log says
+how many lines it dropped, with the line `the log dropped lines, because standard output did not
+take them`. A stop gives the queues 2 seconds, and a second signal gives them half a second. Lines
+that still wait then are lost, and no counter counts them. The users and the changes of the
+configuration are not log lines: `auth.sqlite` and the command ledger keep them whatever happens to
+the log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
 to it through a thread of their own, `errors`, and wait 1 second at most for it. A reader that
@@ -260,7 +263,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | Line                                                                                   | What to do                                                    |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `could not serve /metrics`                                                              | Another program holds the port of `metrics_listen`. Free it, or name another address |
-| `the log dropped lines, because standard output did not take them`                     | The reader of standard output was slow or stopped. `queue_full`, `too_large` and `write_failed` count the lines lost since the last such line. Look at the journal or the log collector |
+| `the log dropped lines, because standard output did not take them`                     | The reader of standard output was slow or stopped. `stdout_full`, `queue_full`, `too_large` and `write_failed` count the lines lost since the last such line. `stdout_full` is a reader that did not keep up. `queue_full` now means that the thread `log` fell behind, not the reader. Look at the journal or the log collector |
 | `RUST_LOG is set, and this server reads TADORU_LOG instead, so RUST_LOG changes nothing` | Set `TADORU_LOG` with the same value, and restart the server |
 | `TADORU_LOG is "...", which does not read (...), so log_level in node.toml chooses what is logged` | The value after `TADORU_LOG` is not a level or a list of targets. Correct it, and restart the server |
 | `TADORU_LOG_FORMAT is "...", which is not a format, so log_format in node.toml chooses how the log is written. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
@@ -380,7 +383,11 @@ These alerts catch what goes wrong most often:
 | `rate(dns_querylog_dropped_total{reason!="log_off"}[15m]) > 0`     | The query log loses rows. The label `reason` says why. `queue_full` is load, or a log that still opens, and no line is logged for it. `write_failed` comes with the line `could not write query log rows`. [When something is refused](troubleshooting.md) has "The query log answers query-log-starting" |
 | `increase(dns_querylog_dropped_total{reason="log_off"}[15m]) > 0`  | The query log is off. Either its database did not open, and the line `the query log could not be opened, so nothing is recorded` says why, or its writer ended in a panic, whose message goes to standard error only |
 | `rate(dns_auth_reads_late_total[5m]) > 0`                         | Reads of the accounts wait past their budget, and their requests answer 503 `accounts-busy`. The label `stage` says where they waited. [When something is refused](troubleshooting.md) has "The API answers accounts-busy" |
-| `increase(dns_log_dropped_total[15m]) > 0`                         | The log loses lines, because standard output does not take them. Look at what reads it: the journal, the log driver of the container, or a paused terminal |
+| `increase(dns_log_dropped_total{reason="stdout_full"}[15m]) > 0`  | The log loses lines, because standard output does not take them as fast as the log writes them. Look at what reads it: the journal, the log driver of the container, or a paused terminal. Before this reason came, such a line counted as `queue_full`, so move an alert on `queue_full` for a stalled reader to this one |
+| `increase(dns_log_dropped_total{reason="queue_full"}[15m]) > 0`   | The thread `log` does not take the lines as fast as the server makes them, which is a machine short of processor time, or a log at `trace` under load. A stalled standard output does not count here |
+| `increase(dns_log_dropped_total{reason="too_large"}[15m]) > 0`    | A line was larger than 8 MiB, and the log dropped it whole |
+| `increase(dns_log_dropped_total{reason="write_failed"}[15m]) > 0` | Standard output refused a write, such as a pipe whose reader closed it |
+| `increase(dns_log_dropped_total{reason="writer_gone"}[15m]) > 0`  | A thread of the log ended in a panic, and its lines are lost until a restart. The panic message is on standard error |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned the switch off and did not turn it back on     |
 | `dns_blocking_setting_disabled == 1`                               | The setting `enabled` of `blocking.toml` turns blocking off for every client. Alert on it beside the switch, because either one turns blocking off |
@@ -713,7 +720,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
 | `dns_querylog_scrub_pending`   | gauge   |        | 1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended |
 | `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
-| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `queue_full` for a full queue, `too_large` for a line larger than the queue, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
+| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log, `log` or `log-out`, that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 | `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
 | `dns_auth_reads_late_total`    | counter | `stage` | Reads of `auth.sqlite` that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |

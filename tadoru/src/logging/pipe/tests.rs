@@ -232,8 +232,45 @@ fn put_all(pipe: &Pipe, sink: &Sink, texts: Vec<String>) {
     });
 }
 
-fn queue(lines: usize, bytes: usize, sink: &Sink) -> Pipe {
-    Pipe::with_bounds(Bounds { lines, bytes }, sink.clone()).unwrap()
+/// A pipe and a queue of `log-out` of the same bounds.
+fn queues(lines: usize, bytes: usize, sink: &Sink) -> Pipe {
+    Pipe::with_bounds(
+        Bounds { lines, bytes },
+        Bounds { lines, bytes },
+        sink.clone(),
+    )
+    .unwrap()
+}
+
+/// A pipe of the bounds of the server, which a test does not fill, and a queue of `log-out` of
+/// `lines` and `bytes`, so each line that does not fit is lost at standard output alone.
+fn outlet(lines: usize, bytes: usize, sink: &Sink) -> Pipe {
+    Pipe::with_bounds(
+        Bounds {
+            lines: LINES,
+            bytes: BYTES,
+        },
+        Bounds { lines, bytes },
+        sink.clone(),
+    )
+    .unwrap()
+}
+
+/// Wait until the thread `log` handed every line of the pipe on: the pipe then holds no
+/// reservation, and each line that a sink refused is counted.
+fn handed(pipe: &Pipe, sink: &Sink) {
+    let probing = pipe.clone();
+    bounded(sink, "the thread log", move || {
+        while probing.shared().pipe.reserved() > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+}
+
+/// The lines lost for every reason.
+fn lost_in_all(pipe: &Pipe) -> usize {
+    let lost: u64 = Loss::ALL.into_iter().map(|loss| lost(pipe, loss)).sum();
+    usize::try_from(lost).unwrap()
 }
 
 fn lost(pipe: &Pipe, loss: Loss) -> u64 {
@@ -293,7 +330,7 @@ fn warnings(sink: &Sink) -> Vec<serde_json::Value> {
 #[test]
 fn a_drain_waits_for_the_lines_before_it() {
     let sink = Sink::shut();
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put(&pipe, "one\n");
     sink.entered();
     put(&pipe, "two\n");
@@ -307,37 +344,67 @@ fn a_drain_waits_for_the_lines_before_it() {
     assert_eq!(sink.text(), "one\ntwo\n");
 }
 
-/// A queue of 4 lines, with one more in the hands of the thread, takes 4 lines and drops the next
-/// 5 whole, on the thread that logs and without a wait. Its bytes are not the limit. Break: a
-/// `send` that waits for room, and the producer misses its deadline.
+/// A pipe of 4 lines that the thread `log` does not take yet takes 4 lines and drops the next 5
+/// whole, as `queue_full`, on the thread that logs and without a wait. Its bytes are not the limit.
+/// Once `log` runs, the 4 lines reach standard output. Break: a `send` that waits for room, and
+/// the producer misses its deadline.
 #[test]
-fn a_full_queue_of_lines_drops_new_lines() {
+fn a_full_pipe_drops_new_lines() {
+    let sink = Sink::new(true, Mode::Fine);
+    let (pipe, receiver) = Pipe::unstarted(
+        Bounds {
+            lines: 4,
+            bytes: 1 << 20,
+        },
+        Bounds {
+            lines: 16,
+            bytes: 1 << 20,
+        },
+    );
+    put_all(&pipe, &sink, (0..9).map(|i| format!("{i}\n")).collect());
+    assert_eq!(lost(&pipe, Loss::QueueFull), 5);
+    assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 0);
+    pipe.spawn(receiver, sink.clone()).unwrap();
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(sink.text(), "0\n1\n2\n3\n");
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 0);
+}
+
+/// A queue of `log-out` of 4 lines, with one more in the hands of `log-out`, takes 4 lines and
+/// drops the next 5 whole, as `stdout_full`, while the pipe is not full. Its bytes are not the
+/// limit. Break: the loss of a full queue of `log-out` counted as `queue_full`.
+#[test]
+fn a_full_queue_of_standard_output_drops_new_lines() {
     let sink = Sink::shut();
-    let pipe = queue(4, 1 << 20, &sink);
+    let pipe = outlet(4, 1 << 20, &sink);
     put(&pipe, "0\n");
     sink.entered();
     put_all(&pipe, &sink, (1..10).map(|i| format!("{i}\n")).collect());
-    assert_eq!(lost(&pipe, Loss::QueueFull), 5);
-    assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 0);
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 5);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 0);
+    assert_eq!(pipe.shared().out.full_bytes.load(Ordering::Relaxed), 0);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(sink.text(), "0\n1\n2\n3\n4\n");
 }
 
-/// A queue of 4 KiB, with a line of 1 KiB in the hands of the thread, takes 3 more such lines and
-/// drops the rest, while 60 of its 64 lines are free. Break: no check of the bytes, and 6 lines
-/// are queued.
+/// A queue of `log-out` of 4 KiB, with a line of 1 KiB in the hands of `log-out`, takes 3 more such
+/// lines and drops the rest as `stdout_full`, while 60 of its 64 lines are free. The pipe gave back
+/// the bytes of each line. Break: no check of the bytes, and 6 lines are queued.
 #[test]
 fn a_full_queue_of_bytes_drops_new_lines() {
     let sink = Sink::shut();
-    let pipe = queue(64, 4096, &sink);
+    let pipe = outlet(64, 4096, &sink);
     let kib = |mark: char| format!("{}\n", mark.to_string().repeat(1023));
     put(&pipe, &kib('a'));
     sink.entered();
     put_all(&pipe, &sink, "bcdefg".chars().map(kib).collect());
-    assert_eq!(lost(&pipe, Loss::QueueFull), 3);
-    assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 3);
-    assert_eq!(pipe.shared().pipe.reserved(), 4096);
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 3);
+    assert_eq!(pipe.shared().out.full_bytes.load(Ordering::Relaxed), 3);
+    assert_eq!(pipe.shared().out.reserved(), 4096);
+    assert_eq!(pipe.shared().pipe.reserved(), 0);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(
@@ -346,7 +413,7 @@ fn a_full_queue_of_bytes_drops_new_lines() {
             .map(|mark| kib(mark.chars().next().unwrap()))
             .concat()
     );
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// A small random generator, so that a failure repeats with its seed.
@@ -361,14 +428,15 @@ impl Draws {
     }
 }
 
-/// 8 threads put lines of random size near the bound at once. The bytes reserved never pass the
-/// bound, at any moment, and each line is written or counted as lost, once. Break: a reservation
-/// that adds first and takes back a refusal after, and the most reserved passes the bound.
+/// 8 threads put lines of random size near the bound at once. The bytes reserved in the pipe and in
+/// the queue of `log-out` never pass their bound, at any moment, and each line is written or
+/// counted as lost, once. Break: a reservation that adds first and takes back a refusal after, and
+/// the most reserved passes the bound.
 #[test]
 fn reservations_never_pass_the_bound() {
     for round in 0..20_u64 {
         let sink = Sink::shut();
-        let pipe = queue(64, 4096, &sink);
+        let pipe = queues(64, 4096, &sink);
         let producers: Vec<_> = (0..8_u64)
             .map(|thread| {
                 let mut draws = Draws(round * 31 + thread + 1);
@@ -396,24 +464,13 @@ fn reservations_never_pass_the_bound() {
                 .for_each(|handle| handle.join().unwrap());
         });
         assert_eq!(pipe.drain(DEADLINE), Drained::Written);
-        let high = pipe.shared().pipe.high.load(Ordering::Relaxed);
-        assert!(high <= 4096, "round {round}: {high} bytes reserved at once");
-        let lost: u64 = [
-            Loss::QueueFull,
-            Loss::TooLarge,
-            Loss::WriteFailed,
-            Loss::WriterGone,
-        ]
-        .into_iter()
-        .map(|loss| lost(&pipe, loss))
-        .sum();
+        for budget in [&pipe.shared().pipe, &pipe.shared().out] {
+            let high = budget.high.load(Ordering::Relaxed);
+            assert!(high <= 4096, "round {round}: {high} bytes reserved at once");
+        }
         let written = sink.lines().len();
-        assert_eq!(
-            written + usize::try_from(lost).unwrap(),
-            sent,
-            "round {round}"
-        );
-        assert_eq!(pipe.shared().pipe.reserved(), 0, "round {round}");
+        assert_eq!(written + lost_in_all(&pipe), sent, "round {round}");
+        assert_eq!(pipe.shared().reserved(), 0, "round {round}");
     }
 }
 
@@ -424,7 +481,7 @@ fn reservations_never_pass_the_bound() {
 fn a_loss_gives_one_warning_with_its_count() {
     for format in [LogFormat::Json, LogFormat::Text] {
         let sink = Sink::shut();
-        let pipe = queue(4, 1 << 20, &sink);
+        let pipe = outlet(4, 1 << 20, &sink);
         let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
         log_all(&dispatch, &sink, &["zero"]);
         sink.entered();
@@ -433,6 +490,7 @@ fn a_loss_gives_one_warning_with_its_count() {
             &sink,
             &["a", "b", "c", "d", "e", "f", "g", "h", "i"],
         );
+        handed(&pipe, &sink);
         sink.set(true);
         assert_eq!(pipe.drain(DEADLINE), Drained::Written);
         log_all(&dispatch, &sink, &["after"]);
@@ -442,7 +500,8 @@ fn a_loss_gives_one_warning_with_its_count() {
                 let found = warnings(&sink);
                 assert_eq!(found.len(), 1, "{:?}", sink.lines());
                 assert_eq!(found[0]["level"], "WARN");
-                assert_eq!(found[0]["queue_full"], 5);
+                assert_eq!(found[0]["stdout_full"], 5);
+                assert_eq!(found[0]["queue_full"], 0);
                 assert_eq!(found[0]["too_large"], 0);
                 assert_eq!(found[0]["write_failed"], 0);
             }
@@ -452,12 +511,12 @@ fn a_loss_gives_one_warning_with_its_count() {
                 assert_eq!(found.len(), 1, "{lines:?}");
                 assert!(found[0].contains("WARN"), "{lines:?}");
                 assert!(
-                    found[0].contains("queue_full=5 too_large=0 write_failed=0"),
+                    found[0].contains("stdout_full=5 queue_full=0 too_large=0 write_failed=0"),
                     "{lines:?}"
                 );
             }
         }
-        assert_eq!(waiting(&pipe, Loss::QueueFull), 0);
+        assert_eq!(waiting(&pipe, Loss::StdoutFull), 0);
     }
 }
 
@@ -468,16 +527,17 @@ fn a_loss_gives_one_warning_with_its_count() {
 #[test]
 fn a_hidden_warning_keeps_its_count() {
     let sink = Sink::shut();
-    let pipe = queue(4, 1 << 20, &sink);
+    let pipe = outlet(4, 1 << 20, &sink);
     let (dispatch, log) = logged(&pipe, LogLevel::Error, LogFormat::Json);
     log_all(&dispatch, &sink, &["zero"]);
     sink.entered();
     log_all(&dispatch, &sink, &["a", "b", "c", "d", "e", "f", "g"]);
+    handed(&pipe, &sink);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
-    assert_eq!(waiting(&pipe, Loss::QueueFull), 3);
-    assert_eq!(lost(&pipe, Loss::QueueFull), 3);
+    assert_eq!(waiting(&pipe, Loss::StdoutFull), 3);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 3);
 
     // Each reload runs under the subscriber of the test. With one subscriber alive, `tracing`
     // rebuilds the interest of each callsite from the subscriber of the thread that reloads, and
@@ -490,30 +550,39 @@ fn a_hidden_warning_keeps_its_count() {
     reload("warn,tadoru::logging=off");
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
-    assert_eq!(waiting(&pipe, Loss::QueueFull), 3);
+    assert_eq!(waiting(&pipe, Loss::StdoutFull), 3);
 
     reload("warn");
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     let found = warnings(&sink);
     assert_eq!(found.len(), 1, "{:?}", sink.lines());
-    assert_eq!(found[0]["queue_full"], 3);
-    assert_eq!(waiting(&pipe, Loss::QueueFull), 0);
+    assert_eq!(found[0]["stdout_full"], 3);
+    assert_eq!(waiting(&pipe, Loss::StdoutFull), 0);
 }
 
 /// With one line of room, the room for a warning never comes before the drain, so the drain writes
-/// it, on the thread of the log and outside the queue, before it answers. The sink holds the write
-/// of the warning, and the drain does not answer meanwhile. Breaks: the warning sent through the
-/// queue, or written after the answer, and the drain answers while the warning is held.
+/// it, on the thread `log-out` and outside the queue, before it answers. The queue of `log-out` is
+/// full when the barrier comes, so the barrier waits in `log` and passes once a line is written.
+/// The sink holds the write of the warning, and the drain does not answer meanwhile. Breaks: the
+/// warning sent through the queue, or written after the answer, and the drain answers while the
+/// warning is held; a barrier that a full queue drops, and the drain says the writer is gone.
 #[test]
 fn a_drain_writes_the_warning_before_it_answers() {
     let sink = Sink::shut();
-    let pipe = queue(1, 1 << 20, &sink);
+    let pipe = outlet(1, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
     log_all(&dispatch, &sink, &["zero"]);
     sink.entered();
     log_all(&dispatch, &sink, &["one", "two", "three"]);
-    assert_eq!(lost(&pipe, Loss::QueueFull), 2);
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 2);
     let answer = draining(&pipe);
+    let probing = pipe.clone();
+    bounded(&sink, "the barrier held in the thread log", move || {
+        while probing.shared().held_barriers.load(Ordering::Relaxed) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
     // The two lines, and then the sink holds the warning.
     sink.allow(2);
     sink.entered();
@@ -526,7 +595,7 @@ fn a_drain_writes_the_warning_before_it_answers() {
     assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
     let found = warnings(&sink);
     assert_eq!(found.len(), 1, "{:?}", sink.lines());
-    assert_eq!(found[0]["queue_full"], 2);
+    assert_eq!(found[0]["stdout_full"], 2);
 }
 
 /// A drain at a sink that never takes its write ends at its bound, and says so. Break: a wait for
@@ -534,7 +603,7 @@ fn a_drain_writes_the_warning_before_it_answers() {
 #[test]
 fn a_drain_at_a_held_sink_ends_at_its_bound() {
     let sink = Sink::shut();
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put(&pipe, "held\n");
     sink.entered();
     let draining = pipe.clone();
@@ -558,7 +627,7 @@ fn a_drain_at_a_held_sink_ends_at_its_bound() {
 #[test]
 fn a_line_larger_than_the_queue_is_refused() {
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(4, 4096, &sink);
+    let pipe = queues(4, 4096, &sink);
     put(&pipe, &"x".repeat(5000));
     assert_eq!(pipe.shared().pipe.high.load(Ordering::Relaxed), 0);
     {
@@ -572,7 +641,7 @@ fn a_line_larger_than_the_queue_is_refused() {
     assert_eq!(lost(&pipe, Loss::TooLarge), 2);
     assert_eq!(lost(&pipe, Loss::QueueFull), 0);
     assert_eq!(sink.text(), "small\n");
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// A line that grows in a second write reserves its old buffer and its new one for the moment of
@@ -582,7 +651,7 @@ fn a_line_larger_than_the_queue_is_refused() {
 #[test]
 fn a_growing_line_reserves_both_of_its_buffers() {
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(4, 4096, &sink);
+    let pipe = queues(4, 4096, &sink);
     {
         let mut line = pipe.make_writer();
         line.write_all(&[b'a'; 1000]).unwrap();
@@ -592,7 +661,7 @@ fn a_growing_line_reserves_both_of_its_buffers() {
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(pipe.shared().pipe.high.load(Ordering::Relaxed), 3000);
     assert_eq!(sink.text(), format!("{}\n", "a".repeat(1999)));
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// A sink that takes a few bytes of each write gets every line whole: the thread writes the rest
@@ -601,7 +670,7 @@ fn a_growing_line_reserves_both_of_its_buffers() {
 #[test]
 fn a_short_write_is_finished_by_the_thread() {
     let sink = Sink::new(true, Mode::Short);
-    let pipe = queue(4, 4096, &sink);
+    let pipe = queues(4, 4096, &sink);
     put(&pipe, "first line\n");
     put(&pipe, "second\n");
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
@@ -695,7 +764,7 @@ fn a_held_lock_of_stdout_holds_no_line() {
 #[test]
 fn a_queued_line_keeps_its_form() {
     let sink = Sink::shut();
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     let (dispatch, log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     log_all(&dispatch, &sink, &["as text"]);
     sink.entered();
@@ -722,13 +791,13 @@ fn a_queued_line_keeps_its_form() {
 #[test]
 fn a_refused_write_is_counted() {
     let sink = Sink::new(true, Mode::Broken);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put_all(&pipe, &sink, vec!["a\n".into(), "b\n".into(), "c\n".into()]);
     let draining = pipe.clone();
     let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
     assert_eq!(drained, Drained::Failed);
     assert_eq!(lost(&pipe, Loss::WriteFailed), 3);
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
     assert_eq!(sink.text(), "");
 }
 
@@ -737,7 +806,7 @@ fn a_refused_write_is_counted() {
 #[test]
 fn a_refused_warning_fails_the_drain() {
     let sink = Sink::new(false, Mode::RefusesWarning);
-    let pipe = queue(4, 1 << 20, &sink);
+    let pipe = outlet(4, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
     log_all(&dispatch, &sink, &["zero"]);
     sink.entered();
@@ -746,10 +815,11 @@ fn a_refused_warning_fails_the_drain() {
         &sink,
         &["a", "b", "c", "d", "e", "f", "g", "h", "i"],
     );
+    handed(&pipe, &sink);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
     assert!(warnings(&sink).is_empty(), "{:?}", sink.lines());
-    assert_eq!(waiting(&pipe, Loss::QueueFull), 5);
+    assert_eq!(waiting(&pipe, Loss::StdoutFull), 5);
     assert_eq!(lost(&pipe, Loss::WriteFailed), 0);
     assert_eq!(sink.lines().len(), 5, "{:?}", sink.lines());
 }
@@ -763,7 +833,7 @@ fn a_failed_flush_fails_the_drain() {
         (Mode::Fine, Drained::Written),
     ] {
         let sink = Sink::new(true, mode);
-        let pipe = queue(16, 1 << 20, &sink);
+        let pipe = queues(16, 1 << 20, &sink);
         put(&pipe, "a\n");
         assert_eq!(pipe.drain(DEADLINE), drained);
         assert_eq!(sink.text(), "a\n");
@@ -776,7 +846,7 @@ fn a_failed_flush_fails_the_drain() {
 #[test]
 fn a_failure_is_said_at_one_drain() {
     let sink = Sink::new(true, Mode::Down);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put(&pipe, "lost\n");
     assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
     sink.turn(Mode::Fine);
@@ -791,7 +861,7 @@ fn a_failure_is_said_at_one_drain() {
 #[test]
 fn a_cut_write_leaves_the_next_line_whole() {
     let sink = Sink::new(true, Mode::Cut);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put(&pipe, "first\n");
     put(&pipe, "second\n");
     assert_eq!(pipe.drain(DEADLINE), Drained::Failed);
@@ -799,29 +869,35 @@ fn a_cut_write_leaves_the_next_line_whole() {
     assert_eq!(lost(&pipe, Loss::WriteFailed), 1);
 }
 
-/// A thread of the log that panics holds nobody, and loses no line without a count: the line in its
-/// hands and the 2 lines in the queue count as lost to a gone writer, their bytes go back, a drain
-/// ends within its bound, and a later line counts too. Break: a line that drops unwritten without a
-/// count, and the 3 lines are never counted.
+/// A thread `log-out` that panics holds nobody, and loses no line without a count: the line in its
+/// hands and the 2 lines in its queue count as lost to a gone writer, their bytes go back, a drain
+/// ends within its bound, and a later line counts too, while the pipe still takes it. Break: a line
+/// that drops unwritten without a count, and the 3 lines are never counted.
 #[test]
 fn a_panic_of_the_writer_holds_nobody() {
     let sink = Sink::new(false, Mode::Panics);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     put(&pipe, "boom\n");
     sink.entered();
     put(&pipe, "b\n");
     put(&pipe, "c\n");
     sink.set(true);
     let probing = pipe.clone();
-    bounded(&sink, "the count of the lost lines", move || {
-        while lost(&probing, Loss::WriterGone) < 3 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
+    bounded(
+        &sink,
+        "the count and the release of the lost lines",
+        move || {
+            while lost(&probing, Loss::WriterGone) < 3 || probing.shared().reserved() > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        },
+    );
     assert_eq!(lost(&pipe, Loss::WriterGone), 3);
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
     put(&pipe, "after\n");
+    handed(&pipe, &sink);
     assert_eq!(lost(&pipe, Loss::WriterGone), 4);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 0);
     let draining = pipe.clone();
     let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
     assert_eq!(drained, Drained::WriterGone);
@@ -834,7 +910,7 @@ fn a_panic_of_the_writer_holds_nobody() {
 fn lines_keep_their_order_and_their_count() {
     for seed in [1_u64, 7, 42, 1009, 65_537] {
         let sink = Sink::shut();
-        let pipe = queue(8, 2048, &sink);
+        let pipe = queues(8, 2048, &sink);
         let handles: Vec<_> = (0..4)
             .map(|producer| {
                 let pipe = pipe.clone();
@@ -874,29 +950,17 @@ fn lines_keep_their_order_and_their_count() {
             );
             last[producer] = Some(i);
         }
-        let lost: u64 = [
-            Loss::QueueFull,
-            Loss::TooLarge,
-            Loss::WriteFailed,
-            Loss::WriterGone,
-        ]
-        .into_iter()
-        .map(|loss| lost(&pipe, loss))
-        .sum();
-        assert_eq!(
-            lines.len() + usize::try_from(lost).unwrap(),
-            1200,
-            "seed {seed}"
-        );
+        assert_eq!(lines.len() + lost_in_all(&pipe), 1200, "seed {seed}");
     }
 }
 
-/// A print goes to the sink as it is, with no level, time or field, and a full queue drops it
-/// whole, as it drops a line. Break: a print through the log, and it gets a level and a time.
+/// A print goes to the sink as it is, with no level, time or field, and a full queue of `log-out`
+/// drops it whole, as it drops a line, as `stdout_full`. Break: a print through the log, and it
+/// gets a level and a time.
 #[test]
 fn a_print_is_written_as_it_is() {
     let sink = Sink::shut();
-    let pipe = queue(1, 1 << 20, &sink);
+    let pipe = outlet(1, 1 << 20, &sink);
     let (_dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     let text = "setup token: abc\nIt works once.\n";
     pipe.print(text);
@@ -904,7 +968,8 @@ fn a_print_is_written_as_it_is() {
     put(&pipe, "queued\n");
     let printing = pipe.clone();
     bounded(&sink, "a print", move || printing.print("dropped\n"));
-    assert_eq!(lost(&pipe, Loss::QueueFull), 1);
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
     sink.set(true);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     let written = sink.text();
@@ -915,15 +980,27 @@ fn a_print_is_written_as_it_is() {
 /// The counter of the losses reads the count since the start, for each reason, and a second
 /// publication sets the same value rather than adding it again. A reason with no loss reads 0, so
 /// that its first loss is a rise. Breaks: `increment` in place of `absolute`, and the second
-/// publication doubles it; no series for a reason with no loss.
+/// publication doubles it; no series for a reason with no loss, such as `stdout_full`.
 #[test]
 fn the_counter_of_losses_holds_the_count_since_the_start() {
     let sink = Sink::shut();
-    let pipe = queue(2, 4096, &sink);
+    let pipe = Pipe::with_bounds(
+        Bounds {
+            lines: 64,
+            bytes: 4096,
+        },
+        Bounds {
+            lines: 2,
+            bytes: 4096,
+        },
+        sink.clone(),
+    )
+    .unwrap();
     put(&pipe, "0\n");
     sink.entered();
     put_all(&pipe, &sink, (1..6).map(|i| format!("{i}\n")).collect());
     put(&pipe, &"x".repeat(5000));
+    handed(&pipe, &sink);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
@@ -933,7 +1010,8 @@ fn the_counter_of_losses_holds_the_count_since_the_start() {
     sink.set(true);
     let text = handle.render();
     for (reason, count) in [
-        ("queue_full", 3),
+        ("stdout_full", 3),
+        ("queue_full", 0),
         ("too_large", 1),
         ("write_failed", 0),
         ("writer_gone", 0),
@@ -970,7 +1048,7 @@ fn now_ms() -> u64 {
 #[test]
 fn the_setup_token_is_plain_text_and_no_event() {
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     pipe.print("setup token: abc\n");
     log_at(&dispatch, &sink, tracing::Level::INFO);
@@ -984,7 +1062,7 @@ fn the_setup_token_is_plain_text_and_no_event() {
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0], Seen::Plain);
     assert!(matches!(seen[1], Seen::Event(_)), "{seen:?}");
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// An event reaches the thread with its level, its target and a time between the moment before
@@ -994,7 +1072,7 @@ fn the_setup_token_is_plain_text_and_no_event() {
 fn an_event_carries_its_level_its_target_and_its_time() {
     for format in [LogFormat::Text, LogFormat::Json] {
         let sink = Sink::new(true, Mode::Fine);
-        let pipe = queue(16, 1 << 20, &sink);
+        let pipe = queues(16, 1 << 20, &sink);
         let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
         let before = now_ms();
         log_at(&dispatch, &sink, tracing::Level::WARN);
@@ -1021,7 +1099,7 @@ fn an_event_carries_its_level_its_target_and_its_time() {
             written.contains("an event") && written.contains("elsewhere"),
             "{written}"
         );
-        assert_eq!(pipe.shared().pipe.reserved(), 0);
+        assert_eq!(pipe.shared().reserved(), 0);
     }
 }
 
@@ -1047,7 +1125,7 @@ fn a_long_target_is_cut_and_reserved() {
         "xxxxxxxxxx",
     );
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Json);
     bounded(&sink, "a producer", {
         let dispatch = dispatch.clone();
@@ -1065,7 +1143,7 @@ fn a_long_target_is_cut_and_reserved() {
     assert_eq!(meta.target.len(), TARGET);
     let line = sink.text().len();
     assert!(pipe.shared().pipe.high.load(Ordering::Relaxed) >= TARGET + line);
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// A target that does not fit in the bytes of the queue loses the line, counted, and reserves
@@ -1073,13 +1151,13 @@ fn a_long_target_is_cut_and_reserved() {
 #[test]
 fn a_target_the_queue_cannot_hold_loses_the_line() {
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(16, 4, &sink);
+    let pipe = queues(16, 4, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     log_at(&dispatch, &sink, tracing::Level::INFO);
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(lost(&pipe, Loss::TooLarge), 1);
     assert!(pipe.shared().seen.lock().unwrap().is_empty());
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// No line holds a colour code, at any level, with a field and inside a span. Break: the text form
@@ -1088,7 +1166,7 @@ fn a_target_the_queue_cannot_hold_loses_the_line() {
 fn no_line_holds_a_colour_code() {
     for format in [LogFormat::Text, LogFormat::Json] {
         let sink = Sink::new(true, Mode::Fine);
-        let pipe = queue(64, 1 << 20, &sink);
+        let pipe = queues(64, 1 << 20, &sink);
         let (dispatch, _log) = logged(&pipe, LogLevel::Trace, format);
         let inner = dispatch.clone();
         bounded(&sink, "a producer", move || {
@@ -1131,7 +1209,7 @@ fn a_target_is_cut_before_a_multibyte_character() {
         "\u{e9}",
     );
     let sink = Sink::new(true, Mode::Fine);
-    let pipe = queue(16, 1 << 20, &sink);
+    let pipe = queues(16, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     bounded(&sink, "a producer", move || {
         tracing::dispatcher::with_default(&dispatch, || tracing::info!(target: WIDE, "wide"));
@@ -1142,7 +1220,7 @@ fn a_target_is_cut_before_a_multibyte_character() {
         panic!("{seen:?}");
     };
     assert_eq!(&*meta.target, &WIDE[..127]);
-    assert_eq!(pipe.shared().pipe.reserved(), 0);
+    assert_eq!(pipe.shared().reserved(), 0);
 }
 
 /// A record of the `log` crate carries its own target and level to the pipe, not the target `log`
@@ -1152,7 +1230,7 @@ fn a_target_is_cut_before_a_multibyte_character() {
 fn a_record_of_the_log_crate_keeps_its_target() {
     for format in [LogFormat::Text, LogFormat::Json] {
         let sink = Sink::new(true, Mode::Fine);
-        let pipe = queue(16, 1 << 20, &sink);
+        let pipe = queues(16, 1 << 20, &sink);
         let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
         bounded(&sink, "a producer", move || {
             tracing::dispatcher::with_default(&dispatch, || {
@@ -1173,6 +1251,313 @@ fn a_record_of_the_log_crate_keeps_its_target() {
         assert_eq!(&*first.target, "rustls::client::hs", "{format:?}");
         assert_eq!(first.level, tracing::Level::WARN);
         assert_eq!(&*second.target, "elsewhere", "{format:?}");
-        assert_eq!(pipe.shared().pipe.reserved(), 0);
+        assert_eq!(pipe.shared().reserved(), 0);
     }
+}
+
+/// A standard output that stops reading holds neither the thread `log` nor the pipe. With
+/// `log-out` held in a write and its queue of 4 full, each of 200 lines through a pipe of 4 lines
+/// is still taken by `log`, which gives back its reservation in the pipe, and the 196 lines that
+/// do not fit are lost as `stdout_full`, none as `queue_full`. Once standard output reads again,
+/// the lines that fit reach it. Breaks: a hand-over that waits for room in the queue of `log-out`,
+/// and the pipe keeps its reservation past the deadline; the reservation of the pipe kept until
+/// the write, the same.
+#[test]
+fn a_stalled_standard_output_holds_neither_log_nor_the_pipe() {
+    let sink = Sink::shut();
+    let pipe = queues(4, 1 << 20, &sink);
+    put(&pipe, "0\n");
+    sink.entered();
+    let putting = pipe.clone();
+    bounded(&sink, "the thread log", move || {
+        for i in 1..=200 {
+            put(&putting, &format!("{i}\n"));
+            while putting.shared().pipe.reserved() > 0 {
+                std::thread::yield_now();
+            }
+        }
+    });
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 196);
+    assert_eq!(lost(&pipe, Loss::QueueFull), 0);
+    assert_eq!(waiting(&pipe, Loss::StdoutFull), 196);
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(
+        sink.lines()
+            .into_iter()
+            .filter(|line| !line.contains(WARNING))
+            .collect::<Vec<_>>(),
+        ["0", "1", "2", "3", "4"]
+    );
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// How the standard output of [`each_budget_keeps_its_bound`] fails.
+#[derive(Clone, Copy, Debug)]
+enum Stall {
+    /// It takes no write until the producers are done.
+    Held,
+    /// It panics at its first write, so `log-out` is gone.
+    Panics,
+}
+
+/// 8 threads put lines of random size near the bounds while standard output is held, and while
+/// `log-out` has ended in a panic, through a pipe of 16 KiB to a queue of `log-out` of 4 KiB. At no moment does the pipe or the queue of `log-out` reserve
+/// more than its bound, each line is written or counted as lost, once, and every reservation goes
+/// back after. A held standard output fills its queue, and costs `stdout_full`. A gone `log-out`
+/// costs `writer_gone`, and the pipe still takes the lines. Before `log-out` reaches its first
+/// write and panics, its queue can fill, so that case can cost `stdout_full` too. Breaks: the queue of `log-out` that
+/// takes a line with no check of its bytes, and its high mark passes the bound; a line of the queue
+/// of `log-out` that drops with no release, and the reservation stays.
+#[test]
+fn each_budget_keeps_its_bound() {
+    for stall in [Stall::Held, Stall::Panics] {
+        for round in 0..5_u64 {
+            let sink = match stall {
+                Stall::Held => Sink::shut(),
+                Stall::Panics => Sink::new(true, Mode::Panics),
+            };
+            // The pipe holds more than the queue of `log-out`, so the lines that reach `log` fill
+            // that queue, whether `log` keeps up with the producers or not.
+            let pipe = Pipe::with_bounds(
+                Bounds {
+                    lines: 64,
+                    bytes: 16_384,
+                },
+                Bounds {
+                    lines: 8,
+                    bytes: 4096,
+                },
+                sink.clone(),
+            )
+            .unwrap();
+            let producers: Vec<_> = (0..8_u64)
+                .map(|thread| {
+                    let mut draws = Draws(round * 31 + thread + 1);
+                    (0..100)
+                        .map(|i| {
+                            let size = usize::try_from(100 + draws.next(1400)).unwrap();
+                            format!("{thread}-{i} {}\n", "x".repeat(size))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let sent: usize = producers.iter().map(Vec::len).sum();
+            let handles: Vec<_> = producers
+                .into_iter()
+                .map(|texts| {
+                    let pipe = pipe.clone();
+                    std::thread::spawn(move || texts.iter().for_each(|text| put(&pipe, text)))
+                })
+                .collect();
+            bounded(&sink, "the producers", move || {
+                handles
+                    .into_iter()
+                    .for_each(|handle| handle.join().unwrap());
+            });
+            handed(&pipe, &sink);
+            match stall {
+                Stall::Held => {
+                    assert!(lost(&pipe, Loss::StdoutFull) > 0, "{stall:?} {round}");
+                    sink.set(true);
+                    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+                }
+                Stall::Panics => {
+                    let draining = pipe.clone();
+                    let drained = bounded(&sink, "the drain", move || draining.drain(DEADLINE));
+                    assert_eq!(drained, Drained::WriterGone);
+                }
+            }
+            for (name, budget, bound) in [
+                ("pipe", &pipe.shared().pipe, 16_384),
+                ("out", &pipe.shared().out, 4096),
+            ] {
+                let high = budget.high.load(Ordering::Relaxed);
+                assert!(
+                    high > 0 && high <= bound,
+                    "{stall:?} {round}: {high} bytes of {name} reserved at once"
+                );
+            }
+            let probing = pipe.clone();
+            bounded(&sink, "the release of every reservation", move || {
+                while probing.shared().reserved() > 0 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let written = sink.lines().len();
+            assert_eq!(written + lost_in_all(&pipe), sent, "{stall:?} {round}");
+            assert_eq!(pipe.shared().live(), 0, "{stall:?} {round}");
+            assert_eq!(pipe.shared().uncovered.load(Ordering::Relaxed), 0);
+            if let Stall::Panics = stall {
+                assert_eq!(written, 0);
+                assert!(lost(&pipe, Loss::WriterGone) > 0);
+            }
+        }
+    }
+}
+
+/// The setup token passes the thread `log` to standard output byte for byte, between the events
+/// before and after it, and `log` takes it as plain text. Where the queue of `log-out` is full, the
+/// token is lost there and counted once, as `stdout_full`, with no other count. Breaks: a
+/// distributor that hands on events alone, and the token never reaches standard output; a token
+/// counted for a second sink, and the count is 2.
+#[test]
+fn the_setup_token_goes_to_standard_output_alone() {
+    let sink = Sink::shut();
+    let pipe = outlet(1, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    log_at(&dispatch, &sink, tracing::Level::INFO);
+    sink.entered();
+    pipe.print("setup token: abc\n");
+    let printing = pipe.clone();
+    bounded(&sink, "a print", move || {
+        printing.print("setup token: lost\n")
+    });
+    handed(&pipe, &sink);
+    assert_eq!(lost_in_all(&pipe), 1);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
+    sink.set(true);
+    // The queue of one line has room again once the token is written.
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    log_at(&dispatch, &sink, tracing::Level::WARN);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(lost_in_all(&pipe), 1);
+    let lines = sink.lines();
+    let lines: Vec<_> = lines
+        .iter()
+        .filter(|line| !line.contains(WARNING))
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].contains("an event"), "{lines:?}");
+    assert_eq!(lines[1], "setup token: abc");
+    assert!(lines[2].contains("an event"), "{lines:?}");
+    let seen = pipe.shared().seen.lock().unwrap().clone();
+    assert!(
+        matches!(
+            &seen[..],
+            [Seen::Event(_), Seen::Plain, Seen::Plain, Seen::Event(_)]
+        ),
+        "{seen:?}"
+    );
+    assert_eq!(pipe.shared().reserved(), 0);
+}
+
+/// A holder frees its buffer before its bytes go back, after a write and at a refusal. The disposal
+/// of one line is held right after its release, and the buffers that are alive then fit in what the
+/// two budgets hold: after the write, no buffer is alive and the queue of `log-out` holds nothing;
+/// at a refusal by the full queue of `log-out`, and at one by its bytes, the two lines that
+/// `log-out` holds are alive and reserved, and the refused line is gone. Breaks: the claim of
+/// `log-out` that gives back its bytes before its handle of the line drops; a line refused by the
+/// bytes whose buffer outlives the release of the pipe.
+#[test]
+fn a_buffer_is_freed_before_its_bytes_go_back() {
+    let long = format!("{}\n", "x".repeat(999));
+
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(16, 1 << 20, &sink);
+    pipe.shared().pause.arm(Side::Out, long.len());
+    put(&pipe, &long);
+    let pausing = pipe.clone();
+    assert!(
+        bounded(&sink, "the held write", move || pausing
+            .shared()
+            .pause
+            .held()),
+        "no release was held"
+    );
+    assert_eq!(pipe.shared().live(), 0, "a written line outlives its bytes");
+    // The thread `log` can still hold the line in the pipe for a moment, after `log-out` wrote it.
+    assert_eq!(pipe.shared().out.reserved(), 0);
+    pipe.shared().pause.resume();
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+
+    let sink = Sink::shut();
+    let pipe = outlet(1, 1 << 20, &sink);
+    put(&pipe, "0\n");
+    sink.entered();
+    put(&pipe, "1\n");
+    handed(&pipe, &sink);
+    pipe.shared().pause.arm(Side::Pipe, long.len());
+    let putting = pipe.clone();
+    let line = long.clone();
+    bounded(&sink, "a producer", move || put(&putting, &line));
+    let pausing = pipe.clone();
+    assert!(
+        bounded(&sink, "the held refusal", move || pausing
+            .shared()
+            .pause
+            .held()),
+        "no release was held"
+    );
+    let (live, reserved) = (pipe.shared().live(), pipe.shared().reserved());
+    assert_eq!(
+        (live, reserved),
+        (4, 4),
+        "a refused line outlives its bytes"
+    );
+    pipe.shared().pause.resume();
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(pipe.shared().live(), 0);
+
+    // The same refusal by the bytes of the queue of `log-out`, which has a slot for the line but
+    // no room for its bytes.
+    let sink = Sink::shut();
+    let pipe = Pipe::with_bounds(
+        Bounds {
+            lines: LINES,
+            bytes: BYTES,
+        },
+        Bounds {
+            lines: 16,
+            bytes: long.len(),
+        },
+        sink.clone(),
+    )
+    .unwrap();
+    put(&pipe, "0\n");
+    sink.entered();
+    put(&pipe, "1\n");
+    handed(&pipe, &sink);
+    pipe.shared().pause.arm(Side::Pipe, long.len());
+    let putting = pipe.clone();
+    bounded(&sink, "a producer", move || put(&putting, &long));
+    let pausing = pipe.clone();
+    assert!(
+        bounded(&sink, "the held refusal", move || pausing
+            .shared()
+            .pause
+            .held()),
+        "no release was held"
+    );
+    let (live, reserved) = (pipe.shared().live(), pipe.shared().reserved());
+    assert_eq!(
+        (live, reserved),
+        (4, 4),
+        "a line refused by the bytes outlives them"
+    );
+    pipe.shared().pause.resume();
+    handed(&pipe, &sink);
+    assert_eq!(lost(&pipe, Loss::StdoutFull), 1);
+    assert_eq!(pipe.shared().out.full_bytes.load(Ordering::Relaxed), 1);
+    sink.set(true);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert_eq!(pipe.shared().live(), 0);
+}
+
+/// A line stays inside the two budgets through its hand-over: before the queue of `log-out`
+/// reserves it, the pipe still does. One line at a time, so no other line holds bytes then.
+/// Break: the reservation of the pipe given back before the queue of `log-out` reserves the line.
+#[test]
+fn a_line_stays_reserved_through_its_hand_over() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(16, 1 << 20, &sink);
+    for i in 0..5 {
+        put(&pipe, &format!("line {i}\n"));
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    }
+    assert_eq!(sink.lines().len(), 5);
+    assert_eq!(pipe.shared().uncovered.load(Ordering::Relaxed), 0);
 }

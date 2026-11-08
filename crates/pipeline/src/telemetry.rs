@@ -269,9 +269,9 @@ pub const UDP_KERNEL_DROPS: &str = "dns_udp_kernel_drops_total";
 /// `09-http-api.md` builds `/health` it is the only place that says so.
 pub const RUNNING_REVISION: &str = "dns_config_running_revision";
 
-/// Log lines that never reached standard output, labelled by `reason`: `queue_full`, `too_large`,
-/// `write_failed` or `writer_gone` (ADR-326). The binary sets it every ten seconds from the counts
-/// of its queue of the log.
+/// Log lines that never reached standard output, labelled by `reason`: `stdout_full`, `queue_full`,
+/// `too_large`, `write_failed` or `writer_gone` (ADR-326, ADR-339). The binary sets it every ten
+/// seconds from the counts of the queues of its log.
 pub const LOG_DROPPED: &str = "dns_log_dropped_total";
 
 /// 1 while the switch in memory is off, 0 while it is on, so a dashboard shows a disable that
