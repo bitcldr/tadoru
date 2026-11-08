@@ -205,6 +205,7 @@ const LANDED_FRAME = [
   "settings.access.nobody.allow_recursion",
   "settings.access.nobody.encrypted_allow_recursion",
   "settings.access.nobody.api_trust",
+  "settings.access.nobody.http_trust",
   "settings.access.bang",
   "settings.access.line.allow",
   "settings.access.line.deny",

@@ -9,28 +9,42 @@ import { json, laterWord, stubFetch, withZone } from "../../helpers.ts"
 const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
 
 test("switchOf gives on, and leaves out a time left", () => {
-  assert.deepEqual(switchOf({ state: "on" }, NOW), { kind: "on" })
-  assert.deepEqual(switchOf({ state: "on", remaining_seconds: 30 }, NOW), { kind: "on" })
+  assert.deepEqual(switchOf({ state: "on", enabled: true, in_force: "on" }, NOW), { kind: "on" })
+  assert.deepEqual(switchOf({ state: "on", enabled: true, in_force: "on", remaining_seconds: 30 }, NOW), { kind: "on" })
 })
 
 test("switchOf gives an off that ends at the time of the read plus the time left", () => {
-  assert.deepEqual(switchOf({ state: "off", remaining_seconds: 272 }, NOW), { kind: "off", until: NOW + 272_000 })
+  assert.deepEqual(switchOf({ state: "off", enabled: true, in_force: "off", remaining_seconds: 272 }, NOW), {
+    kind: "off",
+    until: NOW + 272_000,
+  })
 })
 
 test("switchOf gives an off with no end when the time left is absent", () => {
-  assert.deepEqual(switchOf({ state: "off" }, NOW), { kind: "off", until: null })
-  assert.deepEqual(switchOf({ state: "off", remaining_seconds: null }, NOW), { kind: "off", until: null })
+  assert.deepEqual(switchOf({ state: "off", enabled: true, in_force: "off" }, NOW), { kind: "off", until: null })
+  assert.deepEqual(switchOf({ state: "off", enabled: true, in_force: "off", remaining_seconds: null }, NOW), {
+    kind: "off",
+    until: null,
+  })
 })
 
 // The server rounds the time left down, so an off with 0 seconds left ends
 // within the second. The switch shows on, and asks for no second read.
 test("switchOf gives on for an off with 0 seconds left", () => {
-  assert.deepEqual(switchOf({ state: "off", remaining_seconds: 0 }, NOW), { kind: "on" })
-  assert.deepEqual(switchAt(switchOf({ state: "off", remaining_seconds: 0 }, NOW), NOW), { kind: "on" })
+  assert.deepEqual(switchOf({ state: "off", enabled: true, in_force: "off", remaining_seconds: 0 }, NOW), {
+    kind: "on",
+  })
+  assert.deepEqual(
+    switchAt(switchOf({ state: "off", enabled: true, in_force: "off", remaining_seconds: 0 }, NOW), NOW),
+    { kind: "on" },
+  )
 })
 
 test("switchOf keeps a state that the console does not know", () => {
-  assert.deepEqual(switchOf({ state: laterWord("paused") }, NOW), { kind: "other", state: "paused" })
+  assert.deepEqual(switchOf({ state: laterWord("paused"), enabled: true, in_force: "off" }, NOW), {
+    kind: "other",
+    state: "paused",
+  })
 })
 
 test("switchAt turns an off at or past its end into on", () => {

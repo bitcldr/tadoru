@@ -124,8 +124,8 @@ number.
 Some settings are a list of entries, such as "Forwarding by name". Each entry is a row with its
 suffix and one line that says what it does. See "Lists of entries" below.
 
-Some lists of addresses have rows of "Allow" and "Deny", such as "Who can use the resolver" and
-"Trusted API proxies". See "Allow and deny rows" under the This node page.
+Some lists of addresses have rows of "Allow" and "Deny", such as "Who can use the resolver",
+"Trusted proxies" and "Trusted API proxies". See "Allow and deny rows" under the This node page.
 
 If the server sends a setting that the console does not know, the form shows it in the last
 tab, "Other settings". The tab shows only when there is such a setting. That tab shows the name and the value, and you cannot change them
@@ -523,11 +523,11 @@ console off. The server refuses every address in "Console address" until it serv
 
 ### Allow and deny rows
 
-"Who can use the resolver", "Who can use the encrypted resolver" and "Trusted API proxies" hold
-one row for each entry. A row has a choice of "Allow" or "Deny", and an address or a subnet, such
-as `192.168.1.0/24`. A deny row takes a range out of a wider allow row. For each client, the row
-with the longest prefix that holds the client decides. So the order of the rows does not count,
-and you cannot move a row.
+"Who can use the resolver", "Who can use the encrypted resolver", "Trusted proxies" and "Trusted
+API proxies" hold one row for each entry. A row has a choice of "Allow" or "Deny", and an address
+or a subnet, such as `192.168.1.0/24`. A deny row takes a range out of a wider allow row. For each
+client, the row with the longest prefix that holds the client decides. So the order of the rows
+does not count, and you cannot move a row.
 
 For example, these rows answer `10.1.2.1` and refuse `10.1.5.1`:
 
@@ -546,8 +546,8 @@ To change the rows:
    next row, or to "Add an entry" after the last row.
 4. Save the changes as usual. A row with no address does not go into the save. The review list
    shows each entry with "Allow" or "Deny" before it. It shows an empty list as "Nobody can use
-   the resolver.", "Nobody can use the encrypted resolver." or "The console and the API trust no
-   proxy.".
+   the resolver.", "Nobody can use the encrypted resolver.", "No proxy at an address names a
+   client in a header." or "The console and the API trust no proxy.".
 
 A new row with no address, or a space after an address, changes nothing. Alone, it counts no
 change, and the field and its tab get no mark. The row stays on the screen until a save sends that
@@ -555,8 +555,10 @@ list, or until "Read again" or another change gives a newer value of that list.
 
 With no row, the field says "No entries.". An empty list of a resolver lets nobody resolve, and
 the server answers only its own zones. "Use the default" puts back the loopback and the private
-networks. An empty "Trusted API proxies" is the default, and the console address and the API
-address then believe no client header.
+networks. An empty "Trusted proxies" or "Trusted API proxies" is the default. Then no proxy at an
+address names a client in a header to the server, and the console address and the API address
+believe no client header. A proxy on the Unix socket `doh.sock`, which "HTTP on a Unix socket" turns on, is
+always trusted. The file mode of the socket decides who that is.
 
 The server refuses rows that cannot mean what they say, and its words show under the field. The
 words name the entry, and every row has a red border, because the server names the list but not
@@ -569,14 +571,18 @@ refuses these lists:
 - A deny row inside another deny row, which denies it already.
 - A deny row whose whole range longer allow rows give back.
 
-"Trusted API proxies" takes 16 entries at most, deny rows too. A machine in this list can choose
-the address that its failed logins count under. So name the reverse proxies alone, by address or
-by their own small subnet. To trust no proxy, remove every row.
+"Trusted proxies" takes 64 entries at most, and "Trusted API proxies" 16, deny rows too. A
+machine in "Trusted proxies" can name any client in its header. So it can get past "Who can use
+the encrypted resolver", "Clients that are never blocked", the client rules and the limits of each
+client. A machine in "Trusted API proxies" can choose the address that its failed logins count
+under. So in both lists, name the reverse proxies alone, by address or by their own small subnet.
+To trust no proxy at an address, remove every row. To trust no proxy at all in "Trusted proxies",
+also turn off "HTTP on a Unix socket".
 
 The server refuses allow rows that together hold every address of IPv4 or of IPv6, such as
-`0.0.0.0/0` or `::/0`. A deny row inside them does not change that. The server does not refuse a
-wide subnet such as `2000::/3`, which holds almost every address of IPv6. Such a row lets almost
-any machine choose its address, so do not write one.
+`0.0.0.0/0` or `::/0`, in both lists. A deny row inside them does not change that. The server does
+not refuse a wide subnet such as `2000::/3`, which holds almost every address of IPv6. Such a row
+lets almost any machine choose its address, so do not write one.
 
 For example, these rows trust each machine of `192.168.1.0/28` as a proxy, but not
 `192.168.1.6`, which counts as a client itself:
@@ -584,14 +590,35 @@ For example, these rows trust each machine of `192.168.1.0/28` as a proxy, but n
 - Allow `192.168.1.0/28`
 - Deny `192.168.1.6`
 
-A change of the rows counts from the next request. A proxy that a deny row or the removal of its
-row takes out loses its open connections at their next request. Then every user behind that proxy
-counts under the address of the proxy. So one stranger behind it can use up the failed logins of
-all of them. A console that you reach through that proxy also loses its connection.
+In "Trusted proxies", "Plain HTTP addresses" refuse `192.168.1.6`. "DNS over HTTPS addresses"
+and "DNS over HTTP/3 addresses" read no header from it. In "Trusted API proxies", its failed
+logins count under its own address.
+
+A change of the rows counts from the next request. In "Trusted proxies", a proxy that a deny row
+or the removal of its row takes out loses its open connections at their next request. This holds
+on "Plain HTTP addresses" and "DNS over HTTPS addresses". Then "Plain HTTP addresses" refuse its
+new connections, and its new connections to "DNS over HTTPS addresses" meet the limit of one
+client. In "Trusted API proxies", such a proxy loses its open connections at their next request.
+Then every user behind that proxy counts under the address of the proxy. So one stranger behind it can use up the failed
+logins of all of them. A console that you reach through that proxy also loses its connection.
+
+A server build before this one took a "Trusted proxies" list that holds every address of a
+family, such as `0.0.0.0/0`. After the upgrade, a `node.toml` with such a list stops the start, so
+you fix the file by hand. A rollback to a revision that holds such a list is refused too. "A list
+of proxies the server will not take" in the troubleshooting page of the server manual gives the
+message. If you do not know the addresses of your proxies yet, write `http_trust = []` in
+`node.toml`. Then "Plain HTTP addresses" refuse every machine. "DNS over HTTPS addresses" and
+"DNS over HTTP/3 addresses" answer each machine as itself. A proxy that stays in front of them is
+then the client of every query that it carries. It meets the limits of one client, and "Who can
+use the encrypted resolver" must allow it. So name the proxies soon.
+
+A server build older than this one takes no deny row in "Trusted proxies". Before you go back to
+such a build, write the same set with allow rows alone. Do not just remove the deny rows. The
+machine that a deny row left out then becomes a trusted proxy.
 
 A viewer sees each entry on its own line, with "Allow" or "Deny" before it. An empty list says
-"Nobody can use the resolver.", "Nobody can use the encrypted resolver." or "The console and the
-API trust no proxy.".
+"Nobody can use the resolver.", "Nobody can use the encrypted resolver.", "No proxy at an address
+names a client in a header." or "The console and the API trust no proxy.".
 
 ### The settings that apply after a restart
 

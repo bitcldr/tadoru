@@ -75,9 +75,17 @@ test("each key that the helpers give has a text", () => {
     ...healthProblems(sick, 0, null).map((problem) => problem.key),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
       [3600, null].flatMap((remaining_seconds) =>
-        lineProblems({ health: { ...sick, blocking_disabled: { state, remaining_seconds } }, readAt: 0 }, 0, null).map(
-          (problem) => problem.key,
-        ),
+        lineProblems(
+          {
+            health: {
+              ...sick,
+              blocking_disabled: { state, remaining_seconds, enabled: true, in_force: "off" as const },
+            },
+            readAt: 0,
+          },
+          0,
+          null,
+        ).map((problem) => problem.key),
       ),
     ),
     ...SERIES.flatMap((series) => [series.label, series.meaning]),
@@ -116,7 +124,17 @@ test("each problem that the helpers give has its line of help", () => {
     ...lineProblems({ health: sick, readAt: 0, info }, 0, null),
     ...(["off", laterWord<BlockingState>("paused")] as const).flatMap((state) =>
       [3600, null].flatMap((remaining_seconds) =>
-        lineProblems({ health: { ...sick, blocking_disabled: { state, remaining_seconds } }, readAt: 0 }, 0, null),
+        lineProblems(
+          {
+            health: {
+              ...sick,
+              blocking_disabled: { state, remaining_seconds, enabled: true, in_force: "off" as const },
+            },
+            readAt: 0,
+          },
+          0,
+          null,
+        ),
       ),
     ),
     ...healthProblems(
