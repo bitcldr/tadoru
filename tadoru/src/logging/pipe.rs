@@ -1,39 +1,58 @@
-//! The way from a log line to standard output: a bounded queue in memory, and one thread that
-//! writes it (ADR-326).
+//! The way from a log line to standard output: a bounded queue in memory, the pipe, which the
+//! thread `log` distributes to a queue of each sink, and the thread `log-out`, which writes its
+//! queue to standard output (ADR-326, ADR-339).
 //!
-//! Each thread that logs formats its line and puts the bytes in the queue. It never waits: where
-//! the queue is full, the new line is dropped whole and counted. A reader of standard output that
-//! stops reading, such as a log driver in its blocking mode or a paused terminal, then holds the
-//! thread of the log alone, and the server, its stop and the thread of the signals go on.
+//! Each thread that logs formats its line and puts the bytes in the pipe. It never waits: where
+//! the pipe is full, the new line is dropped whole and counted. The thread `log` takes each item of
+//! the pipe and hands it to the queue of `log-out` with `try_send`, so it never waits either. A
+//! reader of standard output that stops reading, such as a log driver in its blocking mode or a
+//! paused terminal, then holds the thread `log-out` alone: its queue fills, and its lines are
+//! dropped for standard output alone and counted as `stdout_full`. The pipe, the server, its stop
+//! and the thread of the signals go on.
 //!
-//! The bytes of a line are reserved before they are copied, so the lines in the queue, the line
-//! that the thread writes and the copies being made stay inside [`BYTES`] together. The buffer in
-//! which `tracing-subscriber` formats an event, one for each thread, is outside that bound, and so
-//! are the slots of the queue, about 1.5 MiB. The target of an event, cut to [`TARGET`] bytes, is
-//! reserved with its line.
+//! Each queue has a budget of bytes. The bytes of a line are reserved in the budget of the pipe
+//! before they are copied, so the lines in the pipe, the line that `log` hands over and the copies
+//! being made stay inside its bound together. `log` moves the bytes into one shared buffer, with
+//! no copy, reserves them in the budget of the queue of `log-out`, and only then gives back the
+//! reservation of the pipe. So a stalled sink holds the bytes of its own queue, never those of the
+//! pipe. A holder frees its buffer, or drops its handle of the shared one, before it gives back
+//! the reservation, so a budget never holds less than the buffers that are alive. The buffer in
+//! which `tracing-subscriber` formats an event, one for each thread, is outside the bounds, and so
+//! are the slots of the queues and the header of the shared buffer of each line, a few dozen
+//! bytes. The target of an event, cut to [`TARGET`] bytes, is reserved with its line in the pipe.
 //!
-//! The thread writes a descriptor of its own, with no buffer in front of it, and never
+//! The thread `log-out` writes a descriptor of its own, with no buffer in front of it, and never
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
 //! process has nothing to write and cannot wait on a full standard output.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
-/// The lines that the queue holds.
+/// The lines that the pipe holds.
 const LINES: usize = 16_384;
 
-/// The bytes that the lines of the queue, the line being written and the copies being made take
+/// The bytes that the lines of the pipe, the line being handed over and the copies being made take
 /// together.
 const BYTES: usize = 8 * 1024 * 1024;
+
+/// The lines that the queue of `log-out` holds.
+const OUT_LINES: usize = 16_384;
+
+/// The bytes that the lines of the queue of `log-out` and the line being written take together.
+const OUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How often the thread `log` tries again to pass a barrier that a full queue of a sink refused.
+const RETRY: Duration = Duration::from_millis(10);
 
 /// How long a stop gives the queue to reach standard output.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
@@ -51,24 +70,32 @@ pub(super) struct Bounds {
 /// Why a line never reached standard output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Loss {
-    /// The queue had no room: its lines or its bytes were used up.
+    /// The pipe had no room: its lines or its bytes were used up, because the thread `log` did not
+    /// take them as fast as they came.
     QueueFull,
-    /// The line alone needs more than the bytes of the queue, the moment that its buffer grows
+    /// The line alone needs more than the bytes of the pipe, the moment that its buffer grows
     /// included.
     TooLarge,
     /// Standard output refused the write, or took part of it.
     WriteFailed,
-    /// The thread of the log ended, after a panic: the lines that it held, those in the queue
-    /// then, and those sent after.
+    /// The thread `log` or the thread `log-out` ended, after a panic: the lines that it held,
+    /// those in its queue then, and those sent after.
     WriterGone,
+    /// The queue of `log-out` had no room, its lines or its bytes, because standard output took
+    /// the lines slower than the log made them.
+    StdoutFull,
 }
 
+/// The number of reasons of a loss.
+const LOSSES: usize = Loss::ALL.len();
+
 impl Loss {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::QueueFull,
         Self::TooLarge,
         Self::WriteFailed,
         Self::WriterGone,
+        Self::StdoutFull,
     ];
 
     /// The word of the label `reason`.
@@ -78,6 +105,7 @@ impl Loss {
             Self::TooLarge => "too_large",
             Self::WriteFailed => "write_failed",
             Self::WriterGone => "writer_gone",
+            Self::StdoutFull => "stdout_full",
         }
     }
 
@@ -89,15 +117,15 @@ impl Loss {
 /// How a drain ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drained {
-    /// The thread wrote every line queued before the drain, and the warning of a loss, and
-    /// flushed standard output.
+    /// The thread `log-out` wrote every line queued before the drain that reached its queue, and
+    /// the warning of a loss, and flushed standard output.
     Written,
-    /// The thread reached the drain, but since the last drain a line or the warning did not reach
-    /// standard output, or the flush failed. Each lost line is counted.
+    /// The thread `log-out` reached the drain, but since the last drain a line or the warning did
+    /// not reach standard output, or the flush failed. Each lost line is counted.
     Failed,
     /// The bound passed first.
     TimedOut,
-    /// The thread of the log ended.
+    /// The thread `log` or the thread `log-out` ended.
     WriterGone,
 }
 
@@ -106,13 +134,23 @@ pub(crate) enum Drained {
 /// record of the `log` crate is its own, which the form hands over through [`with_log_target`].
 const TARGET: usize = 128;
 
-/// One item of the queue, of one of three kinds (ADR-339 point 1).
+/// One item of the pipe, of one of three kinds (ADR-339 point 1).
 enum Piece {
     /// A line of the log, with the metadata of its event.
     Event(Event),
     /// Text that is no line of the log: the setup token. It has no level, no time and no target.
+    /// It goes to standard output alone.
     Plain(Held),
-    /// Write the warning of a loss, flush the sink, then answer whether all of it was written.
+    /// Pass to each sink after the items before it. The sink writes the warning of a loss,
+    /// flushes, then answers whether all of it was written.
+    Barrier(mpsc::Sender<bool>),
+}
+
+/// One item of the queue of a sink.
+enum SinkItem {
+    /// The bytes of a line, or of the setup token.
+    Line(Share),
+    /// The barrier of a drain, as in [`Piece::Barrier`].
     Barrier(mpsc::Sender<bool>),
 }
 
@@ -130,13 +168,13 @@ pub(super) struct Meta {
 struct Event {
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the distributor of task 5 reads the metadata")
+        expect(dead_code, reason = "the ring of task 7 reads the metadata")
     )]
     meta: Meta,
     line: Held,
 }
 
-/// What the thread of the log took from the queue, for a test to read.
+/// What the thread `log` took from the pipe, for a test to read.
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Seen {
@@ -219,32 +257,138 @@ impl Budget {
     }
 }
 
-/// What the producers and the thread of the log share.
+/// The budget whose release a test holds.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Side {
+    Pipe,
+    Out,
+}
+
+/// A test holds the disposal of one line here, right after its bytes went back, to look at what
+/// is alive then.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Pause {
+    /// The release to hold, by its budget and its bytes, and whether one is held now.
+    state: Mutex<(Option<(Side, usize)>, bool)>,
+    turned: std::sync::Condvar,
+}
+
+#[cfg(test)]
+impl Pause {
+    /// Hold the next release of `bytes` in the budget `side`.
+    pub(super) fn arm(&self, side: Side, bytes: usize) {
+        lock(&self.state).0 = Some((side, bytes));
+    }
+
+    /// Wait, for 10 seconds at most, until a release is held, and say whether one is.
+    pub(super) fn held(&self) -> bool {
+        let state = lock(&self.state);
+        let (state, _) = self
+            .turned
+            .wait_timeout_while(state, Duration::from_secs(10), |state| !state.1)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1
+    }
+
+    /// Let the held release go on.
+    pub(super) fn resume(&self) {
+        lock(&self.state).1 = false;
+        self.turned.notify_all();
+    }
+
+    /// Where armed for this release, hold it until the test resumes it, for 10 seconds at most.
+    fn hold(&self, side: Side, bytes: usize) {
+        let mut state = lock(&self.state);
+        if state.0 != Some((side, bytes)) {
+            return;
+        }
+        *state = (None, true);
+        self.turned.notify_all();
+        let _ = self
+            .turned
+            .wait_timeout_while(state, Duration::from_secs(10), |state| state.1);
+    }
+}
+
+/// What the producers, the thread `log` and the thread `log-out` share.
 pub(super) struct Shared {
     /// The budget of the pipe.
     pub(super) pipe: Budget,
+    /// The budget of the queue of `log-out`.
+    pub(super) out: Budget,
     /// The lines lost since the last warning that was written, for each [`Loss`].
-    pending: [AtomicU64; 4],
+    pending: [AtomicU64; LOSSES],
     /// The lines lost since the start, for each [`Loss`]. Never reset.
-    total: [AtomicU64; 4],
+    total: [AtomicU64; LOSSES],
     /// The subscriber of a test, which runs no global one.
     #[cfg(test)]
     pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
-    /// The items that the thread of the log took, in order.
+    /// The items that the thread `log` took, in order.
     #[cfg(test)]
     pub(super) seen: Mutex<Vec<Seen>>,
+    /// The barriers that wait in the thread `log` for room in the queue of `log-out`.
+    #[cfg(test)]
+    pub(super) held_barriers: AtomicUsize,
+    /// Each line that the thread `log` handed on, and the bytes of its buffer, to count the
+    /// buffers that are alive.
+    #[cfg(test)]
+    lines: Mutex<Vec<(std::sync::Weak<Vec<u8>>, usize)>>,
+    /// The moments of a hand-over at which the line was not inside the two budgets together.
+    #[cfg(test)]
+    pub(super) uncovered: AtomicU64,
+    /// Where a test holds the disposal of a line.
+    #[cfg(test)]
+    pub(super) pause: Pause,
 }
 
 impl Shared {
-    fn new(bounds: Bounds) -> Self {
+    fn new(pipe: Bounds, out: Bounds) -> Self {
         Self {
-            pipe: Budget::new(bounds),
+            pipe: Budget::new(pipe),
+            out: Budget::new(out),
             pending: Default::default(),
             total: Default::default(),
             #[cfg(test)]
             dispatch: std::sync::OnceLock::new(),
             #[cfg(test)]
             seen: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            held_barriers: AtomicUsize::new(0),
+            #[cfg(test)]
+            lines: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            uncovered: AtomicU64::new(0),
+            #[cfg(test)]
+            pause: Pause::default(),
+        }
+    }
+
+    /// Keep a handle of `line`, of `bytes`, that does not keep it alive.
+    #[cfg(test)]
+    fn track(&self, line: &Arc<Vec<u8>>, bytes: usize) {
+        lock(&self.lines).push((Arc::downgrade(line), bytes));
+    }
+
+    /// The bytes of the buffers of the lines that are alive now.
+    #[cfg(test)]
+    pub(super) fn live(&self) -> usize {
+        lock(&self.lines)
+            .iter()
+            .filter(|(line, _)| line.strong_count() > 0)
+            .map(|&(_, bytes)| bytes)
+            .sum()
+    }
+
+    /// Count a moment of a hand-over at which the two budgets hold less than the `bytes` of the
+    /// line.
+    #[cfg(test)]
+    fn cover(&self, bytes: usize) {
+        // The pipe is read first: a line moves from the pipe to the queue of `log-out`.
+        let held = self.pipe.reserved() + self.out.reserved();
+        if held < bytes {
+            self.uncovered.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -257,6 +401,12 @@ impl Shared {
         }
     }
 
+    /// The bytes reserved now, in the pipe and in the queue of `log-out` together.
+    #[cfg(test)]
+    pub(super) fn reserved(&self) -> usize {
+        self.pipe.reserved() + self.out.reserved()
+    }
+
     fn has_pending(&self) -> bool {
         self.pending
             .iter()
@@ -264,16 +414,16 @@ impl Shared {
     }
 }
 
-/// The bytes of one line and their reservation, which goes back when this drops: after a failed
-/// send, after the write, and on an unwind of the thread of the log.
+/// The bytes of one line in the pipe and their reservation, which goes back when this drops: after
+/// a failed send, after the hand-over to the sinks, and on an unwind of the thread `log`.
 struct Held {
     bytes: Vec<u8>,
     /// The bytes reserved for the buffer, which is its whole capacity.
     reserved: usize,
     /// The bytes reserved for the target of the event, which stay until this drops.
     target: usize,
-    /// Whether the line was written or counted as lost. A line that drops unsettled was in the
-    /// queue or in a write when the thread of the log ended in a panic.
+    /// Whether the line was handed over or counted as lost. A line that drops unsettled was in the
+    /// pipe when the thread `log` ended in a panic.
     settled: bool,
     shared: Arc<Shared>,
 }
@@ -348,7 +498,7 @@ impl Held {
         Ok(())
     }
 
-    /// The line was written, or is lost for `loss`, and is counted once.
+    /// The line was handed over, or is lost for `loss`, and is counted once.
     fn settle(mut self, loss: Option<Loss>) {
         if let Some(loss) = loss {
             self.shared.lose(loss);
@@ -358,11 +508,67 @@ impl Held {
 }
 
 impl Drop for Held {
+    /// The buffer goes first and the count of a loss next, so the budget never holds less than
+    /// the buffers that are alive, and a reader that sees the bytes back sees the count too.
     fn drop(&mut self) {
-        self.shared.pipe.release(self.reserved + self.target);
+        drop(std::mem::take(&mut self.bytes));
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
         }
+        self.shared.pipe.release(self.reserved + self.target);
+        #[cfg(test)]
+        self.shared
+            .pause
+            .hold(Side::Pipe, self.reserved + self.target);
+    }
+}
+
+/// A line in the queue of `log-out`, and its reservation in the budget of that queue. The bytes
+/// are shared, so a later sink can hold the same line with no copy. The handle of the line is
+/// declared first, so it drops before the claim gives back its bytes.
+struct Share {
+    line: Arc<Vec<u8>>,
+    claim: Claim,
+}
+
+impl Share {
+    /// The line was written, or is lost for `loss`: its handle drops, then it is counted once and
+    /// its bytes go back.
+    fn settle(self, loss: Option<Loss>) {
+        let Self { line, claim } = self;
+        drop(line);
+        claim.settle(loss);
+    }
+}
+
+/// The bytes that a line holds in the budget of the queue of `log-out`, which go back when this
+/// drops: after the write, after a refused send, and on an unwind of `log-out`.
+struct Claim {
+    bytes: usize,
+    /// Whether the line was written or counted as lost. A line that drops unsettled was in the
+    /// queue or in a write when `log-out` ended in a panic.
+    settled: bool,
+    shared: Arc<Shared>,
+}
+
+impl Claim {
+    fn settle(mut self, loss: Option<Loss>) {
+        if let Some(loss) = loss {
+            self.shared.lose(loss);
+        }
+        self.settled = true;
+    }
+}
+
+impl Drop for Claim {
+    /// The count of a loss comes before the bytes go back.
+    fn drop(&mut self) {
+        if !self.settled {
+            self.shared.lose(Loss::WriterGone);
+        }
+        self.shared.out.release(self.bytes);
+        #[cfg(test)]
+        self.shared.pause.hold(Side::Out, self.bytes);
     }
 }
 
@@ -371,7 +577,7 @@ thread_local! {
     /// formatted on this thread. The event of the bridge has the target `log`.
     static LOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
 
-    /// On the thread of the log, while it writes the warning of a loss: the bytes of that warning.
+    /// On the thread `log-out`, while it writes the warning of a loss: the bytes of that warning.
     /// A line made there goes here rather than into the queue, so the warning needs no room in it.
     static DIRECT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
@@ -388,8 +594,8 @@ pub(super) fn with_log_target<T>(target: Option<String>, format: impl FnOnce() -
     done
 }
 
-/// The queue to standard output, which both forms of the log write to. A clone is another handle
-/// to the same queue.
+/// The pipe of the log, which both forms of the log write to. A clone is another handle to the
+/// same pipe.
 #[derive(Clone)]
 pub(crate) struct Pipe {
     shared: Arc<Shared>,
@@ -397,9 +603,9 @@ pub(crate) struct Pipe {
 }
 
 impl Pipe {
-    /// Start the thread of the log, which writes standard output. Where it cannot start, the start
-    /// of the server fails, because a log that writes on the thread of each line is what this
-    /// replaces.
+    /// Start the thread `log`, which distributes the pipe, and the thread `log-out`, which writes
+    /// standard output. Where either cannot start, the start of the server fails, because a log
+    /// that writes on the thread of each line is what this replaces.
     pub(crate) fn start() -> io::Result<Self> {
         #[cfg(debug_assertions)]
         if std::env::var_os("TADORU_TEST_FAIL_LOG_WRITER").is_some() {
@@ -410,21 +616,48 @@ impl Pipe {
                 lines: LINES,
                 bytes: BYTES,
             },
+            Bounds {
+                lines: OUT_LINES,
+                bytes: OUT_BYTES,
+            },
             Output::of_stdout()?,
         )
     }
 
     pub(super) fn with_bounds<W: Write + Send + 'static>(
-        bounds: Bounds,
+        pipe: Bounds,
+        out: Bounds,
         sink: W,
     ) -> io::Result<Self> {
-        let (sender, receiver) = mpsc::sync_channel(bounds.lines);
-        let shared = Arc::new(Shared::new(bounds));
-        let writing = Arc::clone(&shared);
+        let (this, receiver) = Self::unstarted(pipe, out);
+        this.spawn(receiver, sink)?;
+        Ok(this)
+    }
+
+    /// The pipe with no thread to take its items yet, and the end that [`Pipe::spawn`] reads.
+    fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>) {
+        let (sender, receiver) = mpsc::sync_channel(pipe.lines);
+        let shared = Arc::new(Shared::new(pipe, out));
+        (Self { shared, sender }, receiver)
+    }
+
+    /// Start `log-out`, which writes `sink`, then `log`, which takes the items of `receiver`. Where
+    /// `log` cannot start, the end of the queue of `log-out` drops with it, and `log-out` ends.
+    fn spawn<W: Write + Send + 'static>(
+        &self,
+        receiver: Receiver<Piece>,
+        sink: W,
+    ) -> io::Result<()> {
+        let (handing, taking) = mpsc::sync_channel(self.shared.out.bounds.lines);
+        let writing = Arc::clone(&self.shared);
+        std::thread::Builder::new()
+            .name("log-out".to_string())
+            .spawn(move || write_out(&taking, &writing, sink))?;
+        let distributing = Arc::clone(&self.shared);
         std::thread::Builder::new()
             .name("log".to_string())
-            .spawn(move || write_pieces(&receiver, &writing, sink))?;
-        Ok(Self { shared, sender })
+            .spawn(move || distribute(&receiver, &distributing, &handing))?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -432,10 +665,10 @@ impl Pipe {
         &self.shared
     }
 
-    /// Put `text` in the queue as it is, outside the log: no level, no time, no filter and no
+    /// Put `text` in the pipe as it is, outside the log: no level, no time, no filter and no
     /// form. The setup token on a terminal takes this way, so it never enters the log, and the
-    /// thread of the log stays the one writer of standard output. A full queue drops it, as it
-    /// drops a line.
+    /// thread `log-out` stays the one writer of standard output. The thread `log` hands it to
+    /// standard output alone. A full queue drops it, as it drops a line.
     pub(crate) fn print(&self, text: &str) {
         let mut line = self.make_writer();
         let _ = line.write_all(text.as_bytes());
@@ -461,9 +694,9 @@ impl Pipe {
         }
     }
 
-    /// Wait until the thread of the log wrote every line queued before this call, and the warning
-    /// of a loss, or until `bound` passes. One deadline covers the wait for room in the queue and
-    /// the wait for the answer. It never joins the thread, so a thread held in a write cannot hold
+    /// Wait until the thread `log-out` wrote every line queued before this call, and the warning
+    /// of a loss, or until `bound` passes. One deadline covers the wait for room in the pipe and
+    /// the wait for the answer. It never joins a thread, so a thread held in a write cannot hold
     /// it longer.
     pub(crate) fn drain(&self, bound: Duration) -> Drained {
         let deadline = Instant::now() + bound;
@@ -490,7 +723,7 @@ impl Pipe {
         }
     }
 
-    /// Hand the line in `held` to the thread of the log, or count it as lost. A `meta` makes it an
+    /// Hand the line in `held` to the thread `log`, or count it as lost. A `meta` makes it an
     /// event, and none makes it plain text.
     fn send(&self, held: Held, meta: Option<Meta>) {
         if held.bytes.is_empty() {
@@ -514,7 +747,7 @@ impl Pipe {
 }
 
 /// A [`Pipe`] that drains at its drop, for at most its bound, so each way out of the start writes
-/// what waits in the queue: a return, an error and an unwind ([`Pipe::drain_at_drop`]).
+/// what waits in the queues: a return, an error and an unwind ([`Pipe::drain_at_drop`]).
 pub(crate) struct DrainAtDrop {
     pipe: Pipe,
     bound: Duration,
@@ -533,16 +766,16 @@ pub(crate) struct Line<'a> {
 }
 
 enum State {
-    /// A line for the thread of the log: the metadata of its event, or none for plain text.
+    /// A line for the thread `log`: the metadata of its event, or none for plain text.
     Queued(Held, Option<Meta>),
-    /// On the thread of the log, while it writes the warning of a loss.
+    /// On the thread `log-out`, while it writes the warning of a loss.
     Direct(Vec<u8>),
     /// Refused and counted, so the rest of the event is dropped too.
     Refused,
 }
 
 impl Pipe {
-    /// Whether this thread is the thread of the log, writing the warning of a loss.
+    /// Whether this thread is the thread `log-out`, writing the warning of a loss.
     fn is_direct() -> bool {
         DIRECT.with(|direct| direct.try_borrow().is_ok_and(|buffer| buffer.is_some()))
     }
@@ -615,7 +848,7 @@ impl Drop for Line<'_> {
     }
 }
 
-/// Standard output as the thread of the log writes it, or standard error as the thread of
+/// Standard output as the thread `log-out` writes it, or standard error as the thread of
 /// [`super::Errors`] writes it.
 pub(super) enum Output {
     /// A descriptor of its own, written with no buffer.
@@ -688,7 +921,7 @@ impl Write for Output {
     }
 }
 
-/// The sink of the thread of the log, whether its last write stopped part way, and whether a write
+/// The sink of the thread `log-out`, whether its last write stopped part way, and whether a write
 /// failed since the last drain.
 struct Out<W> {
     sink: W,
@@ -736,16 +969,6 @@ impl<W: Write> Out<W> {
     }
 }
 
-/// Write one line, and the warning of a loss where one waits and the queue has room.
-fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, held: Held) {
-    shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
-    let failed = out.write(&held.bytes).is_err();
-    held.settle(failed.then_some(Loss::WriteFailed));
-    if shared.has_pending() && shared.pipe.has_room() {
-        report(shared, out);
-    }
-}
-
 #[cfg(test)]
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -753,26 +976,133 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The thread of the log: write each piece in the order of the queue, until every handle is gone.
-fn write_pieces<W: Write>(receiver: &Receiver<Piece>, shared: &Shared, sink: W) {
+/// The thread `log`: hand each item of the pipe to its sinks, in the order of the pipe, until
+/// every handle is gone. It never waits on a sink: a sink queue that is full drops the line for
+/// that sink alone, and a barrier that it refuses waits here, ahead of the later items, and is
+/// tried again every [`RETRY`] (ADR-339 point 2).
+fn distribute(receiver: &Receiver<Piece>, shared: &Arc<Shared>, out: &SyncSender<SinkItem>) {
+    let mut barriers = VecDeque::new();
+    loop {
+        let piece = match barriers.is_empty() {
+            true => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            false => receiver.recv_timeout(RETRY),
+        };
+        match piece {
+            Ok(Piece::Event(event)) => {
+                #[cfg(test)]
+                lock(&shared.seen).push(Seen::Event(event.meta));
+                hand(shared, &mut barriers, out, event.line);
+            }
+            Ok(Piece::Plain(held)) => {
+                #[cfg(test)]
+                lock(&shared.seen).push(Seen::Plain);
+                hand(shared, &mut barriers, out, held);
+            }
+            Ok(Piece::Barrier(ack)) => {
+                barriers.push_back(ack);
+                pass(&mut barriers, out);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                pass(&mut barriers, out);
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        #[cfg(test)]
+        shared
+            .held_barriers
+            .store(barriers.len(), Ordering::Relaxed);
+    }
+}
+
+/// Pass the barriers that wait to the queue of `log-out`, in order, while it takes them, and say
+/// whether none waits after. A barrier of a sink that is gone drops, so its drain hears that the
+/// writer is gone.
+fn pass(barriers: &mut VecDeque<mpsc::Sender<bool>>, out: &SyncSender<SinkItem>) -> bool {
+    while let Some(ack) = barriers.pop_front() {
+        match out.try_send(SinkItem::Barrier(ack)) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(item)) => {
+                if let SinkItem::Barrier(ack) = item {
+                    barriers.push_front(ack);
+                }
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Hand the line of `held` to the queue of `log-out`, behind the barriers that wait, then give
+/// back its reservation in the pipe. The bytes move into a shared buffer, with no copy, and are
+/// reserved in the budget of that queue first. Where the barriers still wait, the budget is used
+/// up, or the queue is full, the line is lost for standard output, as `stdout_full`.
+fn hand(
+    shared: &Arc<Shared>,
+    barriers: &mut VecDeque<mpsc::Sender<bool>>,
+    out: &SyncSender<SinkItem>,
+    mut held: Held,
+) {
+    shared.pipe.queued.fetch_sub(1, Ordering::Relaxed);
+    let bytes = std::mem::take(&mut held.bytes);
+    let size = bytes.capacity();
+    let line = Arc::new(bytes);
+    #[cfg(test)]
+    {
+        shared.track(&line, size);
+        shared.cover(size);
+    }
+    if !pass(barriers, out) || shared.out.reserve(size, 0).is_err() {
+        // The buffer goes before the count, and both before the reservation of the pipe.
+        drop(line);
+        shared.lose(Loss::StdoutFull);
+    } else {
+        #[cfg(test)]
+        shared.cover(size);
+        let share = Share {
+            line,
+            claim: Claim {
+                bytes: size,
+                settled: false,
+                shared: Arc::clone(shared),
+            },
+        };
+        shared.out.queued.fetch_add(1, Ordering::Relaxed);
+        let (item, loss) = match out.try_send(SinkItem::Line(share)) {
+            Ok(()) => return held.settle(None),
+            Err(TrySendError::Full(item)) => (item, Loss::StdoutFull),
+            Err(TrySendError::Disconnected(item)) => (item, Loss::WriterGone),
+        };
+        shared.out.queued.fetch_sub(1, Ordering::Relaxed);
+        if let SinkItem::Line(share) = item {
+            share.settle(Some(loss));
+        }
+    }
+    // Each sink has the line or its refusal, so the reservation of the pipe goes back.
+    held.settle(None);
+}
+
+/// Write one line, and the warning of a loss where one waits and the queue has room.
+fn write_line<W: Write>(shared: &Shared, out: &mut Out<W>, share: Share) {
+    shared.out.queued.fetch_sub(1, Ordering::Relaxed);
+    let failed = out.write(&share.line).is_err();
+    share.settle(failed.then_some(Loss::WriteFailed));
+    if shared.has_pending() && shared.out.has_room() {
+        report(shared, out);
+    }
+}
+
+/// The thread `log-out`: write each item of its queue to standard output, in order, until the
+/// thread `log` is gone.
+fn write_out<W: Write>(receiver: &Receiver<SinkItem>, shared: &Shared, sink: W) {
     let mut out = Out {
         sink,
         cut: false,
         failed: false,
     };
-    while let Ok(piece) = receiver.recv() {
-        match piece {
-            Piece::Event(event) => {
-                #[cfg(test)]
-                lock(&shared.seen).push(Seen::Event(event.meta));
-                write_line(shared, &mut out, event.line);
-            }
-            Piece::Plain(held) => {
-                #[cfg(test)]
-                lock(&shared.seen).push(Seen::Plain);
-                write_line(shared, &mut out, held);
-            }
-            Piece::Barrier(ack) => {
+    while let Ok(item) = receiver.recv() {
+        match item {
+            SinkItem::Line(share) => write_line(shared, &mut out, share),
+            SinkItem::Barrier(ack) => {
                 report(shared, &mut out);
                 let flushed = out.sink.flush().is_ok();
                 // Both are read, so a failure is said at one drain, the one after it.
@@ -787,7 +1117,12 @@ fn write_pieces<W: Write>(receiver: &Receiver<Piece>, shared: &Shared, sink: W) 
 /// the level and the targets of the log. The count goes down only by what a written warning
 /// names, so a warning that the filter hides or that fails to write leaves it for the next one.
 fn report<W: Write>(shared: &Shared, out: &mut Out<W>) {
-    let named = [Loss::QueueFull, Loss::TooLarge, Loss::WriteFailed];
+    let named = [
+        Loss::StdoutFull,
+        Loss::QueueFull,
+        Loss::TooLarge,
+        Loss::WriteFailed,
+    ];
     let counts = named.map(|loss| shared.pending[loss.index()].load(Ordering::Relaxed));
     if counts.iter().all(|&count| count == 0) {
         return;
@@ -799,22 +1134,25 @@ fn report<W: Write>(shared: &Shared, out: &mut Out<W>) {
     });
     let warn = || {
         tracing::warn!(
-            queue_full = counts[0],
-            too_large = counts[1],
-            write_failed = counts[2],
+            stdout_full = counts[0],
+            queue_full = counts[1],
+            too_large = counts[2],
+            write_failed = counts[3],
             "the log dropped lines, because standard output did not take them"
         );
     };
-    // A test runs its subscriber on its own threads, and hands it to the queue.
+    // A test runs its subscriber on its own threads, and hands it to the pipe. A test with no
+    // subscriber writes no warning. A warning sent there, on a thread with no subscriber, can
+    // register its callsite while `tracing` keeps one subscriber alone, which caches the callsite
+    // as never enabled and hides the warning of the tests after it.
     #[cfg(test)]
     {
-        match shared
+        if let Some(dispatch) = shared
             .dispatch
             .get()
             .and_then(tracing::dispatcher::WeakDispatch::upgrade)
         {
-            Some(dispatch) => tracing::dispatcher::with_default(&dispatch, warn),
-            None => warn(),
+            tracing::dispatcher::with_default(&dispatch, warn);
         }
     }
     #[cfg(not(test))]

@@ -130,7 +130,9 @@ a thread that logs --try_send--> Pipe (16,384 items, 8 MiB) --> log (never waits
 - The reasons of `dns_log_dropped_total` gain `stdout_full`, `file_full`, `file_write_failed` and
   `ring_busy`. `queue_full` and `too_large` stay the reasons of the pipe. `write_failed` stays the
   failure of standard output. A new label was rejected, because it changes the series that a
-  dashboard reads.
+  dashboard reads. Each reason comes with its sink, so the page never shows a reason that nothing
+  counts: `stdout_full` with task 5b, `ring_busy` with task 7, `file_full` and `file_write_failed`
+  with tasks 9 and 10.
 - The count of a stalled standard output moves (review LG-A-013). Today a reader of standard output
   that stops reading fills the pipe, and its lines count as `queue_full`. After this feature they
   count as `stdout_full`, and `queue_full` counts only a pipe that the distributor cannot drain. So
@@ -148,13 +150,15 @@ budget of its own:
 
 1. A thread that logs reserves the bytes of its line in the budget of the pipe, as today (`Held`),
    and for an event the bytes of its target too, which the target cut to 128 bytes bounds.
-2. The thread `log` moves the octets into one `Arc<Vec<u8>>`, with no copy. Before it hands the
-   line to a sink queue, it reserves the length of the line in the budget of that queue. A
-   reservation that fails drops the line for that sink, and counts it.
+2. The thread `log` moves the octets into one `Arc<Vec<u8>>`, with no copy. Before it hands the line
+   to a sink queue, it reserves the capacity of the line, which equals the length after
+   `reserve_exact`, in the budget of that queue. A reservation that fails drops the line for that
+   sink, and counts it.
 3. Once each sink has its line or its refusal, the thread `log` releases the reservation of the
    pipe. So the budget of the pipe never waits for a stalled sink.
 4. A sink releases its reservation after its write, after a refusal of the write, and on an unwind
-   of its thread, through `Drop`.
+   of its thread, through `Drop`. It frees its buffer, or drops its handle of the shared one, first,
+   and counts a loss before the bytes go back (reviews LO-C-001 and LO-C-002).
 5. A line of up to 64 KiB goes into the ring as the same `Arc`. A longer line goes into the ring as
    a fresh allocation of its first 64 KiB, cut on a character, with the mark `[cut at 64 KiB]`. So
    the ring never pins a long line that the sinks have written. The ring counts the octets of what
@@ -194,6 +198,10 @@ the stop, or 500 milliseconds from a second signal, whichever comes first.
    stop does not wait for it.
 
 The lines that still wait at the exit are lost, as today.
+
+Until task 6 brings the control slots, a barrier that the full queue of `log-out` refuses waits in
+the thread `log`, ahead of the later items, which that queue then drops as `stdout_full`. The
+thread tries the barrier again every 10 ms and at each new item, so it never waits for the sink.
 
 ### The ring (review LG-P-002)
 
@@ -884,7 +892,7 @@ top. The estimate of each is in brackets.
       such in `Shared`, with no change of behavior, so the distributor of 5b adds a second budget
       and no move of code (review LO-C-003). Tests: control: every test of the pipe passes, with
       the new names [about 100]
-- [ ] 5b. `tadoru`: the distributor and `log-out`, with its queue, its budget, the handoff of the
+- [x] 5b. `tadoru`: the distributor and `log-out`, with its queue, its budget, the handoff of the
       reservations and the new reasons of `dns_log_dropped_total`. `manual/observability.md`, with
       an alert for each reason, and `manual/troubleshooting.md` (review LG-A-013). Tests:
       - a standard output that stops reading: its lines drop as `stdout_full`, the thread `log` does

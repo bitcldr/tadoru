@@ -4586,18 +4586,23 @@ The log drops a line rather than wait for a reader of standard output that does 
 dropped some, it says so in one line, once the reader takes lines again:
 
 ```
-WARN tadoru::logging::pipe: the log dropped lines, because standard output did not take them queue_full=120 too_large=0 write_failed=0
+WARN tadoru::logging::pipe: the log dropped lines, because standard output did not take them stdout_full=120 queue_full=0 too_large=0 write_failed=0
 ```
 
-`queue_full` counts the lines that found the queue full. `too_large` counts a line larger than the
+`stdout_full` counts the lines that found the queue of standard output full, because its reader
+took them too slowly or not at all. `queue_full` counts the lines that found the first queue of
+the log full, because the thread that empties it did not keep up, which is a machine short of
+processor time. A stalled standard output counted as `queue_full` before `stdout_full` came, so an
+alert on `queue_full` for it moves to `stdout_full`. `too_large` counts a line larger than the
 whole queue, 8 MiB. `write_failed` counts a line that standard output refused, such as a pipe with
-no reader. A level that hides warnings hides this line too, and the count waits for the next line
+no reader. The line says "standard output" for every reason, and it also counts `queue_full` and
+`too_large`, which are lost before standard output. A level that hides warnings hides this line too, and the count waits for the next line
 that shows. The counter `dns_log_dropped_total` counts the same lines by `reason`, and it counts
 while standard output is blocked, when no line can say so. Look at what reads standard output: the journal, the log driver of the container, or a
 terminal that is paused or scrolled back.
 
-A start that cannot start the thread of the log stops at once, before it binds a socket or writes
-a file, with exit status 1:
+A start that cannot start a thread of the log, `log` or `log-out`, stops at once, before it binds
+a socket or writes a file, with exit status 1:
 
 ```
 tadoru: the log cannot start its writer: <error>
