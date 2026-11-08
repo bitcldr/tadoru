@@ -404,12 +404,19 @@ pub(crate) fn forwarding(
 
 /// A recursion access list that holds every client, of either family.
 pub(crate) fn everybody() -> tadoru_core::Recursion {
-    tadoru_core::Recursion::of(
-        ["0.0.0.0/0", "::/0"]
-            .iter()
-            .map(|text| dns_proto::IpNet::parse(text).expect("a range"))
-            .collect(),
-    )
+    allowing(&["0.0.0.0/0", "::/0"])
+}
+
+/// A recursion access list of the allow entries `ranges`, which the test holds to be one that
+/// [`tadoru_core::AccessList::new`] reads. An empty `ranges` resolves for nobody.
+pub(crate) fn allowing(ranges: &[&str]) -> tadoru_core::Recursion {
+    let entries = ranges
+        .iter()
+        .map(|text| {
+            tadoru_core::AccessEntry::allow(dns_proto::IpNet::parse(text).expect("a range"))
+        })
+        .collect();
+    tadoru_core::Recursion::of(tadoru_core::AccessList::new(entries).expect("a list"))
 }
 
 /// Whether this machine has IPv6 loopback. A test that needs it says so and passes where it

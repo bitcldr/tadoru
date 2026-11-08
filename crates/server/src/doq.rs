@@ -1363,10 +1363,8 @@ mod tests {
         service.reload(
             1,
             pipeline::Settings {
-                recursion: tadoru_core::Recursion::of(Vec::new()),
-                encrypted_recursion: tadoru_core::Recursion::of(vec![
-                    dns_proto::IpNet::parse("127.0.0.1/32").unwrap(),
-                ]),
+                recursion: crate::testing::allowing(&[]),
+                encrypted_recursion: crate::testing::allowing(&["127.0.0.1/32"]),
                 forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
                 ..pipeline::Settings::default()
             },

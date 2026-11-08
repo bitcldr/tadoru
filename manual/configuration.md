@@ -172,8 +172,9 @@ session of DNS over TLS or DNS over HTTPS resumes for 12 hours at most
 | `encrypted_allow_recursion` | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries | Which clients this server resolves for over an encrypted transport |
 
 This list replaces `allow_recursion` for a query that arrives over TLS. It reads the same entries,
-and every other rule of [Who gets recursion](#who-gets-recursion) stays. A phone outside the house
-arrives from an address that nobody knows in advance, so it needs `["0.0.0.0/0", "::/0"]` here.
+deny entries too, and every other rule of [Who gets recursion](#who-gets-recursion) stays. A phone
+outside the house arrives from an address that nobody knows in advance, so it needs
+`["0.0.0.0/0", "::/0"]` here.
 
 That value gives any stranger who connects the resolver, the blocking and your local zones. The
 rate limits still apply. Nobody can forge a source address through it, because TLS needs the TCP
@@ -430,6 +431,44 @@ named twice is refused as well. So is an IPv4 entry written as an IPv6 one, such
 nothing. `::/96` and each range inside it, such as `::/120`, write IPv4 addresses that way too,
 and are refused. An entry that holds nothing but `::` and `::1`, such as `::/127`, is read. An
 empty list resolves for nobody, which leaves a server that answers its own zones alone.
+
+An entry that starts with `!` is a deny entry. It takes an address or a subnet out of a wider
+entry. For each client, the entry with the longest prefix that holds the client decides, so the
+order of the entries does not count:
+
+```toml
+allow_recursion = ["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]
+```
+
+Here every address of `10.0.0.0/8` gets recursion, except those of `10.1.0.0/16`. Inside that,
+`10.1.2.0/24` gets it again. So `10.2.0.1` and `10.1.2.1` are answered, and `10.1.5.1` gets
+REFUSED. A client address in the IPv4-mapped form, such as `::ffff:10.1.5.1`, which a proxy can
+name, is read as `10.1.5.1`. So it cannot get past a deny entry that way.
+
+A deny entry meets every rule of an entry above, and the limit of 64 counts both kinds. The server
+also refuses a list where an entry cannot mean what it says:
+
+- The same range as an allow entry and as a deny entry, such as `"10.1.0.0/16"` and
+  `"!10.1.0.0/16"`. Neither can decide. Keep one of the two.
+- A list of deny entries alone. It allows nobody, which `allow_recursion = []` says plainly.
+- A deny entry that no allow entry holds, such as `"!192.168.0.0/16"` beside `"10.0.0.0/8"` alone.
+  It denies nothing.
+- A deny entry whose nearest wider entry is another deny entry, which denies it already. A deny
+  inside an allow that lies inside a deny is read: in `["10.0.0.0/8", "!10.1.0.0/16",
+  "10.1.2.0/24", "!10.1.2.0/25"]` the last entry takes `10.1.2.0/25` back out of `10.1.2.0/24`.
+- A deny entry whose whole range longer allow entries give back, such as `"!10.1.0.0/16"` with
+  `"10.1.0.0/17"` and `"10.1.128.0/17"`. Removing it changes nothing.
+
+A wrong range is the usual cause of each of them.
+[Troubleshooting](troubleshooting.md#a-recursion-list-the-server-will-not-take) gives each message.
+
+A build older than this one takes no deny entry. It reads `!10.1.0.0/16` as text that is not an
+address, so it refuses `node.toml` and does not start. Before you install an older build, remove
+every entry that starts with `!` from both lists, for example with `tadoru config edit`.
+
+An ANAME whose target a `[[forward]]` or a stub zone answers needs the `query_from` of its zone
+inside this list. That check reads the list with its deny entries applied, so a denied subnet
+inside that `query_from` is a hole, and the ANAME is refused ([Zones](zones.md)).
 
 Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
 internet, and both together open it to every client of either kind. The server accepts them,
@@ -1246,8 +1285,8 @@ writes it as its RNAME, a name whose first label is the local part with each dot
 mailbox outside ASCII are refused, because a domain name has no plain form for them.
 
 `name_server` has no default: no name is right for every network, and a wrong NS set breaks a
-public zone. `query_from` takes addresses and subnets, as `allow_recursion` does. An entry named
-twice is refused.
+public zone. `query_from` takes addresses and subnets, as `allow_recursion` does, but no deny entry:
+an entry that starts with `!` is refused here. An entry named twice is refused.
 
 `query_from` here is the fallback. It covers every zone of yours under `zones/` whose `zone.toml`
 names no `query_from` of its own. A zone that names one follows its own list

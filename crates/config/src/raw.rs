@@ -138,14 +138,17 @@ pub struct Node {
     /// Whether this node answers `_dns.resolver.arpa` with its encrypted endpoints, where
     /// `tls_server_name` names it. `true` by default.
     pub advertise_encrypted: Option<bool>,
-    /// Which clients this server resolves for. An address or a subnet per entry, and a query
-    /// from anywhere else is answered REFUSED. The default is loopback and the private ranges.
-    /// An empty list resolves for nobody, which is a server that answers its own zones alone.
+    /// Which clients this server resolves for. An address or a subnet per entry, up to 64, and a
+    /// query from anywhere else is answered REFUSED. An entry that starts with `!`, such as
+    /// `!10.1.0.0/16`, denies its range inside a wider entry, and the entry with the longest
+    /// prefix that holds a client decides. The default is loopback and the private ranges. An
+    /// empty list resolves for nobody, which is a server that answers its own zones alone.
     pub allow_recursion: Option<Vec<String>>,
     /// Which clients this server resolves for when a query arrives encrypted, over TLS. It
-    /// replaces `allow_recursion` for those queries alone. The same entries and the same default:
-    /// loopback and the private ranges. A phone outside the house needs `["0.0.0.0/0", "::/0"]`,
-    /// which gives any stranger who connects the resolver, the blocking and the local zones.
+    /// replaces `allow_recursion` for those queries alone. The same entries, deny entries too,
+    /// and the same default: loopback and the private ranges. A phone outside the house needs
+    /// `["0.0.0.0/0", "::/0"]`, which gives any stranger who connects the resolver, the blocking
+    /// and the local zones.
     pub encrypted_allow_recursion: Option<Vec<String>>,
     /// Clients no rate limit applies to, such as a monitoring box that asks every name every
     /// minute. An address or a subnet per entry, up to 64, and empty by default.

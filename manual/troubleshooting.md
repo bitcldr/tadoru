@@ -1704,7 +1704,8 @@ clients that this server does not resolve for. A forward or a stub answers only 
 addresses would go to every client of the owner's zone. So the `query_from` of the owner's zone,
 from its `zone.toml` or else from `[zones]`, must lie inside `allow_recursion` of `node.toml`. Where
 this node has an encrypted listener, it must lie inside `encrypted_allow_recursion` too. The
-networks of a list count together, so two halves of a network hold that network. A target at or
+networks of a list count together, so two halves of a network hold that network. A deny entry of a
+list counts too: a denied subnet inside the `query_from` is a hole, and the target is refused. A target at or
 below a delegation of your zones, or in a zone that this server serves itself such as `home.arpa`,
 counts by the forward or the stub zone that answers it. With the defaults, `query_from` holds every
 address and `allow_recursion` holds the private ranges, so such a target is refused:
@@ -3509,6 +3510,32 @@ internet routes. Behind one public address, which is most houses, your clients a
 addresses, which no option carries, and the answer does not change. The counter
 `dns_ecs_sent_total` counts the queries that carried the option, and
 `dns_ecs_unsupported_total` counts the servers that answered without it.
+
+## A recursion list the server will not take
+
+`allow_recursion` and `encrypted_allow_recursion` in `node.toml` are checked when the file is read,
+by `tadoru config validate`, and by a `PATCH` of `/api/node`. A refusal names the setting. A change
+that the running server refuses leaves the last good configuration serving. At the start, a refused
+`node.toml` stops the start, and the server does not run until you fix the list:
+
+```
+tadoru: ./data/config/node.toml, setting allow_recursion: !192.168.0.0/16 lies inside no allow entry, so it denies nothing that the list allows. A deny entry takes a range away from a wider allow entry
+```
+
+An entry that starts with `!` is a deny entry ([Configuration](configuration.md#who-gets-recursion)).
+
+| The refusal says                                    | What to change                                                       |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| `holds 65 entries, and this file carries 64`        | Write wider ranges. The limit counts allow and deny entries          |
+| `is not an address or a subnet`                     | Write `!10.1.0.0/16`: no space after `!`, no bit past the prefix     |
+| `writes an IPv4 address as an IPv6 one`             | Write the IPv4 form. A client of it arrives as an IPv4 address       |
+| `::/96 or a range inside it`                        | Write the IPv4 form of the range                                     |
+| `is named twice`                                    | Delete one of the two entries                                        |
+| `is both allowed and denied`                        | Keep the allow entry or the deny entry of that range, not both       |
+| `every entry is a deny entry`                       | Add the wider ranges to allow, or write `[]` to resolve for nobody   |
+| `lies inside no allow entry`                        | Fix the range of the deny entry, or allow a range that holds it      |
+| `which denies it already`                           | Delete the inner deny entry                                          |
+| `longer entries decide every address of`            | Delete the deny entry, or the longer allow entries that fill it      |
 
 ## A client this server does not resolve for
 

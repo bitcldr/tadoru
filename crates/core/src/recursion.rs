@@ -4,6 +4,8 @@ use std::net::IpAddr;
 
 use dns_proto::IpNet;
 
+use crate::access::{AccessEntry, AccessList};
+
 /// The clients this server does work for.
 ///
 /// Recursion means asking somebody else a question on a client's behalf, and answering from what
@@ -14,13 +16,17 @@ use dns_proto::IpNet;
 /// A name in a local zone is not in this list's way. This server holds that data, so answering it
 /// costs nothing and hides nothing (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
 ///
+/// It holds an [`AccessList`], so an entry can deny a range inside a wider allowed one, and the
+/// entry with the longest prefix decides (ADR-342). `allow_recursion` and
+/// `encrypted_allow_recursion` take the same entries (ADR-060).
+///
 /// In `core` because `config` checks a written list, `pipeline` asks whether a client is in it,
 /// and neither crate can depend on the other. It is a separate value from the
 /// subnets of the client table, and the two mean different things. The client table says who a
 /// client is, and this says what this server will do for them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recursion {
-    allowed: Vec<IpNet>,
+    list: AccessList,
 }
 
 impl Recursion {
@@ -51,49 +57,56 @@ impl Recursion {
         "fc00::/7",
     ];
 
-    /// The clients these ranges hold, and nobody else.
+    /// The clients that `list` allows, and nobody else.
     ///
     /// An empty list resolves for nobody. That is a server an operator can still use for its own
     /// zones, and it is what `allow_recursion = []` asks for.
     #[must_use]
-    pub fn of(allowed: Vec<IpNet>) -> Self {
-        Self { allowed }
+    pub fn of(list: AccessList) -> Self {
+        Self { list }
     }
 
     /// Whether this server resolves names for this client.
     ///
-    /// One pass over a handful of ranges, which is the shape the client table uses for its subnet
-    /// selectors. The list is short and read once per query that needs it, so nothing is sorted or
-    /// indexed here.
-    ///
-    /// A client of one family is never inside a range of the other, the IPv4-mapped form included.
-    /// The configuration is what keeps that from refusing a client who belongs: it takes no mapped
-    /// listen address, so no socket reports its peers in the mapped form.
+    /// The entry with the longest prefix that holds the client decides ([`AccessList::allows`]).
+    /// The client is read in its canonical form, so `::ffff:10.0.0.5` is `10.0.0.5`, and an
+    /// IPv4-mapped address cannot slip past a deny entry. No listener is a mapped address, so a
+    /// socket reports its peers in one family, and the rule matters for a client that a proxy
+    /// names.
     #[must_use]
     pub fn allows(&self, client: IpAddr) -> bool {
-        self.allowed.iter().any(|range| range.contains(client))
+        self.list.allows(client)
     }
 
-    /// The ranges, in the order they were written.
+    /// Each entry with its sign, in the order it was written. The writer of `node.toml` writes
+    /// these back, so a deny entry survives each write of a generation.
     #[must_use]
-    pub fn allowed(&self) -> &[IpNet] {
-        &self.allowed
+    pub fn entries(&self) -> &[AccessEntry] {
+        self.list.entries()
+    }
+
+    /// Whether the clients this list allows hold every address of each of `nets`, deny entries
+    /// applied ([`AccessList::covers`]). The two checks of an ANAME ask this of the `query_from`
+    /// of a zone (`09-authoritative-zones/03-aname.md`), so a denied subnet inside it is a hole.
+    #[must_use]
+    pub fn covers(&self, nets: &[IpNet]) -> bool {
+        self.list.covers(nets)
     }
 }
 
 impl Default for Recursion {
     /// [`Recursion::DEFAULTS`], which is what a file that names nothing gives.
     ///
-    /// A range this build cannot read is left out rather than a panic. The test below holds every
+    /// A range this build cannot read, or a list that [`AccessList::new`] refuses, gives the
+    /// empty list rather than a panic, which resolves for nobody. The test below holds every
     /// default to this, so a typo in that list fails the build instead of quietly shrinking what a
     /// first start answers.
     fn default() -> Self {
-        Self::of(
-            Self::DEFAULTS
-                .iter()
-                .filter_map(|text| IpNet::parse(text))
-                .collect(),
-        )
+        let entries = Self::DEFAULTS
+            .iter()
+            .filter_map(|text| AccessEntry::parse(text))
+            .collect();
+        Self::of(AccessList::new(entries).unwrap_or_default())
     }
 }
 
@@ -104,11 +117,12 @@ mod tests {
 
     /// Every default range is one this build reads.
     ///
-    /// `Default` drops what it cannot parse, so the count is the assertion that matters.
+    /// `Default` drops what it cannot parse, and gives the empty list for one that
+    /// [`AccessList::new`] refuses, so the count is the assertion that matters.
     #[test]
     fn every_default_range_is_read() {
         let recursion = Recursion::default();
-        assert_eq!(recursion.allowed().len(), Recursion::DEFAULTS.len());
+        assert_eq!(recursion.entries().len(), Recursion::DEFAULTS.len());
     }
 
     /// Every default range reads back as it is written.
@@ -157,26 +171,71 @@ mod tests {
     /// zones and nothing else is a use, so this is not refused.
     #[test]
     fn an_empty_list_allows_nobody() {
-        let recursion = Recursion::of(Vec::new());
+        let recursion = Recursion::of(AccessList::default());
         let client: IpAddr = "127.0.0.1".parse().expect("an address");
         assert!(!recursion.allows(client));
     }
 
-    /// A client of the other family is not inside a range, whatever the numbers say.
+    /// A list of the entries written as `texts`, which the test holds to be one that
+    /// [`AccessList::new`] reads.
+    fn list(texts: &[&str]) -> Recursion {
+        let entries = texts
+            .iter()
+            .map(|text| AccessEntry::parse(text).expect("an entry"))
+            .collect();
+        Recursion::of(AccessList::new(entries).expect("a list"))
+    }
+
+    /// A client is read in its canonical form, so an IPv4-mapped one is the IPv4 client it holds.
     ///
-    /// So a client that arrives as `::ffff:10.0.0.5` is not in `10.0.0.0/8`. That is deliberate.
-    /// One question about a client's address gets one answer everywhere: the client table, the
-    /// bypass list and this list all read [`IpNet::contains`], and a list that matched the mapped
-    /// form would put a client in a group under one name and refuse it recursion under another.
-    ///
-    /// Every listener here is one family, and no listener is a mapped address: `node.toml` refuses
-    /// both a wildcard and an IPv4 address written as an IPv6 one (`11-first-deploy-safety.md`). So
-    /// a socket reports its peers in one family, and this rule cannot refuse a client who belongs.
-    /// Review found the gap the other way round, when the mapped listener was still accepted.
+    /// ADR-342 point 2: the longest prefix decides on the canonical form. So `::ffff:10.1.1.1`
+    /// cannot slip past `!10.1.0.0/16`, and `::ffff:10.2.0.1` is allowed by `10.0.0.0/8`, as
+    /// `10.2.0.1` is. An IPv6 range holds no mapped client: `::/0` alone allows `2001:db8::1`, and
+    /// not `::ffff:203.0.113.5`, which is the IPv4 client `203.0.113.5`.
     #[test]
-    fn a_range_of_one_family_holds_no_client_of_the_other() {
-        let recursion = Recursion::of(vec![IpNet::parse("10.0.0.0/8").expect("a range")]);
-        let client: IpAddr = "::ffff:10.0.0.5".parse().expect("an address");
-        assert!(!recursion.allows(client));
+    fn a_mapped_client_is_read_as_the_ipv4_client_it_holds() {
+        let recursion = list(&["10.0.0.0/8", "!10.1.0.0/16"]);
+        for (client, allowed) in [
+            ("10.2.0.1", true),
+            ("::ffff:10.2.0.1", true),
+            ("10.1.1.1", false),
+            ("::ffff:10.1.1.1", false),
+        ] {
+            let address: IpAddr = client.parse().expect("an address");
+            assert_eq!(recursion.allows(address), allowed, "{client}");
+        }
+        let six = list(&["::/0"]);
+        assert!(six.allows("2001:db8::1".parse().expect("an address")));
+        assert!(!six.allows("::ffff:203.0.113.5".parse().expect("an address")));
+    }
+
+    /// A deny entry takes its range out of a wider allow entry, and an allow inside it gives a
+    /// part back. The example of `06-transport-settings.md`, "Deny entries".
+    #[test]
+    fn the_longest_prefix_decides() {
+        let recursion = list(&["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]);
+        for (client, allowed) in [
+            ("10.2.0.1", true),
+            ("10.1.5.1", false),
+            ("10.1.2.1", true),
+            ("192.168.1.1", false),
+        ] {
+            let address: IpAddr = client.parse().expect("an address");
+            assert_eq!(recursion.allows(address), allowed, "{client}");
+        }
+    }
+
+    /// `covers` reads the allowed set: a denied hole inside a net is not covered, and an allow
+    /// entry that fills the hole again covers the part that it fills.
+    #[test]
+    fn a_denied_hole_is_not_covered() {
+        let net = |text: &str| IpNet::parse(text).expect("a range");
+        let holed = list(&["10.0.0.0/8", "!10.1.0.0/16"]);
+        assert!(holed.covers(&[net("10.2.0.0/16")]));
+        assert!(!holed.covers(&[net("10.0.0.0/8")]));
+        let filled = list(&["10.0.0.0/8", "!10.1.0.0/16", "10.1.2.0/24"]);
+        assert!(filled.covers(&[net("10.1.2.0/24")]));
+        assert!(!filled.covers(&[net("10.1.2.0/23")]));
+        assert!(!filled.covers(&[net("10.1.0.0/16")]));
     }
 }

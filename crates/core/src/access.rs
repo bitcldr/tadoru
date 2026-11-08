@@ -135,15 +135,15 @@ pub enum AccessProblem {
 /// another one.
 ///
 /// `allow_recursion`, `encrypted_allow_recursion`, `api_trust` and `http_trust` are to read this
-/// type (ADR-342). No list reads it yet: tasks 4, 5 and 6 of
-/// `11-console-parity/06-transport-settings.md` move the two recursion lists, `api_trust` and
-/// `http_trust` to it. For an address, the entry with the longest prefix that holds it decides,
-/// allow or deny. An address that no entry holds is outside the list.
+/// type (ADR-342). The two recursion lists read it, through [`crate::Recursion`]. Tasks 5 and 6
+/// of `11-console-parity/06-transport-settings.md` move `api_trust` and `http_trust` to it. For
+/// an address, the entry with the longest prefix that holds it decides, allow or deny. An address
+/// that no entry holds is outside the list.
 ///
 /// It has three views, and each reader takes the one it needs:
 ///
 /// - [`AccessList::entries`]: each entry with its sign, in the order of the file. The writer of a
-///   generation is to write these back (task 4).
+///   generation writes these back.
 /// - [`AccessList::allow_entries`]: the ranges of the allow entries, read with no deny applied.
 ///   The refusal of a list that trusts a whole family is to read these (tasks 5 and 7), so a deny
 ///   entry cannot get past it.
@@ -292,8 +292,8 @@ impl AccessList {
     /// Whether the allowed set holds every address of each of `nets`.
     ///
     /// A denied hole inside a net counts as a hole, and an allow entry that fills it again counts
-    /// as filled. The two checks of an ANAME are to ask this of the `query_from` of a zone, from
-    /// task 4 of `06-transport-settings.md`. An empty `nets` is covered by any list.
+    /// as filled. The two checks of an ANAME ask this of the `query_from` of a zone, through
+    /// [`crate::Recursion::covers`]. An empty `nets` is covered by any list.
     ///
     /// A net is read as numbers of the family that it is written in, as [`IpNet::union_covers`]
     /// reads it, so a list that allows `::/0` covers `::/0`, as it does today. That is never looser

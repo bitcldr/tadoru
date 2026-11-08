@@ -459,9 +459,10 @@ decides: allow or deny. An address that no entry holds is outside the list, as t
 A list has three views, and each reader takes the one it needs.
 
 - **The written entries.** Each entry with its sign, in the order of the file. The writer of a
-  generation writes these back, so a write and a read keep every deny entry. Today the writer of
-  `node.toml` writes `Recursion::allowed()`. That method returns the allowed ranges alone, so it is
-  renamed `AccessList::entries`, and it returns each entry with its sign.
+  generation writes these back, so a write and a read keep every deny entry. The writer of
+  `node.toml` wrote `Recursion::allowed()`, which returned the allowed ranges alone. Task 4 put
+  `Recursion::entries` in its place, which returns each entry with its sign
+  (`AccessList::entries`).
 - **The allow entries.** The entries with no `!`, read with no deny applied:
   `AccessList::allow_entries`. The refusal of a list that trusts a whole family reads these.
 - **The allowed set.** The addresses that the list allows, after the longest prefix decides. It is a
@@ -472,8 +473,8 @@ Two questions read them:
 
 - **Membership.** `AccessList::allows(address)` answers for one address, by the longest prefix. It
   takes the canonical form of the address first, so `::ffff:10.1.1.1` is `10.1.1.1` whatever the
-  caller passes. Today each caller does that itself (`core/src/recursion.rs` does not). One rule
-  inside the type means that a caller that forgets cannot slip past a deny with an IPv4-mapped
+  caller passes. Before task 4 each caller did that itself, and `core/src/recursion.rs` did not. One
+  rule inside the type means that a caller that forgets cannot slip past a deny with an IPv4-mapped
   address.
 - **Coverage.** `AccessList::covers(nets)` answers whether the allowed set holds every address of
   each net. It reads the allowed set, so a denied hole counts as a hole, and an allow that fills it
@@ -506,6 +507,22 @@ What task 3 built, in `core/src/access.rs`:
   `pipeline/src/update.rs`) both read a mapped client as IPv4. So no client of an IPv6 net is a
   mapped one, and the check of those numbers can only refuse more than it must, never less
   (reviews AL-A-004 and AL-C-002).
+
+What task 4 built, for the two recursion lists:
+
+- `tadoru_core::Recursion` holds an `AccessList`. `Recursion::of` takes the list, so a list is
+  checked once, by `AccessList::new`. `allowed()` became `entries()`, and `Recursion::covers`
+  passes the question to `AccessList::covers`. `Recursion::default` builds `DEFAULTS` through
+  `new`, and gives the empty list where `new` refuses it, which a test holds to never happen.
+- `recursion_list` in `config/src/node.rs` reads both lists. It checks the count first, then each
+  entry with `AccessEntry::parse` and `not_a_mapped_range`, so a deny entry meets the checks of an
+  allow entry with the same messages. Then `AccessList::new` refuses the list, and the message of
+  `AccessProblem` names the setting. The writer of `node.toml` writes `entries()`, so `GET
+  /api/node`, `tadoru config show` and a `PATCH` that sends the answer back keep every sign.
+- `Recursion::allows` reads a client in its canonical form, by `AccessList::allows`. Before, a
+  client of the IPv4-mapped form was not inside an IPv4 range. No listener takes a mapped address,
+  so only a client that a proxy names could reach that case, and the claims of a proxy are read in
+  the canonical form already (`pipeline/src/lib.rs`).
 
 #### The rules of each list (decisions 310 and 321)
 
@@ -545,9 +562,10 @@ Two checks keep an ANAME owner from serving the data of a private route to a wid
 ask whether a recursion list covers the `query_from` of the zone of the owner:
 
 - `no_private_aname_route_serves_a_wider_owner` in `config/src/cross_file.rs`
-- the check of the pipeline in `pipeline/src/lib.rs` that reads `recursion.allowed()`
+- the check of the pipeline in `pipeline/src/lib.rs`, `Policy::may_flatten`
 
-Both call `IpNet::union_covers` on the allowed ranges today. Both call `AccessList::covers`. So a
+Both called `IpNet::union_covers` on the allowed ranges before task 4. Both call
+`Recursion::covers` now, which is `AccessList::covers`. So a
 denied subnet inside the `query_from` of an owner makes the list not cover it. The owner then cannot
 serve the private data to the clients that the deny refuses for direct recursion. `manual/zones.md`
 says that `query_from` must lie inside the allowed set of `allow_recursion`, deny entries applied.
@@ -712,7 +730,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - property: `allows` agrees with a search of every entry for the longest prefix, and `covers`
         agrees with `allows` on every address of a small net
       - property: to remove any accepted deny entry changes the allowed set [about 300]
-- [ ] 4. `config`, `core` and `pipeline`: `Recursion` holds an `AccessList`, so `allow_recursion`
+- [x] 4. `config`, `core` and `pipeline`: `Recursion` holds an `AccessList`, so `allow_recursion`
       and `encrypted_allow_recursion` take `!`. `allowed()` becomes `entries()`. The writer of
       `node.toml` writes each entry with its sign. Both checks of an ANAME call `covers`.
       `manual/configuration.md`, `manual/zones.md`, and the refusals in `manual/troubleshooting.md`.

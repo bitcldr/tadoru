@@ -245,7 +245,12 @@ the locally known CNAME and DNAME chain in the route order of `Policy::route`
 or where no operator zone answers, and only then another built-in zone or the ordinary route. At a
 forward or a stub, the union of the networks of the owner zone's `query_from` must lie inside
 `allow_recursion`, and inside `encrypted_allow_recursion` where this node has an encrypted listener
-(`dns_proto::IpNet::union_covers`, which `Policy::may_flatten` reads too). The rule reads the
+(`tadoru_core::Recursion::covers`, which `Policy::may_flatten` reads too). The rule reads the
+allowed set of each list, deny entries applied (ADR-342 point 6, review A342-008): a denied subnet
+inside the owner's `query_from` is a hole, so the list does not cover it, and an allow entry inside
+that deny fills only the part it names. The rule was `dns_proto::IpNet::union_covers` on the
+ranges of each list, which is the same answer for a list with no deny entry
+(`11-console-parity/06-transport-settings.md`, task 4). The rule reads the
 `node.toml` of the node that judges: the live callers pass the node of the revision being judged,
 `check_set` reads the staged `node.toml`, and a generation of the history is left out, because a
 rollback checks it whole at its time. A start refuses a configuration that breaks the rule, as it

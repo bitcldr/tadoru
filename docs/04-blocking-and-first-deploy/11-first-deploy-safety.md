@@ -67,6 +67,16 @@ Since then every IPv6 listener is IPv6 only (`IPV6_V6ONLY`), and such a socket c
 address at all. The refusal stays, because it names the IPv4 form while the file is read, rather
 than at the bind. A peer in the mapped form is dropped at the read (`05-client-identity.md`).
 
+Later, ADR-342 point 2 made the recursion list read a client in its canonical form, so
+`::ffff:10.1.5.1` is `10.1.5.1` to `allow_recursion` and `encrypted_allow_recursion`
+(`11-console-parity/06-transport-settings.md`, task 4). That does not bring back the two answers
+above. The address that every reader takes, `QueryContext::client_ip`, is canonical already: a peer
+in the mapped form is refused by `PeerAddress::new`, and the client that a proxy names is converted
+to its IPv4 form by `QueryContext::with_client_address` and `claimed_address`. The test
+`a_mapped_claim_reads_as_ipv4` of `pipeline` holds that. So the bypass list, the client table and
+the recursion list read the same address. The canonical read inside the list only keeps a caller
+that forgets this from slipping past a deny entry.
+
 Two reasons, and the second is the one people forget. A wildcard binds to an address the machine
 gains later, so a laptop that joins a public network starts answering on it. And a wildcard
 listener cannot say which address a query arrived on, which is what `05-client-identity.md` needs
