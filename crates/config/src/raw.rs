@@ -144,6 +144,20 @@ pub struct Node {
     /// How long one answer over TCP or TLS can take to reach the client, in seconds. A client
     /// that stops reading is closed after it. 1 to 60, and 10 by default.
     pub tcp_write_timeout_seconds: Option<u32>,
+    /// How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over
+    /// TLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the
+    /// client tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,
+    /// and 128 by default. A revision applies it to the listeners that run.
+    pub tcp_backlog: Option<u32>,
+    /// The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`,
+    /// and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by
+    /// the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which
+    /// keeps the default of the kernel. A revision applies it to the sockets that run.
+    pub udp_receive_buffer_kib: Option<u32>,
+    /// The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`.
+    /// The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the
+    /// default of the kernel. A revision applies it to the sockets that run.
+    pub udp_send_buffer_kib: Option<u32>,
     /// The host name that this node names when a client asks for its encrypted endpoints, at
     /// `_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.
     /// An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by

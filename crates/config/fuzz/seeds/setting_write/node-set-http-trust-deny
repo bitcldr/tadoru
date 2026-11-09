@@ -193,6 +193,24 @@
 
 # tcp_write_timeout_seconds = 10
 
+#: How many connections wait for the accept of each TCP listener of DNS: plain
+#: TCP, DNS over TLS, DNS over HTTPS and http_listen. Past it the kernel drops a
+#: new handshake, and the client tries again. The kernel cuts it at
+#: net.core.somaxconn with no word. 16 to 4096.
+
+# tcp_backlog = 128
+
+#: The receive and the send buffer of each UDP socket of a DNS listener, in KiB:
+#: each worker of listen, and the sockets of quic_listen and http3_listen. A
+#: burst larger than the receive buffer is dropped by the kernel, and
+#: dns_udp_kernel_drops_total counts it. The kernel caps them at
+#: net.core.rmem_max and net.core.wmem_max, and the server writes a warning
+#: where it gave less. 64 to 65536. None by default, so the settings are not
+#: written below, and each socket keeps the default of the kernel. For example:
+#:
+#:     udp_receive_buffer_kib = 4096
+#:     udp_send_buffer_kib = 1024
+
 #: The host name that a client reaches the encrypted listeners of this node by.
 #: A client that asks plain DNS for _dns.resolver.arpa gets the encrypted
 #: endpoints of this node, with this name, and can move to them.

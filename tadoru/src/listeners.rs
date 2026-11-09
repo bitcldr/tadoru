@@ -407,13 +407,6 @@ struct Running {
     /// The handles on the sockets of a listener of DNS, which a revision sets options on. Weak,
     /// because a handle keeps its socket open: the task that serves holds the strong one, so the
     /// sockets close when it ends, however it ends.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the commit of 11.06 task 12 sets options through them"
-        )
-    )]
     handles: Handles,
 }
 
@@ -421,13 +414,6 @@ struct Running {
 /// Empty for `doh.sock`, the ACME responder and the doors, whose sockets take no option of a
 /// revision.
 #[derive(Default)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the commit of 11.06 task 12 sets options through them"
-    )
-)]
 struct Handles {
     /// One per UDP worker of a plain address, or the one socket of a QUIC endpoint.
     udp: Vec<server::handle::WeakUdp>,
@@ -458,6 +444,103 @@ impl Handles {
             Sockets::Socket(_) | Sockets::Acme(_) | Sockets::Door(..) => Self::default(),
         }
     }
+}
+
+/// The options of the sockets of the listeners of DNS that a revision asks for
+/// (`11-console-parity/06-transport-settings.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SocketOptions {
+    backlog: u32,
+    buffers: server::handle::Buffers,
+}
+
+impl SocketOptions {
+    fn of(node: &config::Node) -> Self {
+        Self {
+            backlog: node.tcp_backlog(),
+            buffers: server::handle::Buffers {
+                receive: node.udp_receive_buffer_bytes(),
+                send: node.udp_send_buffer_bytes(),
+            },
+        }
+    }
+
+    /// Whether the buffer of `direction` differs from `before`.
+    fn changed(self, before: Self, direction: server::handle::Direction) -> bool {
+        self.buffers.of(direction) != before.buffers.of(direction)
+    }
+}
+
+impl Handles {
+    /// Set what `now` changes from `before` on each socket whose task still serves, with the
+    /// warning lines of every worker that got another outcome than the ones before it, and the
+    /// gauge of `address`. A handle is upgraded for the call alone, so no socket outlives its task
+    /// for it.
+    fn apply(&self, address: SocketAddr, now: SocketOptions, before: SocketOptions) {
+        if server::handle::Direction::BOTH
+            .into_iter()
+            .any(|direction| now.changed(before, direction))
+        {
+            let live: Vec<server::handle::Udp> = self
+                .udp
+                .iter()
+                .filter_map(server::handle::WeakUdp::upgrade)
+                .collect();
+            let applied: Vec<server::handle::Applied> = live
+                .iter()
+                .map(|handle| {
+                    server::handle::Direction::BOTH.map(|direction| {
+                        now.changed(before, direction).then(|| {
+                            server::handle::Outcome::of(
+                                handle.apply_buffer(direction, now.buffers.of(direction)),
+                            )
+                        })
+                    })
+                })
+                .collect();
+            server::handle::warn_buffers(address, &applied);
+            if let Some(first) = live.first() {
+                first.publish_buffers(address);
+            }
+        }
+        if now.backlog != before.backlog
+            && let Some(handle) = self.tcp.as_ref().and_then(server::handle::WeakTcp::upgrade)
+            && let Err(error) = handle.set_backlog(now.backlog)
+        {
+            tracing::warn!(%address, %error, "the backlog did not change, and keeps its value");
+        }
+    }
+
+    /// Set the gauge of `address` from the first UDP socket whose task still serves, which speaks
+    /// for the workers of the address. The handle lives for the call alone.
+    fn publish_buffers(&self, address: SocketAddr) {
+        if let Some(first) = self.udp.iter().find_map(server::handle::WeakUdp::upgrade) {
+            first.publish_buffers(address);
+        }
+    }
+}
+
+/// What the bind of `sockets` set on the buffers of each UDP socket, which the commit that serves
+/// them reports. Empty for a listener with no UDP socket.
+fn applied_of(sockets: &Sockets) -> Vec<server::handle::Applied> {
+    match sockets {
+        Sockets::Plain { udp, .. } => udp.applied().to_vec(),
+        Sockets::Quic(udp) | Sockets::Http3(udp) => vec![udp.applied().clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The line of a backlog above `net.core.somaxconn`, which a commit writes where its backlog is
+/// new: at the first commit, and at each that changes it. `None` where it needs none.
+fn backlog_line(
+    before: Option<SocketOptions>,
+    now: SocketOptions,
+    somaxconn: Option<u32>,
+) -> Option<String> {
+    if before.is_some_and(|before| before.backlog == now.backlog) {
+        return None;
+    }
+    server::handle::backlog_warning(now.backlog, somaxconn)
 }
 
 /// The certificate parts of `report`, from the leaf that `served` serves, or `None` where none
@@ -512,6 +595,9 @@ pub struct Listeners {
     /// commit stores its revision's, so a revision applies to the next connection
     /// (`11-console-parity/06-transport-settings.md`).
     waits: server::tcp::LiveWaits,
+    /// The options of the sockets that the last commit applied, which the next one compares with
+    /// its own to know what it changes on the sockets that serve. `None` before the first commit.
+    options: Mutex<Option<SocketOptions>>,
     /// The runtime root, where `doh.sock` is.
     runtime_dir: std::path::PathBuf,
     /// Where listener tasks are started.
@@ -560,6 +646,7 @@ impl Listeners {
                 challenges: server::tls::Challenges::default(),
                 http: Arc::new(ArcSwap::from_pointee(http)),
                 waits: Arc::new(ArcSwap::from_pointee(server::tcp::Waits::DEFAULT)),
+                options: Mutex::new(None),
                 runtime_dir,
                 runtime,
                 stopped,
@@ -599,15 +686,17 @@ impl Listeners {
         // the sockets it has, so changing the count for one of those is a
         // restart, and the feature file says so.
         let workers = snapshot.node.udp_workers().count();
+        // A new address takes the options of this revision at its bind.
+        let options = SocketOptions::of(&snapshot.node);
 
         let mut prepared = Vec::new();
         for address in snapshot.node.listen() {
             if served.contains(&(Kind::Plain, *address)) {
                 continue;
             }
-            let udp = server::udp::bind_all(*address, workers)
+            let udp = server::udp::bind_all_with(*address, workers, options.buffers)
                 .map_err(|error| format!("cannot listen on {address} over UDP: {error}"))?;
-            let tcp = server::tcp::bind(*address)
+            let tcp = server::tcp::bind_with(*address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
@@ -621,7 +710,8 @@ impl Listeners {
             if served.contains(&(Kind::Tls, *address)) {
                 continue;
             }
-            let tcp = server::tls::bind(*address)
+            // The bind of `tls.rs` is this one, under the name of its transport.
+            let tcp = server::tcp::bind_with(*address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TLS: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
@@ -632,7 +722,7 @@ impl Listeners {
             if served.contains(&(Kind::Https, *address)) {
                 continue;
             }
-            let tcp = server::https::bind(*address)
+            let tcp = server::tcp::bind_with(*address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTPS: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
@@ -643,7 +733,7 @@ impl Listeners {
             if served.contains(&(Kind::Http, *address)) {
                 continue;
             }
-            let tcp = server::https::bind(*address)
+            let tcp = server::tcp::bind_with(*address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTP: {error}"))?;
             prepared.push(Prepared {
                 address: *address,
@@ -660,7 +750,7 @@ impl Listeners {
                 if served.contains(&(kind, *address)) {
                     continue;
                 }
-                let udp = server::quic::bind(*address)
+                let udp = server::quic::bind_with(*address, options.buffers)
                     .map_err(|error| format!("cannot listen on {address} over {name}: {error}"))?;
                 prepared.push(Prepared {
                     address: *address,
@@ -887,9 +977,14 @@ impl Listeners {
             Err(poisoned) => poisoned.into_inner(),
         };
 
+        // The addresses bound for this revision, which took its options at their bind, with what
+        // the bind set on their buffers. Reported once they serve, so a candidate that never
+        // commits writes nothing.
+        let mut fresh = std::collections::HashMap::new();
         for prepared in mine {
             let address = prepared.address;
             let kind = prepared.kind();
+            fresh.insert((kind, address), applied_of(&prepared.sockets));
             let handles = Handles::of(&prepared.sockets);
             let mut udp_workers = None;
             let tasks = match prepared.sockets {
@@ -1031,6 +1126,28 @@ impl Listeners {
                 }
                 let (kind, address) = key;
                 tracing::info!(%address, ?kind, "stopped listening");
+            }
+        }
+
+        // The options of this revision, on the sockets that served before it. Published already,
+        // so a call that fails warns and leaves its socket as it was.
+        let now = SocketOptions::of(node);
+        let before = match self.options.lock() {
+            Ok(mut options) => options.replace(now),
+            Err(poisoned) => poisoned.into_inner().replace(now),
+        };
+        if let Some(warning) = backlog_line(before, now, server::handle::somaxconn()) {
+            tracing::warn!("{warning}");
+        }
+        for (key, applied) in &fresh {
+            if let Some(served) = running.get(key) {
+                server::handle::warn_buffers(key.1, applied);
+                served.handles.publish_buffers(key.1);
+            }
+        }
+        if let Some(before) = before.filter(|before| *before != now) {
+            for (key, served) in running.iter().filter(|(key, _)| !fresh.contains_key(*key)) {
+                served.handles.apply(key.1, now, before);
             }
         }
     }
@@ -1254,6 +1371,54 @@ impl Listeners {
         addresses
     }
 
+    /// The receive and the send buffer of each UDP socket of each running listener, in the terms of
+    /// the settings, for a test that reads them back.
+    #[cfg(test)]
+    fn buffers(&self) -> std::collections::BTreeMap<(Kind, SocketAddr), Vec<(usize, usize)>> {
+        use server::handle::Direction;
+        let running = match self.running.lock() {
+            Ok(running) => running,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        running
+            .iter()
+            .filter(|(_, served)| !served.handles.udp.is_empty())
+            .map(|(key, served)| {
+                let sizes = served
+                    .handles
+                    .udp
+                    .iter()
+                    .filter_map(server::handle::WeakUdp::upgrade)
+                    .map(|handle| {
+                        let size = |direction| {
+                            handle
+                                .buffer(direction)
+                                .unwrap_or_else(|error| panic!("{error}"))
+                        };
+                        (size(Direction::Receive), size(Direction::Send))
+                    })
+                    .collect();
+                (*key, sizes)
+            })
+            .collect()
+    }
+
+    /// The backlog that each running TCP listener of DNS asked for last, for a test.
+    #[cfg(test)]
+    fn backlogs(&self) -> std::collections::BTreeMap<(Kind, SocketAddr), u32> {
+        let running = match self.running.lock() {
+            Ok(running) => running,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        running
+            .iter()
+            .filter_map(|(key, served)| {
+                let handle = served.handles.tcp.as_ref()?.upgrade()?;
+                Some((*key, handle.backlog()))
+            })
+            .collect()
+    }
+
     /// The addresses of the handles of each running listener that still upgrade: those of its UDP
     /// sockets, and that of its TCP socket, for a test that counts them.
     #[cfg(test)]
@@ -1467,6 +1632,19 @@ impl Listeners {
         let generation = self.source_generation();
         let stored = self.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(()));
         assert_eq!(stored, Ok(true), "the test stores under the running source");
+    }
+
+    /// Show the buffers of the UDP sockets of each listener of DNS from the recorder of metrics
+    /// that runs now. The binary calls it once it installed the recorder, which comes after the
+    /// first commit, so a buffer that the start set shows (review SO-C-001).
+    pub fn publish_buffers(&self) {
+        let running = match self.running.lock() {
+            Ok(running) => running,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for ((_, address), served) in running.iter() {
+            served.handles.publish_buffers(*address);
+        }
     }
 
     /// Show the stored TLS sessions of DoT and DoH from the recorder of metrics that runs now. The
@@ -2153,7 +2331,7 @@ pub(crate) mod tests {
     }
 
     /// Place certificate `which` and its key at the modes certbot leaves.
-    fn placed_pair(
+    pub(crate) fn placed_pair(
         dir: &std::path::Path,
         which: usize,
     ) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -3466,6 +3644,439 @@ pub(crate) mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
+    }
+
+    /// A snapshot that serves plain DNS on `plain` with two workers, DoQ, HTTP/3 and DoT at the
+    /// three addresses of `encrypted`, with ACME as the source of the certificate, and `options` of
+    /// `node.toml` on top.
+    fn serving_udp(
+        revision: u64,
+        plain: &[SocketAddr],
+        encrypted: (SocketAddr, SocketAddr, SocketAddr),
+        options: &str,
+    ) -> Snapshot {
+        let listen = plain
+            .iter()
+            .map(|address| format!("\"{address}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [{listen}]\nudp_workers = 2\nmetrics_listen = \"\"\n\
+             quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\ntls_listen = [\"{}\"]\n{ACME}{options}",
+            encrypted.0, encrypted.1, encrypted.2,
+        ))
+        .unwrap();
+        Snapshot::new(
+            revision,
+            Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    /// The buffers of a fresh UDP socket of a listener on the loopback, which no setting touched, in
+    /// the terms of the settings: the default of the kernel.
+    fn kernel_buffers() -> (usize, usize) {
+        use server::handle::Direction;
+        let bound = server::udp::bind_all("127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        let handle = &bound.handles()[0];
+        (
+            handle.buffer(Direction::Receive).unwrap(),
+            handle.buffer(Direction::Send).unwrap(),
+        )
+    }
+
+    /// Two sizes of a buffer in KiB, unlike the default of the kernel and under the caps of this
+    /// host, or `None` where the caps leave none.
+    fn asked_kib() -> Option<(u32, u32)> {
+        let cap = |name: &str| -> usize {
+            std::fs::read_to_string(format!("/proc/sys/net/core/{name}"))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(usize::MAX)
+        };
+        let (receive, send) = kernel_buffers();
+        let pick = |default: usize, cap: usize| {
+            [64_u32, 96, 128].into_iter().find(|kib| {
+                let bytes = *kib as usize * 1024;
+                bytes != default && bytes <= cap
+            })
+        };
+        let asked = pick(receive, cap("rmem_max")).zip(pick(send, cap("wmem_max")));
+        if asked.is_none() {
+            eprintln!("skipped: the caps of this host leave no buffer to ask for");
+        }
+        asked
+    }
+
+    /// The buffers that a reset gives back on this host, in the terms of the settings. A reset asks
+    /// for the default, and the cap of now cuts it, so a host whose default is above its cap gets
+    /// the cap (decision 425, review SO-C-004). In these terms an odd raw default comes back alike.
+    fn reset_buffers() -> (usize, usize) {
+        use server::handle::{Direction, cap};
+        let (receive, send) = kernel_buffers();
+        let at_most = |size: usize, direction| cap(direction).map_or(size, |cap| size.min(cap));
+        (
+            at_most(receive, Direction::Receive),
+            at_most(send, Direction::Send),
+        )
+    }
+
+    /// The value of the gauge of `address` and `direction` that `rendered` shows, if any.
+    fn buffer_gauge(
+        rendered: &metrics_exporter_prometheus::PrometheusHandle,
+        address: SocketAddr,
+        direction: &str,
+    ) -> Option<f64> {
+        rendered
+            .render()
+            .lines()
+            .find(|line| {
+                line.starts_with(&format!("{}{{", server::telemetry::UDP_SOCKET_BUFFER))
+                    && line.contains(&format!("address=\"{address}\""))
+                    && line.contains(&format!("direction=\"{direction}\""))
+            })
+            .and_then(|line| line.rsplit(' ').next()?.parse().ok())
+    }
+
+    /// The UDP sockets of the plain workers, DoQ and HTTP/3 take the buffers of a revision while
+    /// they serve, and give back the default of the kernel when a revision removes them, where the
+    /// cap of the host lets them. The gauge of each address follows, from the first commit on.
+    /// Nothing is bound again: the handles of the sockets are the ones of the first bind.
+    #[tokio::test]
+    async fn a_revision_sets_the_buffers_of_the_sockets_that_serve_and_takes_them_back() {
+        let Some((receive_kib, send_kib)) = asked_kib() else {
+            return;
+        };
+        let (receive, send) = (receive_kib as usize * 1024, send_kib as usize * 1024);
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let rendered = recorder.handle();
+        let gauge = |address, direction| buffer_gauge(&rendered, address, direction);
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let plain = free_address();
+        let quic = (free_address(), free_address(), free_address());
+        let kernel = kernel_buffers();
+        let reset = reset_buffers();
+        let every = |listeners: &Listeners, sizes: (usize, usize), when: &str| {
+            let buffers = listeners.buffers();
+            assert_eq!(buffers.len(), 3, "{when}: {buffers:?}");
+            for (key, sockets) in buffers {
+                let count = if key.0 == Kind::Plain { 2 } else { 1 };
+                assert_eq!(sockets, vec![sizes; count], "{when}: {key:?}");
+            }
+        };
+
+        let none = serving_udp(1, &[plain], quic, "");
+        listeners.bind_for(&none, None).unwrap();
+        metrics::with_local_recorder(&recorder, || listeners.commit(&none, &service));
+        let handles = listeners.handle_addresses();
+        every(&listeners, kernel, "revision 1");
+        #[allow(clippy::cast_precision_loss)]
+        for address in [plain, quic.0, quic.1] {
+            assert_eq!(
+                gauge(address, "receive"),
+                Some(kernel.0 as f64),
+                "{address} at first"
+            );
+        }
+
+        let some = serving_udp(
+            2,
+            &[plain],
+            quic,
+            &format!(
+                "tcp_backlog = 64\nudp_receive_buffer_kib = {receive_kib}\nudp_send_buffer_kib = {send_kib}\n"
+            ),
+        );
+        listeners.bind_for(&some, None).unwrap();
+        metrics::with_local_recorder(&recorder, || listeners.commit(&some, &service));
+        every(&listeners, (receive, send), "revision 2");
+        assert_eq!(
+            listeners.handle_addresses(),
+            handles,
+            "a socket was bound again"
+        );
+        #[allow(clippy::cast_precision_loss)]
+        for address in [plain, quic.0, quic.1] {
+            assert_eq!(gauge(address, "receive"), Some(receive as f64), "{address}");
+            assert_eq!(gauge(address, "send"), Some(send as f64), "{address}");
+        }
+
+        let again = serving_udp(3, &[plain], quic, "");
+        listeners.bind_for(&again, None).unwrap();
+        metrics::with_local_recorder(&recorder, || listeners.commit(&again, &service));
+        every(&listeners, reset, "revision 3");
+        #[allow(clippy::cast_precision_loss)]
+        for address in [plain, quic.0, quic.1] {
+            assert_eq!(gauge(address, "receive"), Some(reset.0 as f64), "{address}");
+            assert_eq!(gauge(address, "send"), Some(reset.1 as f64), "{address}");
+        }
+    }
+
+    /// The plain workers, DoQ and HTTP/3 take the buffers of a revision at their bind. A socket
+    /// bound while a buffer is set gives back the default of the kernel when a revision removes the
+    /// setting, not the size of its bind (review SH-A-002). An address that a revision adds takes
+    /// the buffers of that revision at once, beside one that served before it.
+    #[tokio::test]
+    async fn a_socket_bound_with_a_buffer_goes_back_to_the_kernel_default() {
+        let Some((receive_kib, send_kib)) = asked_kib() else {
+            return;
+        };
+        let asked = (receive_kib as usize * 1024, send_kib as usize * 1024);
+        let options =
+            format!("udp_receive_buffer_kib = {receive_kib}\nudp_send_buffer_kib = {send_kib}\n");
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let (first, added) = (free_address(), free_address());
+        let quic = (free_address(), free_address(), free_address());
+        let reset = reset_buffers();
+        let of =
+            |listeners: &Listeners, address| listeners.buffers()[&(Kind::Plain, address)].clone();
+
+        let bound = serving_udp(1, &[first], quic, &options);
+        listeners.bind_for(&bound, None).unwrap();
+        listeners.commit(&bound, &service);
+        assert_eq!(of(&listeners, first), vec![asked; 2], "at the bind");
+        for key in [(Kind::Quic, quic.0), (Kind::Http3, quic.1)] {
+            assert_eq!(
+                listeners.buffers()[&key],
+                vec![asked],
+                "{key:?} at the bind"
+            );
+        }
+
+        let removed = serving_udp(2, &[first], quic, "");
+        listeners.bind_for(&removed, None).unwrap();
+        listeners.commit(&removed, &service);
+        assert_eq!(of(&listeners, first), vec![reset; 2], "after the removal");
+
+        let added_with = serving_udp(3, &[first, added], quic, &options);
+        listeners.bind_for(&added_with, None).unwrap();
+        listeners.commit(&added_with, &service);
+        assert_eq!(of(&listeners, added), vec![asked; 2], "the new address");
+        assert_eq!(
+            of(&listeners, first),
+            vec![asked; 2],
+            "the address that served"
+        );
+    }
+
+    /// The start commits its first revision before the recorder of metrics runs, so the gauge of
+    /// a buffer shows only once `publish_buffers` sets it again, as the binary does when it
+    /// installs the recorder (review SO-C-001).
+    #[tokio::test]
+    async fn the_buffers_show_once_the_recorder_runs() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let plain = free_address();
+        let quic = (free_address(), free_address(), free_address());
+        let serving = serving_udp(1, &[plain], quic, "");
+        listeners.bind_for(&serving, None).unwrap();
+        listeners.commit(&serving, &service);
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let rendered = recorder.handle();
+        assert_eq!(buffer_gauge(&rendered, plain, "receive"), None);
+        metrics::with_local_recorder(&recorder, || listeners.publish_buffers());
+        let kernel = kernel_buffers();
+        #[allow(clippy::cast_precision_loss)]
+        for address in [plain, quic.0, quic.1] {
+            assert_eq!(
+                buffer_gauge(&rendered, address, "receive"),
+                Some(kernel.0 as f64),
+                "{address}"
+            );
+            assert_eq!(
+                buffer_gauge(&rendered, address, "send"),
+                Some(kernel.1 as f64),
+                "{address}"
+            );
+        }
+    }
+
+    /// What this thread logs while it lives.
+    struct Logged {
+        kept: Arc<std::sync::Mutex<Vec<u8>>>,
+        _default: tracing::subscriber::DefaultGuard,
+    }
+
+    impl Logged {
+        fn start() -> Self {
+            // A second dispatcher alive for the whole binary, so the interest of a callsite is
+            // never cached from a thread with no subscriber (`server/src/testing.rs` does the
+            // same).
+            static SECOND: std::sync::LazyLock<tracing::Dispatch> =
+                std::sync::LazyLock::new(|| {
+                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+                });
+            std::sync::LazyLock::force(&SECOND);
+            let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let writer = Arc::clone(&kept);
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || Kept(Arc::clone(&writer)))
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            Self {
+                kept,
+                _default: tracing::subscriber::set_default(subscriber),
+            }
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.kept.lock().unwrap()).into_owned()
+        }
+    }
+
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A bind writes neither the gauge nor the lines of its buffers, so a candidate that never
+    /// commits leaves no series and no warning. Its commit writes both (review SO-C-002). The
+    /// buffer asked, 64 MiB, is above the cap of a host with the sysctls of the kernel, so its
+    /// commit warns.
+    #[tokio::test]
+    async fn a_candidate_that_never_commits_says_nothing_of_its_buffers() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let plain = free_address();
+        let quic = (free_address(), free_address(), free_address());
+        let options = "udp_receive_buffer_kib = 65536\n";
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let rendered = recorder.handle();
+        let logged = Logged::start();
+
+        let dropped = serving_udp(1, &[plain], quic, options);
+        metrics::with_local_recorder(&recorder, || {
+            listeners.bind_for(&dropped, None).unwrap();
+            listeners.forget_prepared();
+        });
+        assert_eq!(buffer_gauge(&rendered, plain, "receive"), None);
+        assert!(
+            !logged.text().contains("buffer of the UDP sockets"),
+            "{}",
+            logged.text()
+        );
+
+        let committed = serving_udp(2, &[plain], quic, options);
+        metrics::with_local_recorder(&recorder, || {
+            listeners.bind_for(&committed, None).unwrap();
+            listeners.commit(&committed, &service);
+        });
+        assert!(buffer_gauge(&rendered, plain, "receive").is_some());
+        let capped = server::handle::cap(server::handle::Direction::Receive)
+            .is_some_and(|cap| cap < 64 * 1024 * 1024);
+        assert_eq!(
+            logged.text().contains("buffer of the UDP sockets"),
+            capped,
+            "{}",
+            logged.text()
+        );
+    }
+
+    /// The backlog of a revision reaches each TCP listener of DNS: plain TCP, DoT, DoH and
+    /// `http_listen`, at its bind and at each revision that changes it, and the default of 128
+    /// comes back when a revision removes it. The kernel cannot give the backlog back, so the test
+    /// reads what each handle asked last (review SO-C-005).
+    #[tokio::test]
+    async fn a_revision_sets_the_backlog_of_each_tcp_listener() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let (plain, tls, https, http) = (
+            free_address(),
+            free_address(),
+            free_address(),
+            free_address(),
+        );
+        let revision = |number: u64, options: &str| {
+            let raw: config::raw::Node = toml::from_str(&format!(
+                "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
+                 tls_listen = [\"{tls}\"]\nhttps_listen = [\"{https}\"]\n\
+                 http_listen = [\"{http}\"]\n{ACME}{options}"
+            ))
+            .unwrap();
+            Snapshot::new(
+                number,
+                Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+                Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        let every = |backlog: u32| -> std::collections::BTreeMap<_, _> {
+            [
+                ((Kind::Plain, plain), backlog),
+                ((Kind::Tls, tls), backlog),
+                ((Kind::Https, https), backlog),
+                ((Kind::Http, http), backlog),
+            ]
+            .into()
+        };
+        for (number, options, backlog) in [
+            (1, "tcp_backlog = 64\n", 64),
+            (2, "tcp_backlog = 200\n", 200),
+            (3, "", 128),
+        ] {
+            let snapshot = revision(number, options);
+            listeners.bind_for(&snapshot, None).unwrap();
+            listeners.commit(&snapshot, &service);
+            assert_eq!(listeners.backlogs(), every(backlog), "revision {number}");
+        }
+    }
+
+    /// The line of `net.core.somaxconn` comes at the first commit and at a commit that changes the
+    /// backlog, where the backlog is above the cap, and not at a commit that keeps it.
+    #[test]
+    fn the_somaxconn_line_comes_where_the_backlog_is_new() {
+        let options = |backlog| SocketOptions {
+            backlog,
+            buffers: server::handle::Buffers::KERNEL,
+        };
+        let line = |before, now, cap| backlog_line(before, options(now), cap).is_some();
+        assert!(line(None, 4096, Some(128)), "the first commit");
+        assert!(line(Some(options(128)), 4096, Some(128)), "a change");
+        assert!(
+            !line(Some(options(4096)), 4096, Some(128)),
+            "the same backlog"
+        );
+        assert!(!line(None, 128, Some(128)), "at the cap");
+        assert!(!line(None, 4096, None), "no cap that reads");
     }
 
     /// The tasks that serve hold the handles, and the listener set holds weak ones. So when the
