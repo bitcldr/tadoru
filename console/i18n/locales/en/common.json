@@ -1358,8 +1358,8 @@
       "p50Info": "Half the answers in this range took less than this time. For example, under 0.1 ms is common where most answers come from the cache.",
       "p95Info": "95 of 100 answers in this range took less than this time. The slower ones often went to another server, which takes longer than the cache.",
       "p99Info": "99 of 100 answers in this range took less than this time. A high value can point to a slow internet link, or a slow server that this one asks.",
-      "latencySince": "The times count from <time>{{time}}</time> on. Hours that an older Tadoru release counted have no times.",
-      "latencyNone": "No hour of this range has times. An older Tadoru release counted its hours.",
+      "latencySince": "The times count from <time>{{time}}</time> on. An older Tadoru release counted the hours before it, but kept no times that add up over a range.",
+      "latencyNone": "No hour of this range has times. An older Tadoru release counted its hours, but kept no times that add up over a range.",
       "latencySome": "Some hours of this range have no times.",
       "latencyBehind": "The times of the newest hours can be a few minutes behind the query log."
     },
@@ -1393,9 +1393,9 @@
       "blockedShare": "Blocked",
       "blockedCount": "Blocked queries",
       "noBlocked": "No blocked queries in this range",
-      "blockedSince": "The list counts from {{time}} on. An older Tadoru release, the size of the query log, the privacy settings or a clear took the lists before it.",
-      "blockedNone": "This range has no list. An older Tadoru release, the size of the query log, the privacy settings or a clear took its lists.",
-      "blockedMissing": "Some hours after {{time}} have no list. An older Tadoru release, the privacy settings or a clear took their lists.",
+      "blockedSince": "The list counts from {{time}} on. An older Tadoru release kept no list for the hours before it. The size of the query log, the privacy settings or a clear can also take a list.",
+      "blockedNone": "This range has no list. An older Tadoru release kept none for its hours. The size of the query log, the privacy settings or a clear can also take a list.",
+      "blockedMissing": "Some hours after {{time}} have no list. An older Tadoru release kept none for them. The privacy settings or a clear can also take a list.",
       "blockedInexact": "Some hours of this range hold only part of their blocked names, or none.",
       "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
       "reachNone": "This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
@@ -1463,8 +1463,8 @@
       },
       "failed_one": "{{count, number}} query failed with SERVFAIL, so its device got no records, only the code of an error.",
       "failed": "{{count, number}} queries failed with SERVFAIL, so their devices got no records, only the code of an error.",
-      "missing_one": "{{count, number}} query has no source. An older Tadoru release counted it.",
-      "missing": "{{count, number}} queries have no source. An older Tadoru release counted them."
+      "missing_one": "{{count, number}} query has no source. An older Tadoru release counted it, but not by source.",
+      "missing": "{{count, number}} queries have no source. An older Tadoru release counted them, but not by source."
     },
     "transportParts": {
       "udp": {
@@ -1508,15 +1508,15 @@
         "label": "Other",
         "meaning": "A transport that this console does not know yet"
       },
-      "missing_one": "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
-      "missing": "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out."
+      "missing_one": "{{count, number}} query has no transport. An older Tadoru release did not record its transport, or the privacy settings left it out.",
+      "missing": "{{count, number}} queries have no transport. An older Tadoru release did not record their transports, or the privacy settings left them out."
     },
     "typeParts": {
       "other": "Other",
       "otherMeaning": "Every other record type",
       "otherExample": "For example, MX names the mail servers of a domain, SRV names the host and the port of a service, and SOA gives the facts of a zone.",
-      "missing_one": "{{count, number}} query has no record type. An older Tadoru release counted it.",
-      "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them.",
+      "missing_one": "{{count, number}} query has no record type. An older Tadoru release counted it, but not by record type.",
+      "missing": "{{count, number}} queries have no record type. An older Tadoru release counted them, but not by record type.",
       "facts": {
         "A": "An A record holds an IPv4 address of the name, four numbers such as 192.0.2.10.",
         "AAAA": "An AAAA record holds an IPv6 address of the name, the newer and longer form, such as 2001:db8::10.",
@@ -1544,7 +1544,7 @@
     "devicesSummary": "The most devices in one hour: {{devices, number}}, at {{time}}.",
     "devicesUncounted_one": "{{count, number}} hour was not counted.",
     "devicesUncounted": "{{count, number}} hours were not counted.",
-    "devicesNote": "Some hours with queries have no count of devices. An older Tadoru release or the privacy settings left it out.",
+    "devicesNote": "Some hours with queries have no count of devices. An older Tadoru release did not record it, or the privacy settings left it out.",
     "qtypes": "Record types",
     "transports": "Transports",
     "waiting": "Arrives with a later Tadoru release",

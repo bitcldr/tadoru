@@ -114,10 +114,12 @@ The server counts each answer in a band of time, such as from 1.33 ms to 1.78 ms
 shows the upper end of its band after "<", rounded up, for example "<1.8 ms". The real time is
 under that value. A time of 10 seconds or more shows "≥10 s". The chart "Queries per hour, by answer" under the cards shows each hour.
 
-Some hours can have no times, for example hours that an older Tadoru release counted. A gray
-line under the three times then says so. "The times count from 14:00 on." means that the hours
-before 14:00 have no times. The ranges "7 days" and "30 days" include the date. "Some hours of this
-range have no times." means that some later hours have no times.
+Some hours can have no times, for example hours that an older Tadoru release counted, because it
+kept no times that add up over a range. A gray line under the three times then says so. "The times
+count from 14:00 on. An older Tadoru release counted the hours before it, but kept no times that add
+up over a range." means that the hours before 14:00 have no times. The ranges "7 days" and "30 days"
+include the date. "Some hours of this range have no times." means that some later hours have no
+times.
 
 The newest hour of the range is still being counted, so the times can change at the next refresh.
 In a very busy hour, or a short time after a restart of the server, the times can be a few minutes
@@ -126,10 +128,10 @@ can be a few minutes behind the query log." The query log can then show queries 
 not count yet. The line also shows under "No queries in this range" and under "No hour of this
 range has times", because the newest queries can be missing from the times.
 
-If the range has no queries, the card says "No queries in this range". If the range has queries
-but no hour has times, the card says "No hour of this range has times". This happens when an older
-Tadoru release counted all hours of the range. If the server is older than this console, the card
-says "Arrives with a later Tadoru release".
+If the range has no queries, the card says "No queries in this range". If the range has queries but
+no hour has times, the card says "No hour of this range has times". This happens when an older
+Tadoru release, which kept no times that add up over a range, counted all hours of the range. If the
+server is older than this console, the card says "Arrives with a later Tadoru release".
 
 "Inspect slow queries" opens the query log for the same range, with the longest answers first.
 
@@ -190,11 +192,11 @@ counts once for each address. So a phone that changes its IPv6 address can count
 Some hours have queries, but no count of devices. Such an hour has no bar. A light gray band fills
 its height, and the legend names the band "Not counted". Its box says "Not counted" too. An hour
 with no queries has no bar and no band. A gray line under the chart then says "Some hours with
-queries have no count of devices. An older Tadoru release or the privacy settings left it out.".
-An older release of Tadoru did not count the devices. The server also counts no devices while
-"Store the clients" is off in the DNS settings. If no hour of the range has a count, this line
-takes the place of the chart. If the range has no queries, the panel says "No queries in this
-range".
+queries have no count of devices. An older Tadoru release did not record it, or the privacy settings
+left it out.". An older release of Tadoru did not record the count of devices. The server also
+counts no devices while "Store the clients" is off in the DNS settings. If no hour of the range has
+a count, this line takes the place of the chart. If the range has no queries, the panel says "No
+queries in this range".
 
 A screen reader reads the busiest hour and its number of devices, for example "The most devices in
 one hour: 7, at 14:00.", and how many hours were not counted.
@@ -279,17 +281,19 @@ For "Top blocked names", the lines look only at the hours with blocked queries. 
 blocked nothing in its first hours gives no line. The list has its own lines. The line "The list counts from 10:00
 on" and the line "Some hours after 10:00 have no list" can show together, as on the other lists:
 
-- "The list counts from 10:00 on. An older Tadoru release, the size of the query log, the privacy
-  settings or a clear took the lists before it." Some hours with blocked queries before 10:00
-  have no list of blocked names. Right after an upgrade, the older hours have no such list,
-  because the older release did not count one. "A clear" is "Clear names" in the query log.
-- "This range has no list. An older Tadoru release, the size of the query log, the privacy
-  settings or a clear took its lists." No hour of the range has a list of blocked names. This line
-  takes the place of the rows.
-- "Some hours after 10:00 have no list. An older Tadoru release, the privacy settings or a clear
-  took their lists." The list starts at 10:00, but some later hours with blocked queries have no
-  list of blocked names. For example, "Store the names" was off for a while, or "Clear names"
-  cleared the lists of the newest hours. The line does not say which hours they are.
+- "The list counts from 10:00 on. An older Tadoru release kept no list for the hours before it. The
+  size of the query log, the privacy settings or a clear can also take a list." Some hours with
+  blocked queries before 10:00 have no list of blocked names. Right after an upgrade, the older
+  hours have no such list, because the older release kept none. "A clear" is "Clear names" in the
+  query log.
+- "This range has no list. An older Tadoru release kept none for its hours. The size of the query
+  log, the privacy settings or a clear can also take a list." No hour of the range has a list of
+  blocked names. This line takes the place of the rows.
+- "Some hours after 10:00 have no list. An older Tadoru release kept none for them. The privacy
+  settings or a clear can also take a list." The list starts at 10:00, but some later hours with
+  blocked queries have no list of blocked names. For example, "Store the names" was off for a while,
+  or "Clear names" cleared the lists of the newest hours. The line does not say which hours they
+  are.
 - "Some hours of this range hold only part of their blocked names, or none." The list can miss
   some names, and no line above shows. An hour keeps its 1000 most blocked names, so an hour that
   blocked more names holds part of them. The hour that holds now can also hold part of its names
@@ -347,10 +351,10 @@ SERVFAIL, so their devices got no records, only the code of an error.".
 The hole of the ring gives the number of queries in the time range, the same number as the card
 "Queries". A part that is less than 0.1% shows "<0.1%".
 
-An older Tadoru release did not count the sources. Its cached and blocked queries are in their
-parts, and a gray line gives the number of the other queries, for example "120 queries have no
-source. An older Tadoru release counted them.". The hole then gives only the queries that the ring
-counts.
+An older Tadoru release counted the queries of each hour, but not by source. Its cached and blocked
+queries are in their parts, and a gray line gives the number of the other queries, for example "120
+queries have no source. An older Tadoru release counted them, but not by source.". The hole then
+gives only the queries that the ring counts.
 
 To see one part, put the pointer on it, or tap it on a phone. A box then gives its name, its number
 of queries, its percent and what it means. The box sits beside the ring, or under it when the list
@@ -386,10 +390,11 @@ parts are the types that the questions asked for:
   the types past the 32 most frequent of an hour. A type with no name shows as its number, for
   example "TYPE65280".
 
-The hole gives the number of queries that the ring counts. An older Tadoru release counted no
-record types, so the queries of its hours are in no part. A gray line under the list then gives
-their number, for example "120 queries have no record type. An older Tadoru release counted
-them.". If no query of the range has a record type, this line takes the place of the ring.
+The hole gives the number of queries that the ring counts. An older Tadoru release counted the
+queries of each hour, but not by record type, so the queries of its hours are in no part. A gray
+line under the list then gives their number, for example "120 queries have no record type. An older
+Tadoru release counted them, but not by record type.". If no query of the range has a record type,
+this line takes the place of the ring.
 
 An older server does not count the record types. Then the panel says "Arrives with a later
 Tadoru release".
@@ -414,11 +419,12 @@ where the server answers it, and the port that an address there takes where it n
   proxy can also send it to the "Plain HTTP addresses", port 8053, or to the local socket.
 - "DoQ": "DNS over QUIC addresses", UDP port 853.
 
-The hole gives the number of queries that the ring counts. An older Tadoru release kept no
-transport. The server also keeps no transport for a query while "Store the clients" is off in the
-DNS settings. A gray line under the list then gives the number of those queries, for example "120
-queries have no transport. An older Tadoru release or the privacy settings left it out.". If no
-query of the range has a transport, this line takes the place of the ring.
+The hole gives the number of queries that the ring counts. An older Tadoru release did not record
+the transport. The server also keeps no transport for a query while "Store the clients" is off in
+the DNS settings. A gray line under the list then gives the number of those queries, for example
+"120 queries have no transport. An older Tadoru release did not record their transports, or the
+privacy settings left them out.". If no query of the range has a transport, this line takes the
+place of the ring.
 
 An older server does not count the transports. Then the panel says "Arrives with a later Tadoru
 release".
