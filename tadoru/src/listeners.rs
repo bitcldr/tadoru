@@ -3513,6 +3513,87 @@ pub(crate) mod tests {
         );
     }
 
+    /// The descriptors of one plain address of three workers, counted in a child process where no
+    /// other test opens a file. Its preflight and its commit cost two for each of its four sockets,
+    /// the socket and its handle: 8. A revision that replaces it with another address holds both
+    /// sets between its preflight and its commit, 16, and the old set closes after the commit.
+    /// `tadoru/tests/packaging.rs` counts the limit of the unit at these costs (reviews SH-A-006
+    /// and SH-C-001).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "listeners::tests::a_child_that_counts_its_descriptors",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "the child ran no test"
+        );
+    }
+
+    /// The child of `a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both runs it in \
+                a child process"]
+    fn a_child_that_counts_its_descriptors() {
+        // The fewest open descriptors over a few reads. The sampler of the drops of the kernel
+        // opens the tables of `/proc` for a moment on a thread of its own, and a read can see it.
+        fn open() -> usize {
+            (0..10)
+                .map(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::fs::read_dir("/proc/self/fd").unwrap().count()
+                })
+                .min()
+                .unwrap()
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (listeners, _stopping) =
+            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let service = DnsService::new();
+        let (first, second) = (free_address(), free_address());
+        let before = open();
+
+        let one = listening_with(1, &[first], 3);
+        listeners.bind_for(&one, None).unwrap();
+        assert_eq!(open(), before + 8, "after the preflight");
+        listeners.commit(&one, &service);
+        assert_eq!(open(), before + 8, "after the commit");
+
+        let two = listening_with(2, &[second], 3);
+        listeners.bind_for(&two, None).unwrap();
+        assert_eq!(open(), before + 16, "between the preflight and the commit");
+        listeners.commit(&two, &service);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while open() != before + 8 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} open after the commit of the replacement, not {}",
+                open(),
+                before + 8
+            );
+        }
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    }
+
     /// The status and the body of one HTTP GET of `path` at `address`, or `None` where nothing
     /// answers.
     async fn http01_get(address: SocketAddr, path: &str) -> Option<(u16, String)> {

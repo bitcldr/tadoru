@@ -202,6 +202,8 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// plain addresses passed the limit of 8192 (SH-C-001, decision 424). So the test counts a
 /// revision that replaces every listener at once, the connections of the old and the new listeners
 /// together after its commit, and the other files of the process on top.
+/// `listeners::tests::a_listener_costs_two_descriptors_a_socket_and_a_replacement_holds_both`
+/// counts the descriptors of a real bind and replacement.
 #[test]
 fn the_unit_allows_a_descriptor_for_every_socket() {
     /// Listeners the limit has to cover, of `listen`, `tls_listen`, `https_listen`, `http_listen`

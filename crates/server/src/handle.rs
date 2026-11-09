@@ -82,7 +82,7 @@ impl Udp {
         Ok(from_kernel(self.raw_buffer(direction)?))
     }
 
-    /// The size of the buffer before any explicit value, which a reset asks for again.
+    /// The size of the buffer before any explicit value, which [`Udp::reset_buffer`] asks for.
     pub fn default_buffer(&self, direction: Direction) -> usize {
         from_kernel(self.defaults.of(direction))
     }
@@ -95,6 +95,22 @@ impl Udp {
             Direction::Send => self.socket.set_send_buffer_size(bytes)?,
         }
         self.buffer(direction)
+    }
+
+    /// Set the buffer back to its default, and answer what the kernel gave.
+    ///
+    /// On Linux this is best effort. The kernel sets a default raw, but an explicit value is
+    /// capped at `net.core.rmem_max` or `wmem_max` and then doubled. So where the raw default is
+    /// odd, or half of it is above the cap of now, the socket gets another size than a fresh one,
+    /// and [`Reset::restored`] says so. An explicit value also sets a lock flag of the kernel,
+    /// which stays. A UDP buffer does not grow by itself, so the flag changes nothing here.
+    pub fn reset_buffer(&self, direction: Direction) -> io::Result<Reset> {
+        let default = self.defaults.of(direction);
+        self.set_buffer(direction, from_kernel(default))?;
+        Ok(Reset {
+            default,
+            given: self.raw_buffer(direction)?,
+        })
     }
 
     fn raw_buffer(&self, direction: Direction) -> io::Result<usize> {
@@ -119,6 +135,35 @@ impl WeakUdp {
             socket: self.socket.upgrade()?,
             defaults: self.defaults,
         })
+    }
+}
+
+/// What a reset of a buffer gave: the raw size of the bind, and the raw size of now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reset {
+    default: usize,
+    given: usize,
+}
+
+impl Reset {
+    /// The size that the kernel gave, in the terms of a setting.
+    pub fn given(&self) -> usize {
+        from_kernel(self.given)
+    }
+
+    /// Whether the socket has the raw size of its bind again, the size of a fresh socket.
+    pub fn restored(&self) -> bool {
+        self.given == self.default
+    }
+
+    /// The raw size that the kernel gave the socket at its bind.
+    pub fn raw_default(&self) -> usize {
+        self.default
+    }
+
+    /// The raw size that the kernel reports after the reset.
+    pub fn raw_given(&self) -> usize {
+        self.given
     }
 }
 
@@ -315,7 +360,81 @@ mod tests {
         }
     }
 
-    /// The other buffer keeps its size when one is set.
+    #[test]
+    fn a_reset_gives_back_the_raw_size_of_the_bind() {
+        for direction in BOTH {
+            let socket = bound_udp();
+            let before = raw(&socket, direction);
+            let handle = Udp::of(&socket).unwrap();
+            let Some(asked) = request_unlike(handle.buffer(direction).unwrap(), direction) else {
+                continue;
+            };
+            handle.set_buffer(direction, asked).unwrap();
+            assert_ne!(
+                raw(&socket, direction),
+                before,
+                "{direction:?} did not change"
+            );
+
+            let reset = handle.reset_buffer(direction).unwrap();
+            assert_eq!(reset.raw_default(), before, "{direction:?}");
+            assert_eq!(reset.raw_given(), raw(&socket, direction), "{direction:?}");
+            assert_eq!(
+                reset.given(),
+                handle.buffer(direction).unwrap(),
+                "{direction:?}"
+            );
+            // Exact where the raw default is even and its half is under the cap, as on a host with
+            // the sysctls of the kernel. Another host is the case of the test below.
+            let exact = !cfg!(target_os = "linux")
+                || (before.is_multiple_of(2)
+                    && cap(direction).is_some_and(|cap| before / 2 <= cap));
+            if exact {
+                assert!(reset.restored(), "{direction:?}: {reset:?}");
+                assert_eq!(raw(&socket, direction), before, "{direction:?}");
+            } else {
+                eprintln!("skipped the exact reset of {direction:?}: this host cannot restore it");
+            }
+        }
+    }
+
+    /// The setter of Linux, after `socket(7)` and `sock_setsockopt`: the request capped at the
+    /// maximum, doubled, and at least the floor of the kernel. The kernel is the dependency here,
+    /// so the host keeps its sysctls.
+    #[cfg(target_os = "linux")]
+    fn linux_set(asked: usize, max: usize) -> usize {
+        (asked.min(max) * 2).max(2304)
+    }
+
+    /// A reset asks for half the raw default, so it is exact only where the raw default is even and
+    /// its half is under the cap of now, and [`Reset`] says when it is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reset_that_the_kernel_cannot_restore_says_so() {
+        // The raw default, the cap of now, whether a reset gives the raw default back, and the
+        // size it gives in the terms of a setting.
+        for (default, max, restored, given) in [
+            (212_992, 212_992, true, 106_496),
+            // An odd default that someone wrote into rmem_default.
+            (212_993, 212_992, false, 106_496),
+            // A default far above a cap that is lower, or was lowered after the bind.
+            (1_048_576, 65_536, false, 65_536),
+            // Half the default is the cap: exact.
+            (1_048_576, 524_288, true, 524_288),
+            // Half the default is one above the cap.
+            (1_048_578, 524_288, false, 524_288),
+        ] {
+            let reset = Reset {
+                default,
+                given: linux_set(from_kernel(default), max),
+            };
+            assert_eq!(reset.restored(), restored, "{default} under {max}");
+            assert_eq!(reset.given(), given, "{default} under {max}");
+            assert_eq!(reset.raw_default(), default);
+        }
+    }
+
+    /// The other buffer keeps its size when one is set and reset.
     #[test]
     fn a_buffer_leaves_the_other_alone() {
         for (set, other) in [
@@ -330,6 +449,8 @@ mod tests {
             };
             handle.set_buffer(set, asked).unwrap();
             assert_eq!(raw(&socket, other), kept, "a set of {set:?}");
+            handle.reset_buffer(set).unwrap();
+            assert_eq!(raw(&socket, other), kept, "a reset of {set:?}");
         }
     }
 
