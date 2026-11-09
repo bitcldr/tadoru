@@ -451,6 +451,9 @@ mod held_rescue;
 mod held_walk;
 mod journal_prune;
 mod ledger_prune;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod list_digests;
 mod lists;
 mod prune_rounds;
 pub mod record_answer;
@@ -2946,6 +2949,11 @@ impl ConfigManager {
             }
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
+            // A source whose `path` the walk skips, which a build before this one took. Its file is
+            // in no revision, so the words say to choose another revision rather than to rename.
+            if let Some(refused) = crate::blocking::rollback_refusal(&files, to) {
+                return Err(CommandError::Invalid(refused));
+            }
             // The serial of each zone goes forward from the serials that it served, so a secondary
             // takes the zone that the rollback puts back (`08-zone-defaults.md`).
             return Ok(self.rollback_serials(files, current, now));
@@ -3750,6 +3758,9 @@ fn validate(
     let stubs = zone::Stubs::without_zones(stubs)
         .map_err(|error| crate::zones::stub_set_refused(&roots.config.path, &error))?;
     crate::cross_file::check_stubs(&roots.config.path, &server, &stubs)?;
+    // The digest of each list file, from the set itself, so a change of the file alone is a change
+    // of the snapshot (`11-console-parity/02-allow-and-block-lists.md`, "The digest").
+    blocking.record_list_digests(files, &roots.config.path.join(crate::blocking::FILE))?;
     let mut config = crate::Unserved {
         revision,
         node: node.ok_or_else(|| missing_file(crate::node::FILE))?,

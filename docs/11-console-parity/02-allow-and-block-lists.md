@@ -393,8 +393,13 @@ revision. The gates and the accept decide whether it publishes them. A hand edit
 changes nothing that serves.
 
 **The digest.** The check of a generation records the SHA-256 of the list file of each source. It
-takes the digest from the manifest of the set, at `list_path()`. `Source::list_digest()` gives it.
-A source whose path the set does not hold has none.
+hashes the bytes of the set that it checks, at `list_path()`, once for each path, before the stage
+writes the manifest. The stage hashes the same bytes with the same function, so the two agree.
+`Source::list_digest()` gives it. A source whose path the set does not hold has none, and a path
+that the set holds only in another case is refused, with the spelling of the set (review LP-C-001).
+The digest says which file the revision named. It is no proof of the bytes that a pass reads:
+tasks 11 and 12 read the file with `file_of`, which holds it to the manifest, and never take
+`list_digest` in place of that read (review LP-A-004).
 
 **A path that the watcher skips (review AB-C-004, decision 258).** The walk of the config root
 skips some names (`watcher::skipped`). An editor's file is one. No revision holds such a file. Today
@@ -409,7 +414,14 @@ editor's file, so no revision can hold it. Rename the file, and change path to t
 ```
 
 This is a new refusal of a key of today. "An upgrade" says what it does to a config root of
-today.
+today. The refusals of a `path` hold for the generation that runs alone, as ADR-349 does for the
+lists of proxies (decision 420). A restore takes an earlier generation that names such a path, and
+a rollback to it is refused with words that say to choose another revision. A name that matches a
+skipped one in another case, a path of `.` steps alone, a path that the zones directory does not
+take, and a path that the set holds only in another case are refused too (reviews LP-C-001 and
+LP-A-006). A restore checks the paths of the generation that it makes active against its whole
+set before it replaces anything, so an archive with a path in another case is refused there, and
+the same path in an earlier generation passes (decision 422, review LP-C2-001).
 
 **The publish.** A pass can read file A under revision N, and revision N+1 can bring file B while A
 compiles (review AB-P-001). Both guards of a publish, in `pass_once` and in `keep_current`, compare
@@ -1152,7 +1164,7 @@ AB-A-021).
       - an unchanged list file linked across two generations, a changed one copied, and the copy
         where the link fails
       - an edit of the checkout leaves the files of each kept generation as they were
-- [ ] 10. `config`: `Source::list_path()` and `Source::list_digest()`. The check of a generation
+- [x] 10. `config`: `Source::list_path()` and `Source::list_digest()`. The check of a generation
       records the SHA-256 of the file at `list_path()` from the set. The check refuses a `path`
       that the watcher skips, with the message of "A path that the watcher skips".
       `manual/troubleshooting.md` gains the row of that refusal and the way through of "An
@@ -1165,6 +1177,12 @@ AB-A-021).
         the message names the file and the rename
       - a start on such a config root does not start, and names the file. After the rename, the
         start runs and the first pass serves the list
+- [ ] 10b. `config`: the watcher takes a list file that is not UTF-8 where a `path` source names
+      it, so a list written by hand with a byte that is not text enters the next revision, as the
+      design says (decision 419, review LP-A-002). Tests:
+      - a list added by hand after the first boot, with a Latin-1 byte, enters a revision and has a
+        digest
+      - a file that is not text and that no source names is still left alone, with its warning
 - [ ] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
       the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
       and reads the list file of the running revision with `file_of`. It serves the stored set of

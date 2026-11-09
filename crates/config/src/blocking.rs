@@ -91,6 +91,10 @@ pub struct Source {
     action: Action,
     refresh: Option<Duration>,
     thresholds: Thresholds,
+    /// The SHA-256 of the list file of a `path` source, as the set of the revision holds it, or
+    /// `None` where the set holds no file at [`Source::list_path`]. The check of a generation
+    /// records it ([`Blocking::record_list_digests`]), so a text read alone has none.
+    list_digest: Option<[u8; 32]>,
 }
 
 impl Source {
@@ -99,9 +103,27 @@ impl Source {
         &self.id
     }
 
-    /// Where its body comes from.
+    /// Where its body comes from, with the path as the file writes it.
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    /// The path of the list file inside the config root, with each `./` step taken out, or `None`
+    /// for a source with a `url`. `./blocklists/x.txt` and `blocklists/x.txt` give one path, the
+    /// one the set of a revision names the file by (`11-console-parity/02-allow-and-block-lists.md`).
+    pub fn list_path(&self) -> Option<PathBuf> {
+        match &self.origin {
+            Origin::Url(_) => None,
+            Origin::Path(path) => Some(plain_parts(path)),
+        }
+    }
+
+    /// The SHA-256 of the list file at [`Source::list_path`] in the set of the revision, or `None`
+    /// for a source with a `url`, a set that holds no file there, and a text checked alone.
+    ///
+    /// Not in [`Source::inputs`]: the set of the old file serves until the new one is compiled.
+    pub fn list_digest(&self) -> Option<[u8; 32]> {
+        self.list_digest
     }
 
     /// Whether a plain name in it covers the names under it.
@@ -420,6 +442,56 @@ impl Blocking {
         &self.sources
     }
 
+    /// Record the SHA-256 of the list file of each `path` source, from `files`, the set of the
+    /// revision being checked, whose `blocking.toml` is `file`. Each path is hashed once, however
+    /// many sources read it. A source whose file the set does not hold keeps none.
+    ///
+    /// # Errors
+    ///
+    /// A path that the set holds in another case alone, such as `blocklists/Home.txt` for the file
+    /// `blocklists/home.txt`. A volume that ignores case reads that file, and the set has no digest
+    /// at the path, so the refusal names the spelling that the set holds (review LP-C-001).
+    pub(crate) fn record_list_digests(
+        &mut self,
+        files: &crate::generation::FileSet,
+        file: &Path,
+    ) -> Result<(), ConfigError> {
+        let mut digests: std::collections::BTreeMap<PathBuf, Option<[u8; 32]>> =
+            std::collections::BTreeMap::new();
+        for source in &mut self.sources {
+            let Some(path) = source.list_path() else {
+                continue;
+            };
+            if let Some(digest) = digests.get(&path) {
+                source.list_digest = *digest;
+                continue;
+            }
+            let digest = match files.get(&path) {
+                Some((contents, _)) => Some(crate::generation::digest_of(contents)),
+                None => {
+                    if let Some(held) = case_alias_in(files, &path) {
+                        return Err(ConfigError::invalid(
+                            file,
+                            "path",
+                            format!(
+                                "source {} names {}, and the configuration holds the file as {}, \
+                                 a name in another case. Change path to {}",
+                                source.id,
+                                path.display(),
+                                held.display(),
+                                held.display()
+                            ),
+                        ));
+                    }
+                    None
+                }
+            };
+            digests.insert(path, digest);
+            source.list_digest = digest;
+        }
+        Ok(())
+    }
+
     /// How long between reads of a source that names no number of its own.
     pub fn refresh(&self) -> Duration {
         self.refresh
@@ -639,6 +711,18 @@ impl Blocking {
     /// `file` is the full path of `blocking.toml`, so its parent is the config root. A
     /// `path` source is resolved and checked against that root.
     pub fn validate(raw: raw::Blocking, file: &Path) -> Result<Self, ConfigError> {
+        Self::validate_held(raw, file, crate::Held::Active)
+    }
+
+    /// [`Blocking::validate`] for the file of a generation that `held` says. A generation of the
+    /// history takes a `path` whose name the walk skips, which the build before took: a restore
+    /// keeps such an archive, and a rollback to that generation refuses it (ADR-349 does the same
+    /// for a list of proxies).
+    pub(crate) fn validate_held(
+        raw: raw::Blocking,
+        file: &Path,
+        held: crate::Held,
+    ) -> Result<Self, ConfigError> {
         let root = file.parent().unwrap_or(Path::new("."));
 
         let named = raw.source.unwrap_or_default();
@@ -745,7 +829,7 @@ impl Blocking {
 
         let mut sources: Vec<Source> = Vec::with_capacity(named.len());
         for source in named {
-            let checked = source_of(source, file, root)?;
+            let checked = source_of(source, file, root, held)?;
             // Two sources with one id write over each other's content and make every log
             // row that names it ambiguous. The file is what knows, so the check is here.
             if sources.iter().any(|before| before.id == checked.id) {
@@ -1108,7 +1192,12 @@ fn regex_of(raw: raw::Regex, at: usize, file: &Path) -> Result<RegexRule, Config
 }
 
 /// One raw source, checked.
-fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, ConfigError> {
+fn source_of(
+    raw: raw::Source,
+    file: &Path,
+    root: &Path,
+    held: crate::Held,
+) -> Result<Source, ConfigError> {
     let id = raw.id.unwrap_or_default();
     let id = SourceId::new(&id).map_err(|problem| {
         ConfigError::invalid(file, "id", format!("{id} is not an id: {problem}"))
@@ -1130,7 +1219,7 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
             ));
         }
         (Some(url), None) => Origin::Url(url_of(&url, file, &id)?),
-        (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root)?),
+        (None, Some(path)) => Origin::Path(path_of(&path, file, &id, root, held)?),
     };
 
     // Each word of `FORMATS`, `ACTIONS` and `EXCEPTIONS` has its arm here, so a word added there
@@ -1210,7 +1299,146 @@ fn source_of(raw: raw::Source, file: &Path, root: &Path) -> Result<Source, Confi
         action,
         refresh,
         thresholds,
+        list_digest: None,
     })
+}
+
+/// `path` with each `.` step taken out. A checked source path holds no other kind of step.
+fn plain_parts(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .collect()
+}
+
+/// The refusal of the source `id` of `file` whose `path`, `named`, the walk of the config root
+/// skips, or `None` where the walk reads it. A name that only a volume that ignores case takes for
+/// a skipped one, such as `HOME.TMP` or `BOOTSTRAP.toml`, is refused too: there it is the skipped
+/// file (review LP-C-001). The check is on a copy in lower case, and the path keeps its spelling.
+fn skipped_path_refusal(file: &Path, id: &SourceId, named: &Path) -> Option<ConfigError> {
+    let plain = plain_parts(named);
+    let (skipped, alias) = match crate::watcher::skipped(&plain) {
+        Some(skipped) => (skipped, false),
+        None => {
+            let lower = PathBuf::from(plain.to_string_lossy().to_ascii_lowercase());
+            (crate::watcher::skipped(&lower)?, true)
+        }
+    };
+    let why = match skipped {
+        crate::watcher::Skipped::Bootstrap => "as the file that says where the roots are",
+        crate::watcher::Skipped::Starts(_) | crate::watcher::Skipped::Ends(_) => {
+            "as an editor's file"
+        }
+    };
+    let name = match alias {
+        false => "a name",
+        true => "a name that a volume that ignores case takes for one",
+    };
+    Some(ConfigError::invalid(
+        file,
+        "path",
+        format!(
+            "source {id} names {}, {name} that the server skips {why}, so no revision can hold \
+             it. Rename the file, and change path to the new name",
+            named.display()
+        ),
+    ))
+}
+
+/// The file of `files` whose name is `path` in another ASCII case, where `files` holds no file at
+/// `path` itself, or `None`. An exact name wins. A volume that ignores case reads that file at
+/// `path`, and the set has no digest there (review LP-C-001). Always `None` inside
+/// [`without_list_path_refusals`].
+fn case_alias_in<'f>(files: &'f crate::generation::FileSet, path: &Path) -> Option<&'f PathBuf> {
+    if skipped_paths_taken() || files.contains_key(path) {
+        return None;
+    }
+    let spelled = path.to_string_lossy();
+    files
+        .keys()
+        .find(|key| key.to_string_lossy().eq_ignore_ascii_case(&spelled))
+}
+
+/// The refusal of a rollback to revision `revision`, whose `blocking.toml` in `files` has a source
+/// whose `path` the walk skips, or names a file of `files` in another case, or `None`. A build
+/// before this one took such a path, so a generation of the history can hold one. The revision
+/// cannot change, so the words say to choose another revision, or to write the path again in a new
+/// one, rather than to rename a file (review LP-C2-002).
+pub(crate) fn rollback_refusal(
+    files: &crate::generation::FileSet,
+    revision: u64,
+) -> Option<ConfigError> {
+    if skipped_paths_taken() {
+        return None;
+    }
+    let (bytes, _) = files.get(Path::new(FILE))?;
+    let raw: raw::Blocking = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    let file = Path::new("generations")
+        .join(revision.to_string())
+        .join(FILE);
+    raw.source
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|source| {
+            let id = SourceId::new(source.id.as_deref()?).ok()?;
+            let named = PathBuf::from(source.path?.trim());
+            if let Some(refused) = skipped_path_refusal(&file, &id, &named) {
+                let problem = refused.problem.replace(
+                    "Rename the file, and change path to the new name",
+                    &format!("Revision {revision} cannot run again. Choose another revision"),
+                );
+                return Some(ConfigError::invalid(&file, "path", problem));
+            }
+            let plain = plain_parts(&named);
+            let held = case_alias_in(files, &plain)?;
+            Some(ConfigError::invalid(
+                &file,
+                "path",
+                format!(
+                    "source {id} names {}, and revision {revision} holds the file as {}, a name in \
+                     another case. Revision {revision} cannot run again. Choose another revision, \
+                     or change path to {} in a new revision",
+                    plain.display(),
+                    held.display(),
+                    held.display()
+                ),
+            ))
+        })
+}
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+thread_local! {
+    /// Whether this thread takes the `path` of a source that task 10 of
+    /// `11-console-parity/02-allow-and-block-lists.md` refuses, as a build before it did
+    /// ([`without_list_path_refusals`]).
+    static SKIPPED_PATHS_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs inside [`without_list_path_refusals`]. Always no in a build without
+/// the hook.
+fn skipped_paths_taken() -> bool {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    if SKIPPED_PATHS_TAKEN.with(std::cell::Cell::get) {
+        return true;
+    }
+    false
+}
+
+/// Run `run` with none of the refusals of a source `path` that task 10 added on this thread: a name
+/// that the walk skips, `.` alone, a path that the zones directory does not take, and a file of the
+/// set in another case. Refuse again when `run` returns or panics. For a test that needs the revision that a build before the refusal
+/// wrote, such as a config root of today at an upgrade. Every other check still runs, and another
+/// thread still refuses. The feature `test-support` turns it on in a build with debug assertions.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn without_list_path_refusals<T>(run: impl FnOnce() -> T) -> T {
+    /// Gives the state before it back on its drop, a panic included.
+    struct Held(bool);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            SKIPPED_PATHS_TAKEN.with(|held| held.set(self.0));
+        }
+    }
+    let _held = Held(SKIPPED_PATHS_TAKEN.with(|held| held.replace(true)));
+    run()
 }
 
 /// The six numbers a body is held to, checked.
@@ -1522,7 +1750,13 @@ fn bad_authority(file: &Path, id: &SourceId, authority: &str) -> ConfigError {
 /// - A hard link inside the root to a file outside it. Nothing cheap tells one from an
 ///   ordinary file. Making one needs write access to the config root, and whoever has that
 ///   can write the list itself.
-fn path_of(path: &str, file: &Path, id: &SourceId, root: &Path) -> Result<PathBuf, ConfigError> {
+fn path_of(
+    path: &str,
+    file: &Path,
+    id: &SourceId,
+    root: &Path,
+    held: crate::Held,
+) -> Result<PathBuf, ConfigError> {
     let named = PathBuf::from(path.trim());
     let refuse = |why: &str| {
         Err(ConfigError::invalid(
@@ -1564,6 +1798,29 @@ fn path_of(path: &str, file: &Path, id: &SourceId, root: &Path) -> Result<PathBu
             return refuse(&format!(
                 "is more than {MAX_PATH_PARTS} directories deep inside the config root"
             ));
+        }
+    }
+
+    // The three refusals of task 10, for the generation that runs alone, because the build before
+    // took each of them: a generation of the history keeps them, and a rollback to it refuses it.
+    if held == crate::Held::Active && !skipped_paths_taken() {
+        // The plain steps, as the set of a revision names the file. A path of `.` steps alone names
+        // the config root, and a path that the zones directory refuses is no file a revision holds
+        // (review LP-A-006).
+        let plain = plain_parts(&named);
+        if plain.as_os_str().is_empty() {
+            return refuse("names no file, only the config root");
+        }
+        if let Err(placed) = crate::zones::placement_of(&plain) {
+            return refuse(&format!(
+                "the zones directory does not take: {}",
+                placed.problem
+            ));
+        }
+        // A name that the walk of the config root skips, such as an editor's file. No revision can
+        // hold such a file, so the pass would find none to read (review AB-C-004, decision 258).
+        if let Some(refused) = skipped_path_refusal(file, id, &named) {
+            return Err(refused);
         }
     }
 

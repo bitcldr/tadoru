@@ -155,10 +155,39 @@ The refusals you meet:
 | A url with a user or a password in it      | Configuration replicates and is backed up, and holds no secrets |
 | `path = "../list.txt"` or an absolute path | A source path stays inside the config root                      |
 | A path through a symbolic link             | A link inside the root can point anywhere                       |
+| A path that the config root skips          | No revision can hold such a file, so no pass can read it        |
+| A path in another case than its file       | A volume that ignores case reads the file, and no revision names it so |
+| A path of `.` alone, or a path that the zones directory does not permit | It names no list file of a revision |
 | A name with two dots, a space or no ASCII  | It is not a name this server can look up                        |
 | An `action` that is not `block` or `allow` | A source blocks its names or allows them                        |
 | `exceptions` on an allow source            | An allow source cancels every block, so it takes no scope       |
 | More than 64 sources, or 10000 entries     | The counts are bounded, and the message names both numbers      |
+
+A `path` whose name the config root skips is refused, because no revision holds the file. Such a
+name starts with `.`, ends with `~` or `.tmp`, or sits in a directory of such a name, as
+[A file name the configuration skips](#a-file-name-the-configuration-skips) says. So is a name
+that matches one of those in another case, such as `HOME.TMP`, because a volume that ignores case
+takes it for the skipped file. A leading `./` is no such name. The message names the file:
+
+```
+tadoru: ./data/config/blocking.toml, setting path: source home names .local-list, a name that the server skips as an editor's file, so no revision can hold it. Rename the file, and change path to the new name
+```
+
+A `path` that names a file of the configuration in another case, such as `blocklists/Home.txt`
+for the file `blocklists/home.txt`, is refused too, and the message names the spelling to write:
+`and the configuration holds the file as blocklists/home.txt, a name in another case. Change path
+to blocklists/home.txt`. A rollback to a revision of an older build with such a `path` is refused,
+with words that say to choose another revision, or to change `path` in a new revision. A restore
+refuses an archive whose running revision has one, before it replaces anything, and takes one in an
+earlier revision.
+
+A build before this one took such a `path`, so a config root of that build can hold one, and the
+first start after the upgrade stops on it. The log names `blocking.toml`, the source and the
+file. Before the upgrade, rename the file to a name that the config root reads, such as
+`blocklists/local.txt`, and change `path` to it, as one revision. After an upgrade that stopped,
+stop the service, run `tadoru config edit blocking.toml` to change `path`, rename the file, and
+start the service again. The first pass reads the renamed file and compiles it, with no request
+to the network.
 
 Anything in the config root that is not a plain file or a directory refuses the whole
 comparison, not one file: a symbolic link, a socket, a pipe. The message names the path. Take

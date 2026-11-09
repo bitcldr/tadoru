@@ -3956,6 +3956,14 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
             true => config::check_set_of_history(&generation.name, &pairs),
         };
         checked.map_err(|error| refuse(error.to_string()))?;
+        // The paths of the list files of the generation that the restore makes active, against the
+        // whole set: a path that names a file of the set in another case is refused by the check of
+        // a generation, which runs only after the restore replaced the state root (review
+        // LP-C2-001). A generation of the history passes, and a rollback to it refuses it.
+        if !history {
+            config::check_list_paths(&generation.name.join(config::blocking::FILE), &files)
+                .map_err(|error| refuse(error.to_string()))?;
+        }
     }
 
     let state_root = staged.directory.path().join("state");
@@ -13356,6 +13364,163 @@ mod tests {
             refused.contains(&named_file.display().to_string())
                 && refused.contains("proxy_protocol_from")
                 && refused.contains("2000::/4"),
+            "{refused}"
+        );
+    }
+
+    /// A restore takes an archive whose earlier generation has a source whose `path` the walk
+    /// skips, which the build before took (review LP-A-001). A rollback to it is refused with words
+    /// that say to choose another revision. An archive whose generation that it makes active has
+    /// such a source is refused, and the refusal names that generation.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
+        let set = |id: &str, text: &str| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: PathBuf::from(config::blocking::FILE),
+                content: String::from(text),
+            },
+        };
+        let skipped = "[[source]]\nid = \"home\"\npath = \".local-list\"\n";
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let earlier = {
+            let manager = open(&roots).unwrap();
+            let earlier =
+                config::without_list_path_refusals(|| manager.submit(set("before", skipped), 100))
+                    .unwrap()
+                    .revision;
+            manager.submit(set("after", ""), 200).unwrap();
+            earlier
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let refused = rollback(&roots, earlier).expect_err("the rollback to the skipped path");
+        assert!(
+            refused.contains("source home names .local-list"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains(&format!(
+                "Revision {earlier} cannot run again. Choose another revision"
+            )),
+            "{refused}"
+        );
+
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let active = {
+            let manager = open(&roots).unwrap();
+            config::without_list_path_refusals(|| manager.submit(set("active", skipped), 100))
+                .unwrap()
+                .revision
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let refused = usable(&staged).expect_err("the running source names a skipped path");
+        let named = Path::new("generations")
+            .join(active.to_string())
+            .join(config::blocking::FILE);
+        assert!(
+            refused.contains(&named.display().to_string())
+                && refused.contains("source home names .local-list"),
+            "{refused}"
+        );
+    }
+
+    /// A restore refuses an archive whose generation that it makes active has a source whose `path`
+    /// names its list file in another case, before it replaces anything, and takes the same source
+    /// in an earlier generation, to which a rollback is refused (review LP-C2-001, LP-C2-002).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
+        let alias = |id: &str| config::Command {
+            id: config::CommandId::new(id).unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::Batch(vec![
+                Payload::ReplaceFile {
+                    path: PathBuf::from(config::blocking::FILE),
+                    content: String::from(
+                        "[[source]]\nid = \"home\"\npath = \"blocklists/Home.txt\"\n",
+                    ),
+                },
+                Payload::CreateFile {
+                    path: PathBuf::from("blocklists/home.txt"),
+                    content: String::from("ads.example\n"),
+                },
+            ]),
+        };
+        let cleared = config::Command {
+            id: config::CommandId::new("cleared").unwrap(),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: PathBuf::from(config::blocking::FILE),
+                content: String::new(),
+            },
+        };
+
+        // Where it runs: refused, naming the generation, and the state root is as it was.
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let active = {
+            let manager = open(&roots).unwrap();
+            config::without_list_path_refusals(|| manager.submit(alias("active"), 100))
+                .unwrap()
+                .revision
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let refused =
+            usable(&staged).expect_err("the running source names its file in another case");
+        let named = Path::new("generations")
+            .join(active.to_string())
+            .join(config::blocking::FILE);
+        assert!(
+            refused.contains(&named.display().to_string())
+                && refused.contains("a name in another case")
+                && refused.contains("nothing was replaced"),
+            "{refused}"
+        );
+        let other = adopted();
+        let refused = restore(&other.1, &archive, None, true, "0.1.0")
+            .expect_err("the restore of that archive");
+        assert!(refused.contains("a name in another case"), "{refused}");
+        assert!(!state::backup::unfinished(&other.1.state.path), "a mark");
+        assert_eq!(
+            open(&other.1).unwrap().generations().current().unwrap(),
+            Some(1),
+            "the revision that ran before the restore"
+        );
+
+        // In the history: taken, and a rollback to it is refused with the words of a revision.
+        let (dir, roots) = adopted();
+        let archive = dir.path().join("backup.tar.gz");
+        let earlier = {
+            let manager = open(&roots).unwrap();
+            let earlier =
+                config::without_list_path_refusals(|| manager.submit(alias("earlier"), 100))
+                    .unwrap()
+                    .revision;
+            manager.submit(cleared, 200).unwrap();
+            earlier
+        };
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let refused = rollback(&roots, earlier).expect_err("the rollback to the alias");
+        assert!(
+            refused.contains(&format!(
+                "Revision {earlier} cannot run again. Choose another revision, or change path to \
+                 blocklists/home.txt in a new revision"
+            )),
             "{refused}"
         );
     }

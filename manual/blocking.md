@@ -29,7 +29,10 @@ column a blocked query's row carries, so `hagezi-pro` in a row is the source you
 
 A source is a `url` or a `path`, never both. A `url` is `https` only. A list over plain HTTP
 is a list anybody on the path can edit, and what they edit is which names this server
-refuses. A `path` is a file inside the config root, for the names you keep yourself. A file under
+refuses. A `path` is a file inside the config root, for the names you keep yourself. Its name
+cannot be one that the config root skips, such as `.local-list`, `names.tmp` or `notes~`, because
+no revision holds such a file. [Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take)
+says what to do with one. A file under
 `blocklists/` of the config root can hold 16 MiB, about 600,000 names, and a file at another place
 4 MiB. Every revision and every backup holds the file. The kept revisions can share one copy of a
 file under `blocklists/` that did not change. A file at another place stays a copy in each, and so
@@ -40,7 +43,9 @@ answers with `location:` pointing at an address in your house gets the fetch sto
 log says which address. That request would be one this server makes for somebody else, with
 the reply going nowhere they can read it.
 
-A `path` is opened one directory at a time, and a symbolic link at any step stops the read. A
+A `path` is opened one directory at a time, and a symbolic link at any step stops the read.
+Write the path in the case of the file: where the file is `blocklists/home.txt`, the path
+`blocklists/Home.txt` is refused. A
 hard link is not a link this can see, so keep the config root to the account that runs the
 server.
 
