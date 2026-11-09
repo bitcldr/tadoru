@@ -27,6 +27,7 @@ use crate::allowance::Ceiling;
 use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::{Heard, Probe, UpstreamHealth};
+use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose, Step};
 use crate::request::Request;
 use crate::upstream::Upstream;
@@ -419,7 +420,8 @@ impl Resolution {
     /// kind ends the rest or the suspicion. Silence for a whole timeout starts a rest or lengthens
     /// one, and silence for less settles nothing, so the claim runs out and the next resolution
     /// asks again (R-UFA-002). It spends from `budget` where there is one, as any query of the
-    /// resolution does.
+    /// resolution does, and its datagram offers what `offer`, the state of the question, says. A
+    /// probe whose datagram of more than 1232 bytes is lost starts the fallback of the question.
     ///
     /// A probe that could not be sent, because the budget, the sockets or the deadline of this
     /// resolution kept it back, gives its claims back and answers why. That is this machine's
@@ -433,6 +435,7 @@ impl Resolution {
         claimed: Claimed<'_>,
         upstreams: &[Upstream],
         budget: Option<&Budget>,
+        offer: &Offer,
         (started, until, cut): (Instant, Option<Instant>, Cut),
         path: &mut Path,
     ) -> Result<(), UpstreamError> {
@@ -456,7 +459,8 @@ impl Resolution {
         let sends = match budget {
             Some(budget) => Sends::within(Allowance::FULL).spending(budget),
             None => Sends::within(Allowance::FULL),
-        };
+        }
+        .offering(offer);
         let probe_started = std::time::Instant::now();
         let outcome = self
             .client
@@ -3243,6 +3247,43 @@ pub(crate) mod tests {
                 (silent.address, Outcome::Timeout, Purpose::Answer),
             ]
         );
+    }
+
+    /// The probe of an upstream at rest shares the offer of the question. Its datagram at 4096 is
+    /// lost on a path that drops each answer over 1232, so the attempt after it, at the other
+    /// upstream, offers 1232, gets TC and reads the answer over TCP. Break: give the probe an offer
+    /// of its own, and the other upstream is asked at 4096 first.
+    #[tokio::test]
+    async fn the_probe_of_an_upstream_at_rest_shares_the_offer_of_the_question() {
+        use crate::lossy::{Lossy, Over};
+
+        let (resting, other) = (
+            Lossy::answering(1232, 120).await,
+            Lossy::answering(1232, 120).await,
+        );
+        let upstreams = [
+            Upstream::udp([resting.address]),
+            Upstream::udp([other.address]),
+        ];
+        let due = rest_over(&upstreams, 0);
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_payload_size(4096)
+                .with_timeout(Duration::from_millis(300)),
+            RetryPolicy {
+                deadline: Duration::from_secs(2),
+                max_retries: 2,
+                backoff: Duration::from_millis(10),
+            },
+        );
+        let answer = resolution
+            .resolve(&Request::new(question()), &upstreams, &due)
+            .await
+            .expect("the other upstream answers at 1232");
+        assert_eq!(answer.answers.len(), 120);
+        assert_eq!(resting.offers(Over::Udp), [Some(4096)]);
+        assert_eq!(other.offers(Over::Udp), [Some(1232)]);
+        assert_eq!(other.offers(Over::Tcp), [Some(4096)]);
     }
 
     /// The server's own probe of an upstream whose rest is over is a step with the purpose

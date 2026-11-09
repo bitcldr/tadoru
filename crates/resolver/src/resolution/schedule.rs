@@ -33,6 +33,7 @@ use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
 use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::{Order, UpstreamHealth};
+use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose, Step};
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
@@ -118,6 +119,10 @@ pub(super) struct Schedule<'a> {
     /// by review.
     unwalkable: Vec<SocketAddr>,
     unwalked: Option<UpstreamError>,
+    /// The size that the datagrams of the question offer, shared by every attempt: that of the
+    /// budget, which a walk shares, where there is one. So an attempt after a large datagram that
+    /// was lost offers 1232, to the same address or the next (RFC 6891 section 6.2.5).
+    offer: Offer,
 }
 
 /// One attempt, ready to send: where it goes, until when, and with what it may send.
@@ -172,6 +177,10 @@ impl<'a> Schedule<'a> {
         }
 
         let started = Instant::now();
+        // The size that the datagrams of the question offer: that of the budget where there is
+        // one, which a walk shares, and a new one otherwise. Read before the probe, so a probe whose
+        // large datagram is lost starts the fallback of the question too.
+        let offer = budget.map_or_else(Offer::default, |budget| budget.offer().clone());
         // The order of the attempts, chosen once: the upstreams that do not rest, the first of them
         // by the latency choice, then the ones at rest. The attempts walk on through it, so a retry
         // still reaches everybody and still starts somewhere other than the attempt that just
@@ -198,6 +207,7 @@ impl<'a> Schedule<'a> {
                     Claimed::new(health, probe),
                     upstreams,
                     budget,
+                    &offer,
                     (started, until, cut),
                     path,
                 )
@@ -229,6 +239,7 @@ impl<'a> Schedule<'a> {
             allowances: Vec::new(),
             unwalkable: Vec::new(),
             unwalked: None,
+            offer,
         })
     }
 
@@ -325,7 +336,8 @@ impl<'a> Schedule<'a> {
         let sends = match self.budget {
             Some(budget) => Sends::within(allowance).spending(budget),
             None => Sends::within(allowance),
-        };
+        }
+        .offering(&self.offer);
         Begin::Send(Attempt {
             client: &resolution.client,
             request: self.request,
@@ -688,6 +700,84 @@ mod tests {
         );
         assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
         assert_eq!(b.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// A forwarded question whose datagram at 4096 is lost on a path that drops fragments asks
+    /// its next attempt at 1232, gets TC, and reads the whole answer over TCP. With one upstream
+    /// the next attempt goes to the same address, and with two to the other. The next question
+    /// starts again at 4096. Breaks: hold the offer in the client, and the second question starts
+    /// at 1232; give each attempt an offer of its own, and the second attempt offers 4096.
+    #[tokio::test]
+    async fn the_attempt_after_a_lost_large_datagram_offers_1232() {
+        use crate::lossy::{Lossy, Over};
+
+        let policy = RetryPolicy {
+            deadline: Duration::from_secs(2),
+            max_retries: 2,
+            backoff: Duration::from_millis(10),
+        };
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_payload_size(4096)
+                .with_timeout(Duration::from_millis(300)),
+            policy,
+        );
+        let request = Request::new(question());
+
+        let lossy = Lossy::answering(1232, 120).await;
+        let upstreams = [Upstream::udp([lossy.address])];
+        let health = UpstreamHealth::new(&upstreams);
+        for _ in 0..2 {
+            let answer = resolution
+                .resolve(&request, &upstreams, &health)
+                .await
+                .expect("the attempt at 1232 answers over TCP");
+            assert_eq!(answer.answers.len(), 120);
+        }
+        assert_eq!(
+            lossy.offers(Over::Udp),
+            [Some(4096), Some(1232), Some(4096), Some(1232)]
+        );
+        assert_eq!(lossy.offers(Over::Tcp), [Some(4096), Some(4096)]);
+
+        let (one, two) = (
+            Lossy::answering(1232, 120).await,
+            Lossy::answering(1232, 120).await,
+        );
+        let upstreams = [Upstream::udp([one.address]), Upstream::udp([two.address])];
+        let health = UpstreamHealth::new(&upstreams);
+        let answer = resolution
+            .resolve(&request, &upstreams, &health)
+            .await
+            .expect("the other upstream answers at 1232");
+        assert_eq!(answer.answers.len(), 120);
+        let mut offers = [one.offers(Over::Udp), two.offers(Over::Udp)];
+        offers.sort();
+        assert_eq!(offers, [vec![Some(1232)], vec![Some(4096)]]);
+    }
+
+    /// The same under the policy of the server: two seconds for an attempt, three for the
+    /// question, 100 ms of backoff. The lost datagram spends two seconds, and the attempt at 1232
+    /// with its TCP query fits the second that is left, on loopback.
+    #[tokio::test]
+    async fn under_the_default_policy_the_attempt_after_a_loss_answers_in_time() {
+        use crate::lossy::{Lossy, Over};
+
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_payload_size(4096),
+            RetryPolicy::default(),
+        );
+        let lossy = Lossy::answering(1232, 120).await;
+        let upstreams = [Upstream::udp([lossy.address])];
+        let health = UpstreamHealth::new(&upstreams);
+        let started = Instant::now();
+        let answer = resolution
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect("the attempt at 1232 answers inside the deadline");
+        assert_eq!(answer.answers.len(), 120);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(lossy.offers(Over::Udp), [Some(4096), Some(1232)]);
     }
 
     /// An exchange dropped after its datagram left is charged one datagram, and it is a lost step

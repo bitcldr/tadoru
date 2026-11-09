@@ -85,6 +85,7 @@ pub(crate) fn register() {
         resolver::TCP_FALLBACKS => "Answers truncated over UDP that the resolver asks for again over TCP.",
         resolver::EDNS_FALLBACKS => "Questions asked again without EDNS after an upstream refuses it, by protocol.",
         resolver::EDNS_MARKS => "Servers marked as refusing EDNS after they answer without it, by protocol.",
+        resolver::PAYLOAD_FALLBACKS => "Starts of the fallback to 1232 bytes after a UDP query that offered more got no reply, once per question.",
         resolver::UPSTREAM_CHOSEN => "Questions sent to each configured upstream, by upstream address and protocol.",
         resolver::UPSTREAM_RESTS => "Upstream rests started or extended after a silent probe, by route, upstream address, and protocol.",
         resolver::UPSTREAM_SUSPECTS => "Upstreams that answer nothing three times in a row, by route, upstream address, and protocol.",

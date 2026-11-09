@@ -56,6 +56,14 @@ pub const EDNS_FALLBACKS: &str = "dns_upstream_edns_fallbacks_total";
 /// transport for five minutes (`02-forwarder-and-cache/01-upstream-client.md`).
 pub const EDNS_MARKS: &str = "dns_upstream_edns_marks_total";
 
+/// Starts of the fallback to a smaller size: a datagram with an OPT record that offered more than
+/// 1232 bytes got no reply, so each later datagram of its client question offers at most 1232 (RFC
+/// 6891 section 6.2.5). Once per [`crate::Offer`], which is once per question, a probe of an
+/// upstream at rest included, and once per single exchange, such as the DNS-01 probe, whose offer
+/// is its own. It counts a question that fails after it, and one that sends nothing more, so it is
+/// no count of answers saved (`11-console-parity/06-transport-settings.md`, task 9b).
+pub const PAYLOAD_FALLBACKS: &str = "dns_upstream_payload_fallbacks_total";
+
 /// Replies whose response code says the upstream failed rather than answered,
 /// so the resolver asked the next one. Labelled by that code.
 ///
@@ -224,6 +232,7 @@ mod tests {
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
+        PAYLOAD_FALLBACKS,
         UPSTREAM_REJECTIONS,
         ADDRESS_BOUND,
         COALESCED,
@@ -244,6 +253,7 @@ mod tests {
         TCP_FALLBACKS,
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
+        PAYLOAD_FALLBACKS,
         UPSTREAM_REJECTIONS,
         ADDRESS_BOUND,
         COALESCED,
@@ -301,6 +311,7 @@ mod tests {
         assert_eq!(TCP_FALLBACKS, "dns_upstream_tcp_fallbacks_total");
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
+        assert_eq!(PAYLOAD_FALLBACKS, "dns_upstream_payload_fallbacks_total");
         assert_eq!(UPSTREAM_REJECTIONS, "dns_upstream_rejections_total");
         assert_eq!(ADDRESS_BOUND, "dns_address_bound_total");
         assert_eq!(COALESCED, "dns_coalesced_queries_total");
