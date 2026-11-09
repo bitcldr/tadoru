@@ -115,8 +115,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | Yes            |
 | 11.06          | The fallback to a smaller `edns_upstream_payload` after a timeout, and new help                                                  | 9b, 9c, 9d   | Yes            |
 | 11.06          | The fallback of `edns_upstream_payload` for a learned stub, across questions, and for an alias chain across routes               | 9e, 9f, 9g   | No             |
-| 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
-| 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | No             |
+| 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | Yes            |
+| 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | Yes            |
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | No             |
 | 11.06          | `rate_window_minutes`, `rate_prefix`, `rate_udp_queries_per_minute`                                                              | 15, 16, 17   | No             |
 | 11.07          | `http_help_page`                                                                                                                 | 4            | No             |
@@ -852,10 +852,24 @@ Server feature 11.06:
     connection. All three say that the PROXY header and the TLS handshake keep 10 seconds each,
     and that DNS over HTTPS keeps waits of its own. The section holds only the three waits until
     task 8c.
-- [ ] 8c. `tcp_backlog`, `udp_receive_buffer_kib` and `udp_send_buffer_kib` in "Connections and
+- [x] 8c. `tcp_backlog`, `udp_receive_buffer_kib` and `udp_send_buffer_kib` in "Connections and
       buffers", with the new unit `KiB`, after 11.06 task 12. About 70 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
   - `tests/features/settings/words.test.ts`: the words of the unit
+  - As built: the fixture and `lib/api/gen/` come from server 66e0ad28. The three are whole numbers
+    after the three waits. "TCP backlog" has no unit, as "QUIC waiting connections", from 16 to 4096
+    and 128 by default. The two buffers are in KiB, from 64 to 65536, and the schema gives them no
+    default, so the limits line gives the range alone. A buffer that the file leaves out reads
+    `null`, and the field says "Not set", with no `inherits`: its help says that the kernel gives
+    the size. None has the restart mark, because a revision applies them to the sockets that run.
+    The helps name the cap of the kernel of each setting and the warning of the server, and the help
+    of the backlog gives the default of its cap on Linux. The help of a buffer also says that a
+    restart can be needed to get the default back exactly, and stays short, so that it opens above
+    its button at 360 px. `manual/settings.md` alone gives the restart after a raised cap, an
+    example, and what "Use the default" gives back: the default of the kernel, or a size near it
+    with a warning, where the default is an odd number of bytes or more than twice the cap.
+    `settings.unit.KiB` is in the table of the frame of this file, not of `01-forms.md`, so the test
+    of the units reads both tables.
 - [x] 8d. The new help of `edns_upstream_payload` and its part of `manual/settings.md`, after
       11.06 task 9b: the fallback to a smaller size after a timeout. About 10 lines. No words
       table holds a help, so the test of the words stays as it is.

@@ -84,7 +84,9 @@ test("each choice field of the table has closed words in the schema", () => {
 // The six gates of blocking.toml have no default in the schema, and their
 // help gives it. zones.ns_ttl has no default either: without it, a new NS
 // set takes zones.default_ttl. A field with `inherits` takes the value of its
-// other field, so it has no default of its own and keeps its limits.
+// other field, so it has no default of its own and keeps its limits. The two
+// UDP buffers of node.toml have no default either: without them, each socket
+// keeps the size that the kernel gives (07.01 task 8c).
 test("each default of a whole field is a whole number within its limits", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
     const rules = BOOKS[entry.file].get(entry.key)
@@ -96,6 +98,10 @@ test("each default of a whole field is a whole number within its limits", () => 
     }
     if (entry.key === "zones.ns_ttl") {
       assert.deepEqual(rules, { restart: false, least: 0, most: 2147483647 })
+      continue
+    }
+    if (entry.key === "udp_receive_buffer_kib" || entry.key === "udp_send_buffer_kib") {
+      assert.deepEqual(rules, { restart: false, least: 64, most: 65536 }, entry.key)
       continue
     }
     if (entry.inherits !== undefined) {

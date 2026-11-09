@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 63, node: 47, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 63, node: 50, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -211,6 +211,7 @@ const LANDED_FRAME = [
   "settings.access.line.deny",
   "settingsSections.server.payload",
   "settingsSections.node.sockets",
+  "settings.unit.KiB",
 ]
 const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
@@ -220,15 +221,20 @@ const LANDED_FIELDS = [
   "node.tcp_idle_timeout_seconds",
   "node.tcp_read_timeout_seconds",
   "node.tcp_write_timeout_seconds",
+  "node.tcp_backlog",
+  "node.udp_receive_buffer_kib",
+  "node.udp_send_buffer_kib",
 ]
 
 // The limits and the input of a field with a unit put the words of
 // settings.unit.<unit> after the number (features/settings/field.tsx and
 // value.tsx). Each unit of the table of fields has its words in the table of
-// the frame. The two EDNS sizes of 07.01 task 8a say "bytes", and the three
-// TCP waits of task 8b say "seconds".
+// the frame, or in the table of the frame of 01-new-settings.md for a unit of
+// a task that landed, such as KiB of 07.01 task 8c. The two EDNS sizes of task
+// 8a say "bytes", and the three TCP waits of task 8b say "seconds".
 test("each unit of a field has the words of the table of the frame, and the EDNS sizes say bytes", () => {
-  const rows = new Map(wordsTable(FORMS))
+  const landed = taskWordsTable(NEW_SETTINGS).filter(([key]) => LANDED_FRAME.includes(key))
+  const rows = new Map([...wordsTable(FORMS), ...landed.map(([key, text]): [string, string] => [key, text])])
   for (const unit of new Set(FIELDS.map((field) => field.unit))) {
     if (unit === undefined) continue
     const key = `settings.unit.${unit}`
@@ -248,6 +254,15 @@ test("the three TCP waits of This node say seconds", () => {
     assert.equal(field?.unit, "seconds", key)
     assert.equal(english(`settings.unit.${field.unit}`), "seconds", key)
   }
+})
+
+test("the two UDP buffers of This node say KiB, and the TCP backlog has no unit", () => {
+  for (const key of ["udp_receive_buffer_kib", "udp_send_buffer_kib"]) {
+    const field = FIELDS.find((entry) => entry.file === "node" && entry.key === key)
+    assert.equal(field?.unit, "KiB", key)
+    assert.equal(english(`settings.unit.${field.unit}`), "KiB", key)
+  }
+  assert.equal(FIELDS.find((entry) => entry.file === "node" && entry.key === "tcp_backlog")?.unit, undefined)
 })
 
 // A viewer, the review list and a field in conflict show an empty access list

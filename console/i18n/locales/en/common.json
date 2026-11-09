@@ -199,6 +199,7 @@
     },
     "unit": {
       "bytes": "bytes",
+      "KiB": "KiB",
       "MiB": "MiB",
       "seconds": "seconds",
       "milliseconds": "milliseconds",
@@ -772,6 +773,21 @@
         "label": "TCP write time",
         "short": "How long one answer can take to reach the client over TCP.",
         "help": "How long one answer can take to reach the client, in seconds. The wait holds for plain TCP and for DNS over TLS (DoT), which sends DNS inside TLS. A client that asks and then stops reading is closed after it. Each message of a zone transfer must leave within it too. When a client closes its side, its answers and zone transfers get up to 10 minutes, or a later deadline of a transfer. Then one write wait follows. When the server stops trusting the load balancer of a connection, it waits for the latest deadline of its queries, then one write wait. Any other end, such as a read wait that ran out, gives the answers that are still queued one write wait in all. A new value holds for each connection that starts after the save. DNS over QUIC and HTTP/3 keep 10 seconds to write. The PROXY header of a load balancer and the TLS handshake keep 10 seconds each. DNS over HTTPS keeps waits of its own."
+      },
+      "tcp_backlog": {
+        "label": "TCP backlog",
+        "short": "How many new connections can wait for the server on each TCP listener.",
+        "help": "How many new connections can wait for the server to accept them, on each TCP listener of DNS. It holds for \"DNS addresses\", \"DNS over TLS addresses\", \"DNS over HTTPS addresses\" and \"Plain HTTP addresses\". Past it, the kernel drops a new handshake, and the client sends it again. \"QUIC waiting connections\" stays the backlog of QUIC. The kernel cuts the backlog at its own cap, net.core.somaxconn, with no warning. So the server writes a warning where this setting is higher. On Linux that cap is 4096 by default, and 128 before Linux 5.4. A save applies a new value to the listeners that run, with no restart, and a new address takes it when it starts."
+      },
+      "udp_receive_buffer_kib": {
+        "label": "UDP receive buffer",
+        "short": "The receive buffer of each UDP socket of a DNS listener.",
+        "help": "The receive buffer of each UDP socket of a DNS listener, in KiB. KiB is 1024 bytes. The kernel drops a burst of queries that is larger than the buffer. While not set, each socket keeps the size that the kernel gives by default. The kernel gives at most its cap, net.core.rmem_max, so it can give less than this setting. The server then writes a warning that names that cap. A restart can be needed to get the default back exactly."
+      },
+      "udp_send_buffer_kib": {
+        "label": "UDP send buffer",
+        "short": "The send buffer of each UDP socket of a DNS listener.",
+        "help": "The send buffer of each UDP socket of a DNS listener, in KiB. KiB is 1024 bytes. While not set, each socket keeps the size that the kernel gives by default. The kernel gives at most its cap, net.core.wmem_max, so it can give less than this setting. The server then writes a warning that names that cap. A restart can be needed to get the default back exactly."
       },
       "allow_recursion": {
         "label": "Who can use the resolver",

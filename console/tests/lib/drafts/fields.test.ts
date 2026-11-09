@@ -141,7 +141,14 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   node: {
     identity: ["name"],
     listeners: ["listen", "udp_workers", "outbound_addresses", "exclude_ports"],
-    sockets: ["tcp_idle_timeout_seconds", "tcp_read_timeout_seconds", "tcp_write_timeout_seconds"],
+    sockets: [
+      "tcp_idle_timeout_seconds",
+      "tcp_read_timeout_seconds",
+      "tcp_write_timeout_seconds",
+      "tcp_backlog",
+      "udp_receive_buffer_kib",
+      "udp_send_buffer_kib",
+    ],
     whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
     proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
     encrypted: [
@@ -333,10 +340,11 @@ test("the section payload holds the two EDNS sizes in bytes, after Upstreams on 
   )
 })
 
-// 07.01 task 8b: the section "Connections and buffers" of the tab Listening,
-// right after Listeners, holds the three waits of a TCP connection, each in
-// seconds. Task 8c adds the backlog and the two buffers of UDP.
-test("the section sockets holds the three TCP waits in seconds, after Listeners on the tab Listening", () => {
+// 07.01 tasks 8b and 8c: the section "Connections and buffers" of the tab
+// Listening, right after Listeners, holds the three waits of a TCP connection
+// in seconds, the backlog of TCP with no unit, and the two buffers of UDP in
+// KiB.
+test("the section sockets holds the TCP waits, the backlog and the UDP buffers, after Listeners on the tab Listening", () => {
   const listening = TABS.node.find((group) => group.id === "listening")
   assert.deepEqual(listening?.sections, ["identity", "listeners", "sockets", "whoCanAsk", "proxy"])
   const sockets = fieldsOf("node").filter((field) => field.section === "sockets")
@@ -346,6 +354,9 @@ test("the section sockets holds the three TCP waits in seconds, after Listeners 
       ["tcp_idle_timeout_seconds", "whole", "seconds", false],
       ["tcp_read_timeout_seconds", "whole", "seconds", false],
       ["tcp_write_timeout_seconds", "whole", "seconds", false],
+      ["tcp_backlog", "whole", undefined, false],
+      ["udp_receive_buffer_kib", "whole", "KiB", false],
+      ["udp_send_buffer_kib", "whole", "KiB", false],
     ],
   )
 })
@@ -416,12 +427,12 @@ test("only a whole field has a unit, and its description names that unit", () =>
 // fields that it checked, so a new wording that no pattern finds fails the
 // test, and does not pass with nothing checked. A description can break its
 // line between "in" and the unit, such as "in\nseconds".
-const MIN_UNIT = 28
+const MIN_UNIT = 30
 
 test("each whole field whose description says `in <unit>` has that unit", () => {
   let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
-    const said = /\bin\s+(bytes|MiB|seconds|milliseconds|minutes|days|percent)\b/.exec(
+    const said = /\bin\s+(bytes|KiB|MiB|seconds|milliseconds|minutes|days|percent)\b/.exec(
       propertyOf(field).description ?? "",
     )
     if (said === null) continue
@@ -590,6 +601,28 @@ test("limitsPhrase gives each TCP wait the range of the server in seconds, then 
         { key: "settings.limits.rangeUnit", values: { least: 1, most, unit: "seconds" } },
         { key: "settings.limits.fallback", values: { value: 10 } },
       ],
+      key,
+    )
+  }
+})
+
+// 11.06 task 12: the server applies the backlog and the buffers to the
+// sockets that run, so none has the restart mark. A buffer has no default in
+// the schema, because the kernel gives the size while the file leaves it out.
+test("limitsPhrase gives the backlog its range and default, and each UDP buffer its range in KiB alone", () => {
+  const backlog = fieldOf("tcp_backlog")
+  assert.equal(backlog.restart, false)
+  assert.deepEqual(limitsPhrase(backlog), [
+    { key: "settings.limits.range", values: { least: 16, most: 4096 } },
+    { key: "settings.limits.fallback", values: { value: 128 } },
+  ])
+  for (const key of ["udp_receive_buffer_kib", "udp_send_buffer_kib"]) {
+    const field = fieldOf(key)
+    assert.equal(field.restart, false, key)
+    assert.equal(field.inherits, undefined, key)
+    assert.deepEqual(
+      limitsPhrase(field),
+      [{ key: "settings.limits.rangeUnit", values: { least: 64, most: 65536, unit: "KiB" } }],
       key,
     )
   }
