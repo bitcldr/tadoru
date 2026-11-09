@@ -399,11 +399,33 @@ answer over UDP" also lets a forged query send a larger answer to its victim, so
 where you know the clients. For example, on a network that drops large UDP messages, set 512. Each
 larger answer then goes over TCP.
 
-A lost answer from upstream costs more. On a way that drops fragments, each answer from upstream
-that is larger than the way carries is lost, each time. The server then asks neither over TCP nor
-with a smaller size, so the query waits and fails. A name that the server validates with DNSSEC
-fails too where the keys of its zone need a large answer. Raise "Largest upstream answer" only
-where you know the way to the upstream carries it.
+A lost answer from upstream costs more. On a way that drops fragments, an answer from upstream
+that is larger than the way carries is lost. Here a question is what a device asked, with every
+query that the server sends for it. If a query over UDP that offers more than 1232 bytes gets no
+answer within its wait, each later query over UDP of the same question offers at most 1232. This
+holds for the same upstream server, for the next one, and for the name servers that the check of
+its DNSSEC signatures asks. A larger answer then arrives cut, and the server asks again over TCP.
+
+So the question costs one wait, such as the 2000 milliseconds of "Wait for one upstream". It gets
+its answer if the rest of "Deadline of a resolution" holds a query at 1232 and the query over TCP
+after it. If the only server of a zone does not answer at all, each question to that zone waits
+the whole "Deadline of a resolution". The deadline cuts the query again at 1232, so the server does
+not mark the zone as failing. This happens only with a setting above 1232.
+
+If the way loses even 1232 bytes, the question fails, because the server does not try 512.
+Queries over TCP and the encrypted transports keep the setting, because a stream is not cut into
+fragments, and a setting below 1232 stays as it is. The next question starts at the setting again.
+These start at the setting each time too:
+
+- The check of a DNS-01 challenge.
+- The refresh of a stub zone that learns its servers.
+- The rest of an alias chain that goes to other upstreams. An alias chain is a name that points to
+  another name, which can point to a third. The case is a name of "Forwarding by name" whose
+  resolver answers only with an alias, while "Check DNSSEC signatures" is on. If the forwarders
+  answer the target of the alias, the server asks them for it, and that query starts at the
+  setting.
+
+Raise "Largest upstream answer" only where you know the way to the upstream carries it.
 
 ### The lifetime of the NS records
 
