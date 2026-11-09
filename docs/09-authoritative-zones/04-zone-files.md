@@ -269,16 +269,17 @@ as in every build before, a time in the past included. The time has the form and
 
 The limits of records and names are in `01-zone-lookup.md`.
 
-`MAX_FILE_BYTES` in `crates/config/src/lib.rs` bounds every configuration file at 4 MiB, and
-`MAX_ZONE_FILE_BYTES` bounds the master file of a zone at 16 MiB. `max_bytes_of` gives the bound of
-a file by its path, so the walk of a config root, the check of a command and the reader of a zone
-use one rule. The command path bounds a whole generation at 256 MiB. No reader holds two whole sets:
+`MAX_FILE_BYTES` in `crates/config/src/lib.rs` bounds every configuration file at 4 MiB,
+`MAX_ZONE_FILE_BYTES` bounds the master file of a zone at 16 MiB, and `MAX_LIST_FILE_BYTES` bounds a
+list file under `blocklists/` at 16 MiB (ADR-337). `max_bytes_of` gives the bound of a file by its
+path, so the walk of a config root, the check of a command, a restore and the reader of a zone use
+one rule. The command path bounds a whole generation at 256 MiB. No reader holds two whole sets:
 a pass of the watcher takes the digests of the running set from the recorded manifest and reads the
 config root one file at a time, and the check of a generation, an adoption, the check that a command
 already runs, the API read of a file and the held zones of an update read one file or one zone at a
-time. The stage step links an unchanged master file of a zone, so the kept generations share a zone that did not change. A zone
-that changes in each revision is still one copy per revision, and the configuration files, 4 MiB
-each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
+time. The stage step links an unchanged master file of a zone or list file, so the kept generations
+share a zone or a list that did not change. A zone that changes in each revision is still one copy
+per revision, and the configuration files, 4 MiB each at most, are copied. One million records of about 50 octets each fit in 256 MiB, with room for
 the rest of the configuration. The API bounds a request body at 8 MiB. The import of a master file
 over the API, `PUT /api/zones/{id}/import`, takes one master file, 16 MiB, on its route alone
 (ADR-150). The record change of `07-zone-types.md` is still to come, with a limit of its own.
@@ -647,19 +648,21 @@ What is built until the zone routes of `07-zone-types.md` exist:
 
 A generation stages the whole configuration (ADR-013), and phase 04 zones were small. A zone of
 16 MiB staged for each change of `server.toml` costs a copy of 16 MiB. The stage step makes a hard
-link to the file of the parent generation where the file is a master file of a zone and its bytes
-are unchanged. A file of a generation is never written after it is staged, so a link shares nothing
+link to the file of the parent generation where the file is a master file of a zone or a list file
+under `blocklists/`, and its bytes are unchanged. A file of a generation is never written after it is staged, so a link shares nothing
 that changes. A link also costs no `fsync` of its own, where a copy costs one per file.
 
 - The stage compares the bytes of the parent file, not the hash in the record of the parent. So a
   parent file damaged on the disk is written fresh rather than linked, and the read-back of the
   stage checks every file either way.
 - A link makes one file of two generations. A file damaged on the disk after both were staged is
-  damaged in each, and a rollback to either of them is refused, because neither verifies. So the
-  rule is by kind (`links_between_generations` in `crates/config/src/generation.rs`). The master
-  files of zones are what made a stage costly, 200 zones of 16 MiB each, and they share. Each
-  configuration file stays a copy of its own, a few of 4 MiB at most, which a rollback can reach
-  where one is damaged. The plan was to link every unchanged file. A first version linked a file of
+  damaged in each kept generation that links it, and a rollback to any of them is refused, because
+  none verifies. So the rule is by kind (`links_between_generations` in
+  `crates/config/src/generation.rs`). The master files of zones are what made a stage costly, 200
+  zones of 16 MiB each, and they share. A list file holds 16 MiB too and changes less often than the
+  settings beside it, so it shares as well, and ten kept generations hold one copy of a list that did
+  not change (ADR-337, `11-console-parity/02-allow-and-block-lists.md`). Each configuration file
+  stays a copy of its own, a few of 4 MiB at most, which a rollback can reach where one is damaged. The plan was to link every unchanged file. A first version linked a file of
   1 MiB or more, and review found that nothing changes at any one size.
 - A link that cannot be made, such as on another filesystem, is a copy, and the log says why at the
   level `debug`. The directory of the parent and every level of the path of its file must be a plain

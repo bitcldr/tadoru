@@ -55,8 +55,8 @@ keeps lines such as `# max_retries = =` as they are.
 
 ## A file that is too large
 
-A configuration file holds 4 MiB at most, and a master file of a zone, such as `records.zone`,
-holds 16 MiB. All the files of a configuration together hold 256 MiB. A file past its bound is refused, and
+A configuration file holds 4 MiB at most. A master file of a zone, such as `records.zone`, holds
+16 MiB, and so does a list file under `blocklists/`. All the files of a configuration together hold 256 MiB. A file past its bound is refused, and
 the last good configuration keeps serving:
 
 ```
@@ -67,9 +67,10 @@ tadoru config: ./data/config/zones/home/records.zone, setting configuration: is 
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `one zone file holds 16777216`                         | Make the master file smaller, or move a subtree of its names into a zone of its own                  |
 | `one configuration file holds 4194304`                 | Make the file smaller                                                                                |
-| `the most that a file of its kind holds`               | The same two bounds, met while the server read the file                                              |
-| `bytes in total` or `what a whole configuration holds` | Make the configuration smaller, the largest zones first. Sixteen master files at their bound fill it |
-| `once each zone with updates is checkpointed`          | The change fits now, but not once the server writes the updates of its zones back to their files. Make the configuration smaller, or wait for the checkpoints of the zones that the message says are noted due. Then send the change again |
+| `one list file holds 16777216`                         | Make the list smaller, or read a larger list from a `url`                                            |
+| `the most that a file of its kind holds`               | The same bounds, met while the server read the file                                                  |
+| `bytes in total` or `what a whole configuration holds` | Make the configuration smaller, the largest zones and list files first. Sixteen files of 16 MiB fill it |
+| `once each zone with updates is checkpointed`          | The change fits now, but not once the server writes the updates of its zones back to their files. Make the configuration smaller, the largest zones and list files first, or wait for the checkpoints of the zones that the message says are noted due. Then send the change again |
 | `their room comes back with the checkpoint after their thaw` | The zones named there are frozen. Run `tadoru zone thaw` for each once its edit is done, or make the configuration smaller |
 | `no checkpoint comes for them on its own`              | The zones named there count a whole master file each, because their journal is not bound to their files. For a zone listed as unmarked whose journal is whole, run `tadoru zone checkpoint <zone-id>`. For a zone that the server stops for a damaged journal, run `tadoru zone journal cut`, which keeps the whole updates where the ledger anchors the journal. For any other zone that the server stops for its journal, run `tadoru zone journal remake`. Run it too for a zone that serves its files. A remake drops the updates past the files. A zone whose last update did not settle binds at the next start. Or make the configuration smaller |
 

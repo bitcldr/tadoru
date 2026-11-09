@@ -363,8 +363,8 @@ is what somebody typed.
 
 A generation's directory must be a directory, every level under it must be a
 directory, and every file must be a regular file. A hard link is a regular file under
-a second name, and the stage makes one for an unchanged master file of a zone
-(`09-authoritative-zones/04-zone-files.md`). `revisions` lists what to keep
+a second name, and the stage makes one for an unchanged master file of a zone or list
+file under `blocklists/` (`09-authoritative-zones/04-zone-files.md`, ADR-337). `revisions` lists what to keep
 by reading names and never following links, so anything reached through a link
 is outside what pruning knows to protect.
 
@@ -410,10 +410,12 @@ Three rules, and each one keeps what the others do not:
 - The last N generations by number, N defaulting to 10. This is what bounds the
   directory. A generation is the whole file set. Without zones it is kilobytes, and
   keeping ten is nothing. Keeping all of them is unbounded growth from a directory
-  nobody watches. A zone makes a generation larger: its master file holds 16 MiB, and
-  a generation holds 256 MiB (`09-authoritative-zones/04-zone-files.md`). The stage
-  step links an unchanged master file of a zone to the file of the parent generation
-  rather than copy it, so the kept generations share a zone that did not change.
+  nobody watches. A zone or a list makes a generation larger: a master file of a zone
+  and a list file under `blocklists/` each hold 16 MiB, and a generation holds 256 MiB
+  (`09-authoritative-zones/04-zone-files.md`, ADR-337). The stage step links an
+  unchanged master file of a zone or list file to the file of the parent generation
+  rather than copy it, so the kept generations share a zone or a list that did not
+  change.
 - The active one, however old. Staging does not activate, so the pointer can name
   a revision far below the newest. Pruning by number alone then deletes what is
   running.

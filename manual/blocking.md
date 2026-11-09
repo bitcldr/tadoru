@@ -29,8 +29,11 @@ column a blocked query's row carries, so `hagezi-pro` in a row is the source you
 
 A source is a `url` or a `path`, never both. A `url` is `https` only. A list over plain HTTP
 is a list anybody on the path can edit, and what they edit is which names this server
-refuses. A `path` is a file inside the config root, for the handful of names you keep
-yourself.
+refuses. A `path` is a file inside the config root, for the names you keep yourself. A file under
+`blocklists/` of the config root can hold 16 MiB, about 600,000 names, and a file at another place
+4 MiB. Every revision and every backup holds the file. The kept revisions can share one copy of a
+file under `blocklists/` that did not change. A file at another place stays a copy in each, and so
+does a file where the server cannot make a hard link.
 
 A URL you write can name a machine on your own network. A redirect cannot: a publisher who
 answers with `location:` pointing at an address in your house gets the fetch stopped, and the

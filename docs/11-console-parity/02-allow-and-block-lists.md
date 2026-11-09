@@ -888,8 +888,13 @@ AB-P-013). The way back, as one revision before the older binary starts:
    nearest form is `[[allow]]` entries, 10,000 at most, or `exceptions = "global"` on a list in
    the `@@` form. Then remove every other `action` line of a `[[source]]`, such as an
    `action = "block"` that a hand edit wrote. A route writes no such line (decision 343).
-2. For each list file past 4 MiB: remove the file and the source that reads it, with its group
-   references. A source without its file serves nothing.
+2. For each file under `blocklists/` past 4 MiB, whether or not a source reads it: remove the file
+   and the source that reads it, with its group references. A source without its file serves
+   nothing. The newer build must take the removals as a revision before the binary is replaced.
+   A removal from the checkout alone leaves the file in the running generation, which the older
+   build refuses. The kept generations hold the file until ten later revisions prune them, so
+   until then the older build refuses a rollback to one of them, and a restore of a backup taken
+   before the removal (review LB-C-001, LB-A-001).
 3. Remove `enabled`. Where it is `false`, the older build blocks after the downgrade. Turn the
    switch off after its start, or write `bypass = ["0.0.0.0/0", "::/0"]`.
 
@@ -1134,7 +1139,7 @@ AB-A-021).
       - a reload that turns the setting on, and a restart that keeps it off
       - an enable while the setting is false answers `200`, `enabled: false`, `in_force: off`
       - the health with the setting false and no task of the lists
-- [ ] 9. `config`: the bound of a list file. `MAX_LIST_FILE_BYTES` (16 MiB) for a file under
+- [x] 9. `config`: the bound of a list file. `MAX_LIST_FILE_BYTES` (16 MiB) for a file under
       `blocklists/`, through `max_bytes_of`, `kind_of_file` ("one list file") and
       `set_within_bounds`, so the walk, a command and a restore apply it alike. The stage links an
       unchanged list file. The commit updates the paragraph of

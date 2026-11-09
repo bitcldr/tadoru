@@ -113,7 +113,8 @@ pub const DIRECTORY_MODE: u32 = 0o750;
 /// (`03-config-store-and-api/02-config-files.md`).
 ///
 /// The whole set has its own bound, which is larger. One file could be all of it before this. A
-/// master file of a zone has a bound of its own, [`MAX_ZONE_FILE_BYTES`].
+/// master file of a zone has a bound of its own, [`MAX_ZONE_FILE_BYTES`], and so has a file
+/// under `blocklists/`, [`MAX_LIST_FILE_BYTES`].
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// How large one master file of a zone may be: a `*.zone` file under `zones/`.
@@ -123,11 +124,37 @@ pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// so the bound of every other configuration file is too small for it.
 pub const MAX_ZONE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// How large one list file under `blocklists/` of the config root may be: the file of a
+/// `[[source]]` with a `path`, such as an uploaded list (ADR-337).
+///
+/// The bound of a master file of a zone. A list holds about 25 octets a name, so this is about
+/// 600,000 names. A larger published list stays a source with a `url`. A list file at another
+/// place keeps [`MAX_FILE_BYTES`] (`11-console-parity/02-allow-and-block-lists.md`).
+pub const MAX_LIST_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The directory of the config root that holds the list files of the sources.
+const LIST_DIR: &str = "blocklists";
+
+/// Whether the file at `relative`, a path inside the config root, is a list file: a file at any
+/// depth under `blocklists/`, named by plain parts alone. A path that starts with `.`, that holds
+/// `..`, or that spells the directory in another case is not one, so it keeps the smaller bound
+/// of every other file.
+pub(crate) fn is_list_file(relative: &std::path::Path) -> bool {
+    let mut parts = relative.components();
+    matches!(parts.next(), Some(std::path::Component::Normal(first)) if first == LIST_DIR)
+        && parts.next().is_some()
+        && relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 /// How large the file at `relative`, a path inside the config root, may be. A file of a zone has
-/// the bound of its part, and every other file [`MAX_FILE_BYTES`].
+/// the bound of its part, a list file [`MAX_LIST_FILE_BYTES`], and every other file
+/// [`MAX_FILE_BYTES`].
 pub fn max_bytes_of(relative: &std::path::Path) -> u64 {
     match zones::placement_of(relative) {
         Ok(zones::Placement::Part(_, part)) => part.max_bytes(),
+        _ if is_list_file(relative) => MAX_LIST_FILE_BYTES,
         _ => MAX_FILE_BYTES,
     }
 }
@@ -136,6 +163,8 @@ pub fn max_bytes_of(relative: &std::path::Path) -> u64 {
 fn kind_of_file(relative: &std::path::Path) -> &'static str {
     if zones::is_zone_file(relative) {
         "one zone file"
+    } else if is_list_file(relative) {
+        "one list file"
     } else {
         "one configuration file"
     }
