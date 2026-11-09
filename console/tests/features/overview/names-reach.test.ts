@@ -204,7 +204,7 @@ test("the blocked names count the blocked questions of the hours, not all the qu
 })
 
 // Right after the upgrade, the older hours hold no list of blocked names, because an older release
-// counted them. So the notes of the blocked names name that cause too, in keys of their own.
+// kept none. So the notes of the blocked names name that cause too, in keys of their own.
 test("an hour with blocked questions before names_since gives the hour where the blocked list starts", () => {
   withZone("UTC", () => {
     assert.deepEqual(blockedNotes(blockedFrom(0), blockedReach(at(9), false), "24h"), [

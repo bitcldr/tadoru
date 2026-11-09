@@ -322,11 +322,11 @@ test("missingPhrase gives the line of the missing queries, with its count, only 
   // i18next picks the form for one by the count.
   assert.equal(
     english("overview.typeParts.missing_one"),
-    "{{count, number}} query has no record type. An older Tadoru release counted it.",
+    "{{count, number}} query has no record type. An older Tadoru release counted it, but not by record type.",
   )
   assert.equal(
     english("overview.typeParts.missing"),
-    "{{count, number}} queries have no record type. An older Tadoru release counted them.",
+    "{{count, number}} queries have no record type. An older Tadoru release counted them, but not by record type.",
   )
   for (const key of ["overview.donut.total", "overview.donut.counted"]) {
     assert.equal(typeof english(`${key}_one`), "string", key)
@@ -470,11 +470,11 @@ test("each transport has its words, its meaning and a neutral shade in the order
   }
   assert.equal(
     english("overview.transportParts.missing_one"),
-    "{{count, number}} query has no transport. An older Tadoru release or the privacy settings left it out.",
+    "{{count, number}} query has no transport. An older Tadoru release did not record its transport, or the privacy settings left it out.",
   )
   assert.equal(
     english("overview.transportParts.missing"),
-    "{{count, number}} queries have no transport. An older Tadoru release or the privacy settings left it out.",
+    "{{count, number}} queries have no transport. An older Tadoru release did not record their transports, or the privacy settings left them out.",
   )
 })
 
