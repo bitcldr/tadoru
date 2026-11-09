@@ -83,7 +83,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("server", "zones", ["zones", "transfers"]),
   ],
   node: [
-    tab("node", "listening", ["identity", "listeners", "whoCanAsk", "proxy"]),
+    tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
     tab("node", "loggingAndClock", ["logging", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
@@ -229,6 +229,13 @@ export const FIELDS: readonly Field[] = [
     whole("udp_workers"),
     list("outbound_addresses"),
     { key: "exclude_ports", kind: "ports" },
+  ]),
+  // The waits of a TCP connection of DNS. A new value holds from the next
+  // connection that the server accepts (docs/07-parity/01-new-settings.md).
+  ...section("node", "sockets", [
+    whole("tcp_idle_timeout_seconds", "seconds"),
+    whole("tcp_read_timeout_seconds", "seconds"),
+    whole("tcp_write_timeout_seconds", "seconds"),
   ]),
   ...section("node", "whoCanAsk", [
     access("allow_recursion"),

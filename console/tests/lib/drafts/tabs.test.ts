@@ -42,7 +42,7 @@ test("the This node page has the four tabs that the maintainer asked for", () =>
   assert.deepEqual(
     TABS.node.map((tab) => [tab.id, tab.sections]),
     [
-      ["listening", ["identity", "listeners", "whoCanAsk", "proxy"]],
+      ["listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]],
       ["encryption", ["encrypted", "acme"]],
       ["loggingAndClock", ["logging", "clock"]],
       ["diskAndApi", ["diskAndApi"]],

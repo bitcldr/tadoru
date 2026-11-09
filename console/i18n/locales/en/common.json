@@ -373,6 +373,7 @@
     "node": {
       "identity": "Name",
       "listeners": "Listeners",
+      "sockets": "Connections and buffers",
       "whoCanAsk": "Who can ask",
       "proxy": "Behind a proxy",
       "encrypted": "Encrypted DNS",
@@ -756,6 +757,21 @@
         "label": "Ports not to send from",
         "short": "The source ports that the server never sends a query from.",
         "help": "The source ports that the server never sends a query from, one on each line, such as a port that a VPN on this machine uses. Write a number for one port, or a range such as 8000-8100. The server refuses a list that leaves fewer than 4096 ports from 1024 up. Empty by default."
+      },
+      "tcp_idle_timeout_seconds": {
+        "label": "TCP idle time",
+        "short": "How long a plain TCP connection can wait for its next query.",
+        "help": "How long a plain TCP connection can wait for its next query, in seconds. The wait counts before the first query too, so a client that connects and sends nothing is closed after it. A sender in \"Load balancers with PROXY protocol\" first has 10 seconds to send its PROXY header, the line that names the device. If it sends nothing, the server closes it after those 10 seconds. A new value holds for each connection that starts after the save, and a connection that runs keeps its wait. DNS over TLS (DoT) sends DNS inside TLS, the encryption of HTTPS sites. It keeps its own idle wait of 30 seconds, because a phone keeps one connection and asks again a few seconds later. DNS over QUIC and HTTP/3 take \"QUIC idle time\" instead. The TLS handshake keeps its own wait of 10 seconds, and DNS over HTTPS keeps waits of its own. For example, with 30, a client that asks over TCP every 20 seconds keeps one connection."
+      },
+      "tcp_read_timeout_seconds": {
+        "label": "TCP read time",
+        "short": "How long the rest of a query can take once its length arrived.",
+        "help": "How long the rest of a query can take once its length arrived, in seconds. A query over TCP starts with its length, and its bytes follow. The wait holds for plain TCP and for DNS over TLS (DoT), which sends DNS inside TLS. It closes a client that sends one byte a second to hold a place on the server. A long value lets such a client hold its place for longer. A new value holds for each connection that starts after the save. DNS over QUIC and HTTP/3 keep 10 seconds to read. The PROXY header of a load balancer and the TLS handshake keep 10 seconds each. DNS over HTTPS keeps waits of its own."
+      },
+      "tcp_write_timeout_seconds": {
+        "label": "TCP write time",
+        "short": "How long one answer can take to reach the client over TCP.",
+        "help": "How long one answer can take to reach the client, in seconds. The wait holds for plain TCP and for DNS over TLS (DoT), which sends DNS inside TLS. A client that asks and then stops reading is closed after it. Each message of a zone transfer must leave within it too. When a client closes its side, its answers and zone transfers get up to 10 minutes, or a later deadline of a transfer. Then one write wait follows. When the server stops trusting the load balancer of a connection, it waits for the latest deadline of its queries, then one write wait. Any other end, such as a read wait that ran out, gives the answers that are still queued one write wait in all. A new value holds for each connection that starts after the save. DNS over QUIC and HTTP/3 keep 10 seconds to write. The PROXY header of a load balancer and the TLS handshake keep 10 seconds each. DNS over HTTPS keeps waits of its own."
       },
       "allow_recursion": {
         "label": "Who can use the resolver",

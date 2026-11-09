@@ -2574,6 +2574,23 @@ export type Node = {
      */
     rate_bypass?: Array<string> | null;
     /**
+     * How long a plain TCP connection can wait for a query, in seconds, before its first one
+     * too. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.
+     * DNS over TLS keeps its own idle wait of 30 seconds.
+     */
+    tcp_idle_timeout_seconds?: number | null;
+    /**
+     * How long the rest of a message over TCP or TLS can take once its length arrived, in
+     * seconds. It closes a client that sends one octet a second to hold a place. 1 to 60, and 10
+     * by default. A long value lets one client hold a place for longer.
+     */
+    tcp_read_timeout_seconds?: number | null;
+    /**
+     * How long one answer over TCP or TLS can take to reach the client, in seconds. A client
+     * that stops reading is closed after it. 1 to 60, and 10 by default.
+     */
+    tcp_write_timeout_seconds?: number | null;
+    /**
      * The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
      * absolute path. None by default. It goes with `tls_private_key_file`, and one without the
      * other is refused.
@@ -2869,6 +2886,23 @@ export type NodePatch = {
      * minute. An address or a subnet per entry, up to 64, and empty by default.
      */
     rate_bypass?: Array<string> | null;
+    /**
+     * How long a plain TCP connection can wait for a query, in seconds, before its first one
+     * too. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.
+     * DNS over TLS keeps its own idle wait of 30 seconds.
+     */
+    tcp_idle_timeout_seconds?: number | null;
+    /**
+     * How long the rest of a message over TCP or TLS can take once its length arrived, in
+     * seconds. It closes a client that sends one octet a second to hold a place. 1 to 60, and 10
+     * by default. A long value lets one client hold a place for longer.
+     */
+    tcp_read_timeout_seconds?: number | null;
+    /**
+     * How long one answer over TCP or TLS can take to reach the client, in seconds. A client
+     * that stops reading is closed after it. 1 to 60, and 10 by default.
+     */
+    tcp_write_timeout_seconds?: number | null;
     /**
      * The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
      * absolute path. None by default. It goes with `tls_private_key_file`, and one without the

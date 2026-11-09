@@ -836,10 +836,21 @@ Server feature 11.06:
     Only a field with `inWords` shows its size in words after the unit, such as "67.1 MB":
     `cache_bytes`, `delegation_bytes`, `max_source_bytes` and `max_compiled_bytes`. So "1232
     bytes" has no "1.2 kB" beside it.
-- [ ] 8b. The section "Connections and buffers" (`sockets`) after Listeners, with the three TCP
+- [x] 8b. The section "Connections and buffers" (`sockets`) after Listeners, with the three TCP
       waits in seconds, after 11.06 task 10. About 70 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
   - `tests/features/settings/words.test.ts`: the words of the unit
+  - As built: the fixture and `lib/api/gen/` come from server 5b893401. The three waits are whole
+    numbers in seconds, 10 by default: the idle wait from 1 to 300, the read and the write wait
+    from 1 to 60. They have no restart mark, because a new value holds from the next connection
+    that the server accepts, and the limits line takes them from the schema. The idle help says
+    that DNS over TLS keeps its own idle wait of 30 seconds, that DNS over QUIC and HTTP/3 take
+    "QUIC idle time", and that a sender of the PROXY protocol first has 10 seconds for its header.
+    The read and the write help say that the wait holds for DNS over TLS too, and that DNS over
+    QUIC and HTTP/3 keep 10 seconds. The write help gives the last write wait of each end of a
+    connection. All three say that the PROXY header and the TLS handshake keep 10 seconds each,
+    and that DNS over HTTPS keeps waits of its own. The section holds only the three waits until
+    task 8c.
 - [ ] 8c. `tcp_backlog`, `udp_receive_buffer_kib` and `udp_send_buffer_kib` in "Connections and
       buffers", with the new unit `KiB`, after 11.06 task 12. About 70 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit

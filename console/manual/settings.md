@@ -518,7 +518,8 @@ console talks to. The other nodes keep their own `node.toml`.
 
 The page has four tabs. Each tab holds these sections:
 
-- "Listening": "Name", "Listeners", "Who can ask" and "Behind a proxy".
+- "Listening": "Name", "Listeners", "Connections and buffers", "Who can ask" and "Behind a
+  proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
 - "Logging and clock": "Logging and metrics" and "Clock".
 - "Disk and API": "Disk and API".
@@ -529,6 +530,7 @@ The sections hold these settings:
   uses the host name of the machine.
 - "Listeners": the addresses where the server answers DNS, the count of UDP workers, the addresses
   that queries go out from, and the ports that queries never go out from.
+- "Connections and buffers": how long a TCP connection of DNS waits for its client.
 - "Who can ask": which clients can use the resolver, with and without encryption, which clients
   have no rate limit, and which senders the server trusts to name a client.
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
@@ -549,6 +551,30 @@ or a range, such as 8000-8100.
 
 You can only read "Console address" and "API address" here, because a wrong address can cut the
 console off. The server refuses every address in "Console address" until it serves the console.
+
+### The waits of a TCP connection
+
+The section "Connections and buffers" holds three waits, in seconds, 10 by default. Each holds for
+plain DNS over TCP. The read and the write wait hold for DNS over TLS too.
+
+- "TCP idle time", from 1 to 300 seconds: how long a plain TCP connection can wait for its next
+  query. The wait counts before the first query too, so a client that connects and sends nothing
+  is closed after it.
+- "TCP read time", from 1 to 60 seconds: how long the rest of a query can take once its length
+  arrived. A query over TCP starts with its length, and its bytes follow. The wait closes a client
+  that sends one byte a second to hold a place on the server. A long value lets such a client hold
+  its place for longer.
+- "TCP write time", from 1 to 60 seconds: how long one answer can take to reach the client. A
+  client that asks and then stops reading is closed after it. Each message of a zone transfer must
+  leave within it too.
+
+A new value holds for each connection that starts after the save, with no restart. A connection
+that runs keeps the waits it started with. DNS over TLS keeps its own idle wait of 30 seconds,
+because a phone keeps one connection and asks again a few seconds later. DNS over QUIC and HTTP/3
+keep 10 seconds to read and to write, and take "QUIC idle time" as their idle wait. The PROXY
+header of a load balancer and the TLS handshake keep 10 seconds each, and DNS over HTTPS keeps waits
+of its own. So a sender in "Load balancers with PROXY protocol" that connects and sends nothing is
+closed after 10 seconds, whatever "TCP idle time" says.
 
 ### Allow and deny rows
 

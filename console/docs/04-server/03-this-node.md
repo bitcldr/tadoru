@@ -39,17 +39,18 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 
 ### The sections
 
-| Section             | Settings                                                                                                                                                                                                               |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Name                | `name`                                                                                                                                                                                                                 |
-| Listeners           | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
-| Who can ask         | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
-| Behind a proxy      | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
-| Encrypted DNS       | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
-| Certificates (ACME) | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
-| Logging and metrics | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
-| Clock               | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
-| Disk and API        | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                              |
+| Section                 | Settings                                                                                                                                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                    | `name`                                                                                                                                                                                                                 |
+| Listeners               | `listen`, `udp_workers`, `outbound_addresses`, `exclude_ports`                                                                                                                                                         |
+| Connections and buffers | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                                                                                                                    |
+| Who can ask             | `allow_recursion`, `encrypted_allow_recursion`, `rate_bypass`, `proxy_protocol_from`, `ecs_trust`                                                                                                                      |
+| Behind a proxy          | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                          |
+| Encrypted DNS           | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
+| Certificates (ACME)     | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                           |
+| Logging and metrics     | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                            |
+| Clock                   | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                  |
+| Disk and API            | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                              |
 
 The sections are in the order of the page. "Behind a proxy" comes before "Encrypted DNS", so
 that each tab holds its sections in that order (ADR-024).
@@ -59,12 +60,12 @@ that each tab holds its sections in that order (ADR-024).
 The maintainer asked for these tabs on 2026-10-18 (ADR-024). `01-forms.md` gives the rules of the
 tabs. Task 16 builds the page, and the page only passes its file to the form.
 
-| Tab               | Sections                                     |
-| ----------------- | -------------------------------------------- |
-| Listening         | Name, Listeners, Who can ask, Behind a proxy |
-| Encryption        | Encrypted DNS, Certificates (ACME)           |
-| Logging and clock | Logging and metrics, Clock                   |
-| Disk and API      | Disk and API                                 |
+| Tab               | Sections                                                              |
+| ----------------- | --------------------------------------------------------------------- |
+| Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy |
+| Encryption        | Encrypted DNS, Certificates (ACME)                                    |
+| Logging and clock | Logging and metrics, Clock                                            |
+| Disk and API      | Disk and API                                                          |
 
 ### Notes on the settings
 
