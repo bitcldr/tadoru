@@ -12033,6 +12033,30 @@
             "default": [],
             "maxItems": 64
           },
+          "tcp_idle_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long a plain TCP connection can wait for a query, in seconds, before its first one\ntoo. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.\nDNS over TLS keeps its own idle wait of 30 seconds.",
+            "default": 10,
+            "maximum": 300,
+            "minimum": 1
+          },
+          "tcp_read_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long the rest of a message over TCP or TLS can take once its length arrived, in\nseconds. It closes a client that sends one octet a second to hold a place. 1 to 60, and 10\nby default. A long value lets one client hold a place for longer.",
+            "default": 10,
+            "maximum": 60,
+            "minimum": 1
+          },
+          "tcp_write_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long one answer over TCP or TLS can take to reach the client, in seconds. A client\nthat stops reading is closed after it. 1 to 60, and 10 by default.",
+            "default": 10,
+            "maximum": 60,
+            "minimum": 1
+          },
           "tls_certificate_file": {
             "type": ["string", "null"],
             "description": "The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An\nabsolute path. None by default. It goes with `tls_private_key_file`, and one without the\nother is refused."
@@ -12322,6 +12346,27 @@
             },
             "description": "Clients no rate limit applies to, such as a monitoring box that asks every name every\nminute. An address or a subnet per entry, up to 64, and empty by default.",
             "maxItems": 64
+          },
+          "tcp_idle_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long a plain TCP connection can wait for a query, in seconds, before its first one\ntoo. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.\nDNS over TLS keeps its own idle wait of 30 seconds.",
+            "maximum": 300,
+            "minimum": 1
+          },
+          "tcp_read_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long the rest of a message over TCP or TLS can take once its length arrived, in\nseconds. It closes a client that sends one octet a second to hold a place. 1 to 60, and 10\nby default. A long value lets one client hold a place for longer.",
+            "maximum": 60,
+            "minimum": 1
+          },
+          "tcp_write_timeout_seconds": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How long one answer over TCP or TLS can take to reach the client, in seconds. A client\nthat stops reading is closed after it. 1 to 60, and 10 by default.",
+            "maximum": 60,
+            "minimum": 1
           },
           "tls_certificate_file": {
             "type": ["string", "null"],

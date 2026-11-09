@@ -141,6 +141,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
   node: {
     identity: ["name"],
     listeners: ["listen", "udp_workers", "outbound_addresses", "exclude_ports"],
+    sockets: ["tcp_idle_timeout_seconds", "tcp_read_timeout_seconds", "tcp_write_timeout_seconds"],
     whoCanAsk: ["allow_recursion", "encrypted_allow_recursion", "rate_bypass", "proxy_protocol_from", "ecs_trust"],
     proxy: ["http_listen", "http_socket", "http_trust", "http_client_header", "http_path"],
     encrypted: [
@@ -332,6 +333,23 @@ test("the section payload holds the two EDNS sizes in bytes, after Upstreams on 
   )
 })
 
+// 07.01 task 8b: the section "Connections and buffers" of the tab Listening,
+// right after Listeners, holds the three waits of a TCP connection, each in
+// seconds. Task 8c adds the backlog and the two buffers of UDP.
+test("the section sockets holds the three TCP waits in seconds, after Listeners on the tab Listening", () => {
+  const listening = TABS.node.find((group) => group.id === "listening")
+  assert.deepEqual(listening?.sections, ["identity", "listeners", "sockets", "whoCanAsk", "proxy"])
+  const sockets = fieldsOf("node").filter((field) => field.section === "sockets")
+  assert.deepEqual(
+    sockets.map((field) => [field.key, field.kind, field.unit, field.readOnly]),
+    [
+      ["tcp_idle_timeout_seconds", "whole", "seconds", false],
+      ["tcp_read_timeout_seconds", "whole", "seconds", false],
+      ["tcp_write_timeout_seconds", "whole", "seconds", false],
+    ],
+  )
+})
+
 // A switch whose on is the default sends on as null (decision 410), so the
 // default of the server must be on.
 test("onIsDefault is only enabled, a switch whose default in the read schema is true", () => {
@@ -396,13 +414,14 @@ test("only a whole field has a unit, and its description names that unit", () =>
 
 // The tests below read the descriptions of the server. Each counts the
 // fields that it checked, so a new wording that no pattern finds fails the
-// test, and does not pass with nothing checked.
-const MIN_UNIT = 24
+// test, and does not pass with nothing checked. A description can break its
+// line between "in" and the unit, such as "in\nseconds".
+const MIN_UNIT = 28
 
 test("each whole field whose description says `in <unit>` has that unit", () => {
   let checked = 0
   for (const field of FIELDS.filter((entry) => entry.kind === "whole")) {
-    const said = /\bin (bytes|MiB|seconds|milliseconds|minutes|days|percent)\b/.exec(
+    const said = /\bin\s+(bytes|MiB|seconds|milliseconds|minutes|days|percent)\b/.exec(
       propertyOf(field).description ?? "",
     )
     if (said === null) continue
@@ -552,4 +571,26 @@ test("sizeInWords gives the size of a large field, and nothing for an EDNS size"
   assert.equal(sizeInWords(fieldOf("edns_upstream_payload"), 4096, "en"), null)
   assert.equal(sizeInWords(fieldOf("cache_bytes"), 67108864, "en"), "67.1 MB")
   assert.equal(sizeInWords(fieldOf("retention_mib"), 64, "en"), null)
+})
+
+// The server takes a new wait at the next accepted connection, so no wait
+// has the restart mark (11.06 task 10).
+test("limitsPhrase gives each TCP wait the range of the server in seconds, then the default", () => {
+  const ranges: [string, number][] = [
+    ["tcp_idle_timeout_seconds", 300],
+    ["tcp_read_timeout_seconds", 60],
+    ["tcp_write_timeout_seconds", 60],
+  ]
+  for (const [key, most] of ranges) {
+    const field = fieldOf(key)
+    assert.equal(field.restart, false, key)
+    assert.deepEqual(
+      limitsPhrase(field),
+      [
+        { key: "settings.limits.rangeUnit", values: { least: 1, most, unit: "seconds" } },
+        { key: "settings.limits.fallback", values: { value: 10 } },
+      ],
+      key,
+    )
+  }
 })
