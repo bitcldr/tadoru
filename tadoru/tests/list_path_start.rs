@@ -1,0 +1,217 @@
+//! A start of the binary on a config root whose `blocking.toml` names a list file under a name that
+//! the walk of the config root skips (`11-console-parity/02-allow-and-block-lists.md`, "A path that
+//! the watcher skips" and "An upgrade"). The running revision is one that the build before wrote,
+//! made here with the hook of `config` that takes such a path, so the test needs debug assertions.
+//! The start refuses, and names the file. The way through of the manual follows: `tadoru config
+//! edit` with the server stopped, the rename of the file, and a start that serves the list.
+
+#![cfg(debug_assertions)]
+#![allow(clippy::expect_used)]
+
+mod common;
+
+use std::io::Read as _;
+use std::net::UdpSocket;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The name of the list, as it goes on the wire.
+const NAME: &[u8] = b"\x03ads\x07example\x03com\x00";
+
+/// A server this test started, killed when the test ends if it still runs.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Start the binary on the data directory `dir`.
+fn start(dir: &Path) -> Server {
+    let runtime = dir.join("run");
+    std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+    let process = Command::new(BINARY)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .env("TADORU_LOG", "warn")
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the server starts");
+    Server(process)
+}
+
+/// Whether `ads.example.com` gets the blocked answer of the mode `zero`: one A record of
+/// `0.0.0.0`.
+fn blocked(listen: &str) -> bool {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    let mut query = vec![0x51, 0x7a, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+    query.extend_from_slice(NAME);
+    query.extend_from_slice(&[0, 1, 0, 1]);
+    socket.send_to(&query, listen).expect("the query goes out");
+    let mut reply = [0u8; 512];
+    let Ok((read, _)) = socket.recv_from(&mut reply) else {
+        return false;
+    };
+    read >= 16
+        && reply[..2] == [0x51, 0x7a]
+        && reply[3] & 0x0f == 0
+        && u16::from_be_bytes([reply[6], reply[7]]) == 1
+        && reply[read - 4..read] == [0, 0, 0, 0]
+}
+
+/// What a stopped start wrote to standard error, or a panic where it did not stop in 60 seconds.
+fn refusal(mut server: Server) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = server.0.try_wait().expect("the status of the server") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the start did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success(), "the start stopped with success");
+    let mut stderr = String::new();
+    server
+        .0
+        .stderr
+        .take()
+        .expect("standard error is piped")
+        .read_to_string(&mut stderr)
+        .expect("standard error reads");
+    stderr
+}
+
+#[test]
+fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_through() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let decided = |name: &str| config::Decided {
+        path: dir.path().join(name),
+        source: config::Source::Flag,
+    };
+    let roots = config::Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    let config = roots.config.path.clone();
+    std::fs::create_dir_all(&config).expect("the config root can be made");
+    let listen = format!("127.0.0.1:{}", common::port());
+    std::fs::write(
+        config.join("node.toml"),
+        format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\n"),
+    )
+    .expect("node.toml can be written");
+    // An upstream that answers nothing, so a name that no list holds never gets an address.
+    std::fs::write(
+        config.join("server.toml"),
+        format!("forwarders = [\"127.0.0.1:{}\"]\n", common::port()),
+    )
+    .expect("server.toml can be written");
+    let source = |path: &str| format!("[[source]]\nid = \"home\"\npath = \"{path}\"\n");
+    config::prepare(&roots).expect("the roots are prepared");
+    let before = {
+        let manager = config::ConfigManager::open(&roots).expect("the manager opens");
+        assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));
+        let written = config::Command {
+            id: config::CommandId::new("before").expect("an id"),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload: config::Payload::ReplaceFile {
+                path: PathBuf::from("blocking.toml"),
+                content: source(".local-list"),
+            },
+        };
+        config::without_list_path_refusals(|| manager.submit(written, 200))
+            .expect("the build before")
+            .revision
+    };
+    std::fs::write(config.join(".local-list"), "ads.example.com\n").expect("the list");
+
+    let stderr = refusal(start(dir.path()));
+    assert!(stderr.contains("blocking.toml"), "{stderr}");
+    assert!(stderr.contains("source home names .local-list"), "{stderr}");
+    assert!(
+        stderr.contains("Rename the file, and change path to the new name"),
+        "{stderr}"
+    );
+
+    // The way through, with the service stopped: `tadoru config edit blocking.toml`, then the
+    // rename of the file.
+    let editor = dir.path().join("editor.sh");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh\nprintf '[[source]]\\nid = \"home\"\\npath = \"blocklists/local.txt\"\\n' > \"$1\"\n",
+    )
+    .expect("the editor can be written");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755))
+            .expect("the editor can be run");
+    }
+    let edited = Command::new(BINARY)
+        .args(["config", "edit", "blocking.toml"])
+        .arg("--data-dir")
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(&roots.runtime.path)
+        .env("EDITOR", &editor)
+        .output()
+        .expect("the edit runs");
+    assert!(
+        edited.status.success(),
+        "the edit was refused: {}{}",
+        String::from_utf8_lossy(&edited.stdout),
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    std::fs::create_dir_all(config.join("blocklists")).expect("the directory of the lists");
+    std::fs::rename(
+        config.join(".local-list"),
+        config.join("blocklists/local.txt"),
+    )
+    .expect("the rename");
+
+    let mut served = start(dir.path());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !blocked(&listen) {
+        if let Some(status) = served.0.try_wait().expect("the status of the server") {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = served.0.stderr.take() {
+                let _ = pipe.read_to_string(&mut stderr);
+            }
+            panic!("the start after the way through stopped with {status}: {stderr}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the first pass did not serve the list in 60 seconds"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(served);
+
+    // A revision after the one of the build before holds the renamed file.
+    let manager = config::ConfigManager::open(&roots).expect("the manager opens");
+    let running = manager
+        .generations()
+        .current()
+        .expect("the pointer reads")
+        .expect("a revision runs");
+    assert!(running > before, "revision {running}");
+    let list = manager
+        .file_of(running, Path::new("blocklists/local.txt"))
+        .expect("the file reads")
+        .expect("the running revision holds the renamed file");
+    assert_eq!(list, b"ads.example.com\n");
+}

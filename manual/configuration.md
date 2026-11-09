@@ -1894,8 +1894,11 @@ question. So two sources cannot share one.
 
 A `url` is `https` only. A list over plain HTTP is a list anybody on the path can edit, and
 what they edit is which names this server refuses to answer. A `path` is relative to the
-config root, with no leading slash, no `..`, and no symbolic link along it. A source names a
-`url` or a `path`, never both.
+config root, with no leading slash, no `..`, and no symbolic link along it. It names a file, not
+the config root itself, and no part of it is a name that the config root skips: a part that
+starts with `.` or ends with `~` or `.tmp`, a part that matches one of those in another case, or
+`bootstrap.toml` at the top. Write it in the case of the file. A source names a `url` or a
+`path`, never both.
 
 `format = "auto"` reads each line as what it is: a plain name, a hosts line, or an Adblock Plus
 rule. That reads a list published in Adblock syntax without being told. `format = "abp"` reads
@@ -1992,7 +1995,8 @@ of its own: the limits above count it with the rest.
 A file this server cannot use is refused, and the last good configuration keeps serving. What
 is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
 a source with both `url` and `path` or with neither, a plain `http` url, a url with a
-credential in it, a path that leaves the config root or goes through a symbolic link, an
+credential in it, a path that leaves the config root or goes through a symbolic link, a path
+that the config root skips or that names the file in another case, an
 `action` or an `exceptions` that is not one of the two words, `exceptions` on an allow source,
 a name this server cannot look up, and a count past one of the limits above. A pattern rule is
 refused for any of these:

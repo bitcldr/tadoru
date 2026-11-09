@@ -267,6 +267,14 @@ message that
 [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives. A refusal
 of a generation of the history names it, such as `generations/4/node.toml`.
 
+An archive from before the upgrade that refuses a `path` the config root skips is taken the same
+way. Its earlier generations can hold a source whose `path`, such as `.local-list`, names a file
+that no revision holds, and the restore takes them. A later rollback to such a generation is
+refused, with words that say to choose another revision. The generation that the restore makes
+active is refused for it, naming `generations/<revision>/blocking.toml`. Before you take a backup
+for such a restore, make the change of
+[Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take) as one revision.
+
 Then it says what it will replace and what it will delete, and replaces nothing. `--yes`
 is what makes it write. Read the deletion list: a file in your state root that the archive
 does not have is a file the restore removes. So is a directory that the archive does not have,

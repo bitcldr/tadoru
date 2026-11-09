@@ -46,6 +46,8 @@ mod peak;
 
 use std::path::Path;
 
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use blocking::without_list_path_refusals;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::crash_next_stage_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -364,7 +366,7 @@ fn check_file_as(path: &Path, text: &str, held: Held) -> Result<(), ConfigError>
         blocking::FILE => {
             let raw: raw::Blocking = toml::from_str(text)
                 .map_err(|error| ConfigError::unparsable(path, &error, text))?;
-            let blocking = Blocking::validate(raw, path)?;
+            let blocking = Blocking::validate_held(raw, path, held)?;
             // And the one program the pattern rules of this file build. Every pattern of the
             // revision is in it, so its size is the limit this file can pass on its own, and the
             // groups of `clients.toml` change nothing about it. Without this, the command accepted
@@ -429,6 +431,26 @@ pub fn check_set_of_history(root: &Path, files: &[(&str, &str)]) -> Result<(), C
     check_set_as(root, files, Held::History)
 }
 
+/// Check that each `path` source of the `blocking.toml` of `files`, the whole set of the generation
+/// that a restore makes active, names its file as the set does: the refusal of a file of the set in
+/// another case, which the check of a generation applies (`11-console-parity/02-allow-and-block-
+/// lists.md`, review LP-C2-001). [`check_set`] has the texts alone, so a restore runs this too,
+/// before it replaces anything. A generation of the history needs no such check: a rollback to it
+/// refuses it. A `blocking.toml` that does not read is refused by the other checks, so it passes
+/// here. `file` is what a refusal names.
+pub fn check_list_paths(file: &Path, files: &generation::FileSet) -> Result<(), ConfigError> {
+    let Some(text) = files
+        .get(Path::new(blocking::FILE))
+        .and_then(|(bytes, _)| std::str::from_utf8(bytes).ok())
+    else {
+        return Ok(());
+    };
+    let Ok(raw) = toml::from_str::<raw::Blocking>(text) else {
+        return Ok(());
+    };
+    Blocking::validate_held(raw, file, Held::History)?.record_list_digests(files, file)
+}
+
 /// Which generation of a set [`check_set_as`] and [`check_file_as`] check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held {
@@ -446,7 +468,12 @@ fn check_set_as(root: &Path, files: &[(&str, &str)], held: Held) -> Result<(), C
     let mut zone_parts = std::collections::BTreeMap::new();
     for (name, text) in files {
         match *name {
-            blocking::FILE => blocking = Blocking::from_text(text, &root.join(name))?,
+            blocking::FILE => {
+                let path = root.join(name);
+                let raw: raw::Blocking = toml::from_str(text)
+                    .map_err(|error| ConfigError::unparsable(&path, &error, text))?;
+                blocking = Blocking::validate_held(raw, &path, held)?;
+            }
             clients::FILE => clients = clients::from_text(text, &root.join(name))?,
             // For `local_zones` alone, which decides which zones the set holds. Every other
             // setting in this file is checked by `check_file`, one file at a time.
