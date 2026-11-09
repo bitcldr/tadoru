@@ -522,6 +522,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_tcp_fallbacks_total`       | counter   |                        | Answers truncated over UDP and asked again over TCP      |
 | `dns_upstream_edns_fallbacks_total`      | counter   | `protocol`             | Questions asked again without EDNS, because the upstream did not take it |
 | `dns_upstream_edns_marks_total`          | counter   | `protocol`             | Servers that refused EDNS and answered without it, so they are asked without it for five minutes |
+| `dns_upstream_payload_fallbacks_total`   | counter   |                        | Starts of the fallback to 1232 bytes: a UDP query that offered more than 1232 got no answer, so the later UDP queries of its question offer at most 1232. Once per question, a probe of an upstream at rest included. It counts a question that fails after it, and one that sends nothing more |
 | `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer                    |
 | `dns_upstream_chosen_total`              | counter   | `upstream`, `protocol` | Questions sent to each upstream                          |
 | `dns_upstream_rests_total`               | counter   | `route`, `upstream`, `protocol` | Rests of an upstream, started or made longer each time a probe of the server's own got no answer |

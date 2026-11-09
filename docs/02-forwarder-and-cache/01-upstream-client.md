@@ -177,6 +177,21 @@ no query falls back. A refusal of EDNS is a failed attempt, `EdnsRefused`, and
 the next server or upstream is asked. One forged FORMERR from off the path is
 then not enough to make a signed name Bogus.
 
+**A lost datagram that offered more than 1232 lowers the size, not the record.**
+On a path that drops fragments, an answer larger than the path is lost, and the
+same size asked again is lost again. RFC 6891 section 6.2.5 asks for a smaller
+size then. So where a datagram with an OPT record that offered more than 1232
+times out, each later datagram of the same client question offers at most 1232:
+the attempts of a forwarded resolution with the probe of an upstream at rest, and
+the exchanges of a walk, which share the state through its budget. A larger
+answer then comes back with TC and is read over TCP. The record, DO, CD and every
+option stay, so no rule of the retry without the record applies. A stream, a
+datagram without the record and a reply of any kind start nothing. A stream and
+a setting of 1232 or less keep their size. A single exchange, such as the DNS-01
+check or the refresh of a learned stub, and the part of an alias chain on another
+route have offers of their own (tasks 9e and 9g). See
+`11-console-parity/06-transport-settings.md`, task 9b.
+
 ### The flags we send, and the flags we return
 
 Deferring DNSSEC validation to phase 07 does not defer the flags. They change

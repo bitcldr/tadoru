@@ -30,11 +30,13 @@ use crate::doq::Doq;
 use crate::dot::Dot;
 use crate::edns_marks::EdnsMarks;
 use crate::error::UpstreamError;
+use crate::offer::Offer;
 use crate::ports::{PortSet, TRIES};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
-    CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, TCP_FALLBACKS, UNRANDOMISED_RETRIES,
-    UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
+    CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, PAYLOAD_FALLBACKS, TCP_FALLBACKS,
+    UNRANDOMISED_RETRIES, UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
+    UPSTREAM_QUERIES,
 };
 use crate::tls::TlsClients;
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
@@ -193,6 +195,9 @@ pub struct Sends {
     opening: BoundStep,
     /// A reply of the server was read, which [`Exchange::replied`] reports.
     heard: AtomicBool,
+    /// The size that the datagrams of the question offer. The exchange's own where the caller
+    /// gives none, and a timeout ends an exchange, so that one changes nothing.
+    offer: Offer,
 }
 
 impl Default for Sends {
@@ -212,13 +217,23 @@ impl Sends {
             budget: None,
             opening: BoundStep::Initial,
             heard: AtomicBool::new(false),
+            offer: Offer::default(),
         }
     }
 
-    /// The same, spending from `budget` as well, the count of the whole resolution.
+    /// The same, spending from `budget` as well, the count of the whole resolution, and offering
+    /// what its [`Offer`] says.
     #[must_use]
     pub fn spending(mut self, budget: &Budget) -> Self {
+        self.offer = budget.offer().clone();
         self.budget = Some(budget.clone());
+        self
+    }
+
+    /// The same, offering what `offer`, the state of the client question, says.
+    #[must_use]
+    pub fn offering(mut self, offer: &Offer) -> Self {
+        self.offer = offer.clone();
         self
     }
 
@@ -1254,14 +1269,40 @@ impl UpstreamClient {
                     Ok(permit) => permit,
                     Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
-                let datagram = self.marked(sending, request, protocol, address.socket());
+                // The datagram offers what the question offers now: 1232 at most, once a datagram
+                // of it that offered more was lost (RFC 6891 section 6.2.5). The stream after a
+                // truncated reply keeps the size of the client, because a stream is not fragmented.
+                let marked = self.marked(sending, request, protocol, address.socket());
+                let datagram = Sending {
+                    payload_size: sends.offer.size_for(marked.payload_size),
+                    ..marked
+                };
                 let reply = self
                     .query_udp(request, address, deadline, datagram, randomise, &mut permit)
                     .await;
                 permit.done();
                 sends.hear(&reply);
                 match reply {
-                    Err(error) => carrying(Exchange::of(Err(error)), datagram),
+                    Err(error) => {
+                        // A datagram with an OPT record that offered more than 1232 and heard
+                        // nothing until its deadline: its answer may be fragments that the path
+                        // dropped. A datagram sent without the record offers 512, and an answer of
+                        // that size is not fragmented. A socket error and a reply of any kind are
+                        // not a loss.
+                        if matches!(error, UpstreamError::TimedOut { .. })
+                            && datagram.edns
+                            && sends.offer.lost(datagram.payload_size)
+                        {
+                            counter!(PAYLOAD_FALLBACKS).increment(1);
+                            tracing::debug!(
+                                server = %address.socket(),
+                                offered = datagram.payload_size,
+                                "a query that offered more than 1232 bytes got no reply, so the \
+                                 next queries of its question offer 1232"
+                            );
+                        }
+                        carrying(Exchange::of(Err(error)), datagram)
+                    }
                     Ok(answer) if !answer.flags.truncated() => {
                         carrying(Exchange::of(Ok(answer)), datagram)
                     }
@@ -1955,6 +1996,10 @@ fn is_reply(reply: &Result<Message<'static>, UpstreamError>) -> bool {
 pub(crate) fn socket_error(address: SocketAddr, source: std::io::Error) -> UpstreamError {
     UpstreamError::Socket { address, source }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod fallback;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

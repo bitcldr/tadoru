@@ -163,10 +163,38 @@ What task 9 built:
   DO bit and no client subnet option in the request, and a plain UDP or TCP upstream. Otherwise
   the refusal fails that attempt (review EU-C-002), as `manual/troubleshooting.md`, "An upstream
   that does not take EDNS", says. Tests hold both at 1400.
-- On a path that drops fragments, an answer larger than the path is lost each time. The client
-  does not fall back to a smaller size after a reply that does not arrive (RFC 6891 section 6.2.5
-  allows it), and row R5 of `01-wire-format-and-transports/04-edns.md` says so. The manual says
-  it plainly, with its cost to a validated name of a large DNSKEY set (review EU-A-002).
+- On a path that drops fragments, an answer larger than the path is lost each time, and task 9
+  did not fall back to a smaller size after a reply that does not arrive (review EU-A-002). Task
+  9b does.
+
+What task 9b built (decision 418):
+
+- `resolver::Offer` is the state of one client question: the size of the client, until a datagram
+  with an OPT record that offered more than 1232 times out, and at most 1232 from then on (RFC
+  6891 section 6.2.5). It never goes back, and it dies with the question. 1232 is 1280, the
+  smallest MTU of IPv6, less 40 bytes of IPv6 header and 8 of UDP header. It is below the 1280 to
+  1410 of the RFC, on the side of an answer that fits. The step to 512 is not built.
+- Each `Sends` carries an offer, and the datagram of `UpstreamClient::attempt` offers what it
+  says. The stream after TC, a TCP upstream and the encrypted transports keep the setting: a
+  stream is not fragmented, and QUIC sizes its own packets. Only the size changes. The OPT record,
+  DO, CD, the client subnet option and the padding stay, so `edns_required` does not gate it.
+- What starts it: `TimedOut` of the datagram itself, where it carried the record and offered more
+  than 1232, the whole timeout or one that the deadline cut short. A TC reply, a reply of any
+  kind, a socket error, a datagram sent without the record (by a mark or the retry after
+  FORMERR), a timeout of a stream and an exchange dropped while it waits start nothing.
+- Who shares it: `Budget` holds one offer, and `Sends::spending` takes it, so every exchange of a
+  walk shares it, with its lookups, its chase, priming and the forwarders of a stub. The
+  `Schedule` of a forwarded resolution takes the offer of its budget where it has one, and a new
+  one otherwise, and gives it to the probe of an upstream at rest and to each attempt
+  (`Sends::offering`, review EF-A-005). A single exchange, such as the DNS-01 probe or the refresh
+  of a learned stub, has its own, so its loss changes no later query (task 9e).
+- What an operator sees: `dns_upstream_payload_fallbacks_total` counts each start, once per offer
+  however many exchanges time out at once: once per question, the probe of an upstream at rest
+  included, and once per single exchange. It counts a question that fails after it, and one that
+  sends nothing more, so it is no count of answers saved (review EF-A-004). One debug line names the server and the size. The manual says the
+  cost: one timeout of the question, 2 seconds of 3 by default.
+- A memory of a server across questions was not built: it saves the timeout of each later
+  question, but it needs a table and its bound, and a dead server would mark itself (task 9f).
 
 The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
 can be lost, or forged by a fragment attack.
@@ -969,12 +997,28 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       in the builders of the forwarding and the walking clients. Tests: the OPT record of a
       forwarded query and of a query of the walk offers the setting, and the fallback without OPT
       keeps its rule. [about 150]
-- [ ] 9b. `resolver`: the fallback to a smaller size after a timeout, as RFC 6891 section 6.2.5
-      asks. Today a path that drops fragments loses each large answer. The next attempt offers
-      the same size again (review EU-A-002). After a
-      timeout, the next attempt offers about 1232 instead. Tests: a fake upstream that drops each
-      answer over 1232 answers the second attempt, and an upstream that answers at once keeps the
-      size of the setting. [about 120]
+- [x] 9b. `resolver`: the fallback to a smaller size after a timeout, as RFC 6891 section 6.2.5
+      asks (decision 418). Today a path that drops fragments loses each large answer. The next
+      attempt offers the same size again (review EU-A-002). After a timeout, each later datagram
+      of the question offers 1232: `Offer`, shared through `Sends`, the walk `Budget` and the
+      forwarding `Schedule`. Tests: a fake upstream behind a path that drops each answer over 1232
+      answers the second attempt, and an upstream that answers at once keeps the size of the
+      setting. [about 150]
+- [ ] 9c. `resolver`: where a walk has no untried address left and a datagram of the zone at more
+      than 1232 was lost, it asks that address once more at 1232, inside the same deadline,
+      budget, allowance and health accounting (decision 418, review EF-P-001). Tests: a zone of
+      one address, and a hedge that sent to both. [about 90]
+- [ ] 9d. `resolver` and `pipeline`: the chase of a forwarded answer, and its chain questions on
+      every route, share the offer of the question (decision 418, review EF-P-002). Tests: a cold
+      validated question with large DNSKEY answers under the default policy. [about 100]
+- [ ] 9e. `tadoru`: the refresh of a learned stub shares one offer across the retries of each
+      question (decision 418).
+- [ ] 9f. `resolver`: remember a server that lost a large datagram across questions, for a short
+      while and within a bound, so a later question does not pay the timeout again (decision
+      418).
+- [ ] 9g. `pipeline`: a later half of a chase across routes (ADR-179) shares the offer of its
+      question, through `Spend`. Tests: an alias that leaves a route after a lost datagram asks
+      the route of its target at 1232.
 - [x] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
       and carried to `starts_as_dns`, the writer, both drains and the queue of a transfer. The
       renamed waits of DoQ and HTTP/3. Tests:

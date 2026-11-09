@@ -760,10 +760,19 @@ bytes where the path upstream drops fragments. A change applies to the next quer
 restart.
 
 Above 1232, an answer from upstream can be fragmented on the way, and a fragment can be forged
-into the answer. On a path that drops fragments, every answer larger than the path carries is lost,
-each time: the server does not fall back to TCP or to a smaller size when an answer does not
-arrive, so the query waits and fails. A validated name whose zone needs a large DNSKEY answer then
-fails too. Raise the value only where you know the path to the upstream carries it.
+into the answer. On a path that drops fragments, an answer larger than the path carries is lost.
+When a UDP query that offered more than 1232 bytes gets no answer within its timeout, each later
+UDP query of the same client question offers at most 1232 bytes, to that server and to the next.
+A larger answer then comes back cut, and this server asks again over TCP. So the question costs
+one timeout, 2 seconds of its 3, and it still resolves where the rest of the time holds a query
+and a TCP exchange. A path that loses even 1232 bytes gets no answer that way: the server does not
+try 512. Queries over TCP and the encrypted transports keep the setting, because a stream is not
+fragmented, and a setting below 1232 stays as it is. The next question starts again at the
+setting. These start at the setting too: the check of a DNS-01 challenge, the refresh of a stub
+that learns its servers, which ask one query at a time, and the part of an alias chain that
+crosses to another route. `dns_upstream_payload_fallbacks_total` counts each start of the
+fallback, and says nothing of whether a later query was sent or answered. Raise the value only
+where you know that the path to the upstream carries it.
 
 A server that does not take EDNS answers FORMERR or NOTIMP with no OPT record. It is asked once more
 with no OPT record only where the query does not need the record: validation off, no DNSSEC OK

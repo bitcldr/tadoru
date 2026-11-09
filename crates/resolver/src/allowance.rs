@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use metrics::counter;
 
+use crate::offer::Offer;
 use crate::telemetry::ADDRESS_BOUND;
 use crate::upstream::UpstreamProtocol;
 
@@ -143,6 +144,10 @@ pub enum Ceiling {
 /// sent. A test of the bound
 /// before each exchange, with the most one exchange can send held back, refused a server that
 /// would have answered with one query. Found by review.
+///
+/// It carries the [`Offer`] of its resolution too, because it is the one value that every exchange
+/// of a walk shares: its lookups, its chase, priming and the forwarders of a stub. So each of them
+/// offers 1232 once a datagram of the walk that offered more was lost.
 #[derive(Debug, Clone)]
 pub struct Budget(Arc<Spending>);
 
@@ -150,6 +155,7 @@ pub struct Budget(Arc<Spending>);
 struct Spending {
     spent: AtomicU32,
     limit: u32,
+    offer: Offer,
 }
 
 impl Budget {
@@ -157,7 +163,13 @@ impl Budget {
         Self(Arc::new(Spending {
             spent: AtomicU32::new(0),
             limit,
+            offer: Offer::default(),
         }))
+    }
+
+    /// The size that the datagrams of this resolution offer.
+    pub fn offer(&self) -> &Offer {
+        &self.0.offer
     }
 
     /// The queries counted so far.

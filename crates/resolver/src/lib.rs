@@ -23,9 +23,13 @@ pub mod health;
 pub mod inflight;
 pub mod iterate;
 pub mod keys;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod lossy;
 pub mod minimise;
 pub mod notify;
 pub mod nsec3;
+pub mod offer;
 pub mod path;
 pub mod ports;
 pub mod priming;
@@ -80,6 +84,7 @@ pub use keys::{
 };
 pub use minimise::{Minimiser, Mode};
 pub use notify::{NotifyExchange, NotifyOutcome};
+pub use offer::Offer;
 pub use path::Path;
 pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
