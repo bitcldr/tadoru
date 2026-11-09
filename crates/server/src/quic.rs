@@ -448,6 +448,8 @@ pub struct Bound {
     socket: std::net::UdpSocket,
     /// The handle on the socket, which the accept task of the endpoint holds while it serves.
     handle: crate::handle::Udp,
+    /// What the bind set on the buffers, which the commit that serves the socket reports.
+    applied: crate::handle::Applied,
 }
 
 impl Bound {
@@ -460,6 +462,11 @@ impl Bound {
     /// (`11-console-parity/06-transport-settings.md`).
     pub fn handle(&self) -> &crate::handle::Udp {
         &self.handle
+    }
+
+    /// What the bind set on the buffers, for the warning lines of the commit that serves it.
+    pub fn applied(&self) -> &crate::handle::Applied {
+        &self.applied
     }
 
     /// Start the endpoint on the socket, serving `config` with connection migration off whatever it
@@ -491,15 +498,24 @@ impl Bound {
             address,
             socket,
             handle,
+            applied: [None, None],
         }
     }
 }
 
 /// Bind the UDP socket of a QUIC endpoint, and serve nothing yet.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    bind_with(address, crate::handle::Buffers::KERNEL)
+}
+
+/// [`bind`], with the buffers of `buffers` set on the socket after its handle has read the
+/// defaults and before its bind. What each set gave stays in the [`Bound`] for the commit that
+/// serves it (`11-console-parity/06-transport-settings.md`).
+pub fn bind_with(address: SocketAddr, buffers: crate::handle::Buffers) -> io::Result<Bound> {
     let socket = crate::listening_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?;
     // Before any option of a buffer, so the handle keeps the buffers that the kernel gave.
     let handle = crate::handle::Udp::of(&socket)?;
+    let applied = crate::udp::set_buffers(&handle, buffers);
     socket.bind(&address.into())?;
     let socket = std::net::UdpSocket::from(socket);
     let address = socket.local_addr()?;
@@ -507,6 +523,7 @@ pub fn bind(address: SocketAddr) -> io::Result<Bound> {
         address,
         socket,
         handle,
+        applied,
     })
 }
 
