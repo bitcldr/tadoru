@@ -386,6 +386,7 @@ dependencies = [
  "rustix",
  "rustls-native-certs",
  "serde",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

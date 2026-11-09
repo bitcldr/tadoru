@@ -20,6 +20,7 @@ mod store;
 // public for no caller.
 pub use fetch::Fetcher;
 pub use refresh::{
-    Passing, Refreshed, RefreshedAll, Refresher, SourceRefresh, SourceRefreshed, keep_current, load,
+    NotTheFile, Passing, Refreshed, RefreshedAll, Refresher, RevisionFiles, SourceRefresh,
+    SourceRefreshed, keep_current, load,
 };
-pub use store::{ATTEMPTS, DIRECTORY, recorded, stored};
+pub use store::{ATTEMPTS, DIRECTORY, Held, recorded, stored, stored_with_body};

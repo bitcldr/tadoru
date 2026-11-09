@@ -423,6 +423,27 @@ in `empty` while the first pass runs. A source with nothing on disk yet is, and 
 has to be compiled again. In that last case `state` is absent: the pass this server remembers was
 about the settings before your change.
 
+At a start, a source with a `path` serves its compiled list only where the list came from the
+file of the running revision. The server keeps a copy of each list on disk. Where that copy is
+there, the server compares it with the record of the revision, and reads no file. Otherwise it
+reads the file of the revision. Three cases put such a source in `empty` after a start:
+
+- The server stopped after a revision changed the file, and before a pass read it.
+- A rollback took an older file back.
+- A pass read a hand edit of the file, and no revision took that edit.
+
+The first pass reads the file again at once, with no request to the network.
+
+With the server stopped, `tadoru blocklist status` says what the running revision serves, by the
+same rule. It says `empty` for such a source, and shows no rules. It does not judge an edit that
+you made while the server was stopped. A start takes such an edit as a revision first, or refuses
+it, and only the start can tell which. So the status compares `blocking.toml` and the file of each
+source with the running revision. Where one differs, it prints a line that the hand edit is
+waiting and that the next start judges it. The rows stay what the running revision serves. A file
+that you deleted by hand counts as an edit too. So does a link in place of the file or of its
+directory. Before the first start there is no revision yet: a
+line says that the config root waits for the first start, and a source with a `path` shows `empty`.
+
 One list at a time, with what each one is doing:
 
 ```bash

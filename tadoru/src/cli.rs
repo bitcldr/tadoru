@@ -5602,19 +5602,77 @@ fn reported_from(row: &serde_json::Value) -> Result<Reported, String> {
     })
 }
 
-/// The rows the files hold, with no server running.
-///
-/// The configuration is the checkout in the config root rather than the running generation, because
-/// there is no running generation: nothing is running. The lock is taken so that a server cannot
-/// start while this reads, which would make the answer a mixture of two states.
+/// The rows the files hold, with no server running, with the lines of [`offline_rows`] said on
+/// standard error.
 fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
+    let (rows, said) = offline_rows(roots)?;
+    for line in said {
+        eprintln!("{line}");
+    }
+    Ok(rows)
+}
+
+/// The rows the files hold, with no server running, and the lines to say beside them.
+///
+/// The configuration is the running generation, as [`configured`] reads it, and each row is what
+/// that revision serves: a stored set of a list file is held to the file of the revision, as
+/// `blocklist_sources::load` holds it (decision 428). The status does not guess what the reconcile
+/// of the next start makes of a hand edit. Where the checkout differs from the revision, in
+/// `blocking.toml` or in the list file of a source, a line says that the edit waits and that the
+/// next start judges it. A line also names each list file of the revision that does not read. The
+/// lock is taken so that a server cannot start while this reads, which would make the answer a
+/// mixture of two states.
+fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
     let _claim = claim(roots, STATUS_WAY_OUT)?;
-    let blocking = configured(roots)?;
+    let manager = std::sync::Arc::new(open(roots)?);
+    let blocking = configured_in(&manager, roots)?;
+    // The running revision. None on a state root with no generation, whose checkout waits for the
+    // first start.
+    let revision = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?;
+    // The list files of the running revision, judged by the rule of a start (review LS2-C3-002).
+    let mut files = revision.map(|revision| {
+        blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(&manager), revision)
+    });
     say_unreadable(roots);
     let records = blocklist_sources::recorded(&roots.state.path);
 
     let mut rows = Vec::with_capacity(blocking.sources().len());
+    let mut said = Vec::new();
+    match revision {
+        None => said.push(String::from(
+            "tadoru blocklist: no revision runs yet. The files of the config root wait for the \
+             first start, which judges them, so a list with a path serves nothing that is stored \
+             until then",
+        )),
+        Some(revision) => {
+            if files
+                .as_mut()
+                .is_some_and(|files| files.edit_waits(Path::new(config::blocking::FILE)))
+            {
+                said.push(format!(
+                    "tadoru blocklist: a hand edit of {} is waiting, and the next start judges it. \
+                     The lists below are what revision {revision} serves",
+                    config::blocking::FILE
+                ));
+            }
+        }
+    }
     for source in blocking.sources() {
+        // A hand edit of the list file of the source, which the next start judges.
+        if let (Some(revision), Some(path), Some(files)) =
+            (revision, source.list_path(), files.as_mut())
+            && files.edit_waits(&path)
+        {
+            said.push(format!(
+                "tadoru blocklist: {}: a hand edit of {} is waiting, and the next start judges it. \
+                 Its row is what revision {revision} serves",
+                source.id().as_str(),
+                path.display()
+            ));
+        }
         let origin = match source.origin() {
             config::blocking::Origin::Url(url) => url.clone(),
             config::blocking::Origin::Path(path) => path.display().to_string(),
@@ -5629,9 +5687,10 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
         // start holds a stored artifact to the numbers this configuration uses, so an operator who
         // raised `min_rules` while the server was stopped would otherwise read `ok` here and get
         // nothing when they started it. Found by review.
-        let stored = blocklist_sources::stored(&roots.state.path, source.id())
-            .filter(|artifact| artifact.inputs == source.inputs())
-            .filter(|artifact| {
+        let stored = blocklist_sources::stored_with_body(&roots.state.path, source.id())
+            .filter(|found| found.artifact.inputs == source.inputs())
+            .filter(|found| {
+                let artifact = &found.artifact;
                 let compiled = artifact.clone().compiled(source.scope());
                 blocklist::gate::admissible_stored(
                     &artifact.counts,
@@ -5641,7 +5700,31 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
                     &blocking.limits_for(source),
                 )
                 .is_ok()
-            });
+            })
+            // And, for a list file, the rule of a start: the stored set serves only where it was
+            // compiled from the file of the running revision, by the one rule that
+            // `blocklist_sources::load` follows. Without it, this said `ok` about the set of the
+            // file before an upload or a rollback, and a start then served nothing for the source.
+            // With no revision, nothing runs.
+            .filter(|found| {
+                let Some(files) = files.as_mut() else {
+                    return source.list_path().is_none();
+                };
+                match files.matches(source, found.body.as_deref(), &found.artifact.record.body) {
+                    Ok(()) => true,
+                    Err(why) => {
+                        if matches!(why, blocklist_sources::NotTheFile::Unreadable { .. }) {
+                            said.push(format!(
+                                "tadoru blocklist: {why}. So {} serves nothing of what is stored \
+                                 for it until the file reads",
+                                source.id().as_str()
+                            ));
+                        }
+                        false
+                    }
+                }
+            })
+            .map(|found| found.artifact);
         let state = match (stored.is_some(), last.map(|attempt| attempt.state)) {
             (true, _) => "ok",
             (false, Some(blocklist::record::State::Refused)) => "refused",
@@ -5678,7 +5761,7 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
             stored: last.map(|attempt| attempt.stored),
         });
     }
-    Ok(rows)
+    Ok((rows, said))
 }
 
 /// Say what a read of the state root could not read, in words a person gets.
@@ -5711,24 +5794,43 @@ fn say_unreadable(roots: &Roots) {
 /// state root with no generation at all, which is a server that has never started
 /// (`03-config-store-and-api/06-config-cli.md`).
 fn configured(roots: &Roots) -> Result<config::blocking::Blocking, String> {
-    let manager = open(roots)?;
+    configured_in(&open(roots)?, roots)
+}
+
+/// [`configured`], with the config manager open already.
+fn configured_in(
+    manager: &ConfigManager,
+    roots: &Roots,
+) -> Result<config::blocking::Blocking, String> {
     let file = roots.config.path.join(config::blocking::FILE);
-    match running_bytes(&manager, config::blocking::FILE)? {
+    let Some(revision) = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?
+    else {
+        // No generation: a server that has never started, whose configuration is the checkout.
+        return config::blocking::Blocking::read(&file).map_err(|error| error.to_string());
+    };
+    match manager
+        .file_of(revision, Path::new(config::blocking::FILE))
+        .map_err(|error| error.to_string())?
+    {
+        // Checked against the generation it came from, not the checkout. The check of a `path`
+        // looks at each step of it on the disk, and a hand edit of the checkout, such as a link in
+        // place of a list file, is no fault of the running revision: it is an edit that waits for
+        // the next start (review LS2-C3-001).
         Some(bytes) => {
             let text = String::from_utf8(bytes)
                 .map_err(|_| String::from("the configuration that is running is not text"))?;
-            config::blocking::Blocking::from_text(&text, &file).map_err(|error| error.to_string())
+            let held = manager
+                .generations()
+                .directory(revision)
+                .join(config::blocking::FILE);
+            config::blocking::Blocking::from_text(&text, &held).map_err(|error| error.to_string())
         }
-        // No generation, or a generation without this file, which is a configuration that names no
-        // list. `Blocking::read` answers the same for a file that is not there.
-        None => match manager
-            .generations()
-            .current()
-            .map_err(|error| error.to_string())?
-        {
-            Some(_) => Ok(config::blocking::Blocking::default()),
-            None => config::blocking::Blocking::read(&file).map_err(|error| error.to_string()),
-        },
+        // A generation without this file, which is a configuration that names no list.
+        // `Blocking::read` answers the same for a file that is not there.
+        None => Ok(config::blocking::Blocking::default()),
     }
 }
 
@@ -11258,13 +11360,12 @@ mod tests {
             config::blocking::FILE,
             "[[source]]\nid = \"mixed\"\npath = \"blocklists/mixed.txt\"\nmin_rules = 2\n",
         );
-        // After the revision, because its projection of the checkout keeps the files it holds.
-        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
-        std::fs::write(
-            roots.config.path.join("blocklists/mixed.txt"),
+        // In a revision, because a start serves a stored set of the list file of the revision alone.
+        listed(
+            &roots,
+            "blocklists/mixed.txt",
             "ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n",
-        )
-        .unwrap();
+        );
         let id = blocklist::SourceId::new("mixed").unwrap();
         pass_over_offline(&roots, &id, None).unwrap();
 
@@ -11295,12 +11396,11 @@ mod tests {
             "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\naction = \"allow\"\n\
              min_rules = 3\n",
         );
-        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
-        std::fs::write(
-            roots.config.path.join("blocklists/fixes.txt"),
+        listed(
+            &roots,
+            "blocklists/fixes.txt",
             "ads.example.com\ntrack.example.com\n@@||ok.ads.example.com^\n",
-        )
-        .unwrap();
+        );
         let id = blocklist::SourceId::new("fixes").unwrap();
         pass_over_offline(&roots, &id, None).unwrap();
 
@@ -11316,6 +11416,331 @@ mod tests {
             ),
             "{lines}"
         );
+    }
+
+    /// A list file as a revision, made or replaced, and the revision. Its projection writes the file
+    /// into the checkout, where the pass of today reads it.
+    fn listed(roots: &Roots, name: &str, text: &str) -> u64 {
+        let manager = open(roots).unwrap();
+        let path = PathBuf::from(name);
+        let content = String::from(text);
+        let payload = match running_bytes(&manager, name).unwrap() {
+            Some(_) => Payload::ReplaceFile { path, content },
+            None => Payload::CreateFile { path, content },
+        };
+        submit_payload(&manager, payload, None).unwrap()
+    }
+
+    /// The ids of the sources whose stored set a start would serve, by the steps of a start: the
+    /// adoption of a first boot, the reconcile of the config root, `verified_current`, and
+    /// `blocklist_sources::load`. The reconcile takes an edit made while the server was stopped as
+    /// a revision, as a start does, and a start goes on where it fails, so this does too.
+    fn a_start_serves(roots: &Roots) -> Vec<String> {
+        let manager = std::sync::Arc::new(open(roots).unwrap());
+        manager.adopt(unix_time()).unwrap();
+        if let Err(error) = config::watcher::Reconciler::new(std::sync::Arc::clone(&manager))
+            .reconcile_at_start(unix_time())
+        {
+            eprintln!("the reconcile failed, and the start goes on: {error}");
+        }
+        let revision = manager.verified_current().unwrap().unwrap();
+        drop(manager);
+        load_serves(roots, revision)
+    }
+
+    /// The state and the rules of the one row of the status with the server stopped.
+    fn one_row(roots: &Roots) -> (String, Option<u64>) {
+        let rows = status_offline(roots).unwrap();
+        assert_eq!(rows.len(), 1);
+        (rows[0].state.clone(), rows[0].rules)
+    }
+
+    /// Four names, of which each list below keeps three, so the continuity gate passes each pass.
+    fn four(last: &str) -> String {
+        format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n")
+    }
+
+    /// `tadoru blocklist status` with the server stopped says `ok` for a list file only where the
+    /// running revision serves its stored set (review AB-A-009, decision 428), and with no hand edit
+    /// a start serves the same. After the revision of an upload with no pass, and after a rollback
+    /// to an older file with a newer stored set, it says `empty` and shows no rules. With no edit,
+    /// it says no line. Break: leave out the look at the file in `offline_rows`.
+    #[test]
+    fn the_status_of_a_stopped_server_says_what_the_running_revision_serves() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        );
+        let id = blocklist::SourceId::new("ours").unwrap();
+        let serving = || (String::from("ok"), Some(4));
+        let nothing = || (String::from("empty"), None);
+        let quiet = |roots: &Roots| {
+            let (_, said) = offline_rows(roots).unwrap();
+            assert!(said.is_empty(), "{said:?}");
+        };
+
+        let first = listed(&roots, "blocklists/ours.txt", &four("d"));
+        pass_over_offline(&roots, &id, None).unwrap();
+        assert_eq!(one_row(&roots), serving());
+        quiet(&roots);
+        assert_eq!(a_start_serves(&roots), ["ours"]);
+
+        // The upload, and a stop before its pass.
+        listed(&roots, "blocklists/ours.txt", &four("e"));
+        assert_eq!(
+            one_row(&roots),
+            nothing(),
+            "the set of the file before the upload"
+        );
+        quiet(&roots);
+        assert!(a_start_serves(&roots).is_empty());
+
+        // Its pass, then a rollback to the first file.
+        pass_over_offline(&roots, &id, None).unwrap();
+        assert_eq!(one_row(&roots), serving());
+        rolled_back_offline(&roots, first).unwrap();
+        assert_eq!(one_row(&roots), nothing(), "the newer set after a rollback");
+        quiet(&roots);
+        assert!(a_start_serves(&roots).is_empty());
+    }
+
+    /// A hand edit made while the server is stopped is not judged by the status (decision 428,
+    /// reviews LS2-C2-002 and LS2-C2-003). The row stays what the running revision serves, and a
+    /// line says that the edit waits for the next start: an edit of the list file, a deletion of
+    /// it, and an edit of `blocking.toml` that raises `min_rules` past the stored set, which the
+    /// start then judges. The bytes of the revision back in the checkout are no edit. Break: say
+    /// no line, judge the row against the checkout, or compare the wrong file.
+    #[test]
+    fn the_status_says_that_a_hand_edit_waits_for_the_next_start() {
+        let (_dir, roots) = adopted();
+        let source = "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n";
+        submitted(&roots, config::blocking::FILE, source);
+        let revision = listed(&roots, "blocklists/ours.txt", &four("d"));
+        let id = blocklist::SourceId::new("ours").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+        let checkout = roots.config.path.join("blocklists/ours.txt");
+        let list_line = format!(
+            "tadoru blocklist: ours: a hand edit of blocklists/ours.txt is waiting, and the next \
+             start judges it. Its row is what revision {revision} serves"
+        );
+        let said = |roots: &Roots| {
+            let (rows, said) = offline_rows(roots).unwrap();
+            assert_eq!(rows.len(), 1);
+            ((rows[0].state.clone(), rows[0].rules), said)
+        };
+        let serving = (String::from("ok"), Some(4));
+
+        // An edit of the list file, and the bytes of the revision back.
+        std::fs::write(&checkout, four("e")).unwrap();
+        assert_eq!(said(&roots), (serving.clone(), vec![list_line.clone()]));
+        std::fs::write(&checkout, four("d")).unwrap();
+        assert_eq!(said(&roots), (serving.clone(), Vec::new()));
+
+        // A deletion of it.
+        std::fs::remove_file(&checkout).unwrap();
+        assert_eq!(said(&roots), (serving.clone(), vec![list_line.clone()]));
+        std::fs::write(&checkout, four("d")).unwrap();
+
+        // An edit of `blocking.toml` that raises the floor past the four rules of the stored set.
+        std::fs::write(
+            roots.config.path.join(config::blocking::FILE),
+            format!("{source}min_rules = 5\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            said(&roots),
+            (
+                serving,
+                vec![format!(
+                    "tadoru blocklist: a hand edit of blocking.toml is waiting, and the next start \
+                     judges it. The lists below are what revision {revision} serves"
+                )]
+            )
+        );
+        // The start judges it: the floor refuses the stored set.
+        assert!(a_start_serves(&roots).is_empty());
+    }
+
+    /// With no generation, nothing runs, so the status with the server stopped claims no stored set
+    /// of a list file, whatever the checkout holds, and a line says that the config root waits for
+    /// the first start (decision 428, review LS2-A-002). The first start then adopts the checkout
+    /// and serves the set of its file. Break: judge against the checkout, or say no line.
+    #[test]
+    fn the_status_before_the_first_start_says_that_the_config_root_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("d")).unwrap();
+        std::fs::write(
+            roots.config.path.join(config::blocking::FILE),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+        let id = blocklist::SourceId::new("ours").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+        assert!(blocklist_sources::stored(&roots.state.path, &id).is_some());
+
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].state.as_str(), rows[0].rules), ("empty", None));
+        assert_eq!(
+            said,
+            [
+                "tadoru blocklist: no revision runs yet. The files of the config root wait for the \
+                 first start, which judges them, so a list with a path serves nothing that is \
+                 stored until then"
+            ]
+        );
+        assert_eq!(a_start_serves(&roots), ["ours"]);
+    }
+
+    /// What `blocklist_sources::load` serves under `revision`, with no reconcile and no check of the
+    /// generation first: the ids of the sources.
+    fn load_serves(roots: &Roots, revision: u64) -> Vec<String> {
+        let manager = std::sync::Arc::new(open(roots).unwrap());
+        let blocking = manager.snapshot_of(revision).unwrap().blocking;
+        let held =
+            std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
+        let loaded = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(blocklist_sources::load(
+                &manager, revision, &blocking, &held,
+            ));
+        loaded.keys().map(|id| String::from(id.as_str())).collect()
+    }
+
+    /// A list file of the generation replaced after the check of the revision, with the stored set
+    /// of the file that the revision recorded (reviews LS2-C3-002 and LS2-A-004). The status and
+    /// `load` judge it by one rule. With the stored body in memory, the recorded manifest proves
+    /// it, so both serve it. Without the body, the file of the generation does not read, so
+    /// neither serves it, and the status says why. A hand edit of the checkout beside the damage
+    /// still prints its line, and the checkout of the recorded bytes prints none (review
+    /// LS2-C3-003). Break: judge the status by the read alone, drop the line of the damage, or
+    /// compare the checkout with the damaged file.
+    #[test]
+    fn the_status_and_a_start_judge_a_damaged_list_file_alike() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        );
+        let revision = listed(&roots, "blocklists/ours.txt", &four("d"));
+        let id = blocklist::SourceId::new("ours").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!(rows[0].state, "ok");
+        assert!(said.is_empty(), "{said:?}");
+
+        // The check of the revision, then another inode in place of its file, so no linked copy
+        // changes.
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.verified_current().unwrap(), Some(revision));
+        let file = manager
+            .generations()
+            .directory(revision)
+            .join("blocklists/ours.txt");
+        drop(manager);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, four("e")).unwrap();
+
+        // The stored body in memory: the manifest proves it, for both.
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!((rows[0].state.as_str(), rows[0].rules), ("ok", Some(4)));
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(load_serves(&roots, revision), ["ours"]);
+
+        // Without it: the file of the generation does not read, for both.
+        std::fs::remove_file(
+            roots
+                .state
+                .path
+                .join(blocklist_sources::DIRECTORY)
+                .join("ours.body"),
+        )
+        .unwrap();
+        let damage = |said: &str| {
+            said.starts_with(&format!(
+                "tadoru blocklist: the file blocklists/ours.txt of revision {revision} does not \
+                 read: "
+            )) && said
+                .ends_with("So ours serves nothing of what is stored for it until the file reads")
+        };
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!((rows[0].state.as_str(), rows[0].rules), ("empty", None));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(damage(&said[0]), "{said:?}");
+        assert!(load_serves(&roots, revision).is_empty());
+
+        // A hand edit of the checkout beside the damage.
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("f")).unwrap();
+        let (_, said) = offline_rows(&roots).unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[0],
+            format!(
+                "tadoru blocklist: ours: a hand edit of blocklists/ours.txt is waiting, and the \
+                 next start judges it. Its row is what revision {revision} serves"
+            )
+        );
+        assert!(damage(&said[1]), "{said:?}");
+    }
+
+    /// A link in the checkout in place of a list file, or of its directory, is a hand edit that
+    /// waits for the next start, and no fault of the running revision (review LS2-C3-001). The
+    /// status still reads the `blocking.toml` of the revision, gives the row of the revision, and
+    /// prints the line of the waiting edit. Break: check the paths of the revision against the
+    /// checkout, or take a link as no edit.
+    #[test]
+    fn the_status_takes_a_link_in_the_checkout_as_a_waiting_edit() {
+        let (dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        );
+        let revision = listed(&roots, "blocklists/ours.txt", &four("d"));
+        let id = blocklist::SourceId::new("ours").unwrap();
+        pass_over_offline(&roots, &id, None).unwrap();
+        let line = format!(
+            "tadoru blocklist: ours: a hand edit of blocklists/ours.txt is waiting, and the next \
+             start judges it. Its row is what revision {revision} serves"
+        );
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("ours.txt"), four("d")).unwrap();
+        let directory = roots.config.path.join("blocklists");
+        let checkout = directory.join("ours.txt");
+
+        // The file itself.
+        std::fs::remove_file(&checkout).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("ours.txt"), &checkout).unwrap();
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!((rows[0].state.as_str(), rows[0].rules), ("ok", Some(4)));
+        assert_eq!(said, std::slice::from_ref(&line));
+        std::fs::remove_file(&checkout).unwrap();
+        std::fs::write(&checkout, four("d")).unwrap();
+        assert!(offline_rows(&roots).unwrap().1.is_empty());
+
+        // Its directory.
+        std::fs::rename(&directory, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
+        let (rows, said) = offline_rows(&roots).unwrap();
+        assert_eq!((rows[0].state.as_str(), rows[0].rules), ("ok", Some(4)));
+        assert_eq!(said, [line]);
     }
 
     /// A row of the running server carries its action into the lines, and a row without one, from
