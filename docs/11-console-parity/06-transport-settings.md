@@ -196,6 +196,33 @@ What task 9b built (decision 418):
 - A memory of a server across questions was not built: it saves the timeout of each later
   question, but it needs a table and its bound, and a dead server would mark itself (task 9f).
 
+What task 9c built (decision 418, review EF-P-001):
+
+- A walk asks each address one whole question once. Where the zone has one address, or a hedge
+  sent to both before either timed out, the datagram at 1232 had no address to go to, and the
+  zone failed. So `Iteration::ask` keeps the first address of the zone whose own datagram of more
+  than 1232 bytes got no reply. `Exchange::lost_large` says it of an exchange, from what its
+  `Sends` saw, and `Lost` carries it for the half of a hedge that the walk does not read. A half
+  that got TC and then lost its stream lost no datagram, so it is not the one, and the half beside
+  it is (review EF-C-001). Where every server of the zone was asked and none answered, that
+  address is asked once more, at 1232: the one exception to one whole question per address. Once
+  per zone and question.
+- A zone is marked failing only where every server was silent for its whole wait and the retry
+  at 1232 waited its whole time and stayed silent too; the walk then answers Unresolvable. A retry
+  that the deadline cuts says nothing, as any cut wait says nothing: the zone stays unmarked and
+  the walk answers DeadlineSpent (decision 421). A live server that answers the retry a moment
+  past the deadline would otherwise be marked, and every name under it fail for a minute without
+  a query (review EF-C2-001). The cost: under 2 seconds a wait and 3 a question, the retry has
+  about one second, so a dead zone of one address is not marked, and each later question to it
+  pays its deadline (review EF-A-001, which a first fix marked on any silent retry). A server that
+  drops fragments but answers TC to a datagram at 1232 replied, so it is never marked.
+- The retry goes through the same loop as any address: the deadline, the walk budget
+  (`walk.permit`), the allowance of the address (its datagrams of three), the step of the path and
+  the health of the server. A server asked after the question fell back offered 1232, so its
+  silence earns no retry, and neither does a setting of 1232 or less. Tests hold the bound of the
+  walk, a deadline that leaves no time, and an allowance whose two datagrams were spent before
+  the third lost its answer: none sends a retry.
+
 The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
 can be lost, or forged by a fragment attack.
 
@@ -1004,7 +1031,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       forwarding `Schedule`. Tests: a fake upstream behind a path that drops each answer over 1232
       answers the second attempt, and an upstream that answers at once keeps the size of the
       setting. [about 150]
-- [ ] 9c. `resolver`: where a walk has no untried address left and a datagram of the zone at more
+- [x] 9c. `resolver`: where a walk has no untried address left and a datagram of the zone at more
       than 1232 was lost, it asks that address once more at 1232, inside the same deadline,
       budget, allowance and health accounting (decision 418, review EF-P-001). Tests: a zone of
       one address, and a hedge that sent to both. [about 90]

@@ -1770,10 +1770,35 @@ impl Iteration {
             .first()
             .is_some_and(|lead| lead.addresses.is_empty())
             && servers.iter().any(|server| !server.addresses.is_empty());
-        for (at, server) in servers.into_iter().enumerate() {
+        // The first address of this zone whose datagram of more than 1232 bytes was lost, and the
+        // address of the one retry at 1232 once it is asked (task 9c of
+        // `11-console-parity/06-transport-settings.md`). Where every server was asked and none
+        // answered, that address is asked once more: the one exception to one whole question per
+        // address. The retry spends from the same deadline, budget and allowance, and its reply is
+        // read as any other.
+        let mut lost_large: Option<(&Name<'static>, IpAddr)> = None;
+        let mut again: Option<IpAddr> = None;
+        let mut servers = std::collections::VecDeque::from(servers);
+        let mut at = 0;
+        loop {
+            let server = match servers.pop_front() {
+                Some(server) => server,
+                None => match lost_large.take() {
+                    Some((name, address)) => {
+                        again = Some(address);
+                        Server {
+                            name,
+                            addresses: vec![address],
+                        }
+                    }
+                    None => break,
+                },
+            };
+            let first = at == 0;
+            at += 1;
             let addresses = match server.addresses.is_empty() {
                 true => {
-                    let until = match exploring && at == 0 {
+                    let until = match exploring && first {
                         true => deadline.min(Instant::now() + self.client.timeout()),
                         false => deadline,
                     };
@@ -1806,7 +1831,13 @@ impl Iteration {
                 // books any address it asks, so the zone's silence, the refused-reply bound and
                 // the case escalation read it. Asking it again sent a shortened query twice.
                 // Found by review.
-                if let Some(gone) = lost.as_ref().filter(|gone| gone.address == address) {
+                // The retry at 1232 is the one exchange past the rule of one whole question per
+                // address below, and it can go to the half of a hedge that lost.
+                let retry = again == Some(address);
+                if let Some(gone) = lost
+                    .as_ref()
+                    .filter(|gone| gone.address == address && !retry)
+                {
                     tried = true;
                     if !gone.heard {
                         continue;
@@ -1823,7 +1854,7 @@ impl Iteration {
                 // exchange per address, and a shortened one spends from the budget alone. Found by
                 // review: a shortened query otherwise stopped the walk from asking the same name
                 // whole after an alias.
-                if query == Query::Whole && walk.asked(socket, &asking.question) {
+                if query == Query::Whole && walk.asked(socket, &asking.question) && !retry {
                     continue;
                 }
                 // A shortened query with the same name, type and class spent from the same
@@ -1941,6 +1972,19 @@ impl Iteration {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.used),
                     Query::Shortened => walk.spend_on(socket, &asking.question, exchange.used),
                 }
+                // The first address of the zone whose own datagram of more than 1232 bytes got no
+                // reply: the half of the exchange that the walk reads, or the half of a hedge
+                // beside it. The address is asked again at 1232 where no other is left. A half
+                // that got TC and then lost its stream lost no datagram, so it is not the one
+                // (review EF-C-001).
+                if again.is_none() && lost_large.is_none() {
+                    let gone = lost.as_ref().filter(|gone| gone.lost_large);
+                    lost_large = match (exchange.lost_large, gone) {
+                        (true, _) => Some((server.name, address)),
+                        (false, Some(gone)) => Some((server.name, gone.address)),
+                        (false, None) => None,
+                    };
+                }
                 // The half of a hedge that lost found no socket, and this one said nothing useful.
                 if let Some(limit) = no_sockets {
                     step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
@@ -1989,6 +2033,9 @@ impl Iteration {
                             // A wait the resolution's deadline cut short says nothing about the
                             // server, and neither does a reply that arrived and did not parse.
                             // Found by review.
+                            // So does the retry at 1232: a zone is marked failing only where the
+                            // retry waited its whole time too. A server that answers a moment past
+                            // the deadline is alive (decision 421, review EF-C2-001).
                             UpstreamError::TimedOut { .. } if until < full => silence.heard(),
                             UpstreamError::Unparsable { .. } => silence.heard(),
                             // The bound withheld a query after a reply, such as the stream after a
@@ -2320,6 +2367,7 @@ impl Iteration {
                 used: exchange.used.and(retry.used),
                 reply: retry.reply,
                 replied: exchange.replied || retry.replied,
+                lost_large: exchange.lost_large || retry.lost_large,
             });
         }
         match reply.edns.as_ref().and_then(dns_proto::Edns::client_subnet) {
@@ -2343,6 +2391,7 @@ impl Iteration {
                         address: self.socket(address),
                     }),
                     replied: exchange.replied,
+                    lost_large: exchange.lost_large,
                 })
             }
         }
@@ -2614,6 +2663,9 @@ impl Iteration {
             heard: false,
             mismatched: false,
             no_sockets: None,
+            lost_large: done
+                .as_ref()
+                .is_some_and(|(exchange, _)| exchange.lost_large),
             step,
         };
         let Some((exchange, took)) = done else {
@@ -3505,6 +3557,9 @@ struct Lost {
     mismatched: bool,
     /// The socket budget, where it was full for this half.
     no_sockets: Option<usize>,
+    /// Whether its datagram of more than 1232 bytes got no reply, which makes it the address to
+    /// ask again at 1232 where no other is left (task 9c).
+    lost_large: bool,
     /// The step of this half, with what it was: `lost` where the walk did not read it, or the word
     /// of the error it ended in. `None` where it sent nothing.
     step: Option<(Exchanged, Outcome)>,
@@ -3813,6 +3868,8 @@ fn chase_of_sets(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod fallback;
+
     use super::*;
     use dns_proto::Soa;
     use std::net::Ipv4Addr;
@@ -5858,6 +5915,7 @@ mod tests {
         let bounded = |replied, queries| Exchange {
             queries,
             replied,
+            lost_large: false,
             used: crate::allowance::Used::default(),
             reply: Err(UpstreamError::Bounded {
                 address,
@@ -9494,6 +9552,7 @@ mod tests {
                 used: crate::allowance::Used::from_counts([3, 0, 0, 0, 0]),
                 reply: Ok(refusal),
                 replied: true,
+                lost_large: false,
             };
             let kept = iteration
                 .checked_subnet(

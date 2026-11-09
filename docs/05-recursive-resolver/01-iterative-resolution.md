@@ -843,9 +843,11 @@ fallback inside it passes the bound. The forwarding path keeps the allowance of 
 `resolution.rs`, and the walk keeps one per address and question in `Walk`.
 
 The walk asks each address a whole question in one first exchange. A second exchange for the
-same question spends what the first left. There are two: the rest of the case sequence for a
-server that replied in another case, and the question again without the client subnet option
-after a server refused the option (`08-ecs.md`). The second could otherwise take a full
+same question spends what the first left. There are three: the rest of the case sequence for a
+server that replied in another case, the question again without the client subnet option
+after a server refused the option (`08-ecs.md`), and the question again at 1232 bytes where the
+address lost a datagram of more than 1232 and the zone has no other address to ask
+(`11-console-parity/06-transport-settings.md`, task 9c). The second could otherwise take a full
 allowance of its own, and one address could receive ten queries for one question. A shortened
 query with the same name, type and class spends from the same allowance, because it is the same
 query on the wire. It does not stop the walk from asking the question whole. Keyed by the address
