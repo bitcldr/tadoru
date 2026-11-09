@@ -138,6 +138,8 @@ pub struct Bound {
     /// the thread that binds: the caller is the configuration write path, which
     /// runs on its own thread and holds a lock. [`serve_bound`] converts them.
     sockets: Vec<std::net::UdpSocket>,
+    /// A handle on each socket, in the order of `sockets`, which the listener holds while it serves.
+    handles: Vec<crate::handle::Udp>,
 }
 
 impl Bound {
@@ -148,6 +150,12 @@ impl Bound {
     /// configuration refuses port zero (`02-config-files.md`); a test uses it.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// A handle on the socket of each worker, which keeps the buffers of its bind as its defaults
+    /// (`11-console-parity/06-transport-settings.md`).
+    pub fn handles(&self) -> &[crate::handle::Udp] {
+        &self.handles
     }
 }
 
@@ -164,7 +172,8 @@ pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
     // Every socket binds before any worker starts, so a bind failure is
     // reported rather than leaving the listener half up.
     let mut sockets = Vec::with_capacity(workers);
-    let first = bind(address, workers > 1)?;
+    let mut handles = Vec::with_capacity(workers);
+    let (first, handle) = bind(address, workers > 1)?;
     // Read back from the first socket, so a requested port of zero becomes the
     // port the operating system chose. Every other socket binds to that address
     // rather than to the request, or a request for port zero would put each
@@ -173,10 +182,17 @@ pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
     // as the one a query arrived on (`05-client-identity.md`).
     let address = first.local_addr()?;
     sockets.push(first);
+    handles.push(handle);
     for _ in 1..workers {
-        sockets.push(bind(address, workers > 1)?);
+        let (socket, handle) = bind(address, workers > 1)?;
+        sockets.push(socket);
+        handles.push(handle);
     }
-    Ok(Bound { address, sockets })
+    Ok(Bound {
+        address,
+        sockets,
+        handles,
+    })
 }
 
 /// Serve on sockets that are already bound.
@@ -185,7 +201,13 @@ pub async fn serve_bound(
     service: DnsService,
     max_udp_payload: u16,
 ) -> io::Result<()> {
-    let Bound { address, sockets } = bound;
+    // The handles live as long as the workers, so the sockets close when this listener ends, and
+    // the weak handles of the running listener have nothing to upgrade after it.
+    let Bound {
+        address,
+        sockets,
+        handles: _handles,
+    } = bound;
     let workers = sockets.len();
 
     let mut running = tokio::task::JoinSet::new();
@@ -269,8 +291,14 @@ fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
 /// more than one worker needs it. Beyond that the protection is at the host: run
 /// the server as its own user and let nothing else run as that user. Phase 04
 /// packaging owns that part.
-fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSocket> {
+///
+/// The handle comes before any option of a buffer, so it keeps the buffers that the kernel gave.
+fn bind(
+    address: SocketAddr,
+    share_address: bool,
+) -> io::Result<(std::net::UdpSocket, crate::handle::Udp)> {
     let socket = crate::listening_socket(address, Type::DGRAM, Protocol::UDP)?;
+    let handle = crate::handle::Udp::of(&socket)?;
 
     // Asked for only when several workers share the address. A single worker
     // needs no sharing, and a socket that does not share cannot be joined, so
@@ -282,7 +310,7 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSoc
 
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
-    Ok(socket.into())
+    Ok((socket.into(), handle))
 }
 
 /// Read, hand the query to a task, and do it again.
@@ -807,6 +835,48 @@ mod tests {
         }
     }
 
+    /// Each worker keeps a handle on its own socket, and the sockets keep the buffers of a plain
+    /// bound socket: the handle sets nothing at the bind. A buffer set through one handle reaches
+    /// its worker's socket alone (`11-console-parity/06-transport-settings.md`).
+    #[test]
+    fn each_worker_keeps_a_handle_on_its_own_socket() {
+        use crate::handle::Direction;
+        let plain = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let plain = socket2::SockRef::from(&plain);
+        let bound = bind_all("127.0.0.1:0".parse().unwrap(), 3).unwrap();
+        assert_eq!(bound.handles().len(), 3);
+        let sizes = |bound: &Bound| -> Vec<usize> {
+            bound
+                .sockets
+                .iter()
+                .map(|socket| socket2::SockRef::from(socket).recv_buffer_size().unwrap())
+                .collect()
+        };
+        let today = plain.recv_buffer_size().unwrap();
+        assert_eq!(sizes(&bound), vec![today; 3]);
+        for socket in &bound.sockets {
+            let socket = socket2::SockRef::from(socket);
+            assert_eq!(
+                socket.send_buffer_size().unwrap(),
+                plain.send_buffer_size().unwrap()
+            );
+        }
+
+        let Some(asked) = crate::handle::testing::request_unlike(
+            bound.handles()[0].buffer(Direction::Receive).unwrap(),
+            Direction::Receive,
+        ) else {
+            return;
+        };
+        let mut expected = vec![today; 3];
+        for (number, handle) in bound.handles().iter().enumerate() {
+            assert_eq!(handle.address().unwrap(), bound.address());
+            handle.set_buffer(Direction::Receive, asked).unwrap();
+            expected[number] = crate::handle::testing::raw_of(asked);
+            assert_eq!(sizes(&bound), expected, "a set through handle {number}");
+        }
+    }
+
     /// A wildcard is refused at the bind, so a configuration that asks for one
     /// fails before anything serves.
     #[test]
@@ -1162,9 +1232,9 @@ mod tests {
     /// belongs to the benchmark work in phase 04.
     #[tokio::test]
     async fn several_sockets_share_one_address() {
-        let first = bind("127.0.0.1:0".parse().unwrap(), true).unwrap();
+        let (first, _) = bind("127.0.0.1:0".parse().unwrap(), true).unwrap();
         let address = first.local_addr().unwrap();
-        let second = bind(address, true).expect("a second socket binds the same address");
+        let (second, _) = bind(address, true).expect("a second socket binds the same address");
         assert_eq!(second.local_addr().unwrap(), address);
     }
 
@@ -1172,7 +1242,7 @@ mod tests {
     /// joined by another process.
     #[tokio::test]
     async fn a_lone_socket_does_not_share_its_address() {
-        let first = bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
+        let (first, _handle) = bind("127.0.0.1:0".parse().unwrap(), false).unwrap();
         let address = first.local_addr().unwrap();
         assert!(
             bind(address, true).is_err(),

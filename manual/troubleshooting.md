@@ -4566,11 +4566,16 @@ curl -s http://127.0.0.1:9153/metrics | grep dns_listener_errors_total
 One warning covers the start of a run, and one more comes every 10000 failures. The counter is
 where the size of the problem shows.
 
-The way out is a higher descriptor limit for the service. The packaged unit allows 8192, which
+The way out is a higher descriptor limit for the service. The packaged unit allows 16384, which
 covers four listening addresses plus 1024 outbound sockets. Each listening address holds up to
-1000 TCP connections, one listening socket, and one socket per UDP worker. A unit somebody wrote
-by hand often carries the default of 1024, and one busy listener passes that on its own. A node
-listening on more than four addresses needs more than 8192.
+1000 TCP connections, one listening socket, and one socket per UDP worker. The server holds a
+second descriptor of the listening socket and of each UDP worker of a DNS listener, so it can
+change their buffers and their backlog while they serve. A revision that replaces listening
+addresses binds the new ones before it closes the old ones, so for a moment it holds both. A unit
+somebody wrote by hand often carries the default of 1024, and one busy listener passes that on
+its own. A unit with 8192, the number of earlier releases, can run out while a revision replaces
+busy addresses. The server then refuses the revision with `Too many open files`, and the old
+listeners keep serving. A node listening on more than four addresses needs more than 16384.
 
 ## A copy of an edit that cannot be kept
 
