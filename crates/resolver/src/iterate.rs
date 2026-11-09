@@ -28,6 +28,7 @@ use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::minimise::{Disbelieved, Minimiser, Mode};
+use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
@@ -708,8 +709,24 @@ impl Iteration {
         deadline: Instant,
         path: &mut Path,
     ) -> Result<Walked, IterationError> {
+        self.resolve_offering(request, deadline, &Offer::default(), path)
+            .await
+    }
+
+    /// [`Iteration::resolve_traced`], its datagrams offering what `offer`, the state of the client
+    /// question, says: the walk of a stub whose reply the pipeline chases shares it with the chase.
+    pub async fn resolve_offering(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+        offer: &Offer,
+        path: &mut Path,
+    ) -> Result<Walked, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
+        let mut walk = Walk::new(self.limits)
+            .offering(offer)
+            .seeing(seen)
+            .tracing(path.nested());
         let mut judging = self
             .validator
             .as_ref()
@@ -784,15 +801,20 @@ impl Iteration {
     /// chase that asked checks the sets itself. The forwarding driver asks the walk this way for a
     /// chain question its route sends to the walk (`07-dnssec-validation/01-chain-of-trust.md`).
     ///
-    /// Each exchange of the walk is recorded in `path`, on an error too.
+    /// Each exchange of the walk is recorded in `path`, on an error too. Its datagrams offer what
+    /// `offer`, the state of the client question of the chase, says.
     pub async fn resolve_unjudged(
         &self,
         request: &Request<'_>,
         deadline: Instant,
+        offer: &Offer,
         path: &mut Path,
     ) -> Result<Message<'static>, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
+        let mut walk = Walk::new(self.limits)
+            .offering(offer)
+            .seeing(seen)
+            .tracing(path.nested());
         let resolved = self.walk(&mut walk, request, deadline, None).await;
         path.absorb(walk.take_path(), Purpose::Answer);
         Ok(reply_of(request, resolved?))

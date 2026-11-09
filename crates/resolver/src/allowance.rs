@@ -160,10 +160,17 @@ struct Spending {
 
 impl Budget {
     pub fn new(limit: u32) -> Self {
+        Self::offering(limit, Offer::default())
+    }
+
+    /// The same, for a resolution whose datagrams offer what `offer`, the state of its client
+    /// question, says. The chase of a forwarded answer hands the offer of the question to the walk
+    /// that asks one of its chain questions.
+    pub fn offering(limit: u32, offer: Offer) -> Self {
         Self(Arc::new(Spending {
             spent: AtomicU32::new(0),
             limit,
-            offer: Offer::default(),
+            offer,
         }))
     }
 

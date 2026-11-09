@@ -223,6 +223,32 @@ What task 9c built (decision 418, review EF-P-001):
   walk, a deadline that leaves no time, and an allowance whose two datagrams were spent before
   the third lost its answer: none sends a retry.
 
+What task 9d built (decision 418, review EF-P-002):
+
+- The pipeline chases a forwarded answer after the resolution, with chain questions of its own,
+  each a new resolution or a new walk. Each started with a new offer, so a question that fell
+  back to 1232 asked its DNSKEY and DS questions at the setting again, lost them, and spent the
+  deadline. Now `Forwarder::forward_traced` makes one `Offer` for the question, and hands it to
+  the resolution (`Resolution::resolve_offering`) and to the chase. The chase passes it to each
+  chain question, on every route: to forwarders through `resolve_offering`, to the walk from the
+  root through `Iteration::resolve_unjudged`, and to the walk of a stub through
+  `StubWalk::resolve_offering`. A walk takes it with `Walk::offering`, which gives it to its
+  `Budget`. The walk of a stub whose reply the pipeline chases shares it with that chase too.
+- A chain question that another question leads in the single flight of the chain store goes out
+  with the offer of the leader, and the waiters send nothing.
+- A later half of a chase across routes (ADR-179) starts with an offer of its own (task 9g), and so
+  do the probes of the routes.
+- A test runs a cold validated question under the policy of the server, 2 seconds an attempt and 3
+  a question, through a path that drops each reply of more than 1232 bytes. The first datagram is
+  lost, and the second and each of the three chain questions offer 1232, come back cut and are
+  read over TCP. The answer is Secure inside the 3 seconds. A second test runs a validating stub
+  behind such a path: the walk of the stub falls back, and the chase of its reply asks the keys of
+  the stub on the stub and the DS and the root keys on the forwarder at 1232. Resolver tests hold
+  `Iteration::resolve_unjudged`, `StubWalk::resolve_offering` and `Walk::offering` on the wire
+  (review EF-C-003). A pipeline test asks the walk from the root a chain question through
+  `Forwarder::ask_unjudged`, as a chase asks it: handed the offer of a question that fell back,
+  the walk asks the root at 1232, priming included.
+
 The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
 can be lost, or forged by a fragment attack.
 
@@ -1035,7 +1061,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       than 1232 was lost, it asks that address once more at 1232, inside the same deadline,
       budget, allowance and health accounting (decision 418, review EF-P-001). Tests: a zone of
       one address, and a hedge that sent to both. [about 90]
-- [ ] 9d. `resolver` and `pipeline`: the chase of a forwarded answer, and its chain questions on
+- [x] 9d. `resolver` and `pipeline`: the chase of a forwarded answer, and its chain questions on
       every route, share the offer of the question (decision 418, review EF-P-002). Tests: a cold
       validated question with large DNSKEY answers under the default policy. [about 100]
 - [ ] 9e. `tadoru`: the refresh of a learned stub shares one offer across the retries of each

@@ -9082,18 +9082,14 @@ impl Forwarder {
         // One deadline for the resolution and the chase of its reply.
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
-        let resolved = match until {
-            Some(until) => {
-                self.resolution
-                    .resolve_before(request, &self.upstreams, &self.health, until, path)
-                    .await
-            }
-            None => {
-                self.resolution
-                    .resolve_traced(request, &self.upstreams, &self.health, path)
-                    .await
-            }
-        };
+        // One offer for the resolution and the chase of its reply, so a question whose datagram of
+        // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). A later
+        // half of a chase across routes starts with an offer of its own (task 9g).
+        let offer = resolver::Offer::default();
+        let resolved = self
+            .resolution
+            .resolve_offering(request, &self.upstreams, &self.health, until, &offer, path)
+            .await;
         match resolved {
             Ok(reply) => {
                 let arrived = Instant::now();
@@ -9130,7 +9126,8 @@ impl Forwarder {
                         };
                         match self
                             .chase(
-                                validator, chase, request, policy, seen, deadline, spend, path,
+                                validator, chase, request, policy, seen, deadline, spend, &offer,
+                                path,
                             )
                             .await
                         {
@@ -9322,25 +9319,31 @@ impl Forwarder {
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
         spend: Option<&Spend>,
+        offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> Result<resolver::Verdict, Unjudged> {
         let Some(spend) = spend else {
             return self
-                .chase_spending(validator, chase, request, policy, seen, deadline, path)
+                .chase_spending(
+                    validator, chase, request, policy, seen, deadline, offer, path,
+                )
                 .await
                 .0;
         };
         let share = spend.take();
         let chase = chase.with_asked(share.asked).with_budget(share.budget);
         let (judged, chase) = self
-            .chase_spending(validator, chase, request, policy, seen, deadline, path)
+            .chase_spending(
+                validator, chase, request, policy, seen, deadline, offer, path,
+            )
             .await;
         spend.give_back(chase);
         judged
     }
 
     /// The chase of [`Forwarder::chase`], with the chase back where it is not lost: a step that ran
-    /// past the deadline takes the chase with it, and its budget is spent.
+    /// past the deadline takes the chase with it, and its budget is spent. Each chain question it
+    /// asks offers what `offer`, the state of the client question, says.
     #[allow(clippy::too_many_arguments)]
     async fn chase_spending(
         &self,
@@ -9350,6 +9353,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
+        offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> (Result<resolver::Verdict, Unjudged>, Option<resolver::Chase>) {
         use resolver::{Chased, Joined};
@@ -9478,7 +9482,14 @@ impl Forwarder {
                         // Charged, where the budget of kept replies has room, so that the flight
                         // may stay open with it.
                         heard = route
-                            .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
+                            .ask_chain_until(
+                                &question,
+                                deadline,
+                                flushes_seen,
+                                store,
+                                offer,
+                                &mut child,
+                            )
                             .await
                             .map(|reply| Arc::new(reply.charged(store)));
                         led = Some(leader);
@@ -9526,7 +9537,7 @@ impl Forwarder {
             }
             if heard.is_err() && led.is_none() {
                 heard = route
-                    .ask_chain_until(&question, deadline, flushes_seen, store, &mut child)
+                    .ask_chain_until(&question, deadline, flushes_seen, store, offer, &mut child)
                     .await
                     .map(Arc::new);
             }
@@ -9578,6 +9589,7 @@ impl Forwarder {
         &self,
         question: &Question<'static>,
         deadline: tokio::time::Instant,
+        offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> Result<Message<'static>, Unjudged> {
         let kind = match question.qtype {
@@ -9590,7 +9602,7 @@ impl Forwarder {
             None => "ordinary",
         };
         counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
-        self.ask_unjudged(question, deadline, path).await
+        self.ask_unjudged(question, deadline, offer, path).await
     }
 
     /// [`Self::ask_chain`], with the reply shared, as the single flight of the chain store hands
@@ -9603,10 +9615,11 @@ impl Forwarder {
         deadline: tokio::time::Instant,
         seen: Option<tadoru_core::Seen>,
         store: &resolver::Chain,
+        offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> Result<resolver::ChainReply, Unjudged> {
         let epoch = store.epoch();
-        self.ask_chain(question, deadline, path)
+        self.ask_chain(question, deadline, offer, path)
             .await
             .map(|message| resolver::ChainReply::new(message, Instant::now(), seen, epoch))
     }
@@ -9618,7 +9631,8 @@ impl Forwarder {
     /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
     async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        self.ask_unjudged(question, deadline, &mut resolver::Path::off())
+        let offer = resolver::Offer::default();
+        self.ask_unjudged(question, deadline, &offer, &mut resolver::Path::off())
             .await
             .ok()
     }
@@ -9629,11 +9643,13 @@ impl Forwarder {
     /// It ends at `until` at the latest. The upstreams take it as the bound of their resolution, so
     /// an attempt that it cuts ends with its error and its sample, as a later half of a chase across
     /// routes ends (ADR-179), and records its step in `path`. The walk takes it as its deadline, and
-    /// records its steps in `path` too.
+    /// records its steps in `path` too. Each datagram offers what `offer`, the state of the client
+    /// question of the chase, says.
     async fn ask_unjudged(
         &self,
         question: &Question<'static>,
         until: tokio::time::Instant,
+        offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> Result<Message<'static>, Unjudged> {
         let request = Request {
@@ -9650,7 +9666,7 @@ impl Forwarder {
                 let deadline = until.min(tokio::time::Instant::now() + self.resolution.deadline());
                 tokio::time::timeout_at(
                     until + CUT_GRACE,
-                    walk.resolve_unjudged(&request, deadline, path),
+                    walk.resolve_unjudged(&request, deadline, offer, path),
                 )
                 .await
                 .unwrap_or(Err(resolver::IterationError::DeadlineSpent))
@@ -9660,7 +9676,7 @@ impl Forwarder {
                 let deadline = until.min(tokio::time::Instant::now() + self.resolution.deadline());
                 match tokio::time::timeout_at(
                     until + CUT_GRACE,
-                    walk.resolve_traced(&request, deadline, path),
+                    walk.resolve_offering(&request, deadline, offer, path),
                 )
                 .await
                 {
@@ -9673,7 +9689,14 @@ impl Forwarder {
             }
             None => self
                 .resolution
-                .resolve_before(&request, &self.upstreams, &self.health, until, path)
+                .resolve_offering(
+                    &request,
+                    &self.upstreams,
+                    &self.health,
+                    Some(until),
+                    offer,
+                    path,
+                )
                 .await
                 .ok()
                 .filter(|reply| !resolver::is_failure_code(reply.rcode()))
@@ -9765,6 +9788,7 @@ impl Forwarder {
                     Some(seen),
                     deadline,
                     None,
+                    &resolver::Offer::default(),
                     &mut resolver::Path::off(),
                 )
                 .await
@@ -9806,6 +9830,8 @@ impl Forwarder {
         let deadline = until.map_or(own, |until| until.min(own));
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
+        // One offer for the walk of a stub and the chase of its reply (task 9d).
+        let offer = resolver::Offer::default();
         let walked = match (walk, spend) {
             // The walk from the root judges its answer itself, so it takes the share of the
             // question for its own chases and gives back the rest (ADR-179). Review found it
@@ -9818,7 +9844,9 @@ impl Forwarder {
                 walked
             }
             (RouteWalk::Root(walk), None) => walk.resolve_traced(request, deadline, path).await,
-            (RouteWalk::Stub(walk), _) => walk.resolve_traced(request, deadline, path).await,
+            (RouteWalk::Stub(walk), _) => {
+                walk.resolve_offering(request, deadline, &offer, path).await
+            }
         };
         // A later half whose walk ran out of what an earlier half left of the budget of its
         // question fails for that question alone (ADR-179 point 6). A whole budget run out is a
@@ -9865,7 +9893,8 @@ impl Forwarder {
                         };
                         match self
                             .chase(
-                                validator, chase, request, policy, seen, deadline, spend, path,
+                                validator, chase, request, policy, seen, deadline, spend, &offer,
+                                path,
                             )
                             .await
                         {
@@ -13216,6 +13245,8 @@ impl<'a> Answer<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod fallback;
+
     use super::*;
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36230,7 +36261,9 @@ mod tests {
             let mut path = resolver::Path::new();
             let started = tokio::time::Instant::now();
             let until = started + Duration::from_millis(150);
-            let asked = forwarder.ask_unjudged(&question, until, &mut path).await;
+            let asked = forwarder
+                .ask_unjudged(&question, until, &resolver::Offer::default(), &mut path)
+                .await;
             assert!(matches!(asked, Err(Unjudged::Unknown)), "{asked:?}");
             assert!(started.elapsed() < Duration::from_millis(600));
             let timed_out = path
@@ -43560,6 +43593,13 @@ mod tests {
                 said: Arc<
                     std::sync::Mutex<std::collections::HashMap<(Name<'static>, RecordType), Said>>,
                 >,
+                /// Whether it sits behind a path that drops each datagram over 1232 bytes, with 100
+                /// records of padding in each reply so every reply passes it, and serves TCP on
+                /// the same port (task 9d of `11-console-parity/06-transport-settings.md`). A reply
+                /// larger than the offer of its datagram goes back cut, with TC set.
+                lossy: Arc<std::sync::atomic::AtomicBool>,
+                /// The size each query offered, and whether it came over TCP, in order.
+                offers: Arc<std::sync::Mutex<Vec<(bool, u16)>>>,
             }
 
             /// A response code, and an authority section.
@@ -43586,7 +43626,19 @@ mod tests {
                         hold: Arc::default(),
                         scoped: Arc::default(),
                         said: Arc::default(),
+                        lossy: Arc::default(),
+                        offers: Arc::default(),
                     }
+                }
+
+                /// The size of each query that came over `tcp`, in order.
+                fn offered(&self, tcp: bool) -> Vec<u16> {
+                    let offers = self.offers.lock().unwrap();
+                    offers
+                        .iter()
+                        .filter(|(over_tcp, _)| *over_tcp == tcp)
+                        .map(|(_, offer)| *offer)
+                        .collect()
                 }
 
                 /// Answer the records of `owner` and `qtype` with `rcode` and `authorities`.
@@ -43678,10 +43730,56 @@ mod tests {
                         .collect()
                 }
 
-                /// Serve on loopback, and give the address.
+                /// Serve on loopback, and give the address. A lossy server serves TCP on the same
+                /// port too.
                 async fn serve(&self) -> SocketAddr {
-                    let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                    let lossy = self.lossy.load(Ordering::SeqCst);
+                    let (socket, listener) = 'pair: {
+                        for _ in 0..20 {
+                            let socket =
+                                tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                            if !lossy {
+                                break 'pair (socket, None);
+                            }
+                            let port = socket.local_addr().unwrap().port();
+                            if let Ok(listener) =
+                                tokio::net::TcpListener::bind(("127.0.0.1", port)).await
+                            {
+                                break 'pair (socket, Some(listener));
+                            }
+                        }
+                        panic!("no port was free for both UDP and TCP");
+                    };
                     let local = socket.local_addr().unwrap();
+                    if let Some(listener) = listener {
+                        let served = self.clone();
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            while let Ok((mut stream, _)) = listener.accept().await {
+                                let served = served.clone();
+                                tokio::spawn(async move {
+                                    loop {
+                                        let mut prefix = [0u8; 2];
+                                        if stream.read_exact(&mut prefix).await.is_err() {
+                                            return;
+                                        }
+                                        let mut body =
+                                            vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                                        if stream.read_exact(&mut body).await.is_err() {
+                                            return;
+                                        }
+                                        let query = Message::parse(&body).unwrap();
+                                        let Some(out) = served.reply_over(&query, true) else {
+                                            continue;
+                                        };
+                                        let length = u16::try_from(out.len()).unwrap();
+                                        let _ = stream.write_all(&length.to_be_bytes()).await;
+                                        let _ = stream.write_all(&out).await;
+                                    }
+                                });
+                            }
+                        });
+                    }
                     let served = self.clone();
                     tokio::spawn(async move {
                         let mut buffer = vec![0u8; 4096];
@@ -43697,12 +43795,32 @@ mod tests {
                                 arrived.notify_one();
                                 let _ = held.wait_for(|go| *go).await;
                             }
-                            if let Some(out) = served.reply(&query) {
+                            if let Some(out) = served.reply_over(&query, false) {
                                 let _ = socket.send_to(&out, from).await;
                             }
                         }
                     });
                     local
+                }
+
+                /// The reply to `query`, which came over TCP where `tcp` says so, as the path of
+                /// a lossy server lets it through: whole, cut with TC, or lost.
+                fn reply_over(&self, query: &Message<'_>, tcp: bool) -> Option<Vec<u8>> {
+                    let offer = query.edns.as_ref().map_or(512, |edns| edns.payload_size);
+                    self.offers.lock().unwrap().push((tcp, offer));
+                    let out = self.reply(query)?;
+                    if tcp || !self.lossy.load(Ordering::SeqCst) {
+                        return Some(out);
+                    }
+                    if out.len() > usize::from(offer) {
+                        let mut cut = Message::response_to(query, 1232).into_owned();
+                        cut.flags = cut.flags.with_truncated(true);
+                        let mut bytes = Vec::new();
+                        cut.write(&mut bytes).unwrap();
+                        return Some(bytes);
+                    }
+                    // The fragments of a reply over 1232 bytes are lost on the way.
+                    (out.len() <= 1232).then_some(out)
                 }
 
                 fn reply(&self, query: &Message<'_>) -> Option<Vec<u8>> {
@@ -43762,6 +43880,14 @@ mod tests {
                         let network = "93.184.216.0".parse().expect("an address");
                         let option = dns_proto::ClientSubnet::new(network, 24).with_scope(24);
                         reply.edns = Some(edns.with_client_subnet(Some(&option)));
+                    }
+                    if self.lossy.load(Ordering::SeqCst) {
+                        for at in 0..100u8 {
+                            reply.additionals.push(record(
+                                &format!("x{at}.padding.test"),
+                                RData::A(std::net::Ipv4Addr::new(198, 51, 100, at)),
+                            ));
+                        }
                     }
                     let mut out = Vec::new();
                     reply.write(&mut out).unwrap();
@@ -43838,10 +43964,25 @@ mod tests {
                 rules: Vec<tadoru_core::StubRule>,
                 zones: Arc<zone::Zones>,
             ) -> Settings {
+                sized_settings(1232, root, public, stubs, rules, zones).await
+            }
+
+            /// [`signed_settings`], with each query to `public` and to a server of a stub offering
+            /// `size`.
+            async fn sized_settings(
+                size: u16,
+                root: &Signed,
+                public: &Served,
+                stubs: &[(&str, &[&Served])],
+                rules: Vec<tadoru_core::StubRule>,
+                zones: Arc<zone::Zones>,
+            ) -> Settings {
                 public.put(root.key_set());
                 let upstream = public.serve().await;
                 let mut base = resolver::Iteration::new(
-                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                    resolver::UpstreamClient::new()
+                        .with_timeout(Duration::from_millis(300))
+                        .with_payload_size(size),
                     Arc::new(resolver::Delegations::default()),
                     resolver::Limits::default(),
                 )
@@ -43869,8 +44010,13 @@ mod tests {
                     );
                 }
                 let stubs = zone::Stubs::new(written, &zones).expect("a set of stubs");
+                let mut forwarding = Forwarding::to(vec![Upstream::udp([upstream])]);
+                forwarding.resolution = Resolution::new(
+                    resolver::UpstreamClient::new().with_payload_size(size),
+                    resolver::RetryPolicy::default(),
+                );
                 Settings {
-                    forwarding: Forwarding::to(vec![Upstream::udp([upstream])]),
+                    forwarding,
                     dnssec: Some(validating(root.anchor())),
                     stub_rules: rules,
                     walk: Some(WalkBase::Stubs(base)),
@@ -43892,6 +44038,48 @@ mod tests {
                     signed_settings(&root, &public, &[("corp", &[&dc])], rules, Arc::default())
                         .await;
                 (corp, public, dc, settings)
+            }
+
+            /// A validating stub whose server drops each reply over 1232 bytes, asked at 4096: the
+            /// walk of the stub loses its datagram, asks the one server again at 1232, and reads
+            /// the answer over TCP. The chase of its reply then asks each chain question at 1232:
+            /// the keys of `corp` on the stub, and the DS of `corp` and the keys of the root on the
+            /// forwarder. The answer carries AD. The control, a server that carries 4096, is asked
+            /// at 4096 throughout. Breaks: walk the stub with an offer of its own, or ask a chain
+            /// question of the stub with a new offer, and the stub hears 4096 again.
+            #[tokio::test]
+            async fn a_stub_whose_answer_fell_back_asks_its_chain_at_1232() {
+                for lossy in [true, false] {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    dc.lossy.store(lossy, Ordering::SeqCst);
+                    delegated(&root, &public, "corp", &[&dc]);
+                    let settings = sized_settings(
+                        4096,
+                        &root,
+                        &public,
+                        &[("corp", &[&dc])],
+                        Vec::new(),
+                        Arc::default(),
+                    )
+                    .await;
+                    let service = DnsService::new().built_with(settings);
+                    let message = answer_from(&service, &www_corp(true, false)).await;
+                    assert_eq!(message.rcode(), Rcode::NOERROR, "{lossy}");
+                    assert!(message.flags.authentic_data(), "{lossy}: no AD");
+                    assert_eq!(dc.heard("corp", RecordType::DNSKEY), 1 + usize::from(lossy));
+                    let (stub, forwarded) = match lossy {
+                        true => (vec![4096, 1232, 1232], 1232),
+                        false => (vec![4096, 4096], 4096),
+                    };
+                    assert_eq!(dc.offered(false), stub, "{lossy}");
+                    let public_offers = public.offered(false);
+                    assert!(!public_offers.is_empty(), "{lossy}");
+                    assert!(
+                        public_offers.iter().all(|offer| *offer == forwarded),
+                        "{lossy}: {public_offers:?}"
+                    );
+                }
             }
 
             /// The steps of `answer`'s path as zone, name and purpose, in order.

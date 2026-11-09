@@ -13,6 +13,7 @@ use std::time::Instant;
 use dns_proto::{Class, Name, Question, Record, RecordType};
 
 use crate::allowance::{Allowance, Budget, Used};
+use crate::offer::Offer;
 use crate::path::{Path, Purpose};
 
 /// The bounds of one resolution.
@@ -156,6 +157,14 @@ impl Walk {
             path: Path::off(),
             purpose: Purpose::Answer,
         }
+    }
+
+    /// The same walk, its datagrams offering what `offer`, the state of the client question, says.
+    /// Before the first exchange, because it starts the count of the walk again.
+    #[must_use]
+    pub fn offering(mut self, offer: &Offer) -> Self {
+        self.budget = Budget::offering(self.limits.queries, offer.clone());
+        self
     }
 
     /// The same walk, recording its exchanges in `path`, a child of the path of its caller.
@@ -478,6 +487,29 @@ mod tests {
         walk.spend(1);
         assert_eq!(walk.permit(), Err(Bound::Queries));
         assert_eq!(walk.spent().queries, 10);
+    }
+
+    /// A walk given an offer shares it with the caller: a loss that the caller saw is the walk's,
+    /// and a loss in the walk is the caller's. Its bound of queries stays the bound of its limits.
+    /// The control, a walk with no offer given, has one of its own. Break: give `Walk::offering` a
+    /// new offer, and the walk reads the setting.
+    #[test]
+    fn a_walk_given_an_offer_shares_it() {
+        let offer = Offer::default();
+        let walk = Walk::new(Limits {
+            queries: 10,
+            ..Limits::default()
+        })
+        .offering(&offer);
+        assert!(offer.lost(4096));
+        assert_eq!(walk.budget().offer().size_for(4096), 1232);
+        assert_eq!(walk.budget().left(), 10);
+        let other = Offer::default();
+        let given = Walk::new(Limits::default()).offering(&other);
+        assert!(given.budget().offer().lost(4096));
+        assert!(other.smaller());
+        let alone = Walk::new(Limits::default());
+        assert_eq!(alone.budget().offer().size_for(4096), 4096);
     }
 
     /// One address is asked one question once, and another address is still asked. Another

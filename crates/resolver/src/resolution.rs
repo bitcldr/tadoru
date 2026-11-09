@@ -355,7 +355,7 @@ impl Resolution {
         health: &UpstreamHealth,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_within(request, upstreams, health, None, None, path)
+        self.resolve_within(request, upstreams, health, (None, None), None, path)
             .await
     }
 
@@ -375,11 +375,29 @@ impl Resolution {
             request,
             upstreams,
             health,
-            None,
+            (None, None),
             Some((until, Cut::Keeps)),
             path,
         )
         .await
+    }
+
+    /// [`Resolution::resolve_before`] where `until` holds a time, and [`Resolution::resolve_traced`]
+    /// otherwise, each datagram offering what `offer`, the state of the client question, says. The
+    /// pipeline gives one offer to the forwarded resolution and to each chain question of its
+    /// chase, so a question that fell back to 1232 asks its chase at 1232 too.
+    pub async fn resolve_offering(
+        &self,
+        request: &Request<'_>,
+        upstreams: &[Upstream],
+        health: &UpstreamHealth,
+        until: Option<Instant>,
+        offer: &Offer,
+        path: &mut Path,
+    ) -> Result<Message<'static>, UpstreamError> {
+        let until = until.map(|until| (until, Cut::Keeps));
+        self.resolve_within(request, upstreams, health, (None, Some(offer)), until, path)
+            .await
     }
 
     /// The same, counting each query in `budget` before it leaves, where there is one. The walk asks
@@ -405,7 +423,7 @@ impl Resolution {
             request,
             upstreams,
             health,
-            budget,
+            (budget, None),
             Some((until, Cut::GivesBack)),
             path,
         )
@@ -506,18 +524,27 @@ impl Resolution {
 
     /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one, and
     /// recording each exchange in `path`. Its [`Cut`] says what a probe that `until` cut short does
-    /// with its claims.
+    /// with its claims. Each datagram offers what `offer` says, or the offer of `budget` where no
+    /// offer is given.
     async fn resolve_within(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
-        budget: Option<&Budget>,
+        (budget, offer): (Option<&Budget>, Option<&Offer>),
         until: Option<(Instant, Cut)>,
         path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        let mut schedule =
-            Schedule::start(self, request, upstreams, health, budget, until, path).await?;
+        let mut schedule = Schedule::start(
+            self,
+            request,
+            upstreams,
+            health,
+            (budget, offer),
+            until,
+            path,
+        )
+        .await?;
         // At least one attempt per upstream, whatever the retry count says. A
         // list of four upstreams and a count of two would otherwise leave the
         // fourth untried, and the caller would cache a failure that suppresses

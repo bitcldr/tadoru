@@ -450,3 +450,77 @@ async fn a_retry_needs_a_query_and_time_left() {
     );
     assert_eq!(failing, None);
 }
+
+/// A walk handed the offer of a question that fell back offers 1232 from its first datagram: the
+/// walk of a chain question (`Iteration::resolve_unjudged`) and the walk of a stub
+/// (`StubWalk::resolve_offering`), which the chase of a forwarded answer asks. The server carries
+/// 4096, so each asks at 1232, gets TC and reads 120 records over TCP. The control, a new offer,
+/// asks at 4096 and reads them from the datagram. Breaks: build the walk without
+/// `Walk::offering`, in either entry, and its datagram offers 4096.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_walk_given_an_offer_that_fell_back_asks_at_1232() {
+    use crate::stub::{StubStart, StubWalk};
+
+    let request = Request::new(Question {
+        name: name("www.example.com"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    for fell_back in [true, false] {
+        let offer = Offer::default();
+        if fell_back {
+            assert!(offer.lost(4096));
+        }
+        let (udp, tcp) = match fell_back {
+            true => (vec![Some(1232)], vec![Some(4096)]),
+            false => (vec![Some(4096)], vec![]),
+        };
+
+        let root = root_of(&[("ns1.example.com", 6)]).await;
+        let server = Lossy::serve(
+            4096,
+            0,
+            Box::new(|query| {
+                let mut reply = many(query, 120);
+                reply.flags = reply.flags.with_authoritative(true);
+                reply
+            }),
+        )
+        .await;
+        let walking = namespace(&root, &[(6, server.address)], 4096);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let reply = walking
+            .iteration
+            .resolve_unjudged(&request, deadline, &offer, &mut Path::off())
+            .await
+            .expect("the walk answers");
+        assert_eq!(reply.answers.len(), 120, "unjudged {fell_back}");
+        assert_eq!(server.offers(Over::Udp), udp, "unjudged {fell_back}");
+        assert_eq!(server.offers(Over::Tcp), tcp, "unjudged {fell_back}");
+
+        let stub_server = Lossy::serve(
+            4096,
+            0,
+            Box::new(|query| {
+                let mut reply = many(query, 120);
+                reply.flags = reply.flags.with_authoritative(true);
+                reply
+            }),
+        )
+        .await;
+        let base = namespace(&root, &[(53, stub_server.address)], 4096);
+        let start = StubStart::new(
+            name("example.com"),
+            vec![(name("ns1.example.com"), vec![IpAddr::V4(ip(53))])],
+        )
+        .expect("a start");
+        let stub = StubWalk::new(&base.iteration, start, None).expect("a walk");
+        let walked = stub
+            .resolve_offering(&request, deadline, &offer, &mut Path::off())
+            .await
+            .expect("the stub answers");
+        assert_eq!(walked.reply.answers.len(), 120, "stub {fell_back}");
+        assert_eq!(stub_server.offers(Over::Udp), udp, "stub {fell_back}");
+        assert_eq!(stub_server.offers(Over::Tcp), tcp, "stub {fell_back}");
+    }
+}
