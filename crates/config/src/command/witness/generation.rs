@@ -48,6 +48,8 @@ pub(in crate::command) fn class_of(payload: &Payload) -> Class {
     match payload {
         Payload::ReplaceFile { .. }
         | Payload::CreateFile { .. }
+        | Payload::ReplaceBytes { .. }
+        | Payload::CreateBytes { .. }
         | Payload::DeleteFile { .. }
         | Payload::Set { .. }
         | Payload::Unset { .. }

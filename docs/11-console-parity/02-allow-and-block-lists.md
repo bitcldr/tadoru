@@ -341,6 +341,14 @@ An uploaded list goes into the config root, as the file of a source with a `path
   generations hold one copy of a list that did not change. The stage makes a link only where the
   bytes are equal, and the read-back of the stage checks every file. So an edit of the checkout
   never reaches a linked file of a generation.
+- A list file can hold bytes that are not UTF-8 (decision 419). The watcher takes such a file as
+  bytes, with `Payload::ReplaceBytes` or `Payload::CreateBytes`, where a `path` source names it at
+  its `list_path()`, exactly. The names come from the running `blocking.toml` and from the
+  `blocking.toml` that the same walk found changed, read as raw TOML, so a refused `blocking.toml`
+  does not hide a list that the running source reads (decision 423). A file that is not text and
+  that no source names stays out after the first adoption, with its warning. The two payloads
+  refuse a file that the server reads as text, a settings file or a file of a zone, and have
+  command ids of their own (review LY-P-003).
 
 ### A list file serves the bytes of its revision
 
@@ -1177,12 +1185,18 @@ AB-A-021).
         the message names the file and the rename
       - a start on such a config root does not start, and names the file. After the rename, the
         start runs and the first pass serves the list
-- [ ] 10b. `config`: the watcher takes a list file that is not UTF-8 where a `path` source names
+- [x] 10b. `config`: the watcher takes a list file that is not UTF-8 where a `path` source names
       it, so a list written by hand with a byte that is not text enters the next revision, as the
       design says (decision 419, review LP-A-002). Tests:
       - a list added by hand after the first boot, with a Latin-1 byte, enters a revision and has a
         digest
       - a file that is not text and that no source names is still left alone, with its warning
+- [ ] 10c. `config`: a pending edit of a watcher pass survives the projection of an earlier command
+      of the same pass, and a restart. Today the projection of the first command rescues an edit
+      that a later command of the pass carries, and a stop between the two leaves it in the rescue
+      copy, for a text edit too (review LY-P-001). Tests: an interruption after the projection of
+      the first command, for an added list and for a replaced list, then a reopen and a pass: the
+      intended bytes enter a revision with no step by hand
 - [ ] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
       the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
       and reads the list file of the running revision with `file_of`. It serves the stored set of

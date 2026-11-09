@@ -76,7 +76,10 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
         // adoption put back text that a generation or a start already held, and a checkpoint
         // writes the zone as the server serves it. Every variant is named, so a new one meets this
         // `match`.
+        // Bytes never go to a file of a zone: `apply_payload` refuses them there.
         Payload::DeleteFile { .. }
+        | Payload::ReplaceBytes { .. }
+        | Payload::CreateBytes { .. }
         | Payload::Set { .. }
         | Payload::Unset { .. }
         | Payload::Rollback { .. }

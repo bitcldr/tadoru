@@ -1303,6 +1303,33 @@ fn source_of(
     })
 }
 
+/// The list file that each `path` source of the `blocking.toml` in `bytes` names, as
+/// [`Source::list_path`] gives it: the text trimmed and each `.` step taken out, in its own case.
+/// The file is read as raw TOML and not checked, so a file that its check refuses still names its
+/// sources. A path with a step that is not a plain name or `.` names nothing, and a file that does
+/// not read names none (decision 423).
+pub(crate) fn list_paths_in(bytes: &[u8]) -> std::collections::BTreeSet<PathBuf> {
+    let raw: Option<raw::Blocking> = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| toml::from_str(text).ok());
+    raw.and_then(|raw| raw.source)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|source| source.path)
+        .map(|path| PathBuf::from(path.trim()))
+        .filter(|path| {
+            path.components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        })
+        .map(|path| plain_parts(&path))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect()
+}
+
 /// `path` with each `.` step taken out. A checked source path holds no other kind of step.
 fn plain_parts(path: &Path) -> PathBuf {
     path.components()

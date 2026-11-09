@@ -550,7 +550,8 @@ fn decide(
     // server's to write over while its projection has not landed, so it is stale, not an edit
     // (`bound_by_writes`).
     let bound = manager.bound_at(revision, &record)?;
-    let changes = changes(root, &running, &record, &bound, &mut waiting)?;
+    let lists = || running_lists(manager, revision);
+    let changes = changes(root, &running, &record, &bound, &mut waiting, &lists)?;
     let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
     let mut commands = Vec::new();
@@ -604,7 +605,8 @@ pub(crate) fn edit_waits(
     };
     let mut waiting = Waiting::new(manager, &running, revision);
     let bound = manager.bound_at(revision, &record)?;
-    let changes = changes(&root, &running, &record, &bound, &mut waiting)?;
+    let lists = || running_lists(manager, revision);
+    let changes = changes(&root, &running, &record, &bound, &mut waiting, &lists)?;
     let directory = Path::new(crate::zones::DIR).join(zone.as_str());
     Ok(Some(
         waiting.zones.contains_key(zone)
@@ -696,18 +698,31 @@ struct Changes {
     stale: Vec<PathBuf>,
 }
 
+/// The list files that the `path` sources of the `blocking.toml` of revision `revision` name, or none
+/// where it does not read.
+fn running_lists(manager: &ConfigManager, revision: u64) -> std::collections::BTreeSet<PathBuf> {
+    match manager.file_of(revision, Path::new(crate::blocking::FILE)) {
+        Ok(Some(bytes)) => crate::blocking::list_paths_in(&bytes),
+        _ => std::collections::BTreeSet::new(),
+    }
+}
+
+/// `running_lists` gives the list files that the `path` sources of the running `blocking.toml`
+/// name. A pass asks for them only where it met a file that is not text.
 fn changes(
     root: &Path,
     running: &Digests,
     record: &Projection,
     bound: &crate::command::BoundWrites,
     waiting: &mut Waiting<'_>,
+    running_lists: &dyn Fn() -> std::collections::BTreeSet<PathBuf>,
 ) -> Result<Changes, CommandError> {
     let mut found: std::collections::BTreeMap<PathBuf, Change> = std::collections::BTreeMap::new();
     let mut stale = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    // The files that are not text, with whether they are edited, said once the walk is done.
-    let mut not_text: Vec<(PathBuf, bool)> = Vec::new();
+    // The files that are not text, with whether they are edited and their bytes, judged once the
+    // walk is done.
+    let mut not_text: Vec<(PathBuf, bool, Vec<u8>)> = Vec::new();
     // The directories of zones, an empty one too, for the rule of a frozen zone moved away, from
     // the same walk as the files. They are noted once the walk is done, which is before anything
     // decides that a frozen zone is gone (`Waiting::walked`).
@@ -753,7 +768,7 @@ fn changes(
             (Ok(text), None) => {
                 found.insert(path.clone(), Change::Added(path, text));
             }
-            (Err(_), there) => not_text.push((path, there.is_some())),
+            (Err(error), there) => not_text.push((path, there.is_some(), error.into_bytes())),
         }
         Ok(())
     })
@@ -765,17 +780,68 @@ fn changes(
     // A zone that came from a frozen one waits as a whole, whichever of its files said so.
     found.retain(|path, _| waiting.waits(path).is_none());
     stale.retain(|path| waiting.waits(path).is_none());
-    not_text.retain(|(path, _)| waiting.waits(path).is_none());
-    // Said after the walk, which can still refuse the whole root after it handed a file over.
-    for (path, edited) in not_text {
-        match edited {
-            true => tracing::warn!(
+    not_text.retain(|(path, _, _)| waiting.waits(path).is_none());
+    // A file that is not text enters a revision where a `path` source names it as its list
+    // (decision 419): a source of the running `blocking.toml`, or of the one that this walk found
+    // changed, whether its check takes it or not (decision 423). Both, so a refused `blocking.toml`
+    // does not hide a list that the running source still reads. No other read of `blocking.toml`.
+    let named = match not_text.is_empty() {
+        true => std::collections::BTreeSet::new(),
+        false => {
+            let mut named = running_lists();
+            if let Some(Change::Edited(_, text) | Change::Added(_, text)) =
+                found.get(Path::new(crate::blocking::FILE))
+            {
+                named.extend(crate::blocking::list_paths_in(text.as_bytes()));
+            }
+            // A source can name a file of a zone or a settings file, which takes no bytes: it
+            // keeps the warning, and a refused change of it holds back no other change of the pass
+            // (review LY-A-001).
+            named.retain(|path| !crate::command::read_as_text(path));
+            named
+        }
+    };
+    let (lists, not_text): (Vec<_>, Vec<_>) = not_text
+        .into_iter()
+        .partition(|(path, _, _)| named.contains(path));
+    for (path, edited, bytes) in lists {
+        let change = match edited {
+            true => Change::EditedBytes(path.clone(), bytes),
+            false => Change::AddedBytes(path.clone(), bytes),
+        };
+        found.insert(path, change);
+    }
+    // Said after the walk, which can still refuse the whole root after it handed a file over. A file
+    // that this server reads as text keeps the words it had. Any other file is a list that no
+    // source names, and a source that names it in another case is said on its own (review
+    // LY-A-002, LY-A-003).
+    for (path, edited, _) in not_text {
+        let folded = path.to_string_lossy().to_ascii_lowercase();
+        let in_another_case = named
+            .iter()
+            .find(|name| name.to_string_lossy().to_ascii_lowercase() == folded);
+        match (crate::command::read_as_text(&path), in_another_case, edited) {
+            (false, Some(name), _) => tracing::warn!(
+                file = %path.display(),
+                source_path = %name.display(),
+                "a file is not text, and a path source names it in another case, so it is left \
+                 alone. Change path to the name of the file"
+            ),
+            (true, _, true) => tracing::warn!(
                 file = %path.display(),
                 "an edited file is not text, so it is left alone"
             ),
-            false => tracing::warn!(
+            (true, _, false) => tracing::warn!(
                 file = %path.display(),
                 "a new file is not text, so it is left alone"
+            ),
+            (false, None, true) => tracing::warn!(
+                file = %path.display(),
+                "an edited file is not text and no path source names it, so it is left alone"
+            ),
+            (false, None, false) => tracing::warn!(
+                file = %path.display(),
+                "a new file is not text and no path source names it, so it is left alone"
             ),
         }
     }
@@ -801,13 +867,21 @@ fn changes(
 enum Change {
     Edited(PathBuf, String),
     Added(PathBuf, String),
+    /// A list file that is not text, edited, where a `path` source names it (decision 419).
+    EditedBytes(PathBuf, Vec<u8>),
+    /// The same file, added.
+    AddedBytes(PathBuf, Vec<u8>),
     Removed(PathBuf),
 }
 
 impl Change {
     fn path(&self) -> &Path {
         match self {
-            Self::Edited(path, _) | Self::Added(path, _) | Self::Removed(path) => path,
+            Self::Edited(path, _)
+            | Self::Added(path, _)
+            | Self::EditedBytes(path, _)
+            | Self::AddedBytes(path, _)
+            | Self::Removed(path) => path,
         }
     }
 
@@ -815,6 +889,8 @@ impl Change {
         match self {
             Self::Edited(path, content) => Payload::ReplaceFile { path, content },
             Self::Added(path, content) => Payload::CreateFile { path, content },
+            Self::EditedBytes(path, content) => Payload::ReplaceBytes { path, content },
+            Self::AddedBytes(path, content) => Payload::CreateBytes { path, content },
             Self::Removed(path) => Payload::DeleteFile { path },
         }
     }
@@ -863,9 +939,11 @@ fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
     let mut sides: BTreeMap<String, (Vec<&Path>, Vec<&Path>)> = BTreeMap::new();
     for change in &changes {
         match change {
-            Change::Added(path, _) => sides.entry(fold(path)).or_default().0.push(path),
+            Change::Added(path, _) | Change::AddedBytes(path, _) => {
+                sides.entry(fold(path)).or_default().0.push(path);
+            }
             Change::Removed(path) => sides.entry(fold(path)).or_default().1.push(path),
-            Change::Edited(..) => {}
+            Change::Edited(..) | Change::EditedBytes(..) => {}
         }
     }
     // A rename, an addition and a removal of one fold, by the fold of the first entry whose
@@ -900,8 +978,10 @@ fn grouped(changes: Vec<Change>) -> Vec<Vec<Change>> {
         }
     }
     let rename_of = |change: &Change| match change {
-        Change::Added(path, _) | Change::Removed(path) => renames.get(&fold(path)).cloned(),
-        Change::Edited(..) => None,
+        Change::Added(path, _) | Change::AddedBytes(path, _) | Change::Removed(path) => {
+            renames.get(&fold(path)).cloned()
+        }
+        Change::Edited(..) | Change::EditedBytes(..) => None,
     };
     let with_the_zones: BTreeSet<String> = changes
         .iter()
@@ -3529,6 +3609,7 @@ mod tests {
             &record,
             &crate::command::BoundWrites::default(),
             &mut waiting,
+            &std::collections::BTreeSet::new,
         )
         .unwrap();
         let described: Vec<(&str, String, String)> = found
@@ -3538,6 +3619,9 @@ mod tests {
                 Change::Edited(path, text) => ("edited", path.display().to_string(), text.clone()),
                 Change::Added(path, text) => ("added", path.display().to_string(), text.clone()),
                 Change::Removed(path) => ("removed", path.display().to_string(), String::new()),
+                Change::EditedBytes(path, _) | Change::AddedBytes(path, _) => {
+                    ("bytes", path.display().to_string(), String::new())
+                }
             })
             .collect();
         let expected = [
@@ -4503,5 +4587,252 @@ mod tests {
             skipped_name(std::ffi::OsStr::new("records.zone")).is_none(),
             "a file somebody wrote is not skipped"
         );
+    }
+
+    /// A list in Latin-1: `café.example`, with the byte 0xe9, which is not UTF-8.
+    const LATIN: &[u8] = b"caf\xe9.example\n";
+
+    /// A manager with a first revision whose `blocking.toml` is `blocking`.
+    fn reading(blocking: &str) -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let command = Command {
+            id: CommandId::new("blocking").unwrap(),
+            origin: ChangeOrigin::Api {
+                user: "test".into(),
+            },
+            revision: None,
+            payload: Payload::ReplaceFile {
+                path: PathBuf::from("blocking.toml"),
+                content: blocking.into(),
+            },
+        };
+        manager.submit(command, 150).unwrap();
+        (dir, manager, reconciler)
+    }
+
+    /// A `blocking.toml` of one source `home` that reads `path`.
+    fn source(path: &str) -> String {
+        format!("[[source]]\nid = \"home\"\npath = \"{path}\"\n")
+    }
+
+    /// The bytes of the file at `path` of the running revision.
+    fn running_file(manager: &ConfigManager, path: &str) -> Option<Vec<u8>> {
+        let revision = manager.generations().current().unwrap().unwrap();
+        manager.file_of(revision, Path::new(path)).unwrap()
+    }
+
+    /// A list added by hand after the first revision, with a byte that is not UTF-8, enters a
+    /// revision where the running source names it, byte for byte, with its digest. An edit of it
+    /// enters too, and the next pass finds nothing (decision 419).
+    #[test]
+    fn a_list_that_is_not_text_enters_a_revision_where_a_source_names_it() {
+        let (dir, manager, reconciler) = reading(&source("blocklists/latin.txt"));
+        let list = config(&dir).join("blocklists/latin.txt");
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, LATIN).unwrap();
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.applied.len(), 1, "{:?}", done.refused);
+        assert_eq!(
+            running_file(&manager, "blocklists/latin.txt").unwrap(),
+            LATIN
+        );
+        let revision = manager.generations().current().unwrap().unwrap();
+        let snapshot = manager.snapshot_of(revision).unwrap();
+        // The SHA-256 of `LATIN`, written out.
+        let written: [u8; 32] = [
+            0xd4, 0xe9, 0x48, 0x1c, 0xf7, 0x53, 0x2f, 0xb0, 0x3b, 0xf8, 0x52, 0x6c, 0x4c, 0xfd,
+            0xee, 0x6b, 0xef, 0xc6, 0x6e, 0xa0, 0x0b, 0x25, 0x5d, 0x9e, 0xf5, 0x3b, 0x69, 0xa7,
+            0xab, 0x08, 0x52, 0x2e,
+        ];
+        assert_eq!(snapshot.blocking.sources()[0].list_digest(), Some(written));
+
+        let edited = b"caf\xe9.example\nb\xe4d.example\n";
+        std::fs::write(&list, edited).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{:?}", done.refused);
+        assert_eq!(
+            running_file(&manager, "blocklists/latin.txt").unwrap(),
+            edited
+        );
+        assert_eq!(
+            std::fs::read(&list).unwrap(),
+            edited,
+            "the checkout as written"
+        );
+        assert!(reconciler.reconcile(400).unwrap().applied.is_empty());
+    }
+
+    /// One pass that adds the source, as `./blocklists/latin.txt`, and its list: the change of
+    /// `blocking.toml` that the walk found names the list, so both enter, in the order of the paths.
+    #[test]
+    fn a_source_and_its_list_that_is_not_text_enter_in_one_pass() {
+        let (dir, manager, reconciler) = reading("");
+        std::fs::write(
+            config(&dir).join("blocking.toml"),
+            source("./blocklists/latin.txt"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
+        std::fs::write(config(&dir).join("blocklists/latin.txt"), LATIN).unwrap();
+        let done = reconciler.reconcile(200).unwrap();
+        assert_eq!(done.applied.len(), 2, "{:?}", done.refused);
+        assert_eq!(
+            running_file(&manager, "blocklists/latin.txt").unwrap(),
+            LATIN
+        );
+        let revision = manager.generations().current().unwrap().unwrap();
+        let snapshot = manager.snapshot_of(revision).unwrap();
+        assert!(snapshot.blocking.sources()[0].list_digest().is_some());
+    }
+
+    /// A file that is not text and that no source names stays out, with its warning: a picture,
+    /// and a file under `blocklists/` that no source reads.
+    #[test]
+    fn a_file_that_is_not_text_and_no_source_names_is_left_alone() {
+        let (dir, manager, reconciler) = reading(&source("blocklists/latin.txt"));
+        std::fs::create_dir_all(config(&dir).join("notes")).unwrap();
+        std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
+        std::fs::write(config(&dir).join("notes/picture.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(config(&dir).join("blocklists/other.bin"), b"\xff\xfe").unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(200).unwrap();
+            assert!(done.applied.is_empty(), "{:?}", done.applied);
+        });
+        for file in ["notes/picture.png", "blocklists/other.bin"] {
+            assert!(said.contains(file), "{said}");
+            assert_eq!(running_file(&manager, file), None, "{file}");
+        }
+        assert!(
+            said.contains(
+                "a new file is not text and no path source names it, so it is left alone"
+            ),
+            "{said}"
+        );
+    }
+
+    /// The running source names `blocklists/p.txt`. One pass edits the list with bytes that are
+    /// not UTF-8, and replaces `blocking.toml` with TOML that its check refuses and that names `p`
+    /// no longer. The list still enters (decision 423). So does it where the `blocking.toml` of the
+    /// checkout does not read as TOML at all.
+    #[test]
+    fn a_refused_blocking_toml_does_not_hide_a_list_that_the_running_source_reads() {
+        for refused in [
+            "[[source]]\nid = \"q\"\npath = \"blocklists/q.txt\"\n\
+             [[source]]\nid = \"q\"\npath = \"blocklists/q.txt\"\n",
+            "[[source\n",
+        ] {
+            let (dir, manager, reconciler) = reading(&source("blocklists/p.txt"));
+            std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
+            std::fs::write(config(&dir).join("blocklists/p.txt"), b"ads.example\n").unwrap();
+            assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+            std::fs::write(config(&dir).join("blocking.toml"), refused).unwrap();
+            std::fs::write(config(&dir).join("blocklists/p.txt"), LATIN).unwrap();
+            let done = reconciler.reconcile(300).unwrap();
+            assert_eq!(done.refused.len(), 1, "{refused}: {:?}", done.refused);
+            assert_eq!(done.applied.len(), 1, "{refused}");
+            assert_eq!(running_file(&manager, "blocklists/p.txt").unwrap(), LATIN);
+            assert_eq!(
+                running_file(&manager, "blocking.toml").unwrap(),
+                source("blocklists/p.txt").as_bytes()
+            );
+        }
+    }
+
+    /// A rename of a list that changes its case alone, with its source, in one pass, cannot
+    /// complete: each of its two commands meets the other spelling and is refused as a name in
+    /// another case. Neither spelling is lost: the revision keeps the old one, and the config root
+    /// the new one (review LY-P-004).
+    #[test]
+    fn a_rename_of_a_list_in_case_alone_with_its_source_is_refused_whole() {
+        let (dir, manager, reconciler) = reading(&source("blocklists/latin.txt"));
+        let root = config(&dir);
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(root.join("blocklists/latin.txt"), LATIN).unwrap();
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        std::fs::rename(
+            root.join("blocklists/latin.txt"),
+            root.join("blocklists/Latin.txt"),
+        )
+        .unwrap();
+        std::fs::write(root.join("blocking.toml"), source("blocklists/Latin.txt")).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert!(done.applied.is_empty(), "{:?}", done.applied);
+        assert_eq!(done.refused.len(), 2, "{:?}", done.refused);
+        for (_, why) in &done.refused {
+            assert!(why.contains("a name in another case"), "{why}");
+        }
+        assert_eq!(
+            running_file(&manager, "blocklists/latin.txt").unwrap(),
+            LATIN
+        );
+        assert_eq!(
+            std::fs::read(root.join("blocklists/Latin.txt")).unwrap(),
+            LATIN
+        );
+    }
+
+    /// The running source names a file of a zone, which takes no bytes. One pass writes it with a
+    /// byte that is not UTF-8 and makes a good edit of a second zone: the second edit applies, the
+    /// file of the first zone stays as it runs, and the log keeps the warning of a file read as
+    /// text (review LY-A-001).
+    #[test]
+    fn a_source_that_names_a_zone_file_holds_back_no_edit_of_another_zone() {
+        let (dir, manager, reconciler) = reading(&source("zones/home-arpa/records.zone"));
+        let home = write_zone(&dir, "home-arpa", "home.arpa");
+        let lab = write_zone(&dir, "lab-arpa", "lab.arpa");
+        assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
+        std::fs::write(home.join("records.zone"), b"@ IN TXT caf\xe9\n").unwrap();
+        std::fs::write(lab.join("records.zone"), zone_records("lab.arpa", 2)).unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(300).unwrap();
+            assert!(done.refused.is_empty(), "{:?}", done.refused);
+            assert_eq!(done.applied.len(), 1, "{:?}", done.applied);
+        });
+        assert!(
+            said.contains("an edited file is not text, so it is left alone")
+                && said.contains("zones/home-arpa/records.zone"),
+            "{said}"
+        );
+        assert_eq!(
+            running_file(&manager, "zones/home-arpa/records.zone").unwrap(),
+            zone_records("home.arpa", 1).as_bytes()
+        );
+        assert_eq!(
+            running_file(&manager, "zones/lab-arpa/records.zone").unwrap(),
+            zone_records("lab.arpa", 2).as_bytes()
+        );
+    }
+
+    /// One save with a source whose path is `blocklists/Latin.txt` and the file
+    /// `blocklists/latin.txt`, not text: the exact match stays, so the file is left alone, and the
+    /// log says that a source names it in another case, with both spellings (review LY-A-002).
+    #[test]
+    fn a_list_that_a_source_names_in_another_case_is_said_on_its_own() {
+        let (dir, manager, reconciler) = reading("");
+        std::fs::write(
+            config(&dir).join("blocking.toml"),
+            source("blocklists/Latin.txt"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(config(&dir).join("blocklists")).unwrap();
+        std::fs::write(config(&dir).join("blocklists/latin.txt"), LATIN).unwrap();
+        let said = logged(|| {
+            let done = reconciler.reconcile(200).unwrap();
+            assert_eq!(
+                done.applied.len(),
+                1,
+                "the blocking.toml alone: {:?}",
+                done.refused
+            );
+        });
+        assert!(
+            said.contains("a path source names it in another case")
+                && said.contains("blocklists/latin.txt")
+                && said.contains("blocklists/Latin.txt"),
+            "{said}"
+        );
+        assert!(!said.contains("no path source names it"), "{said}");
+        assert_eq!(running_file(&manager, "blocklists/latin.txt"), None);
     }
 }

@@ -365,3 +365,101 @@ fn a_rollback_to_a_path_in_another_case_says_to_choose_another_revision() {
         "{said}"
     );
 }
+
+/// The two payloads of bytes (decision 419): `CreateBytes` adds a file byte for byte and refuses
+/// one that the set holds, `ReplaceBytes` replaces one and refuses one that it does not hold, and
+/// both refuse a file that this server reads as text and a name that the walk skips. Each has a
+/// command id of its own, apart from its text twin (review LY-P-003).
+#[test]
+fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
+    let (dir, manager) = manager();
+    let latin = b"caf\xe9.example\n".to_vec();
+    let bytes = |path: &str, create: bool, content: &[u8]| match create {
+        true => Payload::CreateBytes {
+            path: PathBuf::from(path),
+            content: content.to_vec(),
+        },
+        false => Payload::ReplaceBytes {
+            path: PathBuf::from(path),
+            content: content.to_vec(),
+        },
+    };
+    manager
+        .submit(
+            command("create", bytes("blocklists/latin.txt", true, &latin)),
+            100,
+        )
+        .unwrap();
+    let file = dir.path().join("config/blocklists/latin.txt");
+    assert_eq!(std::fs::read(&file).unwrap(), latin);
+    let again = manager
+        .submit(
+            command("again", bytes("blocklists/latin.txt", true, b"x\xff")),
+            200,
+        )
+        .expect_err("a file that the set holds");
+    assert!(matches!(again, CommandError::Exists(_)), "{again}");
+    let other = b"b\xe4d.example\n";
+    manager
+        .submit(
+            command("replace", bytes("blocklists/latin.txt", false, other)),
+            300,
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+    let missing = manager
+        .submit(
+            command("missing", bytes("blocklists/none.txt", false, other)),
+            400,
+        )
+        .expect_err("a file that the set does not hold");
+    assert!(missing.to_string().contains("none.txt"), "{missing}");
+    // Both payloads, with bytes that are UTF-8 too, so no check of the text can stand in for the
+    // refusal (review LY-C-001).
+    for path in [
+        "server.toml",
+        "blocking.toml",
+        "zones/home-arpa/zone.toml",
+        "zones/home-arpa/records.zone",
+        "zones/home-arpa/extra.zone",
+    ] {
+        for create in [true, false] {
+            for content in [&b"\xff"[..], b"# text\n"] {
+                let said = manager
+                    .submit(command(path, bytes(path, create, content)), 500)
+                    .expect_err(path)
+                    .to_string();
+                assert!(said.contains("reads as text"), "{path} {create}: {said}");
+            }
+        }
+    }
+    let said = manager
+        .submit(
+            command("skipped", bytes("blocklists/.hidden", true, b"\xff")),
+            600,
+        )
+        .expect_err("a skipped name")
+        .to_string();
+    assert!(said.contains("skips such a name"), "{said}");
+
+    let text = Payload::CreateFile {
+        path: PathBuf::from("notes/a.txt"),
+        content: "a\n".into(),
+    };
+    let id = |payload: &Payload| command_id("t", payload, 1);
+    let replaced = Payload::ReplaceFile {
+        path: PathBuf::from("notes/a.txt"),
+        content: "a\n".into(),
+    };
+    let ids = [
+        id(&text),
+        id(&bytes("notes/a.txt", true, b"a\n")),
+        id(&bytes("notes/a.txt", false, b"a\n")),
+        id(&replaced),
+    ];
+    for (at, one) in ids.iter().enumerate() {
+        for other in &ids[at + 1..] {
+            assert_ne!(one, other);
+        }
+    }
+}

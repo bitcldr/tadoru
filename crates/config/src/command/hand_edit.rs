@@ -1127,7 +1127,7 @@ fn settings_alone(payload: &Payload, id: &zone::ZoneId) -> bool {
 enum Edit {
     /// A `Set` or an `Unset` of one setting.
     Setting,
-    /// A `ReplaceFile` or a `CreateFile`.
+    /// A `ReplaceFile`, a `CreateFile`, a `ReplaceBytes` or a `CreateBytes`.
     Whole,
     /// A `DeleteFile`.
     Delete,
@@ -1137,7 +1137,10 @@ enum Edit {
 fn edits_of<'a>(payload: &'a Payload, out: &mut Vec<(&'a Path, Edit)>) {
     match payload {
         Payload::Set { path, .. } | Payload::Unset { path, .. } => out.push((path, Edit::Setting)),
-        Payload::ReplaceFile { path, .. } | Payload::CreateFile { path, .. } => {
+        Payload::ReplaceFile { path, .. }
+        | Payload::CreateFile { path, .. }
+        | Payload::ReplaceBytes { path, .. }
+        | Payload::CreateBytes { path, .. } => {
             out.push((path, Edit::Whole));
         }
         Payload::DeleteFile { path } => out.push((path, Edit::Delete)),
