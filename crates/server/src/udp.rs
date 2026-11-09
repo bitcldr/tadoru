@@ -837,7 +837,8 @@ mod tests {
 
     /// Each worker keeps a handle on its own socket, and the sockets keep the buffers of a plain
     /// bound socket: the handle sets nothing at the bind. A buffer set through one handle reaches
-    /// its worker's socket alone (`11-console-parity/06-transport-settings.md`).
+    /// its worker's socket alone, and a reset gives back the size of the bind
+    /// (`11-console-parity/06-transport-settings.md`).
     #[test]
     fn each_worker_keeps_a_handle_on_its_own_socket() {
         use crate::handle::Direction;
@@ -868,12 +869,16 @@ mod tests {
         ) else {
             return;
         };
-        let mut expected = vec![today; 3];
         for (number, handle) in bound.handles().iter().enumerate() {
             assert_eq!(handle.address().unwrap(), bound.address());
             handle.set_buffer(Direction::Receive, asked).unwrap();
+            let mut expected = vec![today; 3];
             expected[number] = crate::handle::testing::raw_of(asked);
             assert_eq!(sizes(&bound), expected, "a set through handle {number}");
+            let reset = handle.reset_buffer(Direction::Receive).unwrap();
+            assert_eq!(reset.raw_default(), today);
+            expected[number] = reset.raw_given();
+            assert_eq!(sizes(&bound), expected, "a reset through handle {number}");
         }
     }
 

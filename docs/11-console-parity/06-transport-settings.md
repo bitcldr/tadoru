@@ -367,6 +367,12 @@ replaces it.
 - The handle keeps the raw values. On Linux, a reset asks for the raw value halved, in the terms of
   the setting, which gives the same raw value back in the usual case. On another system, it asks
   for the raw value.
+- On Linux the reset is best effort (decision 425). The kernel sets the default raw, but caps an
+  explicit value at `net.core.rmem_max` or `wmem_max` and then doubles it. So a reset cannot give
+  back the raw default where the raw default is odd, where half of it is above the cap, or where
+  the cap was lowered after the bind below half of it. The reset then reads back another size. It
+  answers both raw values, and task 12 writes a warning line that names them and the sysctl, and
+  the gauge gives the size given (review SH-C-002).
 - A revision that removes a buffer setting, from `Some` to `None`, sets each served socket back to
   its kept default, and reads it back. The gauge then gives that default. A revision from `None` to
   `Some` sets the value, and a revision from `Some` to `Some` sets the new one.
@@ -410,7 +416,9 @@ What task 11 built:
 - `handle::Udp` reads the two raw buffers when it is taken, which is in the bind, right after the
   socket opens and before any option, and keeps them as the defaults of the socket. `Udp::buffer`
   and `set_buffer` answer the size in the terms of the setting: half the raw value on Linux, the
-  raw value elsewhere. `Tcp::set_backlog` calls `listen` again. Task 12 calls them.
+  raw value elsewhere. `Udp::reset_buffer` answers a `Reset`: the size given, the two raw values,
+  and `restored`, which says whether the raw value of the bind came back. `Tcp::set_backlog` calls
+  `listen` again. Task 12 calls them.
 - The sockets of today do not change: no option is set, and a TCP listener still listens with 128.
   The test of `LimitNOFILE` counts a handle for each listening socket, each UDP worker and each
   QUIC socket.
@@ -422,6 +430,9 @@ What task 11 built:
   (review SH-C2-003), and 256 other files of the process: 14,436 in all. A limit of 14,000 is
   refused. `manual/install.md` and `manual/troubleshooting.md` say the limit and what a unit with
   8192 risks.
+- A test in a child process counts `/proc/self/fd`: a plain address of three workers costs 8
+  descriptors after its preflight and its commit, a revision that replaces it holds 16, and 8
+  again after its commit (review SH-A-006).
 
 ### A listener on a device (decision 316)
 
@@ -1122,7 +1133,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - first, in a commit of its own: after a read timeout, the writer and the close get one
         `WRITE_TIMEOUT` in all, not one per queued answer (review TW-C-001, decision 415)
       - the PROXY header and the TLS handshake keep their waits [about 350]
-- [ ] 11. `server` and `tadoru`: the handles of the sockets of each running listener, from
+- [x] 11. `server` and `tadoru`: the handles of the sockets of each running listener, from
       `try_clone`, and the calls that set a buffer and the backlog and read a buffer back, by
       platform. Each handle keeps the default buffers of its UDP socket, read at the bind before any
       explicit value. No setting. The test of the descriptors of the unit counts the handles. Tests:
@@ -1140,6 +1151,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         reads back its default, and the gauge gives it
       - a socket bound while the setting is `Some`, then a revision to `None`: it reads back the
         default of the kernel, not the value of its bind (review SH-A-002)
+      - a reset that does not restore the raw default writes its warning
       - a backlog over `net.core.somaxconn`: the warning names it
       - a new address takes the options of the revision at once [about 350]
 - [ ] 13. `core`, `config`, `api` and `tadoru`: `ListenEntry` in the six lists, its reader and its
