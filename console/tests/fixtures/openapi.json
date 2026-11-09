@@ -12033,6 +12033,14 @@
             "default": [],
             "maxItems": 64
           },
+          "tcp_backlog": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over\nTLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the\nclient tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,\nand 128 by default. A revision applies it to the listeners that run.",
+            "default": 128,
+            "maximum": 4096,
+            "minimum": 16
+          },
           "tcp_idle_timeout_seconds": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -12076,6 +12084,20 @@
           "tls_server_name": {
             "type": ["string", "null"],
             "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+          },
+          "udp_receive_buffer_kib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`,\nand the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by\nthe kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which\nkeeps the default of the kernel. A revision applies it to the sockets that run.",
+            "maximum": 65536,
+            "minimum": 64
+          },
+          "udp_send_buffer_kib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`.\nThe kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the\ndefault of the kernel. A revision applies it to the sockets that run.",
+            "maximum": 65536,
+            "minimum": 64
           },
           "udp_workers": {
             "type": ["integer", "null"],
@@ -12347,6 +12369,13 @@
             "description": "Clients no rate limit applies to, such as a monitoring box that asks every name every\nminute. An address or a subnet per entry, up to 64, and empty by default.",
             "maxItems": 64
           },
+          "tcp_backlog": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over\nTLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the\nclient tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,\nand 128 by default. A revision applies it to the listeners that run.",
+            "maximum": 4096,
+            "minimum": 16
+          },
           "tcp_idle_timeout_seconds": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -12386,6 +12415,20 @@
           "tls_server_name": {
             "type": ["string", "null"],
             "description": "The host name that this node names when a client asks for its encrypted endpoints, at\n`_dns.resolver.arpa`. A host name of two labels or more, in any case and with no final dot.\nAn IP address, a wildcard, and `resolver.arpa` or a name under it are refused. None by\ndefault, which answers that question with no endpoint. A name here needs an address in\n`tls_listen`, `https_listen`, `quic_listen` or `http3_listen`."
+          },
+          "udp_receive_buffer_kib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`,\nand the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by\nthe kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which\nkeeps the default of the kernel. A revision applies it to the sockets that run.",
+            "maximum": 65536,
+            "minimum": 64
+          },
+          "udp_send_buffer_kib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`.\nThe kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the\ndefault of the kernel. A revision applies it to the sockets that run.",
+            "maximum": 65536,
+            "minimum": 64
           },
           "udp_workers": {
             "type": ["integer", "null"],

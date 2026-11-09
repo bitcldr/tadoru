@@ -2574,6 +2574,13 @@ export type Node = {
      */
     rate_bypass?: Array<string> | null;
     /**
+     * How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over
+     * TLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the
+     * client tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,
+     * and 128 by default. A revision applies it to the listeners that run.
+     */
+    tcp_backlog?: number | null;
+    /**
      * How long a plain TCP connection can wait for a query, in seconds, before its first one
      * too. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.
      * DNS over TLS keeps its own idle wait of 30 seconds.
@@ -2617,6 +2624,19 @@ export type Node = {
      * `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
      */
     tls_server_name?: string | null;
+    /**
+     * The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`,
+     * and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by
+     * the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which
+     * keeps the default of the kernel. A revision applies it to the sockets that run.
+     */
+    udp_receive_buffer_kib?: number | null;
+    /**
+     * The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`.
+     * The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the
+     * default of the kernel. A revision applies it to the sockets that run.
+     */
+    udp_send_buffer_kib?: number | null;
     /**
      * How many UDP workers to run, each with its own socket. 0 to 256, and zero means
      * one per core, which is the default. An address that starts serving with this revision gets
@@ -2887,6 +2907,13 @@ export type NodePatch = {
      */
     rate_bypass?: Array<string> | null;
     /**
+     * How many connections wait for the accept of each TCP listener of DNS: plain TCP, DNS over
+     * TLS, DNS over HTTPS and `http_listen`. Past it the kernel drops a new handshake, and the
+     * client tries again. The kernel cuts it at `net.core.somaxconn` with no word. 16 to 4096,
+     * and 128 by default. A revision applies it to the listeners that run.
+     */
+    tcp_backlog?: number | null;
+    /**
      * How long a plain TCP connection can wait for a query, in seconds, before its first one
      * too. A connection that sends nothing for this long closes. 1 to 300, and 10 by default.
      * DNS over TLS keeps its own idle wait of 30 seconds.
@@ -2930,6 +2957,19 @@ export type NodePatch = {
      * `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
      */
     tls_server_name?: string | null;
+    /**
+     * The receive buffer of each UDP socket of a DNS listener, in KiB: each worker of `listen`,
+     * and the sockets of `quic_listen` and `http3_listen`. A burst larger than it is dropped by
+     * the kernel. The kernel caps it at `net.core.rmem_max`. 64 to 65536. None by default, which
+     * keeps the default of the kernel. A revision applies it to the sockets that run.
+     */
+    udp_receive_buffer_kib?: number | null;
+    /**
+     * The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`.
+     * The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the
+     * default of the kernel. A revision applies it to the sockets that run.
+     */
+    udp_send_buffer_kib?: number | null;
     /**
      * How many UDP workers to run, each with its own socket. 0 to 256, and zero means
      * one per core, which is the default. An address that starts serving with this revision gets

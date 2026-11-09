@@ -24,7 +24,7 @@ export type SettingsFile = "server" | "node" | "blocking"
 // form shows as rows of "Allow" and "Deny" (lib/drafts/access.ts).
 export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table" | "access"
 
-export type FieldUnit = "bytes" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
+export type FieldUnit = "bytes" | "KiB" | "MiB" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
 export type Field = {
   // The name in the body of a PATCH, such as cache_bytes or zones.retry.
@@ -230,12 +230,18 @@ export const FIELDS: readonly Field[] = [
     list("outbound_addresses"),
     { key: "exclude_ports", kind: "ports" },
   ]),
-  // The waits of a TCP connection of DNS. A new value holds from the next
-  // connection that the server accepts (docs/07-parity/01-new-settings.md).
+  // The waits of a TCP connection of DNS, then the options of the sockets of
+  // each DNS listener. A new wait holds from the next connection that the
+  // server accepts, and a revision applies the backlog and the buffers to the
+  // sockets that run. A buffer that the file leaves out keeps the size that
+  // the kernel gives (docs/07-parity/01-new-settings.md).
   ...section("node", "sockets", [
     whole("tcp_idle_timeout_seconds", "seconds"),
     whole("tcp_read_timeout_seconds", "seconds"),
     whole("tcp_write_timeout_seconds", "seconds"),
+    whole("tcp_backlog"),
+    whole("udp_receive_buffer_kib", "KiB"),
+    whole("udp_send_buffer_kib", "KiB"),
   ]),
   ...section("node", "whoCanAsk", [
     access("allow_recursion"),

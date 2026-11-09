@@ -552,7 +552,8 @@ The sections hold these settings:
   uses the host name of the machine.
 - "Listeners": the addresses where the server answers DNS, the count of UDP workers, the addresses
   that queries go out from, and the ports that queries never go out from.
-- "Connections and buffers": how long a TCP connection of DNS waits for its client.
+- "Connections and buffers": how long a TCP connection of DNS waits for its client, how many new
+  connections can wait on a TCP listener, and the buffers of the UDP sockets.
 - "Who can ask": which clients can use the resolver, with and without encryption, which clients
   have no rate limit, and which senders the server trusts to name a client.
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
@@ -597,6 +598,49 @@ keep 10 seconds to read and to write, and take "QUIC idle time" as their idle wa
 header of a load balancer and the TLS handshake keep 10 seconds each, and DNS over HTTPS keeps waits
 of its own. So a sender in "Load balancers with PROXY protocol" that connects and sends nothing is
 closed after 10 seconds, whatever "TCP idle time" says.
+
+### The backlog and the buffers of UDP
+
+The section "Connections and buffers" also holds three options of the sockets of each DNS
+listener. A save applies a new value to the sockets that run, with no restart, and a new address
+takes it when it starts.
+
+- "TCP backlog", from 16 to 4096, 128 by default: how many new connections can wait for the server
+  to accept them, on each TCP listener of DNS. It holds for "DNS addresses", "DNS over TLS
+  addresses", "DNS over HTTPS addresses" and "Plain HTTP addresses". Past it, the kernel drops a
+  new handshake, and the client sends it again. "QUIC waiting connections" stays the backlog of
+  QUIC.
+- "UDP receive buffer", from 64 to 65536 KiB: the receive buffer of each UDP socket of a DNS
+  listener. A KiB is 1024 bytes. The kernel drops a burst of queries that is larger than the
+  buffer, and the metric `dns_udp_kernel_drops_total` counts it.
+- "UDP send buffer", from 64 to 65536 KiB: the send buffer of the same sockets.
+
+The two buffers hold for each UDP worker of "DNS addresses", and for the sockets of "DNS over QUIC
+addresses" and "DNS over HTTP/3 addresses". While a buffer is not set, each socket keeps the size
+that the kernel gives by default. The metric `dns_udp_socket_buffer_bytes` shows the size of each
+buffer.
+
+The kernel caps each of the three settings:
+
+| Cap of the kernel    | Caps                 | Default of Linux               |
+| -------------------- | -------------------- | ------------------------------ |
+| `net.core.somaxconn` | "TCP backlog"        | 4096, and 128 before Linux 5.4 |
+| `net.core.rmem_max`  | "UDP receive buffer" | 208 KiB                        |
+| `net.core.wmem_max`  | "UDP send buffer"    | 208 KiB                        |
+
+The kernel cuts the backlog at its cap with no warning, so the server writes a warning where the
+setting is higher. Where the kernel gives a buffer less than the setting, the server writes a
+warning that names the cap, and the socket keeps the size that it got. The server cannot raise a
+cap, because its service has no right to pass the caps. Raise the cap on the host, as "The buffers
+of the kernel" in the install page of the server manual says. A cap is in bytes, so a receive buffer
+of 4096 KiB, which is 4 MiB, needs `net.core.rmem_max` of 4194304 or more. Then restart the server,
+so that each socket asks again. A save asks again only where it changes the setting. A container
+shares the caps with its host, so set them on the host.
+
+"Use the default" on a buffer gives each socket back the size that the kernel gives by default.
+On Linux, the kernel sets a size that a program asks for in another way than its default. So where
+the default is an odd number of bytes, or more than twice the cap, the socket gets a size near the
+default, and the server writes a warning with both sizes. A restart gives the default exactly.
 
 ### Allow and deny rows
 
