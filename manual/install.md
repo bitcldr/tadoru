@@ -130,6 +130,12 @@ read-only to it. It writes three places: `/etc/tadoru`, `/var/lib/tadoru`, and i
 `/run/tadoru`. That last one holds the management socket and goes away with the service. It also
 gets a private `/tmp` that no other process sees.
 
+The unit allows the service 16384 open files (`LimitNOFILE`), and a unit that you write by hand
+needs as many. With the default of 1024, one busy listener runs out. With 8192, the number of
+earlier releases, a revision that replaces busy listening addresses can run out, and the server
+refuses it. [A listener that cannot read or
+accept](troubleshooting.md#a-listener-that-cannot-read-or-accept) says how the number is made.
+
 One file inside the config root stays read-only even to the service: `bootstrap.toml`, which
 names the other two roots. It belongs to root, and only you change it.
 

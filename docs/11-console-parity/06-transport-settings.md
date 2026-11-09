@@ -333,8 +333,10 @@ Three settings of `node.toml` set options of each socket of a DNS listener:
   listener of a proxy (`http_listen`). It is the argument of `listen` in `server::tcp::bind`, where
   `listen(128)` stands today. `quic_backlog` stays the backlog of QUIC.
 - The buffers apply to each socket of each UDP worker, and to the sockets of DoQ and of DoH over
-  HTTP/3. `server::listening_socket`, which opens every socket of a DNS listener, sets them before
-  the bind of a new socket.
+  HTTP/3. `server::udp::bind` and `server::quic::bind` set them on a new socket after
+  `handle::Udp::of` has read its defaults, and before the bind. `server::listening_socket` never
+  sets them, because a buffer set there comes before the handle, which would keep it as the
+  default (review SH-A-002).
 - `SO_RCVBUFFORCE` is not used. It needs `CAP_NET_ADMIN`, and ADR-035 keeps the service to
   `CAP_NET_BIND_SERVICE` alone.
 
@@ -362,8 +364,9 @@ replaces it.
   receive and the send buffer that the kernel gave it. The handle of the socket keeps these two
   values as the default of that socket. This holds for each UDP worker, and for the sockets of DoQ
   and of DoH over HTTP/3.
-- On Linux, the kept value is the raw value halved, in the terms of the setting, so that setting it
-  back gives the same raw value. On another system, the kept value is the raw value.
+- The handle keeps the raw values. On Linux, a reset asks for the raw value halved, in the terms of
+  the setting, which gives the same raw value back in the usual case. On another system, it asks
+  for the raw value.
 - A revision that removes a buffer setting, from `Some` to `None`, sets each served socket back to
   its kept default, and reads it back. The gauge then gives that default. A revision from `None` to
   `Some` sets the value, and a revision from `Some` to `Some` sets the new one.
@@ -386,6 +389,39 @@ commit.
   the setting.
 - The backlog cannot be read back. On Linux, the server reads `/proc/sys/net/core/somaxconn` and
   writes one warning line where the setting is higher, because the kernel then cuts it with no word.
+
+What task 11 built:
+
+- `server::handle` holds two handles. `handle::Udp` is a handle on a UDP socket of a DNS listener:
+  each worker of `listen`, and the socket of each DoQ and HTTP/3 endpoint. `handle::Tcp` is a
+  handle on the listening socket of a plain, DoT, DoH or HTTP address. `doh.sock`, the ACME
+  responder and the doors of the API get none, because no setting of this feature reaches them.
+- Each is a `socket2::Socket` from `try_clone`, behind an `Arc`, so one socket has one handle and
+  one descriptor more. The bound sockets hold it, through `udp::Bound::handles`,
+  `tcp::Bound::handle` and `quic::Bound::handle`. The design did not say how a handle reaches the
+  commit.
+- A handle holds its socket open, so the task that serves the socket holds it: the UDP listener
+  holds the handles of its workers, the accept loop of `tcp.rs` that of its listening socket, and
+  the accept task of a QUIC endpoint that of its socket. `Listeners::commit` puts a `WeakUdp` or a
+  `WeakTcp` into the entry of the running listener, and `upgrade` gives the handle back while the
+  task runs. So the sockets close when the task ends, by a stop, a failure or the drop of the
+  runtime, while the listener set lives on (review SH-A-001). Tests stop a listener by a revision
+  and stop the runtime, and bind the ports again.
+- `handle::Udp` reads the two raw buffers when it is taken, which is in the bind, right after the
+  socket opens and before any option, and keeps them as the defaults of the socket. `Udp::buffer`
+  and `set_buffer` answer the size in the terms of the setting: half the raw value on Linux, the
+  raw value elsewhere. `Tcp::set_backlog` calls `listen` again. Task 12 calls them.
+- The sockets of today do not change: no option is set, and a TCP listener still listens with 128.
+  The test of `LimitNOFILE` counts a handle for each listening socket, each UDP worker and each
+  QUIC socket.
+- A revision that replaces a listener binds the new sockets in its preflight while the old ones
+  serve, and the commit closes the old ones after. With the handles, a revision that replaced two
+  busy plain addresses passed the 8192 of the unit (review SH-C-001). So the unit allows 16384
+  (decision 424), and the test of `LimitNOFILE` counts a revision that replaces every listener at
+  once, the connections of the old and the new listeners together for a moment after its commit
+  (review SH-C2-003), and 256 other files of the process: 14,436 in all. A limit of 14,000 is
+  refused. `manual/install.md` and `manual/troubleshooting.md` say the limit and what a unit with
+  8192 risks.
 
 ### A listener on a device (decision 316)
 
@@ -1102,6 +1138,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         read back the new buffer, and nothing waits for a restart.
       - a buffer from `None` to `Some` to `None` on the UDP workers, DoQ and HTTP/3: each socket
         reads back its default, and the gauge gives it
+      - a socket bound while the setting is `Some`, then a revision to `None`: it reads back the
+        default of the kernel, not the value of its bind (review SH-A-002)
       - a backlog over `net.core.somaxconn`: the warning names it
       - a new address takes the options of the revision at once [about 350]
 - [ ] 13. `core`, `config`, `api` and `tadoru`: `ListenEntry` in the six lists, its reader and its

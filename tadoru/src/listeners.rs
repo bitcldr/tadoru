@@ -404,6 +404,60 @@ struct Running {
     /// How many UDP workers a plain listener runs, as its bind took them. `None` for every other
     /// kind. A revision with another `udp_workers` leaves it, so this is what `Serving` reads.
     udp_workers: Option<usize>,
+    /// The handles on the sockets of a listener of DNS, which a revision sets options on. Weak,
+    /// because a handle keeps its socket open: the task that serves holds the strong one, so the
+    /// sockets close when it ends, however it ends.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the commit of 11.06 task 12 sets options through them"
+        )
+    )]
+    handles: Handles,
+}
+
+/// The handles on the sockets of one running listener (`11-console-parity/06-transport-settings.md`).
+/// Empty for `doh.sock`, the ACME responder and the doors, whose sockets take no option of a
+/// revision.
+#[derive(Default)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the commit of 11.06 task 12 sets options through them"
+    )
+)]
+struct Handles {
+    /// One per UDP worker of a plain address, or the one socket of a QUIC endpoint.
+    udp: Vec<server::handle::WeakUdp>,
+    /// The listening socket of a plain, DoT, DoH or HTTP address.
+    tcp: Option<server::handle::WeakTcp>,
+}
+
+impl Handles {
+    /// The weak handles of `sockets`, taken before the listener owns them.
+    fn of(sockets: &Sockets) -> Self {
+        match sockets {
+            Sockets::Plain { udp, tcp, .. } => Self {
+                udp: udp
+                    .handles()
+                    .iter()
+                    .map(|handle| handle.downgrade())
+                    .collect(),
+                tcp: Some(tcp.handle().downgrade()),
+            },
+            Sockets::Tls(tcp) | Sockets::Https(tcp) | Sockets::Http(tcp) => Self {
+                udp: Vec::new(),
+                tcp: Some(tcp.handle().downgrade()),
+            },
+            Sockets::Quic(udp) | Sockets::Http3(udp) => Self {
+                udp: vec![udp.handle().downgrade()],
+                tcp: None,
+            },
+            Sockets::Socket(_) | Sockets::Acme(_) | Sockets::Door(..) => Self::default(),
+        }
+    }
 }
 
 /// The certificate parts of `report`, from the leaf that `served` serves, or `None` where none
@@ -836,6 +890,7 @@ impl Listeners {
         for prepared in mine {
             let address = prepared.address;
             let kind = prepared.kind();
+            let handles = Handles::of(&prepared.sockets);
             let mut udp_workers = None;
             let tasks = match prepared.sockets {
                 Sockets::Plain { udp, tcp, workers } => {
@@ -900,6 +955,7 @@ impl Listeners {
                             quic: Some((endpoint, protocol)),
                             stop: None,
                             udp_workers: None,
+                            handles,
                         },
                     );
                     continue;
@@ -919,6 +975,7 @@ impl Listeners {
                             quic: None,
                             stop: Some(stop),
                             udp_workers: None,
+                            handles,
                         },
                     );
                     continue;
@@ -931,6 +988,7 @@ impl Listeners {
                     quic: None,
                     stop: None,
                     udp_workers,
+                    handles,
                 },
             );
         }
@@ -1194,6 +1252,40 @@ impl Listeners {
         };
         addresses.sort_unstable();
         addresses
+    }
+
+    /// The addresses of the handles of each running listener that still upgrade: those of its UDP
+    /// sockets, and that of its TCP socket, for a test that counts them.
+    #[cfg(test)]
+    fn handle_addresses(
+        &self,
+    ) -> std::collections::BTreeMap<(Kind, SocketAddr), (Vec<SocketAddr>, Option<SocketAddr>)> {
+        let running = match self.running.lock() {
+            Ok(running) => running,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        running
+            .iter()
+            .map(|(key, served)| {
+                let address = |address: std::io::Result<SocketAddr>| {
+                    address.unwrap_or_else(|error| panic!("{error}"))
+                };
+                let udp = served
+                    .handles
+                    .udp
+                    .iter()
+                    .filter_map(server::handle::WeakUdp::upgrade)
+                    .map(|handle| address(handle.address()))
+                    .collect();
+                let tcp = served
+                    .handles
+                    .tcp
+                    .as_ref()
+                    .and_then(server::handle::WeakTcp::upgrade)
+                    .map(|handle| address(handle.address()));
+                (*key, (udp, tcp))
+            })
+            .collect()
     }
 
     /// The generation of the source of the certificate, which an ACME order reads when it starts.
@@ -1594,6 +1686,9 @@ impl Listeners {
             tracing::error!(%address, "no certificate for a QUIC listener");
             return None;
         };
+        // The strong handle of the socket, which the accept task below holds, as the workers and
+        // the accept loops of the other listeners hold theirs.
+        let handle = bound.handle().clone();
         // quinn starts the task that drives the socket, so this runs inside the runtime.
         let entered = self.runtime.enter();
         let crypto = served.quic.as_ref().map(|quic| quic.of(protocol));
@@ -1615,6 +1710,7 @@ impl Listeners {
         let http = Arc::clone(&self.http);
         let serving = service.clone();
         let task = self.runtime.spawn(async move {
+            let _handle = handle;
             match protocol {
                 server::quic::Protocol::Doq => {
                     server::quic::accept(
@@ -3279,6 +3375,141 @@ pub(crate) mod tests {
             encrypted.served().await,
             [true; 4],
             "a revision emptied the slot"
+        );
+    }
+
+    /// Each running listener of DNS keeps one handle on each of its sockets, on its own address,
+    /// and the others keep none. A listener that stops drops its handles, so its ports come back
+    /// (`11-console-parity/06-transport-settings.md`).
+    #[tokio::test]
+    async fn each_listener_of_dns_keeps_a_handle_on_each_socket() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let (plain, http, door) = (free_address(), free_address(), free_address());
+        let encrypted = Encrypted::free();
+        // Two workers, the HTTP of a proxy and a door of the API, beside one address of each
+        // encrypted transport.
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 2\nmetrics_listen = \"\"\n\
+             tls_listen = [\"{}\"]\nhttps_listen = [\"{}\"]\nhttp_listen = [\"{http}\"]\n\
+             quic_listen = [\"{}\"]\nhttp3_listen = [\"{}\"]\napi_listen = [\"{door}\"]\n{ACME}",
+            encrypted.tls, encrypted.https, encrypted.quic, encrypted.http3,
+        ))
+        .unwrap();
+        let all = Snapshot::new(
+            1,
+            Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+            Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        listeners.bind_for(&all, None).unwrap();
+        listeners.commit(&all, &service);
+        // The tasks run first, so a handle that a task let go when it started no longer upgrades.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(answers(plain).await, "the plain address does not answer");
+
+        let expected: std::collections::BTreeMap<_, _> = [
+            ((Kind::Plain, plain), (vec![plain, plain], Some(plain))),
+            ((Kind::Tls, encrypted.tls), (vec![], Some(encrypted.tls))),
+            (
+                (Kind::Https, encrypted.https),
+                (vec![], Some(encrypted.https)),
+            ),
+            ((Kind::Http, http), (vec![], Some(http))),
+            ((Kind::Quic, encrypted.quic), (vec![encrypted.quic], None)),
+            (
+                (Kind::Http3, encrypted.http3),
+                (vec![encrypted.http3], None),
+            ),
+            ((Kind::Api, door), (vec![], None)),
+        ]
+        .into();
+        assert_eq!(listeners.handle_addresses(), expected);
+
+        // A revision that serves another plain address alone, with one worker.
+        let other = free_address();
+        let one = listening_on(2, &[other]);
+        listeners.bind_for(&one, None).unwrap();
+        listeners.commit(&one, &service);
+        assert_eq!(
+            listeners.handle_addresses(),
+            [((Kind::Plain, other), (vec![other], Some(other)))].into()
+        );
+        // The tasks end after their abort, and a handle that outlived them would hold the port. A
+        // worker that shares its address would also take a share of the datagrams of a later bind.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        for (name, address, tcp) in [
+            ("UDP", plain, false),
+            ("TCP", plain, true),
+            ("TLS", encrypted.tls, true),
+            ("HTTPS", encrypted.https, true),
+            ("HTTP", http, true),
+            ("QUIC", encrypted.quic, false),
+            ("HTTP/3", encrypted.http3, false),
+        ] {
+            let free = || match tcp {
+                true => std::net::TcpListener::bind(address).is_ok(),
+                false => std::net::UdpSocket::bind(address).is_ok(),
+            };
+            while !free() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the {name} port is still held"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// The tasks that serve hold the handles, and the listener set holds weak ones. So when the
+    /// runtime stops, as at the stop of the server, the sockets close while the listener set lives
+    /// on. A strong handle in the set would hold each port.
+    #[test]
+    fn a_stopped_runtime_gives_back_the_ports_while_the_listeners_live() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (listeners, _stopping) =
+            Listeners::new(1232, runtime.handle().clone(), std::env::temp_dir());
+        let service = DnsService::new();
+        let address = free_address();
+        let serving = listening_with(1, &[address], 2);
+        listeners.bind_for(&serving, None).unwrap();
+        listeners.commit(&serving, &service);
+        assert_eq!(
+            listeners.handle_addresses(),
+            [((Kind::Plain, address), (vec![address; 2], Some(address)))].into()
+        );
+
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::net::UdpSocket::bind(address).is_err()
+            || std::net::TcpListener::bind(address).is_err()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the ports of {address} are still held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            listeners.serving(),
+            1,
+            "the listener set let go of its entry"
+        );
+        assert_eq!(
+            listeners.handle_addresses(),
+            [((Kind::Plain, address), (vec![], None))].into(),
+            "a weak handle upgraded after its socket closed"
         );
     }
 

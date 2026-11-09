@@ -80,7 +80,7 @@ Group=tadoru
 ExecStart=/usr/bin/tadoru
 Restart=on-failure
 RestartSec=2s
-LimitNOFILE=8192
+LimitNOFILE=16384
 
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
@@ -126,13 +126,13 @@ and a test refuses the directive. A comment alone is a thing somebody deletes wi
 `03-config-store-and-api/01-storage-roots.md` sets. systemd removes it when the service
 stops.
 
-`LimitNOFILE=8192`, because this server's own budgets pass systemd's default of 1024. It holds
+`LimitNOFILE=16384`, because this server's own budgets pass systemd's default of 1024. It holds
 up to 1000 TCP connections per listening address, at one descriptor each (`server/src/tcp.rs`).
 It holds up to 1024 outbound sockets for the process (`resolver/src/client.rs`). A server that reaches
 the default fails every accept, and review found that the listener then ended the process. The
 listener survives it now, and this line is what keeps the condition rare.
 
-The budget is per listener rather than per process, which review found as well. So 8192 covers
+The budget is per listener rather than per process, which review found as well. So the limit covers
 four listening addresses, and a node that listens on more needs the number raised. A listening
 address costs more than its connections: one socket for TCP, and one per UDP worker up to the 256
 that `udp_workers` allows. A test reads every one of those numbers from the code and refuses a unit
@@ -142,7 +142,13 @@ or `http_listen` and `doh.sock` (`08-encrypted-transports/02-doh.md`). Each has 
 connection budget and no UDP worker, so each costs less than a plain address, and the number
 stays. An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint
 serves every connection on its one UDP socket, so it costs one descriptor
-(`08-encrypted-transports/03-doq.md`). The test counts four of them on top.
+(`08-encrypted-transports/03-doq.md`). The test counts four of them on top. Since 11.06 task 11,
+each socket of a DNS listener also has a handle, one descriptor more, which the test counts
+(`11-console-parity/06-transport-settings.md`). The test then counts a revision that replaces
+every listener at once, because its preflight binds the new sockets before the commit closes the
+old ones, the connections of the old and the new listeners together for a moment after the
+commit, and the other files of the process. The limit was 8192 until then, and is 16384 since
+(decision 424).
 
 `AF_NETLINK` joins the address families, and it is the one nothing obvious asks for. A blocklist
 fetch resolves the name of a list server through the system C library. That library reads the local

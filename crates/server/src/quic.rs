@@ -446,12 +446,20 @@ impl Limits {
 pub struct Bound {
     address: SocketAddr,
     socket: std::net::UdpSocket,
+    /// The handle on the socket, which the accept task of the endpoint holds while it serves.
+    handle: crate::handle::Udp,
 }
 
 impl Bound {
     /// The address the socket is on.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// The handle on the socket, which keeps the buffers of its bind as its defaults
+    /// (`11-console-parity/06-transport-settings.md`).
+    pub fn handle(&self) -> &crate::handle::Udp {
+        &self.handle
     }
 
     /// Start the endpoint on the socket, serving `config` with connection migration off whatever it
@@ -475,19 +483,31 @@ impl Bound {
     /// peer in the mapped form.
     #[allow(clippy::expect_used)]
     pub(crate) fn dual_stack() -> Self {
-        let socket = std::net::UdpSocket::from(crate::testing::dual_stack(socket2::Type::DGRAM));
+        let socket = crate::testing::dual_stack(socket2::Type::DGRAM);
+        let handle = crate::handle::Udp::of(&socket).expect("a handle");
+        let socket = std::net::UdpSocket::from(socket);
         let address = socket.local_addr().expect("a bound socket");
-        Self { address, socket }
+        Self {
+            address,
+            socket,
+            handle,
+        }
     }
 }
 
 /// Bind the UDP socket of a QUIC endpoint, and serve nothing yet.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
     let socket = crate::listening_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?;
+    // Before any option of a buffer, so the handle keeps the buffers that the kernel gave.
+    let handle = crate::handle::Udp::of(&socket)?;
     socket.bind(&address.into())?;
     let socket = std::net::UdpSocket::from(socket);
     let address = socket.local_addr()?;
-    Ok(Bound { address, socket })
+    Ok(Bound {
+        address,
+        socket,
+        handle,
+    })
 }
 
 /// One connection's place in the budget of its endpoint, in its client's cap, and in the gauge of

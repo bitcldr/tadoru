@@ -183,13 +183,25 @@ fn the_unit_names_no_root_on_the_command_line() {
 /// plain one, whatever the mix (`08-encrypted-transports/01-dot.md`, `02-doh.md`).
 ///
 /// An address of `quic_listen` or `http3_listen` is not one of the four. A QUIC endpoint serves
-/// every connection on its one UDP socket, so it costs one descriptor, whatever its connections
-/// (`03-doq.md`). The test counts four of them on top, at one descriptor each.
+/// every connection on its one UDP socket, so it costs that socket and its handle, whatever its
+/// connections (`03-doq.md`). The test counts four of them on top, at two descriptors each.
 ///
 /// An address of `api_listen` or `console_listen` is a door of the API, and not one of the four
 /// either. A door has its own cap of connections, `api::tcp::CONNECTIONS`, and its listening
 /// socket. The test counts two doors on top, one of each list, at that weight
 /// (`10-web-console/01-console-listener.md`).
+///
+/// Each socket of a listener of DNS has one handle more, a second descriptor of the same socket
+/// that the task serving it holds, so that a revision can set its buffers and its backlog: each
+/// UDP worker, each TCP listening socket and each QUIC socket. `doh.sock` and the doors have none
+/// (`11-console-parity/06-transport-settings.md`).
+///
+/// A revision that replaces a listener binds the new sockets in its preflight, while the old ones
+/// still serve with their connections, and the commit stops the old ones after
+/// (`03-config-store-and-api/07-hot-reload.md`). Review found that a revision replacing two busy
+/// plain addresses passed the limit of 8192 (SH-C-001, decision 424). So the test counts a
+/// revision that replaces every listener at once, the connections of the old and the new listeners
+/// together after its commit, and the other files of the process on top.
 #[test]
 fn the_unit_allows_a_descriptor_for_every_socket() {
     /// Listeners the limit has to cover, of `listen`, `tls_listen`, `https_listen`, `http_listen`
@@ -203,28 +215,53 @@ fn the_unit_allows_a_descriptor_for_every_socket() {
         .expect("LimitNOFILE is one number");
 
     // One listening address at its worst: the connections, the listening socket
-    // itself, and one socket per UDP worker at the top of the configured range.
+    // itself, and one socket per UDP worker at the top of the configured range. Each of those
+    // sockets has a handle, so they count twice.
     let workers = usize::try_from(config::Node::WORKERS.1).expect("the worker range fits");
-    let plain = server::tcp::MAX_CONNECTIONS + 1 + workers;
-    // A TLS, HTTPS or HTTP address, or `doh.sock`: the connections and the listening socket. The
-    // three TCP kinds accept through the loop of `tcp.rs`, and the socket holds the same cap, so
-    // they share one budget.
-    let tls = server::tcp::MAX_CONNECTIONS + 1;
+    let plain = server::tcp::MAX_CONNECTIONS + 2 * (1 + workers);
+    // A TLS, HTTPS or HTTP address, or `doh.sock`: the connections, the listening socket and its
+    // handle. The three TCP kinds accept through the loop of `tcp.rs`, and the socket holds the
+    // same cap, so they share one budget.
+    let tls = server::tcp::MAX_CONNECTIONS + 2;
     // The guard of the sentence above: a TLS listener that grows a socket of its own fails here,
     // and this test then has to count the two kinds apart.
     assert!(tls <= plain, "a TLS address costs more than a plain one");
-    // QUIC addresses, at one socket each: quinn keeps one UDP socket per endpoint.
+    // QUIC addresses, at one socket and its handle each: quinn keeps one UDP socket per endpoint.
     const QUIC_LISTENERS: usize = 4;
+    let quic = 2;
     // Doors of the API, one of `api_listen` and one of `console_listen`: the connections and
     // the listening socket.
     const DOORS: usize = 2;
     let door = api::tcp::CONNECTIONS + 1;
-    let sockets =
-        LISTENERS * plain + QUIC_LISTENERS + DOORS * door + resolver::client::DEFAULT_MAX_SOCKETS;
+    // A revision that replaces every one of them: the new sockets and their handles, and a new
+    // listening socket for each door.
+    let replaced = LISTENERS * 2 * (1 + workers) + QUIC_LISTENERS * quic + DOORS;
+    // The commit starts the new listeners before it stops the old ones, the abort of a task ends
+    // its connections a moment later, and a door drains its own. So for a while the connections
+    // of the new listeners come on top of the old (review SH-C2-003).
+    let reconnected = LISTENERS * server::tcp::MAX_CONNECTIONS + DOORS * api::tcp::CONNECTIONS;
+    // The other files of the process: the databases and their journals, the log, the watch of
+    // the configuration, the runtime, and the management socket with its clients. A count by
+    // hand, with room.
+    const OTHER_FILES: usize = 256;
+    let sockets = LISTENERS * plain
+        + QUIC_LISTENERS * quic
+        + DOORS * door
+        + resolver::client::DEFAULT_MAX_SOCKETS
+        + replaced
+        + reconnected
+        + OTHER_FILES;
+    // The control: a limit of 14,000, above the count without the connections of the new
+    // listeners, is refused.
+    assert!(
+        14_000 <= sockets,
+        "{sockets} descriptors fit a limit of 14000"
+    );
     assert!(
         allowed > sockets,
         "LimitNOFILE is {allowed}, and {LISTENERS} listeners, {QUIC_LISTENERS} QUIC addresses, \
-         {DOORS} doors of the API and the outbound sockets need {sockets}"
+         {DOORS} doors of the API, the outbound sockets, a revision that replaces them all with \
+         their connections and the other files need {sockets}"
     );
 }
 

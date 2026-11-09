@@ -19,6 +19,7 @@ use metrics::counter;
 use tracing::{debug, warn};
 
 pub mod doq;
+pub mod handle;
 pub mod http3;
 pub mod https;
 pub mod proxy;

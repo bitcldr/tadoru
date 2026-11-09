@@ -463,7 +463,8 @@ The fixed 403 of a proxy listener is an HTTP/1.1 response, so it counts as `1.1`
 A QUIC endpoint serves every connection on one UDP socket. So a QUIC address costs one
 descriptor, not the 1000 of a TCP or TLS address. The packaging test, which holds `LimitNOFILE`
 to four listening addresses, counts a QUIC address as one descriptor. `packaging/` needs no new
-number.
+number. Since 11.06 task 11, the socket also has a handle, so a QUIC address costs two
+(`11-console-parity/06-transport-settings.md`).
 
 The memory cost is per connection rather than per descriptor. At 1000 connections and 100 streams
 each, the budget allows 100000 queries in flight. The rate limits of
