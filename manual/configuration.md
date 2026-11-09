@@ -765,7 +765,10 @@ When a UDP query that offered more than 1232 bytes gets no answer within its tim
 UDP query of the same client question offers at most 1232 bytes, to that server and to the next,
 and to the servers that the check of its DNSSEC chain asks. A larger answer then comes back cut, and this server asks again over TCP. So the question costs
 one timeout, 2 seconds of its 3, and it still resolves where the rest of the time holds a query
-and a TCP exchange. A path that loses even 1232 bytes gets no answer that way: the server does not
+and a TCP exchange. Where a server is down and is the only address of its zone, the walk asks it
+once more at 1232, the deadline cuts that wait, and the zone is not marked as failing, so each
+question to that zone waits the whole deadline. At 1232 or less, the zone is marked as failing
+after one timeout, and later questions to it fail at once for about a minute. A path that loses even 1232 bytes gets no answer that way: the server does not
 try 512. Queries over TCP and the encrypted transports keep the setting, because a stream is not
 fragmented, and a setting below 1232 stays as it is. The next question starts again at the
 setting. These start at the setting too: the check of a DNS-01 challenge, the refresh of a stub
