@@ -74,6 +74,10 @@ pub struct Exchange {
     /// by a stream that timed out is such an exchange, and its last error alone said silence
     /// (`02-forwarder-and-cache/05-latency-based-selection.md`).
     pub replied: bool,
+    /// Whether a datagram of this exchange with an OPT record that offered more than 1232 bytes
+    /// got no reply until its deadline. The walk asks such an address once more at 1232 where no
+    /// other address of the zone is left (`11-console-parity/06-transport-settings.md`, task 9c).
+    pub lost_large: bool,
 }
 
 impl Exchange {
@@ -92,6 +96,7 @@ impl Exchange {
             used: Used::default(),
             reply,
             replied: false,
+            lost_large: false,
         }
     }
 
@@ -137,10 +142,12 @@ impl Exchange {
         }
     }
 
-    /// The same, with what `sends` counted as left, and whether it heard a reply.
+    /// The same, with what `sends` counted as left, whether it heard a reply, and whether it lost
+    /// a large datagram.
     fn counted(mut self, sends: &Sends) -> Self {
         self.used = sends.used();
         self.replied = sends.heard();
+        self.lost_large = sends.lost_large.load(Ordering::Relaxed);
         self
     }
 }
@@ -198,6 +205,9 @@ pub struct Sends {
     /// The size that the datagrams of the question offer. The exchange's own where the caller
     /// gives none, and a timeout ends an exchange, so that one changes nothing.
     offer: Offer,
+    /// A datagram of the exchange with an OPT record that offered more than 1232 got no reply,
+    /// which [`Exchange::lost_large`] reports.
+    lost_large: AtomicBool,
 }
 
 impl Default for Sends {
@@ -218,6 +228,7 @@ impl Sends {
             opening: BoundStep::Initial,
             heard: AtomicBool::new(false),
             offer: Offer::default(),
+            lost_large: AtomicBool::new(false),
         }
     }
 
@@ -1289,10 +1300,13 @@ impl UpstreamClient {
                         // dropped. A datagram sent without the record offers 512, and an answer of
                         // that size is not fragmented. A socket error and a reply of any kind are
                         // not a loss.
-                        if matches!(error, UpstreamError::TimedOut { .. })
+                        let lost = matches!(error, UpstreamError::TimedOut { .. })
                             && datagram.edns
-                            && sends.offer.lost(datagram.payload_size)
-                        {
+                            && datagram.payload_size > Offer::FALLBACK;
+                        if lost {
+                            sends.lost_large.store(true, Ordering::Relaxed);
+                        }
+                        if lost && sends.offer.lost(datagram.payload_size) {
                             counter!(PAYLOAD_FALLBACKS).increment(1);
                             tracing::debug!(
                                 server = %address.socket(),
