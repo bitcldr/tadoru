@@ -17,7 +17,7 @@ concurrency:
 jobs:
   check:
     name: test, clippy, fmt
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     env:
       # A warning that only shows up on a developer's machine is a warning
       # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
@@ -96,7 +96,7 @@ jobs:
 
   smoke-fuzz:
     name: smoke fuzz ${{ matrix.crate }}/${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     # `-max_total_time` bounds the search, not a single input. One input that
     # hangs would otherwise sit there until libFuzzer's own 1200 second limit.
     timeout-minutes: 20
