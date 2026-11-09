@@ -266,7 +266,9 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       send a datagram larger than it asked for and amplify by the size of the
       questions it sent. The failure now goes through the same budget as any
       other answer, and is dropped when even that does not fit.
-- [x] CI (`.github/workflows/`). `ci.yml` runs fmt, clippy and the full test
+- [x] CI (`.github/workflows/`). Both jobs in `ci.yml` use a self-hosted runner
+      with the `Linux` and `X64` labels. The runner needs Rustup and the tools
+      that the workflow uses. `ci.yml` runs fmt, clippy and the full test
       suite on a push to `main` and on every pull request, and independently a
       one-minute fuzz per target. A minute is not a
       search: it checks the target still builds and that the committed seeds and
