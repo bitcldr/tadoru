@@ -584,6 +584,19 @@ impl StubWalk {
         deadline: Instant,
         path: &mut crate::Path,
     ) -> Result<Walked, IterationError> {
+        self.resolve_offering(request, deadline, &crate::Offer::default(), path)
+            .await
+    }
+
+    /// [`StubWalk::resolve_traced`], its datagrams offering what `offer`, the state of the client
+    /// question, says. The pipeline shares it with the chase of the reply.
+    pub async fn resolve_offering(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+        offer: &crate::Offer,
+        path: &mut crate::Path,
+    ) -> Result<Walked, IterationError> {
         if !request.question.name.is_subdomain_of(&self.start.apex) {
             return Err(IterationError::OutsideStub {
                 apex: self.start.apex.clone(),
@@ -596,7 +609,10 @@ impl StubWalk {
         // server that does not know EDNS.
         self.unexpired()?;
         self.seed();
-        let walked = self.iteration.resolve_traced(request, deadline, path).await;
+        let walked = self
+            .iteration
+            .resolve_offering(request, deadline, offer, path)
+            .await;
         self.unexpired()?;
         walked
     }

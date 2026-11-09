@@ -762,8 +762,8 @@ restart.
 Above 1232, an answer from upstream can be fragmented on the way, and a fragment can be forged
 into the answer. On a path that drops fragments, an answer larger than the path carries is lost.
 When a UDP query that offered more than 1232 bytes gets no answer within its timeout, each later
-UDP query of the same client question offers at most 1232 bytes, to that server and to the next.
-A larger answer then comes back cut, and this server asks again over TCP. So the question costs
+UDP query of the same client question offers at most 1232 bytes, to that server and to the next,
+and to the servers that the check of its DNSSEC chain asks. A larger answer then comes back cut, and this server asks again over TCP. So the question costs
 one timeout, 2 seconds of its 3, and it still resolves where the rest of the time holds a query
 and a TCP exchange. A path that loses even 1232 bytes gets no answer that way: the server does not
 try 512. Queries over TCP and the encrypted transports keep the setting, because a stream is not

@@ -156,15 +156,17 @@ pub(super) struct Attempt<'a> {
 
 impl<'a> Schedule<'a> {
     /// The schedule of a resolution of `request` over `upstreams`, ending at `until` at the latest
-    /// where there is one, with each query counted in `budget` where there is one. Its [`Cut`] says
-    /// what a probe that `until` cut short does with its claims. The probe of an upstream at rest
-    /// goes out here, before any attempt, and is recorded in `path`.
+    /// where there is one, with each query counted in `budget` where there is one. Each datagram
+    /// offers what `offer`, the state of the client question, says, or the offer of `budget` where
+    /// there is no offer. Its [`Cut`] says what a probe that `until` cut short does with its
+    /// claims. The probe of an upstream at rest goes out here, before any attempt, and is recorded
+    /// in `path`.
     pub(super) async fn start(
         resolution: &'a Resolution,
         request: &'a Request<'a>,
         upstreams: &'a [Upstream],
         health: &'a UpstreamHealth,
-        budget: Option<&'a Budget>,
+        (budget, offer): (Option<&'a Budget>, Option<&Offer>),
         until: Option<(Instant, Cut)>,
         path: &mut Path,
     ) -> Result<Self, UpstreamError> {
@@ -177,10 +179,14 @@ impl<'a> Schedule<'a> {
         }
 
         let started = Instant::now();
-        // The size that the datagrams of the question offer: that of the budget where there is
-        // one, which a walk shares, and a new one otherwise. Read before the probe, so a probe whose
+        // The size that the datagrams of the question offer: the one given, that of the budget
+        // where there is one, which a walk shares, and a new one otherwise. Read before the probe, so a probe whose
         // large datagram is lost starts the fallback of the question too.
-        let offer = budget.map_or_else(Offer::default, |budget| budget.offer().clone());
+        let offer = match (offer, budget) {
+            (Some(offer), _) => offer.clone(),
+            (None, Some(budget)) => budget.offer().clone(),
+            (None, None) => Offer::default(),
+        };
         // The order of the attempts, chosen once: the upstreams that do not rest, the first of them
         // by the latency choice, then the ones at rest. The attempts walk on through it, so a retry
         // still reaches everybody and still starts somewhere other than the attempt that just
@@ -802,7 +808,7 @@ mod tests {
                 &request,
                 &upstreams,
                 &health,
-                None,
+                (None, None),
                 None,
                 &mut path,
             )
