@@ -482,12 +482,22 @@ impl Bound {
 /// address serves both, so no operator reaches this path with one. Review asked
 /// for the guard here as well; this is why it is not.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
+    bind_with(address, BACKLOG)
+}
+
+/// The backlog of a TCP listener where the configuration names none, the `tcp_backlog` of
+/// `node.toml` by default.
+pub const BACKLOG: u32 = 128;
+
+/// [`bind`], with `backlog` connections that wait for the accept. The kernel cuts it at
+/// `net.core.somaxconn` with no word (`11-console-parity/06-transport-settings.md`).
+pub fn bind_with(address: SocketAddr, backlog: u32) -> io::Result<Bound> {
     // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option before the bind.
     let socket = crate::listening_socket(address, socket2::Type::STREAM, socket2::Protocol::TCP)?;
     socket.set_reuse_address(true)?;
     socket.bind(&address.into())?;
-    socket.listen(128)?;
-    let handle = crate::handle::Tcp::of(&socket)?;
+    socket.listen(i32::try_from(backlog).unwrap_or(i32::MAX))?;
+    let handle = crate::handle::Tcp::of(&socket, backlog)?;
     let listener = std::net::TcpListener::from(socket);
     // Tokio requires this of a listener it adopts, and a blocking accept inside
     // the runtime would stop the worker thread it ran on.
@@ -1366,55 +1376,104 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
     }
 
+    /// Whether this host lets a backlog of 8 hold the connections of these tests. A cap of
+    /// `net.core.somaxconn` under 8 cuts it, and the test then says so and skips (review SO-C-006).
+    #[cfg(target_os = "linux")]
+    fn backlog_of_8_fits() -> bool {
+        let fits = crate::handle::somaxconn().is_none_or(|cap| cap >= 8);
+        if !fits {
+            eprintln!("skipped: net.core.somaxconn of this host is under 8");
+        }
+        fits
+    }
+
+    /// Connect `attempts` clients to `bound` one after another, each with its own socket and at
+    /// most `wait`, and keep the ones that connected in `held`. Then count what the queue of the
+    /// server holds: each connection that the accept takes, until none comes for 300 ms, which
+    /// gives a late handshake its time. A client that timed out is closed before the next one
+    /// starts, so its handshake cannot reach the queue later.
+    #[cfg(target_os = "linux")]
+    fn queued(
+        bound: &Bound,
+        attempts: usize,
+        wait: std::time::Duration,
+        held: &mut Vec<std::net::TcpStream>,
+    ) -> usize {
+        use std::time::{Duration, Instant};
+        for _ in 0..attempts {
+            if let Ok(stream) = std::net::TcpStream::connect_timeout(&bound.address(), wait) {
+                held.push(stream);
+            }
+        }
+        let (mut count, mut last, began) = (0, Instant::now(), Instant::now());
+        while last.elapsed() < Duration::from_millis(300)
+            && began.elapsed() < Duration::from_secs(5)
+        {
+            match bound.listener.accept() {
+                Ok(_) => {
+                    count += 1;
+                    last = Instant::now();
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        count
+    }
+
     /// The handle of a bound listener sets the backlog of the socket that listens, with no new
     /// socket. No one accepts while the clients connect, so the queue fills. At a backlog of 1,
-    /// Linux holds two connections and drops the handshakes after them, so fewer than four of four
+    /// Linux holds two connections and drops the handshakes after them, so one to three of four
     /// reach the queue. Raised to 8 through the handle, the same socket queues six of six. The
-    /// server counts what its queue holds (`11-console-parity/06-transport-settings.md`).
+    /// handle says what it asked last (`11-console-parity/06-transport-settings.md`).
     #[cfg(target_os = "linux")]
     #[test]
     fn the_handle_sets_the_backlog_of_the_socket_that_listens() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+        if !backlog_of_8_fits() {
+            return;
+        }
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         assert_eq!(bound.handle().address().unwrap(), bound.address());
+        assert_eq!(bound.handle().backlog(), 128);
         let mut held = Vec::new();
-        let mut connect = |attempts: usize, wait: Duration| {
-            for _ in 0..attempts {
-                if let Ok(stream) = std::net::TcpStream::connect_timeout(&bound.address(), wait) {
-                    held.push(stream);
-                }
-            }
-        };
-        // What the queue holds: each connection that the accept takes, until none comes for a
-        // while, which gives a late handshake its time.
-        let queued = || {
-            let (mut count, mut last, began) = (0, Instant::now(), Instant::now());
-            while last.elapsed() < Duration::from_millis(300)
-                && began.elapsed() < Duration::from_secs(5)
-            {
-                match bound.listener.accept() {
-                    Ok(_) => {
-                        count += 1;
-                        last = Instant::now();
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
-                }
-            }
-            count
-        };
         bound.handle().set_backlog(1).unwrap();
+        assert_eq!(bound.handle().backlog(), 1);
         // Below the first retry of a dropped handshake, one second.
-        connect(4, Duration::from_millis(250));
-        let small = queued();
+        let small = queued(&bound, 4, Duration::from_millis(250), &mut held);
         assert!(
             (1..4).contains(&small),
             "{small} of 4 queued at a backlog of 1"
         );
         bound.handle().set_backlog(8).unwrap();
+        assert_eq!(bound.handle().backlog(), 8);
         // Past the first retry, so a slow handshake still arrives. At a backlog of 1 the third
         // would wait out the whole of it.
-        connect(6, Duration::from_secs(2));
-        assert_eq!(queued(), 6, "at a backlog of 8");
+        let large = queued(&bound, 6, Duration::from_secs(2), &mut held);
+        assert_eq!(large, 6, "at a backlog of 8");
+    }
+
+    /// The backlog of a bind is the first `listen` of the socket: at 1, one to three of four
+    /// connections are queued, and at 8 all four are. The handle says what the bind asked.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_bind_listens_with_the_backlog_asked() {
+        use std::time::Duration;
+        if !backlog_of_8_fits() {
+            return;
+        }
+        for (backlog, wait, counts) in [
+            (1, Duration::from_millis(250), 1..4),
+            (8, Duration::from_secs(2), 4..5),
+        ] {
+            let bound = bind_with("127.0.0.1:0".parse().unwrap(), backlog).unwrap();
+            assert_eq!(bound.handle().backlog(), backlog);
+            let mut held = Vec::new();
+            let count = queued(&bound, 4, wait, &mut held);
+            assert!(
+                counts.contains(&count),
+                "{count} of 4 queued at a backlog of {backlog}"
+            );
+        }
     }
 
     /// A bound listener serves after it is handed to the runtime, so binding
@@ -3408,7 +3467,7 @@ mod tests {
                 listener.set_nonblocking(true).unwrap();
                 socket2::SockRef::from(&listener).listen(8).unwrap();
                 let address = listener.local_addr().unwrap();
-                let handle = crate::handle::Tcp::of(&socket2::SockRef::from(&listener)).unwrap();
+                let handle = crate::handle::Tcp::of(&socket2::SockRef::from(&listener), 8).unwrap();
                 let bound = Bound {
                     address,
                     listener,

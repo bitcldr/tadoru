@@ -475,6 +475,7 @@ of the worker among those of that address, from 0.
 | `dns_udp_datagrams_received_total` | counter | `address`, `worker`             | Datagrams the worker read from its socket                        |
 | `dns_udp_datagrams_dropped_total`  | counter | `address`, `worker`, `reason`   | Datagrams the worker read and dropped: `oversized` for one past 4096 bytes, `proxy_header` for one whose PROXY header was refused, `silent` for one the server answered with silence, and `forged` for one whose source was an IPv4 address in IPv6 form |
 | `dns_udp_kernel_drops_total`       | counter | `address`, `worker`             | Datagrams the kernel dropped for the socket of the worker before the worker saw them, nearly always because its receive queue was full |
+| `dns_udp_socket_buffer_bytes`      | gauge   | `address`, `direction`          | The size of the `receive` or the `send` buffer of the UDP sockets of each DNS listener, in bytes, as the kernel gave it: half the raw value that Linux reports |
 
 A `silent` datagram is most often one that does not read, or one from a client over a rate limit.
 `dns_malformed_packets_total` and `dns_rate_limited_total` say which. A datagram that the kernel

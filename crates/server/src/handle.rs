@@ -13,13 +13,205 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
+
+use metrics::gauge;
+use tracing::warn;
 
 /// One of the two buffers of a UDP socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Receive,
     Send,
+}
+
+impl Direction {
+    /// Both, in the order of the settings.
+    pub const BOTH: [Self; 2] = [Self::Receive, Self::Send];
+
+    /// The label of the gauge.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Receive => "receive",
+            Self::Send => "send",
+        }
+    }
+
+    /// The sysctl that caps an explicit value on Linux.
+    pub fn cap_sysctl(self) -> &'static str {
+        match self {
+            Self::Receive => "net.core.rmem_max",
+            Self::Send => "net.core.wmem_max",
+        }
+    }
+}
+
+/// The buffers that a revision asks for, in bytes in the terms of a setting. `None` keeps the
+/// default of the kernel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Buffers {
+    pub receive: Option<usize>,
+    pub send: Option<usize>,
+}
+
+impl Buffers {
+    /// The defaults of the kernel: no explicit value.
+    pub const KERNEL: Self = Self {
+        receive: None,
+        send: None,
+    };
+
+    /// The size asked for `direction`.
+    pub fn of(self, direction: Direction) -> Option<usize> {
+        match direction {
+            Direction::Receive => self.receive,
+            Direction::Send => self.send,
+        }
+    }
+}
+
+/// What the kernel gave a buffer that a bind or a revision set, read back after the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Given {
+    /// The size asked, or more.
+    Asked(usize),
+    /// Less than asked, because the cap of the kernel is lower.
+    Capped { asked: usize, given: usize },
+    /// A reset that gave back the raw size of the bind.
+    Restored(usize),
+    /// A reset that could not give back the raw size of the bind (decision 425).
+    Unrestored(Reset),
+}
+
+impl Given {
+    /// The size given, in the terms of a setting, which the gauge shows.
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Asked(size) | Self::Restored(size) => *size,
+            Self::Capped { given, .. } => *given,
+            Self::Unrestored(reset) => reset.given(),
+        }
+    }
+
+    /// The warning line of a buffer of `address` that the kernel set otherwise than asked, or
+    /// `None` where it gave what was asked. `cap` is the cap of the kernel of now, where it reads.
+    /// The line of a cut names the sysctl that raises the cap on Linux. The line of a reset names
+    /// it only where half the raw default is above the cap, because an odd default comes back one
+    /// byte short whatever the cap.
+    pub fn warning(
+        &self,
+        address: SocketAddr,
+        direction: Direction,
+        cap: Option<usize>,
+    ) -> Option<String> {
+        let buffer = direction.label();
+        let raise = format!(". Raise {} to give more", direction.cap_sysctl());
+        match self {
+            Self::Asked(_) | Self::Restored(_) => None,
+            Self::Capped { asked, given } => Some(format!(
+                "the {buffer} buffer of the UDP sockets of {address} is {given} bytes, not the \
+                 {asked} asked{}",
+                if cfg!(target_os = "linux") {
+                    raise.as_str()
+                } else {
+                    ""
+                }
+            )),
+            Self::Unrestored(reset) => {
+                let default = from_kernel(reset.raw_default());
+                let capped = cfg!(target_os = "linux") && cap.is_some_and(|cap| default > cap);
+                Some(format!(
+                    "the {buffer} buffer of the UDP sockets of {address} went back to {} bytes \
+                     ({} raw), not the {default} ({} raw) of the bind, because the kernel caps \
+                     and doubles an explicit value{}. Restart the server for the default",
+                    reset.given(),
+                    reset.raw_given(),
+                    reset.raw_default(),
+                    if capped { raise.as_str() } else { "" }
+                ))
+            }
+        }
+    }
+}
+
+/// What a set of one buffer of one socket gave: what the kernel gave, or the error of the call,
+/// which leaves the socket with the size that it had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Given(Given),
+    Failed(String),
+}
+
+impl Outcome {
+    /// The outcome of a call of [`Udp::apply_buffer`].
+    pub fn of(applied: io::Result<Given>) -> Self {
+        match applied {
+            Ok(given) => Self::Given(given),
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
+
+    /// The warning line of this outcome, as [`Given::warning`], and the line of a call that failed.
+    pub fn warning(
+        &self,
+        address: SocketAddr,
+        direction: Direction,
+        cap: Option<usize>,
+    ) -> Option<String> {
+        match self {
+            Self::Given(given) => given.warning(address, direction, cap),
+            Self::Failed(error) => Some(format!(
+                "the {} buffer of a UDP socket of {address} did not change, and keeps its size: \
+                 {error}",
+                direction.label()
+            )),
+        }
+    }
+}
+
+/// The outcomes of the two buffers of one socket, in the order of [`Direction::BOTH`], `None` for
+/// a buffer that nothing set.
+pub type Applied = [Option<Outcome>; 2];
+
+/// The warning lines of the sockets of `address`, one per socket in `applied`: every line once,
+/// in order, so the workers that got the same say it once and one that got another says so.
+pub fn warnings(address: SocketAddr, applied: &[Applied]) -> Vec<String> {
+    let caps = Direction::BOTH.map(cap);
+    let mut lines = Vec::new();
+    for socket in applied {
+        for ((direction, cap), outcome) in Direction::BOTH.into_iter().zip(caps).zip(socket) {
+            if let Some(line) = outcome
+                .as_ref()
+                .and_then(|outcome| outcome.warning(address, direction, cap))
+                && !lines.contains(&line)
+            {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+/// Write the lines of [`warnings`].
+pub fn warn_buffers(address: SocketAddr, applied: &[Applied]) {
+    for line in warnings(address, applied) {
+        warn!("{line}");
+    }
+}
+
+/// The cap of an explicit buffer on Linux, `net.core.rmem_max` or `wmem_max`, or `None` where it
+/// does not read, as outside Linux.
+pub fn cap(direction: Direction) -> Option<usize> {
+    let name = match direction {
+        Direction::Receive => "rmem_max",
+        Direction::Send => "wmem_max",
+    };
+    std::fs::read_to_string(format!("/proc/sys/net/core/{name}"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The raw sizes of the two buffers that the kernel gave a UDP socket before any explicit value.
@@ -113,6 +305,34 @@ impl Udp {
         })
     }
 
+    /// Set the buffer to `asked`, or back to its default where `asked` is `None`, and answer what
+    /// the kernel gave.
+    pub fn apply_buffer(&self, direction: Direction, asked: Option<usize>) -> io::Result<Given> {
+        let Some(asked) = asked else {
+            let reset = self.reset_buffer(direction)?;
+            return Ok(match reset.restored() {
+                true => Given::Restored(reset.given()),
+                false => Given::Unrestored(reset),
+            });
+        };
+        let given = self.set_buffer(direction, asked)?;
+        Ok(match given < asked {
+            true => Given::Capped { asked, given },
+            false => Given::Asked(given),
+        })
+    }
+
+    /// Set the gauge of `address` to the size of each buffer of this socket now. A caller passes
+    /// the first socket of an address, which speaks for its workers, after a commit and once the
+    /// recorder of the metrics runs.
+    pub fn publish_buffers(&self, address: SocketAddr) {
+        for direction in Direction::BOTH {
+            if let Ok(size) = self.buffer(direction) {
+                publish(address, direction, size);
+            }
+        }
+    }
+
     fn raw_buffer(&self, direction: Direction) -> io::Result<usize> {
         match direction {
             Direction::Receive => self.socket.recv_buffer_size(),
@@ -172,13 +392,16 @@ impl Reset {
 #[derive(Clone, Debug)]
 pub struct Tcp {
     socket: Arc<socket2::Socket>,
+    /// The backlog that the last `listen` asked for, which the kernel cannot give back.
+    backlog: Arc<AtomicU32>,
 }
 
 impl Tcp {
-    /// A handle on `socket`.
-    pub(crate) fn of(socket: &socket2::Socket) -> io::Result<Self> {
+    /// A handle on `socket`, which listens with `backlog` already.
+    pub(crate) fn of(socket: &socket2::Socket, backlog: u32) -> io::Result<Self> {
         Ok(Self {
             socket: Arc::new(socket.try_clone()?),
+            backlog: Arc::new(AtomicU32::new(backlog)),
         })
     }
 
@@ -186,6 +409,7 @@ impl Tcp {
     pub fn downgrade(&self) -> WeakTcp {
         WeakTcp {
             socket: Arc::downgrade(&self.socket),
+            backlog: Arc::clone(&self.backlog),
         }
     }
 
@@ -194,12 +418,21 @@ impl Tcp {
         local_address(&self.socket)
     }
 
+    /// The backlog that the last `listen` of the socket asked for. The kernel can cut it with no
+    /// word, and it cannot be read back, so this is what the server asked rather than what the
+    /// kernel gives.
+    pub fn backlog(&self) -> u32 {
+        self.backlog.load(Ordering::Relaxed)
+    }
+
     /// Set how many connections wait for the accept. A second `listen` on a socket that listens
     /// sets its backlog again. The kernel caps the value with no word, at `net.core.somaxconn` on
-    /// Linux, and the backlog cannot be read back.
+    /// Linux.
     pub fn set_backlog(&self, backlog: u32) -> io::Result<()> {
         self.socket
-            .listen(i32::try_from(backlog).unwrap_or(i32::MAX))
+            .listen(i32::try_from(backlog).unwrap_or(i32::MAX))?;
+        self.backlog.store(backlog, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -207,6 +440,7 @@ impl Tcp {
 #[derive(Clone, Debug)]
 pub struct WeakTcp {
     socket: Weak<socket2::Socket>,
+    backlog: Arc<AtomicU32>,
 }
 
 impl WeakTcp {
@@ -214,8 +448,39 @@ impl WeakTcp {
     pub fn upgrade(&self) -> Option<Tcp> {
         Some(Tcp {
             socket: self.socket.upgrade()?,
+            backlog: Arc::clone(&self.backlog),
         })
     }
+}
+
+/// The gauge of a buffer of `address`.
+fn publish(address: SocketAddr, direction: Direction, size: usize) {
+    #[allow(clippy::cast_precision_loss)]
+    gauge!(
+        crate::telemetry::UDP_SOCKET_BUFFER,
+        "address" => address.to_string(),
+        "direction" => direction.label()
+    )
+    .set(size as f64);
+}
+
+/// The cap of a backlog on Linux, `net.core.somaxconn`, or `None` where it does not read.
+pub fn somaxconn() -> Option<u32> {
+    std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The warning line of a backlog over the cap of the kernel, which cuts it with no word, or `None`
+/// where the cap does not read or the backlog is under it.
+pub fn backlog_warning(backlog: u32, somaxconn: Option<u32>) -> Option<String> {
+    let cap = somaxconn.filter(|cap| backlog > *cap)?;
+    Some(format!(
+        "the backlog of the TCP listeners is {backlog}, and the kernel cuts it to {cap}. Raise \
+         net.core.somaxconn to give more"
+    ))
 }
 
 /// The local address of `socket`, which is always an IP address on a listener of DNS.
@@ -246,18 +511,9 @@ fn from_kernel(raw: usize) -> usize {
 pub(crate) mod testing {
     use super::Direction;
 
-    /// The cap of an explicit buffer, `net.core.rmem_max` or `wmem_max`, or `None` where it does
-    /// not read, as outside Linux.
+    /// The cap of an explicit buffer of this host.
     pub(crate) fn cap(direction: Direction) -> Option<usize> {
-        let name = match direction {
-            Direction::Receive => "rmem_max",
-            Direction::Send => "wmem_max",
-        };
-        std::fs::read_to_string(format!("/proc/sys/net/core/{name}"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        super::cap(direction)
     }
 
     /// The smallest request that the tests make, in the terms of a setting. Linux keeps a buffer
@@ -491,6 +747,163 @@ mod tests {
         }
     }
 
+    /// A size under the cap reads back as asked, and gives no warning. A size over the cap reads
+    /// back as the cap, and its warning names the address, both sizes and, on Linux, the sysctl that
+    /// raises the cap.
+    #[test]
+    fn a_buffer_over_the_cap_warns_with_its_sysctl() {
+        let address: SocketAddr = "192.0.2.1:53".parse().unwrap();
+        for direction in BOTH {
+            let socket = bound_udp();
+            let handle = Udp::of(&socket).unwrap();
+            if let Some(asked) = request_unlike(handle.buffer(direction).unwrap(), direction) {
+                let given = handle.apply_buffer(direction, Some(asked)).unwrap();
+                assert_eq!(given, Given::Asked(asked), "{direction:?}");
+                assert_eq!(given.warning(address, direction, cap(direction)), None);
+            }
+            let Some(cap) = cap(direction).filter(|cap| *cap >= super::testing::FLOOR) else {
+                continue;
+            };
+            let given = handle.apply_buffer(direction, Some(cap + 4096)).unwrap();
+            assert_eq!(
+                given,
+                Given::Capped {
+                    asked: cap + 4096,
+                    given: cap
+                },
+                "{direction:?}"
+            );
+            let warning = given.warning(address, direction, Some(cap)).unwrap();
+            for part in [
+                "192.0.2.1:53".to_owned(),
+                cap.to_string(),
+                (cap + 4096).to_string(),
+                direction.cap_sysctl().to_owned(),
+            ] {
+                assert!(warning.contains(&part), "{part} is not in: {warning}");
+            }
+        }
+        assert_eq!(Direction::Receive.cap_sysctl(), "net.core.rmem_max");
+        assert_eq!(Direction::Send.cap_sysctl(), "net.core.wmem_max");
+    }
+
+    /// A reset that gives the raw size of the bind back says nothing, and one that cannot writes
+    /// both sizes in the terms of the setting with the raw ones beside them. It names the sysctl
+    /// only where half the raw default is above the cap, and not for an odd default under it
+    /// (review SO-A-004). The host keeps its sysctls, so the outcomes are built by hand.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reset_that_does_not_restore_warns_with_both_sizes() {
+        let address: SocketAddr = "192.0.2.1:53".parse().unwrap();
+        let restored = Given::Restored(106_496);
+        assert_eq!(
+            restored.warning(address, Direction::Receive, Some(212_992)),
+            None
+        );
+        assert_eq!(restored.size(), 106_496);
+        let odd = Given::Unrestored(Reset {
+            default: 212_993,
+            given: 212_992,
+        });
+        assert_eq!(odd.size(), 106_496);
+        let warning = odd
+            .warning(address, Direction::Send, Some(212_992))
+            .unwrap();
+        for part in [
+            "192.0.2.1:53",
+            "106496 bytes (212992 raw)",
+            "106496 (212993 raw)",
+            "send",
+            "Restart",
+        ] {
+            assert!(warning.contains(part), "{part} is not in: {warning}");
+        }
+        assert!(
+            !warning.contains("net.core"),
+            "an odd default named a sysctl: {warning}"
+        );
+        let capped = Given::Unrestored(Reset {
+            default: 1_048_576,
+            given: 131_072,
+        });
+        let warning = capped
+            .warning(address, Direction::Receive, Some(65_536))
+            .unwrap();
+        for part in [
+            "65536 bytes (131072 raw)",
+            "524288 (1048576 raw)",
+            "net.core.rmem_max",
+        ] {
+            assert!(warning.contains(part), "{part} is not in: {warning}");
+        }
+    }
+
+    /// The lines of the workers of one address: each line once, so workers that got the same say
+    /// it once, and a worker whose call failed while the first one's did not says so (review
+    /// SO-C-003).
+    #[test]
+    fn every_worker_that_differs_has_its_line() {
+        let address: SocketAddr = "192.0.2.1:53".parse().unwrap();
+        let capped = Some(Outcome::Given(Given::Capped {
+            asked: 4_194_304,
+            given: 212_992,
+        }));
+        let failed = Some(Outcome::Failed(String::from("Operation not permitted")));
+        let asked = Some(Outcome::Given(Given::Asked(65_536)));
+        // Three workers that the cap cut alike: one line.
+        let alike: Vec<Applied> = (0..3).map(|_| [capped.clone(), None]).collect();
+        assert_eq!(warnings(address, &alike).len(), 1);
+        // The first is fine and the second fails: the failure is the line.
+        let lines = warnings(address, &[[asked.clone(), None], [failed.clone(), None]]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Operation not permitted"), "{lines:?}");
+        assert!(lines[0].contains("receive"), "{lines:?}");
+        // A cut and a failure: both, in order.
+        let lines = warnings(address, &[[capped, None], [failed, None]]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("212992"), "{lines:?}");
+        // What was asked gives no line.
+        assert!(warnings(address, &[[asked.clone(), asked]]).is_empty());
+    }
+
+    /// A reset through `apply_buffer` gives the default back where the host can, as a reset does.
+    #[test]
+    fn an_absent_buffer_gives_back_the_default() {
+        let socket = bound_udp();
+        let before = raw(&socket, Direction::Receive);
+        let handle = Udp::of(&socket).unwrap();
+        let Some(asked) = request_unlike(
+            handle.buffer(Direction::Receive).unwrap(),
+            Direction::Receive,
+        ) else {
+            return;
+        };
+        handle
+            .apply_buffer(Direction::Receive, Some(asked))
+            .unwrap();
+        let given = handle.apply_buffer(Direction::Receive, None).unwrap();
+        match given {
+            Given::Restored(size) => {
+                assert_eq!(size, from_kernel(before));
+                assert_eq!(raw(&socket, Direction::Receive), before);
+            }
+            Given::Unrestored(reset) => assert_eq!(reset.raw_default(), before),
+            other => panic!("a reset gave {other:?}"),
+        }
+    }
+
+    /// A backlog over `net.core.somaxconn` warns with the sysctl and the cut, and one under it or a
+    /// cap that does not read says nothing.
+    #[test]
+    fn a_backlog_over_somaxconn_warns_with_its_sysctl() {
+        let warning = backlog_warning(4096, Some(128)).unwrap();
+        for part in ["4096", "128", "net.core.somaxconn"] {
+            assert!(warning.contains(part), "{part} is not in: {warning}");
+        }
+        assert_eq!(backlog_warning(128, Some(128)), None);
+        assert_eq!(backlog_warning(4096, None), None);
+    }
+
     /// A handle keeps the socket open, and a weak one does not: the port is held until the last
     /// handle drops, and a weak handle then has nothing to upgrade.
     #[test]
@@ -524,7 +937,7 @@ mod tests {
                 .unwrap();
         socket.bind(&address.into()).unwrap();
         socket.listen(8).unwrap();
-        let handle = Tcp::of(&socket).unwrap();
+        let handle = Tcp::of(&socket, 8).unwrap();
         let weak = handle.downgrade();
         let address = handle.address().unwrap();
         drop(socket);

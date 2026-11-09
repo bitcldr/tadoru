@@ -176,6 +176,23 @@ impl Tally {
             })
     }
 
+    /// The value of the gauge `name` with exactly the labels `labels`, in their order.
+    pub(crate) fn gauge_of(&self, name: &str, labels: &[(&str, &str)]) -> f64 {
+        let gauges = match self.gauges.lock() {
+            Ok(gauges) => gauges,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let labels: Vec<String> = labels
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        gauges
+            .get(&format!("{name}{{{}}}", labels.join(",")))
+            .map_or(0.0, |gauge| {
+                f64::from_bits(gauge.load(std::sync::atomic::Ordering::Relaxed))
+            })
+    }
+
     /// The value of the gauge `name`, which has no label.
     pub(crate) fn unlabelled_gauge(&self, name: &str) -> f64 {
         let gauges = match self.gauges.lock() {

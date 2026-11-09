@@ -18,3 +18,9 @@ pub const TLS_SESSIONS_STORED: &str = "dns_tls_sessions_stored";
 /// get no ticket and the next connection of each client makes a full handshake. A key needs random
 /// octets from the system, so a count here is a machine that cannot give them.
 pub const QUIC_TICKET_KEY_FAILURES: &str = "dns_quic_ticket_key_failures_total";
+
+/// The size of a buffer of the UDP sockets of a DNS listener, in bytes, by `address` and by
+/// `direction`, `receive` or `send`: what the kernel gave, read back when the server publishes it
+/// (`11-console-parity/06-transport-settings.md`). On Linux that is half the raw value that the
+/// kernel reports.
+pub const UDP_SOCKET_BUFFER: &str = "dns_udp_socket_buffer_bytes";
