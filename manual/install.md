@@ -151,6 +151,29 @@ finishes it at its start.
 `tadoru health` says whether it is serving. The two answer different questions: a process that
 is up and a server that answers are not the same thing.
 
+### The buffers of the kernel
+
+`udp_receive_buffer_kib`, `udp_send_buffer_kib` and `tcp_backlog` of `node.toml` ask the kernel for
+larger buffers and a longer queue ([Configuration](configuration.md#the-backlog-and-the-udp-buffers)).
+The kernel caps each, and the unit has no right to pass the caps, so raise them on the host. The
+server writes a warning that names the sysctl where a cap cut a setting.
+
+| Sysctl               | Caps                     | Default of Linux               |
+| -------------------- | ------------------------ | ------------------------------ |
+| `net.core.rmem_max`  | `udp_receive_buffer_kib` | 208 KiB                        |
+| `net.core.wmem_max`  | `udp_send_buffer_kib`    | 208 KiB                        |
+| `net.core.somaxconn` | `tcp_backlog`            | 4096, and 128 before Linux 5.4 |
+
+The buffer caps are in bytes. For a receive buffer of 4 MiB:
+
+```bash
+echo 'net.core.rmem_max = 4194304' | sudo tee /etc/sysctl.d/60-tadoru.conf
+sudo sysctl --system
+```
+
+Then restart the server, so each socket asks again. A revision asks again only where it changes
+the setting. A container shares these caps with its host, so set them on the host.
+
 ### When there is a release
 
 There is no release yet, so the two ways above build the binary. A release will be a tarball and

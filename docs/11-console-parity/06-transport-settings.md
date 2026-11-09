@@ -434,6 +434,53 @@ What task 11 built:
   descriptors after its preflight and its commit, a revision that replaces it holds 16, and 8
   again after its commit (review SH-A-006).
 
+What task 12 built:
+
+- `config::Node` reads `tcp_backlog`, 16 to 4096 and 128 by default, and `udp_receive_buffer_kib`
+  and `udp_send_buffer_kib`, 64 to 65536 KiB and absent by default, with their rules in
+  `Node::RULES` and their blocks in the default `node.toml`. `udp_receive_buffer_bytes` and
+  `udp_send_buffer_bytes` give each in bytes.
+- `server::handle::Buffers` holds the two sizes that a revision asks for. `Udp::apply_buffer` sets
+  one, or resets it where the size is `None`, and answers a `Given`: the size asked, a size that
+  the cap cut, the default given back, or a reset that could not give it back. `Outcome` holds a
+  `Given` or the error of the call. `handle::warnings` writes the lines of the sockets of one
+  address: each line once, so the workers that got the same say it once, and a worker that got
+  another outcome or an error says so (review SO-C-003). The line of a cut names the sysctl on
+  Linux. The line of a reset gives both sizes in the terms of the setting, with the raw ones beside
+  them, and names the sysctl only where half the raw default is above the cap of now (review
+  SO-A-004). `handle::backlog_warning` writes the line of a backlog over `net.core.somaxconn`,
+  which `handle::somaxconn` reads.
+- At the bind, `udp::bind_all_with` and `quic::bind_with` set the buffers that the revision names
+  after the handle and before the bind, and keep what each socket got in the bound sockets. A
+  buffer that the revision does not name gets no call. `tcp::bind_with` listens with the backlog of
+  the revision. `Listeners::bind_checked` binds DoT, DoH and `http_listen` through it too, in
+  place of `tls::bind` and `https::bind`, which keep the default of 128. The old binds keep the
+  defaults for their callers.
+- The bind writes no line and no gauge. `Listeners::commit` writes the lines of each address that
+  it serves for the first time, from what its bind kept, and sets its gauge from its first UDP
+  socket, `Udp::publish_buffers`, after the address entered the running set. So a candidate that
+  never commits says nothing (review SO-C-002).
+- The start commits its first revision before the recorder of metrics runs. So
+  `Listeners::publish_buffers` sets the gauge of each address again, and `Reload::commit` calls it
+  where it installs the recorder, beside `publish_sessions` (review SO-C-001).
+- The design said "each served socket whose value changed". `Listeners` keeps the options of the
+  last commit. A commit compares its own with them, and applies each change to each listener that
+  served before it, with a handle that it upgrades for the call alone, then writes the lines of
+  all its workers and sets the gauge. An address that the revision binds took its options at the
+  bind. `backlog_line` decides the line of `net.core.somaxconn`: at the first commit, and at a
+  commit whose backlog differs from the one before.
+- `handle::Tcp::backlog` gives the backlog that the last `listen` of a socket asked for, because
+  the kernel cannot give it back. A test sets `tcp_backlog` at the bind and changes and removes it
+  by revisions, and reads it on plain TCP, DoT, DoH and `http_listen` (review SO-C-005). The tests
+  of `server::tcp` hold that the first `listen` and the second reach the kernel, by the connections
+  that the queue takes, and skip where `net.core.somaxconn` is under 8 (review SO-C-006).
+- The tests read the buffers back through the handles of the running listeners. A test sets both
+  buffers on a plain address of two workers, DoQ and HTTP/3, and removes them: each socket reads
+  back the size asked, then the default of the kernel or the cap of the host where that is lower,
+  the gauge of each address follows, and no socket is bound again (review SO-C-004).
+- The gauge of an address that a revision removes keeps its last value until a restart. The
+  facade of metrics has no removal. `manual/observability.md` says so.
+
 ### A listener on a device (decision 316)
 
 An entry of `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` or `http3_listen`
@@ -1139,7 +1186,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       explicit value. No setting. The test of the descriptors of the unit counts the handles. Tests:
       the sockets of today are the same, and a buffer set on a bound socket reads back. A reset to
       the kept default reads back the default. [about 300]
-- [ ] 12. `config`, `server` and `tadoru`: `tcp_backlog`, `udp_receive_buffer_kib` and
+- [x] 12. `config`, `server` and `tadoru`: `tcp_backlog`, `udp_receive_buffer_kib` and
       `udp_send_buffer_kib`, at the bind and at the commit, with the warning lines and the gauge.
       `manual/configuration.md`, `manual/observability.md` and `manual/install.md` for the sysctls.
       Tests:

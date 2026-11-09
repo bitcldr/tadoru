@@ -178,6 +178,34 @@ These keep waits of their own: the PROXY header of a load balancer and the TLS h
 seconds each, DNS over HTTPS, and DNS over QUIC and HTTP/3, whose streams keep 10 seconds to read
 and to write.
 
+### The backlog and the UDP buffers
+
+Three settings set options of the sockets of each DNS listener. A revision applies them to the
+sockets that serve, with no restart, and an address that a revision adds takes them at its bind.
+
+| Setting                  | Default            | Range           | What it does                                                         |
+| ------------------------ | ------------------ | --------------- | -------------------------------------------------------------------- |
+| `tcp_backlog`            | `128`              | 16 to 4096      | Connections that wait for the accept of each TCP listener of DNS      |
+| `udp_receive_buffer_kib` | The kernel default | 64 to 65536 KiB | The receive buffer of each UDP socket of a DNS listener               |
+| `udp_send_buffer_kib`    | The kernel default | 64 to 65536 KiB | The send buffer of each UDP socket of a DNS listener                  |
+
+`tcp_backlog` applies to `listen`, `tls_listen`, `https_listen` and `http_listen`. Past it, the
+kernel drops a new handshake and the client sends it again. `quic_backlog` stays the backlog of
+QUIC. The kernel cuts the backlog at `net.core.somaxconn` with no word, so the server writes a
+warning where the setting is higher.
+
+The buffers apply to each UDP worker of `listen`, and to the sockets of `quic_listen` and
+`http3_listen`. A burst of queries larger than the receive buffer is dropped by the kernel, and
+`dns_udp_kernel_drops_total` counts it. The kernel caps each buffer at `net.core.rmem_max` or
+`net.core.wmem_max`. Where it gives less than the setting, the server writes a warning that names
+the sysctl, and the socket keeps the size it got. [Install](install.md#the-buffers-of-the-kernel)
+says how to raise the caps. `dns_udp_socket_buffer_bytes` shows the size of each buffer.
+
+Remove a buffer setting to give each socket back the default of the kernel. On Linux the kernel
+gives an explicit size another way than its default, so where the default is odd, or more than
+twice the cap of now, the socket gets a size near the default, and the server writes a warning
+with both. A restart gives the default exactly.
+
 ### DNS over TLS
 
 Three settings turn on DNS over TLS, which a phone set to use this server as its Private DNS

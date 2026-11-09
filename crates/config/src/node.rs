@@ -153,6 +153,9 @@ pub struct Node {
     tcp_idle_timeout_seconds: u32,
     tcp_read_timeout_seconds: u32,
     tcp_write_timeout_seconds: u32,
+    tcp_backlog: u32,
+    udp_receive_buffer_kib: Option<u32>,
+    udp_send_buffer_kib: Option<u32>,
     tls_server_name: Option<dns_proto::Name<'static>>,
     advertise_encrypted: bool,
     recursion: tadoru_core::Recursion,
@@ -353,6 +356,23 @@ impl Node {
         std::time::Duration::from_secs(u64::from(self.tcp_write_timeout_seconds))
     }
 
+    /// How many connections wait for the accept of each TCP listener of DNS.
+    pub fn tcp_backlog(&self) -> u32 {
+        self.tcp_backlog
+    }
+
+    /// The receive buffer of each UDP socket of a DNS listener, in bytes, or `None` for the default
+    /// of the kernel.
+    pub fn udp_receive_buffer_bytes(&self) -> Option<usize> {
+        self.udp_receive_buffer_kib.map(kib_bytes)
+    }
+
+    /// The send buffer of each UDP socket of a DNS listener, in bytes, or `None` for the default of
+    /// the kernel.
+    pub fn udp_send_buffer_bytes(&self) -> Option<usize> {
+        self.udp_send_buffer_kib.map(kib_bytes)
+    }
+
     /// The host name that this node names as the target of its encrypted endpoints, at
     /// `_dns.resolver.arpa` (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`).
     /// `None` where the file names none.
@@ -538,6 +558,13 @@ impl Node {
     /// which one slow client holds a place of the listener for long.
     const TCP_STEP_SECONDS: (u32, u32) = (1, 60);
 
+    /// Connections that wait for the accept of a TCP listener: the range of `quic_backlog`.
+    const TCP_BACKLOG: (u32, u32) = (16, 4_096);
+
+    /// KiB of a UDP buffer. 64 KiB is under the default of every kernel, and 64 MiB a burst of
+    /// about 40,000 full datagrams.
+    const UDP_BUFFER_KIB: (u32, u32) = (64, 65_536);
+
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
     /// Three settings can wait for a restart (`10-web-console/03-settings-forms.md`). The
@@ -604,6 +631,9 @@ impl Node {
             "tcp_write_timeout_seconds",
             &[between(Self::TCP_STEP_SECONDS)],
         ),
+        Rule::of("tcp_backlog", &[between(Self::TCP_BACKLOG)]),
+        Rule::of("udp_receive_buffer_kib", &[between(Self::UDP_BUFFER_KIB)]),
+        Rule::of("udp_send_buffer_kib", &[between(Self::UDP_BUFFER_KIB)]),
         Rule::of("tls_server_name", &[]),
         Rule::of("advertise_encrypted", &[]),
         Rule::of("allow_recursion", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
@@ -883,6 +913,17 @@ impl Node {
             defaults.tcp_write_timeout_seconds,
             Self::TCP_STEP_SECONDS,
         )?;
+        let tcp_backlog = match raw.tcp_backlog {
+            None => defaults.tcp_backlog,
+            Some(backlog) => check::in_range(file, "tcp_backlog", backlog, Self::TCP_BACKLOG, "")?,
+        };
+        let buffer = |setting: &str, value: Option<u32>| {
+            value
+                .map(|kib| check::in_range(file, setting, kib, Self::UDP_BUFFER_KIB, " KiB"))
+                .transpose()
+        };
+        let udp_receive_buffer_kib = buffer("udp_receive_buffer_kib", raw.udp_receive_buffer_kib)?;
+        let udp_send_buffer_kib = buffer("udp_send_buffer_kib", raw.udp_send_buffer_kib)?;
         let tls_server_name = match raw.tls_server_name {
             None => defaults.tls_server_name,
             Some(text) => Some(server_name(file, &text)?),
@@ -1188,6 +1229,9 @@ impl Node {
             tcp_idle_timeout_seconds,
             tcp_read_timeout_seconds,
             tcp_write_timeout_seconds,
+            tcp_backlog,
+            udp_receive_buffer_kib,
+            udp_send_buffer_kib,
             tls_server_name,
             advertise_encrypted: raw
                 .advertise_encrypted
@@ -1248,6 +1292,11 @@ impl Default for Node {
             tcp_idle_timeout_seconds: 10,
             tcp_read_timeout_seconds: 10,
             tcp_write_timeout_seconds: 10,
+            // The `listen(128)` of `server/src/tcp.rs` before the setting.
+            tcp_backlog: 128,
+            // The defaults of the kernel, as before the settings.
+            udp_receive_buffer_kib: None,
+            udp_send_buffer_kib: None,
             // No host name, so no endpoint is named until the operator names one.
             tls_server_name: None,
             // A node with a host name and an encrypted listener wants clients to use them.
@@ -1310,6 +1359,11 @@ impl Default for Node {
             log_format: crate::LogFormat::Text,
         }
     }
+}
+
+/// The bytes of a buffer of `kib` KiB, as the socket asks for it.
+fn kib_bytes(kib: u32) -> usize {
+    usize::try_from(kib).map_or(usize::MAX, |kib| kib.saturating_mul(1024))
 }
 
 /// The names a time client asks for, each read as a name and not one that covers every name.
@@ -2135,6 +2189,9 @@ impl From<&Node> for raw::Node {
             tcp_idle_timeout_seconds: Some(node.tcp_idle_timeout_seconds),
             tcp_read_timeout_seconds: Some(node.tcp_read_timeout_seconds),
             tcp_write_timeout_seconds: Some(node.tcp_write_timeout_seconds),
+            tcp_backlog: Some(node.tcp_backlog),
+            udp_receive_buffer_kib: node.udp_receive_buffer_kib,
+            udp_send_buffer_kib: node.udp_send_buffer_kib,
             // Written with no final dot, which is how the file says it.
             tls_server_name: node
                 .tls_server_name
@@ -3216,6 +3273,9 @@ mod tests {
             ("tcp_idle_timeout_seconds", 0, 301),
             ("tcp_read_timeout_seconds", 0, 61),
             ("tcp_write_timeout_seconds", 0, 61),
+            ("tcp_backlog", 15, 4097),
+            ("udp_receive_buffer_kib", 63, 65537),
+            ("udp_send_buffer_kib", 63, 65537),
         ] {
             refused(&format!("{setting} = {low}"), setting);
             refused(&format!("{setting} = {high}"), setting);
@@ -3227,6 +3287,9 @@ mod tests {
             ("tcp_idle_timeout_seconds", 1, 300),
             ("tcp_read_timeout_seconds", 1, 60),
             ("tcp_write_timeout_seconds", 1, 60),
+            ("tcp_backlog", 16, 4096),
+            ("udp_receive_buffer_kib", 64, 65536),
+            ("udp_send_buffer_kib", 64, 65536),
         ] {
             assert!(parse(&format!("{setting} = {low}")).is_ok(), "{setting}");
             assert!(parse(&format!("{setting} = {high}")).is_ok(), "{setting}");
@@ -4498,6 +4561,9 @@ mod tests {
         "tcp_idle_timeout_seconds = 20",
         "tcp_read_timeout_seconds = 5",
         "tcp_write_timeout_seconds = 15",
+        "tcp_backlog = 512",
+        "udp_receive_buffer_kib = 4096",
+        "udp_send_buffer_kib = 1024",
         "tls_server_name = \"dns.example.net\"",
         "advertise_encrypted = false",
         "allow_recursion = [\"10.0.0.0/8\"]",

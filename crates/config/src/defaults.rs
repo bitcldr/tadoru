@@ -273,6 +273,24 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # tcp_write_timeout_seconds = 10
 
+#: How many connections wait for the accept of each TCP listener of DNS: plain
+#: TCP, DNS over TLS, DNS over HTTPS and http_listen. Past it the kernel drops a
+#: new handshake, and the client tries again. The kernel cuts it at
+#: net.core.somaxconn with no word. 16 to 4096.
+
+# tcp_backlog = 128
+
+#: The receive and the send buffer of each UDP socket of a DNS listener, in KiB:
+#: each worker of listen, and the sockets of quic_listen and http3_listen. A
+#: burst larger than the receive buffer is dropped by the kernel, and
+#: dns_udp_kernel_drops_total counts it. The kernel caps them at
+#: net.core.rmem_max and net.core.wmem_max, and the server writes a warning
+#: where it gave less. 64 to 65536. None by default, so the settings are not
+#: written below, and each socket keeps the default of the kernel. For example:
+#:
+#:     udp_receive_buffer_kib = 4096
+#:     udp_send_buffer_kib = 1024
+
 #: The host name that a client reaches the encrypted listeners of this node by.
 #: A client that asks plain DNS for _dns.resolver.arpa gets the encrypted
 #: endpoints of this node, with this name, and can move to them.
@@ -1753,10 +1771,10 @@ mod tests {
         // added to a raw type and left `None` in `From` never reaches the text,
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
-        // `tls_certificate_file`, `tls_private_key_file` and `tls_server_name` are not among the
-        // 43, for the reason `root_hints` gives below: they have no default, so the file names them
+        // `tls_certificate_file`, `tls_private_key_file`, `tls_server_name` and the two UDP
+        // buffers are not among the 44, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 43);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 44);
         // `root_hints` is not among the 46. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
@@ -1937,10 +1955,15 @@ mod tests {
         // value, as `ns_ttl = 86400` and `forwarder_retries = 1`, and that paragraph is the one to
         // read.
         let without_line = |file: ConfigFile, setting: &str| {
-            (matches!(file, ConfigFile::Server)
-                && ["ns_ttl", "forwarder_timeout_ms", "forwarder_retries"].contains(&setting))
-            .then(|| prose_naming(file.default_text(), setting))
-            .flatten()
+            let named = match file {
+                ConfigFile::Server => &["ns_ttl", "forwarder_timeout_ms", "forwarder_retries"][..],
+                ConfigFile::Node => &["udp_receive_buffer_kib", "udp_send_buffer_kib"][..],
+                _ => &[][..],
+            };
+            named
+                .contains(&setting)
+                .then(|| prose_naming(file.default_text(), setting))
+                .flatten()
         };
         for (file, ranges) in files {
             for (setting, low, high) in ranges {

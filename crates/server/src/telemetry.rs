@@ -20,7 +20,9 @@ pub const TLS_SESSIONS_STORED: &str = "dns_tls_sessions_stored";
 pub const QUIC_TICKET_KEY_FAILURES: &str = "dns_quic_ticket_key_failures_total";
 
 /// The size of a buffer of the UDP sockets of a DNS listener, in bytes, by `address` and by
-/// `direction`, `receive` or `send`: what the kernel gave, read back when the server publishes it
+/// `direction`, `receive` or `send`: what the kernel gave, read back at the commit that serves an
+/// address, at each that changes its buffers and when the recorder starts, in the terms of the
+/// settings `udp_receive_buffer_kib` and `udp_send_buffer_kib`
 /// (`11-console-parity/06-transport-settings.md`). On Linux that is half the raw value that the
-/// kernel reports.
+/// kernel reports. An address that a revision removes keeps its last value.
 pub const UDP_SOCKET_BUFFER: &str = "dns_udp_socket_buffer_bytes";

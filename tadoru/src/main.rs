@@ -2745,6 +2745,9 @@ impl Reload {
                 let _ = self.metrics.set(address);
                 // The stores of sessions served before the recorder ran, so they show again.
                 self.listeners.publish_sessions();
+                // The buffers of the UDP sockets that the start bound, which it set before the
+                // recorder ran, so the gauge shows them.
+                self.listeners.publish_buffers();
                 // And the gauges of the lists of differences of the zones in force.
                 self.service.note_differences();
                 // And the state of the cut of the log of the accounts, which the start set
@@ -5241,6 +5244,113 @@ mod tests {
             "the group's private_relay was lost"
         );
         assert!(!apple.canary, "one override moved the other setting");
+    }
+
+    /// The commit of a revision that turns `metrics_listen` on installs the recorder after the
+    /// listeners are served, so their buffers show on `/metrics` only through the call of
+    /// `Listeners::publish_buffers` there. A child process runs the real commit, because the
+    /// recorder is one for the process: the gauge of both directions of a plain address, a DoQ
+    /// address and an HTTP/3 address is on the page, with no buffer setting (review SO-C2-001).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_commit_that_installs_the_recorder_shows_the_buffers() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::a_child_that_commits_with_metrics",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "the child ran no test: {said}");
+    }
+
+    /// The child of `the_commit_that_installs_the_recorder_shows_the_buffers`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "the_commit_that_installs_the_recorder_shows_the_buffers runs it in a child process"]
+    fn a_child_that_commits_with_metrics() {
+        use listeners::tests::free_address;
+        use server::handle::Direction;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let (chain, key) = listeners::tests::placed_pair(dir.path(), 0);
+        let (plain, quic, http3, metrics) = (
+            free_address(),
+            free_address(),
+            free_address(),
+            free_address(),
+        );
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"{metrics}\"\n\
+             quic_listen = [\"{quic}\"]\nhttp3_listen = [\"{http3}\"]\n\
+             tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
+            chain.display().to_string(),
+            key.display().to_string(),
+        ))
+        .unwrap();
+        let snapshot = config::Snapshot::new(
+            1,
+            config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap(),
+            config::Server::default(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        );
+        reload.bind_for(&snapshot).unwrap();
+        reload.commit(&snapshot);
+
+        let fresh = server::udp::bind_all("127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        let kernel = Direction::BOTH.map(|direction| fresh.handles()[0].buffer(direction).unwrap());
+        let page = || -> String {
+            use std::io::{Read, Write};
+            let Ok(mut stream) = std::net::TcpStream::connect(metrics) else {
+                return String::new();
+            };
+            let _ = stream.write_all(
+                b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            );
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            text
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut text = page();
+        while !text.contains(server::telemetry::UDP_SOCKET_BUFFER)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            text = page();
+        }
+        for address in [plain, quic, http3] {
+            for (direction, size) in Direction::BOTH.into_iter().zip(kernel) {
+                let series = format!(
+                    "{}{{address=\"{address}\",direction=\"{}\"}} {size}",
+                    server::telemetry::UDP_SOCKET_BUFFER,
+                    direction.label()
+                );
+                assert!(
+                    text.contains(&series),
+                    "{series} is not on the page:\n{text}"
+                );
+            }
+        }
+        drop(reload);
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
     }
 
     /// A reload with no listener bound, for the tests of its preflight.
