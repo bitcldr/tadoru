@@ -37,11 +37,11 @@ const STAGING_PREFIX: &str = ".staging.";
 
 /// How many generations are kept, beyond the active one.
 ///
-/// A generation is the whole file set: kilobytes without zones, and up to 64
-/// MiB with them. The stage links an unchanged master file of a zone to the
-/// one of the generation before it, so the kept generations share a zone that
-/// did not change. Keeping all of them is unbounded growth in a directory
-/// nobody looks at.
+/// A generation is the whole file set: kilobytes without zones or list files,
+/// and up to 256 MiB with them (`MAX_TOTAL_BYTES`). The stage links an unchanged
+/// master file of a zone or list file to the one of the generation before it, so
+/// the kept generations share a zone or a list that did not change. Keeping all
+/// of them is unbounded growth in a directory nobody looks at.
 pub const KEEP: usize = 10;
 
 /// Whether a file travels with the node or with the cluster.
@@ -706,12 +706,12 @@ impl Generations {
 
     /// Write every file of the set under `staging`, and say what was written.
     ///
-    /// A master file of a zone that `parent`, the directory of the generation this one follows,
-    /// holds with the same bytes is a hard link to that file rather than a copy
+    /// A master file of a zone or a list file that `parent`, the directory of the generation this
+    /// one follows, holds with the same bytes is a hard link to that file rather than a copy
     /// (`09-authoritative-zones/04-zone-files.md`). A file of a generation is never written after
     /// its stage, so the link shares nothing that changes, and a change to `server.toml` no longer
-    /// copies a zone of 16 MiB. Every other file is a copy, as [`links_between_generations`] says
-    /// why.
+    /// copies a zone or a list of 16 MiB. Every other file is a copy, as
+    /// [`links_between_generations`] says why.
     fn write_all(
         &self,
         staging: &Path,
@@ -1309,16 +1309,18 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
 }
 
 /// Whether the stage links the file at `path` to the same file of the parent generation, rather
-/// than copy it: a master file of a zone, of any size.
+/// than copy it: a master file of a zone, or a list file under `blocklists/`, of any size.
 ///
 /// A link makes one file of two generations, so a file damaged on the disk is damaged in every
-/// generation that links it, and a rollback to one of those is refused as well. The master files
-/// of zones are what made a stage costly: 200 zones and 16 MiB each, against a few configuration
-/// files of 4 MiB at most. So they share, and each configuration file stays a copy of its own,
-/// which a rollback can reach where one is damaged. A bound by size was the first version, and
-/// review found that nothing changes at any one size.
+/// kept generation that links it, and a rollback to one of those is refused as well. The master
+/// files of zones are what made a stage costly: 200 zones and 16 MiB each, against a few
+/// configuration files of 4 MiB at most. A list file holds 16 MiB too, and changes far less often
+/// than the settings beside it, so ten kept generations hold one copy of a list that did not
+/// change (ADR-337). So both share, and each configuration file stays a copy of its own, which a
+/// rollback can reach where one is damaged. A bound by size was the first version, and review
+/// found that nothing changes at any one size.
 fn links_between_generations(path: &Path) -> bool {
-    crate::zones::is_zone_file(path)
+    crate::zones::is_zone_file(path) || crate::is_list_file(path)
 }
 
 /// Make `target` a hard link to the file at `path` in `parent`, where that is a regular file that
@@ -1927,8 +1929,13 @@ mod tests {
     /// Whether a store links nothing here, by design: its directory gives each file an ACL. Said on
     /// standard error, so a test that stops for it is not silent.
     fn links_nothing(store: &Generations) -> bool {
+        links_nothing_at(store, ZONE)
+    }
+
+    /// [`links_nothing`], read from the file at `path` of revision 1.
+    fn links_nothing_at(store: &Generations, path: &str) -> bool {
         let gives_an_acl =
-            has_access_acl(&std::fs::File::open(store.directory(1).join(ZONE)).unwrap());
+            has_access_acl(&std::fs::File::open(store.directory(1).join(path)).unwrap());
         if gives_an_acl {
             eprintln!("the temporary directory gives each file an ACL, so nothing links here");
         }
@@ -1988,6 +1995,94 @@ mod tests {
         changed[0] = b'#';
         staged(&store, 3, Some(2), &with_zone("3", &changed));
         assert_eq!(inode(&store.directory(3).join(ZONE)).1, 1, "a changed file");
+    }
+
+    const LIST: &str = "blocklists/ours.txt";
+
+    /// The two files of [`files`] with a list file under `blocklists/`.
+    fn with_list(marker: &str, list: &[u8]) -> FileSet {
+        let mut set = files(marker);
+        set.insert(PathBuf::from(LIST), (list.to_vec(), Scope::Shared));
+        set
+    }
+
+    /// A list file is linked as a master file is (ADR-337): two generations that differ in
+    /// `server.toml` share an unchanged list, one file under two names. A changed list is written
+    /// new. A parent list damaged on the disk fails the link, and the list is a copy that verifies.
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_list_file_is_linked_and_a_changed_one_copied() {
+        let (_dir, store) = store();
+        let list = b"ads.example\n".repeat(64);
+        staged(&store, 1, None, &with_list("1", &list));
+        if links_nothing_at(&store, LIST) {
+            return;
+        }
+        staged(&store, 2, Some(1), &with_list("2", &list));
+        let (first, second) = (store.directory(1), store.directory(2));
+        assert_eq!(
+            inode(&first.join(LIST)).0,
+            inode(&second.join(LIST)).0,
+            "one file"
+        );
+        assert_eq!(inode(&second.join(LIST)).1, 2, "under two names");
+
+        let mut changed = list.clone();
+        changed[0] = b'#';
+        staged(&store, 3, Some(2), &with_list("3", &changed));
+        assert_eq!(inode(&store.directory(3).join(LIST)).1, 1, "a changed list");
+        assert_eq!(
+            inode(&second.join(LIST)).1,
+            2,
+            "the shared list stays shared"
+        );
+
+        let mut damaged = changed.clone();
+        damaged[3] = b'!';
+        std::fs::write(store.directory(3).join(LIST), &damaged).unwrap();
+        let staged = store
+            .stage(4, Some(3), &with_list("4", &changed), Vec::new())
+            .unwrap();
+        let generation = staged.generation().clone();
+        store.activate(staged).unwrap();
+        let copy = store.directory(4).join(LIST);
+        assert_eq!(inode(&copy).1, 1, "a copy where the link fails");
+        store.verify(&generation).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), changed);
+    }
+
+    /// A list file outside `blocklists/` stays a copy of its own in each generation, as every
+    /// other configuration file does: the link is by place, and the place is `blocklists/`.
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_list_file_at_another_place_is_copied() {
+        let (_dir, store) = store();
+        let list = b"ads.example\n".repeat(64);
+        let with_other = |marker: &str| {
+            let mut set = with_list(marker, &list);
+            set.insert(
+                PathBuf::from("lists/ours.txt"),
+                (list.clone(), Scope::Shared),
+            );
+            set
+        };
+        staged(&store, 1, None, &with_other("1"));
+        if links_nothing_at(&store, LIST) {
+            return;
+        }
+        staged(&store, 2, Some(1), &with_other("2"));
+        let other = Path::new("lists/ours.txt");
+        assert_eq!(inode(&store.directory(2).join(other)).1, 1, "a copy");
+        assert_ne!(
+            inode(&store.directory(1).join(other)).0,
+            inode(&store.directory(2).join(other)).0,
+            "two files"
+        );
+        assert_eq!(
+            inode(&store.directory(2).join(LIST)).1,
+            2,
+            "the list beside it links"
+        );
     }
 
     /// A parent file damaged on the disk is never linked: the stage compares the bytes, writes the

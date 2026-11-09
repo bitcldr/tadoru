@@ -11650,6 +11650,59 @@ mod tests {
         assert!(refused.contains("nothing was replaced"), "{refused}");
     }
 
+    /// A restore takes a generation with a list file of 16 MiB under `blocklists/`, and refuses the
+    /// same archive where the list holds one byte more, before it replaces anything (ADR-337). The
+    /// bound is the one of the walk and of a command, so a restored config root is one that the
+    /// next pass reads.
+    #[test]
+    fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
+        let (dir, roots) = adopted();
+        let list = "#".repeat(usize::try_from(config::MAX_LIST_FILE_BYTES).unwrap());
+        let revision = {
+            let manager = open(&roots).unwrap();
+            let created = config::Command {
+                id: config::CommandId::new("list").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::CreateFile {
+                    path: PathBuf::from("blocklists/ours.txt"),
+                    content: list,
+                },
+            };
+            manager.submit(created, 200).unwrap().revision
+        };
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        usable(&staged).expect("a list file at its bound");
+
+        let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+        let file = staged
+            .directory
+            .path()
+            .join("state")
+            .join("generations")
+            .join(revision.to_string())
+            .join("blocklists")
+            .join("ours.txt");
+        {
+            use std::io::Write as _;
+            let mut grown = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap();
+            grown.write_all(b"#").unwrap();
+        }
+        let refused = usable(&staged).expect_err("a list file one byte past its bound");
+        let limit = config::MAX_LIST_FILE_BYTES;
+        assert!(
+            refused.contains(&format!("one list file holds {limit}")),
+            "{refused}"
+        );
+        assert!(refused.contains("nothing was replaced"), "{refused}");
+    }
+
     /// A file called `zone.toml` outside `zones/` is a note, on the restore path as well.
     ///
     /// `config::check_file` reads the name, so it parsed any `zone.toml` as a zone's metadata,

@@ -3079,9 +3079,10 @@ const MAX_FILES: usize = 10_000;
 /// How large it may be in total: 256 MiB. A command and a start read a generation into memory
 /// whole, so this is a bound on memory. It holds one million records of about 50 octets each, with
 /// room for the rest of the configuration (`09-authoritative-zones/04-zone-files.md`), and sixteen
-/// master files of a zone at their own bound. A pass of the watcher holds one file of the config
-/// root at a time and the digests of the running set, not two whole sets. The stage step links an
-/// unchanged master file, so kept generations share a zone that did not change.
+/// master files of a zone or list files at their own bound. A pass of the watcher holds one file of
+/// the config root at a time and the digests of the running set, not two whole sets. The stage
+/// step links an unchanged master file or list file, so kept generations share a zone or a list
+/// that did not change.
 ///
 /// Public because a restore reads a staged generation into memory as well, one at a time, and it
 /// must hold the same bound (`tadoru::cli::usable`).
@@ -9934,6 +9935,63 @@ mod tests {
         );
     }
 
+    /// A list file of exactly 16 MiB under `blocklists/` commits through a command and reads back
+    /// from the config root, and one byte more is refused by the command (ADR-337). Then a change
+    /// of `server.toml` makes a second generation beside the list, and an edit of the checkout in
+    /// place leaves the list of each kept generation as it was: the stage links the list only
+    /// between generations, and the projection writes the checkout as a copy.
+    #[test]
+    fn a_list_file_at_its_bound_commits_and_an_edit_of_the_checkout_reaches_no_generation() {
+        let (dir, manager) = manager();
+        let list = "#".repeat(usize::try_from(crate::MAX_LIST_FILE_BYTES).unwrap());
+        let create = |content: String| Payload::CreateFile {
+            path: PathBuf::from("blocklists/ours.txt"),
+            content,
+        };
+        let error = manager
+            .submit(command("over", create(format!("{list}#"))), 100)
+            .expect_err("one byte past the bound of a list file");
+        let limit = crate::MAX_LIST_FILE_BYTES;
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("one list file holds {limit}")),
+            "{error}"
+        );
+        let first = manager
+            .submit(command("at", create(list.clone())), 200)
+            .expect("a list file at its bound")
+            .revision;
+        let checkout = dir.path().join("config/blocklists/ours.txt");
+        assert_eq!(std::fs::read(&checkout).unwrap(), list.as_bytes());
+
+        let second = manager
+            .submit(command("server", replace("server.toml", "# two\n")), 300)
+            .expect("a change beside the list")
+            .revision;
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&checkout)
+                .unwrap();
+            file.write_all(b"edited.example\n").unwrap();
+        }
+        for revision in [first, second] {
+            let generation = manager.recorded_generation(revision).unwrap().unwrap();
+            manager.generations.verify(&generation).unwrap();
+            let kept = manager
+                .generations
+                .directory(revision)
+                .join("blocklists/ours.txt");
+            assert_eq!(
+                std::fs::read(&kept).unwrap(),
+                list.as_bytes(),
+                "revision {revision}"
+            );
+        }
+    }
+
     /// `text` with one comment line after it, so the whole is `size` bytes and still reads.
     fn padded(text: &str, size: u64) -> String {
         let mut padded = String::from(text);
@@ -10005,6 +10063,104 @@ mod tests {
 
         std::fs::write(dir.path().join("big.toml"), &records).unwrap();
         let error = read_set(dir.path()).expect_err("another file of that size");
+        assert!(
+            error.to_string().contains("one configuration file holds"),
+            "{error}"
+        );
+    }
+
+    /// A file under `blocklists/`, at any depth, holds 16 MiB, and a file of 5 MiB at another
+    /// place is still refused, with the words of its own kind. Sixteen list files at their bound
+    /// fill the whole set, and one byte more is past it. The sets here are bytes and paths alone.
+    #[test]
+    fn a_list_file_has_the_bound_of_its_place() {
+        use crate::{MAX_FILE_BYTES, MAX_LIST_FILE_BYTES};
+        // The bound that `11-console-parity/02-allow-and-block-lists.md` names (decision 247).
+        assert_eq!(MAX_LIST_FILE_BYTES, 16 * 1024 * 1024);
+        let root = Path::new("/config");
+        for list in ["blocklists/ours.txt", "blocklists/somebody/list.txt"] {
+            let list = Path::new(list);
+            assert_eq!(crate::max_bytes_of(list), MAX_LIST_FILE_BYTES, "{list:?}");
+            assert!(set_within_bounds(root, [(list, MAX_LIST_FILE_BYTES)]).is_ok());
+            let error = set_within_bounds(root, [(list, MAX_LIST_FILE_BYTES + 1)]).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("one list file holds {MAX_LIST_FILE_BYTES}")),
+                "{error}"
+            );
+        }
+        // A list file at another place, a file named like the directory, and the directory spelled
+        // another way keep the bound of every other file.
+        let five = 5 * 1024 * 1024;
+        for other in [
+            "lists/ours.txt",
+            "notes/blocklists/ours.txt",
+            "blocklists.txt",
+            "blocklists",
+            "Blocklists/ours.txt",
+            "./blocklists/ours.txt",
+            "blocklists/../server.toml",
+        ] {
+            let other = Path::new(other);
+            assert_eq!(crate::max_bytes_of(other), MAX_FILE_BYTES, "{other:?}");
+            let error = set_within_bounds(root, [(other, five)]).unwrap_err();
+            assert!(
+                error.to_string().contains("one configuration file holds"),
+                "{error}"
+            );
+        }
+
+        let count = MAX_TOTAL_BYTES / MAX_LIST_FILE_BYTES;
+        assert_eq!(MAX_LIST_FILE_BYTES * count, MAX_TOTAL_BYTES);
+        let lists: Vec<PathBuf> = (0..count)
+            .map(|at| PathBuf::from(format!("blocklists/l{at}.txt")))
+            .collect();
+        let full = || {
+            lists
+                .iter()
+                .map(|path| (path.as_path(), MAX_LIST_FILE_BYTES))
+        };
+        assert!(set_within_bounds(root, full()).is_ok());
+        let one = Path::new("server.toml");
+        let error = set_within_bounds(root, full().chain([(one, 1)])).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("larger than {MAX_TOTAL_BYTES} bytes in total")),
+            "{error}"
+        );
+    }
+
+    /// The walk of a config root reads a list file of 16 MiB under `blocklists/` and refuses one
+    /// byte more, before it reads the file, and refuses a file of 5 MiB at another place.
+    #[test]
+    fn the_walk_reads_a_list_file_at_its_bound_and_not_past_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("blocklists")).unwrap();
+        let path = dir.path().join("blocklists/ours.txt");
+        let bound = usize::try_from(crate::MAX_LIST_FILE_BYTES).unwrap();
+        std::fs::write(&path, vec![b'#'; bound]).unwrap();
+        let read = read_set(dir.path()).expect("a list file at its bound");
+        assert_eq!(read[Path::new("blocklists/ours.txt")].0.len(), bound);
+
+        std::fs::write(&path, vec![b'#'; bound + 1]).unwrap();
+        let error = read_set(dir.path()).expect_err("one byte past the bound");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("one list file holds {bound}")),
+            "{error}"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(dir.path().join("lists")).unwrap();
+        std::fs::write(
+            dir.path().join("lists/ours.txt"),
+            vec![b'#'; 5 * 1024 * 1024],
+        )
+        .unwrap();
+        let error = read_set(dir.path()).expect_err("a list of 5 MiB at another place");
         assert!(
             error.to_string().contains("one configuration file holds"),
             "{error}"

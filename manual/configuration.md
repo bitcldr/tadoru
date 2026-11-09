@@ -2012,9 +2012,21 @@ patterns there were and the limit. [When something is refused](troubleshooting.m
 one.
 
 A `path` source is read from the config root, so the list is part of every revision and every
-backup, and it counts against the 4 mebibytes one configuration file holds. A list somebody
-else publishes belongs at a `url`, and a `path` is for the handful of names you keep
-yourself.
+backup. A list file under `blocklists/` holds 16 mebibytes, about 600,000 names, and a list file at
+another place holds the 4 mebibytes of every other configuration file. A larger list belongs at a
+`url`. The kept revisions can share one copy of a file under `blocklists/` that did not change, so
+a list does not cost 16 mebibytes for each change of the settings beside it. A file at another
+place stays a copy in each revision. So does a file under `blocklists/` whose mode or access list
+changed, or one on a disk that takes no hard link, and a restore writes each file as a copy.
+
+- Before you install an older build, remove each file under `blocklists/` past 4 mebibytes, whether
+  or not a source reads it. Remove the source that reads it too, and its id in each
+  `sources = [...]` of `clients.toml`. Make the change while this build runs, so that it takes the
+  change as a revision. A removal from the config root alone is not enough, because the revision
+  that runs still holds the file. An older build holds every such file to 4 mebibytes, so it
+  refuses a revision that holds one. The kept revisions still hold the file until ten later
+  revisions replace them. Until then, the older build refuses a rollback to one of them, and a
+  restore of a backup taken before the change.
 
 ## `clients.toml`: who is asking
 
