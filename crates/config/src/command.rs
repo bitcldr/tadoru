@@ -178,6 +178,12 @@ pub enum Payload {
     /// set is read back, so a file cannot be local in the generation that
     /// created it and shared in the next one. Found by review.
     CreateFile { path: PathBuf, content: String },
+    /// [`Payload::ReplaceFile`] with bytes that need not be text: the watcher's edit of a list file
+    /// that is not UTF-8, where a `path` source names it (decision 419). It replaces a file that the
+    /// set holds, and refuses a path that the set does not hold, whatever its name.
+    ReplaceBytes { path: PathBuf, content: Vec<u8> },
+    /// [`Payload::CreateFile`] with bytes that need not be text, for the same file added by hand.
+    CreateBytes { path: PathBuf, content: Vec<u8> },
     /// Remove one, which becomes a `deletions` entry in the generation.
     DeleteFile { path: PathBuf },
     /// Several changes that become one revision, all or none. This is what
@@ -3807,6 +3813,8 @@ fn is_hand_edit(payload: &Payload) -> bool {
     match payload {
         Payload::ReplaceFile { .. }
         | Payload::CreateFile { .. }
+        | Payload::ReplaceBytes { .. }
+        | Payload::CreateBytes { .. }
         | Payload::DeleteFile { .. }
         | Payload::Set { .. }
         | Payload::Unset { .. } => true,
@@ -3872,6 +3880,8 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
         | Payload::Set { path, .. }
         | Payload::Unset { path, .. }
         | Payload::CreateFile { path, .. }
+        | Payload::ReplaceBytes { path, .. }
+        | Payload::CreateBytes { path, .. }
         | Payload::DeleteFile { path } => {
             paths.extend([path.clone()]);
         }
@@ -3935,6 +3945,34 @@ pub(crate) fn skipped_name_refusal(
     )
 }
 
+/// Whether this server reads the file at `path`, inside the config root, as text: a settings file
+/// of the config root, a file of a zone, or a path that the zones directory does not permit. Such a
+/// file takes no bytes that need not be text, whether a source names it or not (decision 419,
+/// review LY-A-001).
+pub(crate) fn read_as_text(path: &Path) -> bool {
+    crate::ConfigFile::ALL
+        .iter()
+        .any(|file| Path::new(file.name()) == path)
+        || matches!(
+            crate::zones::placement_of(path),
+            Ok(crate::zones::Placement::Part(..)) | Err(_)
+        )
+}
+
+/// Refuse bytes for a file that this server reads as text ([`read_as_text`]). Only a list file, or
+/// a note that nothing reads, takes bytes that need not be text, so the checks that read text, such
+/// as the escapes of a zone file, see every text that a command writes (decision 419).
+fn refuse_bytes_of_text(path: &Path, roots: &Roots) -> Result<(), CommandError> {
+    match read_as_text(path) {
+        true => Err(CommandError::Invalid(ConfigError::invalid(
+            &roots.config.path.join(path),
+            "payload",
+            "is a file that this server reads as text, so a change of it is text",
+        ))),
+        false => Ok(()),
+    }
+}
+
 /// Change a file set the way a payload says.
 fn apply_payload(
     payload: &Payload,
@@ -3948,6 +3986,24 @@ fn apply_payload(
             }
             let scope = scope_of(path);
             files.insert(path.clone(), (content.clone().into_bytes(), scope));
+        }
+        Payload::ReplaceBytes { path, content } => {
+            refuse_bytes_of_text(path, roots)?;
+            if !files.contains_key(path) {
+                return Err(missing(roots, path, "replaced"));
+            }
+            files.insert(path.clone(), (content.clone(), scope_of(path)));
+        }
+        Payload::CreateBytes { path, content } => {
+            refuse_bytes_of_text(path, roots)?;
+            if files.contains_key(path) {
+                return Err(CommandError::Exists(ConfigError::invalid(
+                    &roots.config.path.join(path),
+                    "payload",
+                    "already exists, and creating it would replace it silently",
+                )));
+            }
+            files.insert(path.clone(), (content.clone(), scope_of(path)));
         }
         Payload::Set { path, .. } => {
             let (current, scope) = match files.get(path) {
@@ -4260,6 +4316,8 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         }
         Payload::ReplaceFile { .. }
         | Payload::CreateFile { .. }
+        | Payload::ReplaceBytes { .. }
+        | Payload::CreateBytes { .. }
         | Payload::DeleteFile { .. }
         | Payload::Batch(_)
         | Payload::Rollback { .. }
@@ -5332,6 +5390,19 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             field(path.as_os_str().as_encoded_bytes(), hasher);
             field(content.as_bytes(), hasher);
         }
+        // Tags of their own, which no other tag starts with or is the start of: the bytes variants
+        // refuse what their text twins take, so the same bytes are never the same command (review
+        // LY-P-003).
+        Payload::ReplaceBytes { path, content } => {
+            hasher.update(b"bytes-replace");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(content, hasher);
+        }
+        Payload::CreateBytes { path, content } => {
+            hasher.update(b"bytes-create");
+            field(path.as_os_str().as_encoded_bytes(), hasher);
+            field(content, hasher);
+        }
         Payload::DeleteFile { path } => {
             hasher.update(b"delete");
             field(path.as_os_str().as_encoded_bytes(), hasher);
@@ -5528,6 +5599,8 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::ReplaceFile { path, .. } => format!("replace {}", path.display()),
         Payload::CreateFile { path, .. } => format!("create {}", path.display()),
+        Payload::ReplaceBytes { path, .. } => format!("replace {} with bytes", path.display()),
+        Payload::CreateBytes { path, .. } => format!("create {} with bytes", path.display()),
         Payload::DeleteFile { path } => format!("delete {}", path.display()),
         Payload::Batch(members) => {
             // The first few, by count and by length, and then a count of the rest. The first

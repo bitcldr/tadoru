@@ -2035,6 +2035,26 @@ a list does not cost 16 mebibytes for each change of the settings beside it. A f
 place stays a copy in each revision. So does a file under `blocklists/` whose mode or access list
 changed, or one on a disk that takes no hard link, and a restore writes each file as a copy.
 
+A list file can hold bytes that are not UTF-8, such as a list in Latin-1. Each line with such a
+byte is an invalid line of the list, which counts against `max_invalid_percent`. A list file that
+is not text enters a revision as any edit does, where a `path` source names it: a source of the
+running `blocking.toml`, or of the `blocking.toml` that the same save changed. A file that is not
+text and that no source names stays out of the revisions after the first start, and the log says
+`a new file is not text and no path source names it, so it is left alone`. Where a source names
+the file in another case, such as `path = "blocklists/Latin.txt"` for `blocklists/latin.txt`, the
+log says `a path source names it in another case` instead: change `path` to the name of the file.
+A settings file or a file of a zone takes no such bytes, even where a source names it. The first
+start takes every file of the config root, so it can hold one. A rollback, a backup and a restore
+keep the bytes as they are. `tadoru config edit` and `tadoru config apply` read a file as text, so
+they refuse a list file that is not UTF-8. `tadoru config show` replaces each sequence that is not
+UTF-8 with U+FFFD (the replacement character), and does not keep the bytes.
+
+A rename of a list file that changes only its case, such as `blocklists/home.txt` to
+`blocklists/Home.txt`, together with its `path`, is refused in either order: each change meets the
+other spelling, a name in another case. The revision keeps the old file, and the config root holds
+the new one. Rename in two saves instead: first to another name, such as `blocklists/home-2.txt`,
+with its `path`, then to the name you want, with its `path`.
+
 - Before you install an older build, remove each file under `blocklists/` past 4 mebibytes, whether
   or not a source reads it. Remove the source that reads it too, and its id in each
   `sources = [...]` of `clients.toml`. Make the change while this build runs, so that it takes the

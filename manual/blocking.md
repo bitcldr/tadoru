@@ -45,7 +45,9 @@ the reply going nowhere they can read it.
 
 A `path` is opened one directory at a time, and a symbolic link at any step stops the read.
 Write the path in the case of the file: where the file is `blocklists/home.txt`, the path
-`blocklists/Home.txt` is refused. A
+`blocklists/Home.txt` is refused. A list can hold bytes that are not UTF-8, such as a list in
+Latin-1, and each line with such a byte counts as an invalid line.
+[Configuration](configuration.md) says when such a file enters a revision. A
 hard link is not a link this can see, so keep the config root to the account that runs the
 server.
 

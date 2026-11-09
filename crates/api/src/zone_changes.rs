@@ -854,6 +854,8 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
             // `settings_payload` makes none of them, and none names a key of `zone.toml`.
             config::Payload::ReplaceFile { .. }
             | config::Payload::CreateFile { .. }
+            | config::Payload::ReplaceBytes { .. }
+            | config::Payload::CreateBytes { .. }
             | config::Payload::DeleteFile { .. }
             | config::Payload::Rollback { .. }
             | config::Payload::Checkpoint { .. }
