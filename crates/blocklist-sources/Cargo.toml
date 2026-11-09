@@ -34,6 +34,10 @@ metrics.workspace = true
 # The checksum that says an artifact and the body beside it are a matched pair
 # (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 blake3.workspace = true
+# The SHA-256 that the check of a generation records for a list file (`Source::list_digest`), which
+# a start compares with a stored body in place of a read of the file
+# (`11-console-parity/02-allow-and-block-lists.md`, "The start").
+sha2.workspace = true
 
 # `attempts.toml` is a record an operator reads, so it is TOML like every other file this server
 # writes for a person (`docs/04-blocking-and-first-deploy/02-atomic-list-compilation.md`).

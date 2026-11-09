@@ -406,8 +406,10 @@ writes the manifest. The stage hashes the same bytes with the same function, so 
 `Source::list_digest()` gives it. A source whose path the set does not hold has none, and a path
 that the set holds only in another case is refused, with the spelling of the set (review LP-C-001).
 The digest says which file the revision named. It is no proof of the bytes that a pass reads:
-tasks 11 and 12 read the file with `file_of`, which holds it to the manifest, and never take
-`list_digest` in place of that read (review LP-A-004).
+task 12 reads the file with `file_of`, which holds it to the manifest, and never takes
+`list_digest` in place of that read (review LP-A-004). The start of task 11 takes no `list_digest`
+either. It can compare a stored body with the recorded manifest in place of the read, for the
+reason that "The start" gives (decisions 427 and 429).
 
 **A path that the watcher skips (review AB-C-004, decision 258).** The walk of the config root
 skips some names (`watcher::skipped`). An editor's file is one. No revision holds such a file. Today
@@ -442,24 +444,63 @@ compiled.
 **The deadline.** A deadline stands for `list_digest` too. A revision with another file makes the
 source due at once, so an upload is read by the pass that its revision wakes.
 
-**The start (review AB-P-002).** `load` serves a stored set before the listeners bind. For a source
-with a URL, it keeps its rules. For a list file, it reads the file of the running revision with
-`file_of`. `artifact.record.body` is the blake3 checksum of the body of the stored set. `load`
-serves the set only where the file has that checksum (review AB-A-029).
-`store::held` already drops a stored body whose checksum is not that one. Otherwise `load` serves
-nothing for the source, and the first pass compiles the file at once, with no request to the
-network. So none of these serves:
+**The start (review AB-P-002).** `load` serves a stored set before the listeners bind. It takes
+the `ConfigManager` and the revision that `verified_current` answered, with its `blocking.toml`
+from `snapshot_of`. For a source with a URL, it keeps its rules. For a list file, it serves the
+stored set only where the list file of that revision is the body of the set (review AB-A-029).
+`artifact.record.body` is the blake3 checksum of that body, and `store::held` gives the stored body
+only where it has that checksum. The rule is `blocklist_sources::RevisionFiles`, which the offline
+status below follows too, so the two cannot disagree (review LS2-C3-002). It decides in one of two
+ways (decision 427):
+
+- Where the stored body is in memory, it compares its SHA-256 with the digest of the file in
+  the recorded manifest of the revision (`recorded_digests`), and reads no file. A manifest with no
+  file at the path serves nothing. The manifest is proof here, and not in the pass of task 12
+  (review LP-A-004). A start runs `load` after `verified_current`, which checked every file of the
+  generation against that manifest. A pass runs later, and a prune or a damage of the disk can
+  change the generation under it. So the pass reads the file with `file_of`. `list_digest` is not
+  the proof, because `snapshot_of` reads the generation again with no look at the manifest. A file
+  replaced between the check and the snapshot is then what `list_digest` describes (review
+  LS2-C2-001, decision 429). Where the manifest does not read, it reads the file.
+- Otherwise it reads the file of the revision with `file_of`, and compares
+  its blake3 with `record.body`. It reads each path of the set once, so sources that share a
+  file cost one read (review LS2-C-001). Each source still compares its own body.
+
+Where the file is not the body, `load` serves nothing for the source and logs why (`NotTheFile`:
+no file at the path, a file that does not read, or another body). The first pass then reads the
+file again at once, with no request to the network. Both ways run after the fingerprint and the
+gates of a stored set, so a set that fails those costs no read. `load` runs each on a blocking
+thread. So none of these serves:
 
 - the stored set of the old file, after a crash between an upload and its pass
 - a newer stored set, after a rollback to an older file
 - the stored set of a hand edit that the watcher refused
 
-The read costs one read of each list file at a start, 256 MiB at most in all.
+The read costs one read of each list file at a start, 256 MiB at most in all. Where each stored
+body is on disk, it costs none.
 
-**The offline status (review AB-A-009).** With the server stopped, `tadoru blocklist status` reports
-a stored set as `ok` from its inputs and `admissible_stored` today (`cli.rs`). It takes the rule of
-`load` too: it opens the config manager, reads the list file of the running revision with
-`file_of`, and reports `ok` only where `load` serves the set.
+**The offline status (review AB-A-009).** With the server stopped, `tadoru blocklist status`
+reported a stored set as `ok` from its inputs and `admissible_stored` alone (`cli.rs`). It takes
+the rule of `load` too, through the same `RevisionFiles` over the running revision. So each row is
+what the running revision serves (decision 428). The status does not run the check of
+`verified_current`. A revision that fails that check stops a start, which says so. The status
+reads the `blocking.toml` of the revision and checks its paths against the generation, not the
+checkout. A person can put a link in the checkout in place of a list file, or of its directory.
+That link is then a waiting edit, and no refusal of the revision (review LS2-C3-001).
+
+The status does not guess what the next start does with a hand edit made while the server was
+stopped (reviews LS2-C2-002 and LS2-C2-003). The reconcile of the start can take the edit. It can
+also refuse it, for a reason of that file or of another. A refused walk starts the server on the
+revision it had. So `RevisionFiles::edit_waits` compares the checkout with the recorded manifest
+of the running revision, for `blocking.toml` and for the list file of each source. A damaged file
+of the generation then hides no edit (review LS2-C3-003). Where the record does not read, it
+compares the checkout with the file of the generation. It reads the checkout with no link followed
+and to the bound of the file. A link or a file past the bound is an edit. An edit, a new file and
+a deletion each make the two differ. Then the status prints a line on standard error: the hand
+edit is waiting, and the next start judges it. It claims nothing from the checkout. With no
+generation, nothing runs: a line says that the config root waits for the first start, and a source
+with a `path` shows no stored set. A list file of the revision that does not read, where the rule
+reads it, gives a line with the reason (review LS2-A-004).
 
 **Reuse (review AB-P-003).** Equal bytes do not mean an equal set: `action`, `format`, `subtree`
 and the limits change the compile or its judgment. So no shortcut by checksum comes with this
@@ -1197,7 +1238,7 @@ AB-A-021).
       copy, for a text edit too (review LY-P-001). Tests: an interruption after the projection of
       the first command, for an added list and for a replaced list, then a reopen and a pass: the
       intended bytes enter a revision with no step by hand
-- [ ] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
+- [x] 11. `blocklist-sources` and `tadoru`: the start and the offline status, before the read of
       the pass changes (review AB-C-002, Zeus decision 260). `load` takes the `ConfigManager`,
       and reads the list file of the running revision with `file_of`. It serves the stored set of
       a list file only where the blake3 of that file is `artifact.record.body`. `tadoru blocklist

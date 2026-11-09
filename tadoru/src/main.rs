@@ -1172,8 +1172,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             signal = stops.asked() => Err(signal),
             loaded = async {
                 held_for_tests_async("TADORU_TEST_HOLD_IN_LOAD").await;
-                blocklist_sources::load(&roots, held.blocking.sources(), &held.blocking, &compiled)
-                    .await
+                blocklist_sources::load(&manager, held.revision, &held.blocking, &compiled).await
             } => Ok(loaded),
         }
     });

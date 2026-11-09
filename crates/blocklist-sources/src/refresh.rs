@@ -15,6 +15,7 @@
 //! sort each, and doing them together on a machine with one core is how a refresh becomes
 //! something an operator notices.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use arc_swap::ArcSwap;
 use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate, record};
 use config::blocking::{Origin, Source};
 use config::{Live, Roots};
+use sha2::Digest as _;
 
 use crate::fetch::{Asking, Fetched, Fetcher, Problem};
 use crate::store;
@@ -164,26 +166,230 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
     }
 }
 
+/// Why a stored set of a source with a `path` is not the set of the list file of a revision.
+///
+/// A start serves a stored set of a list file only where the file that the revision holds is the
+/// body that the set was compiled from (`11-console-parity/02-allow-and-block-lists.md`, "The
+/// start"). Each of these leaves the source to the first pass.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotTheFile {
+    /// The revision holds no file at the path of the source.
+    #[error("revision {revision} holds no file at {path}")]
+    Absent { revision: u64, path: PathBuf },
+    /// The revision has a file there, and it does not read as the revision recorded it.
+    #[error("the file {path} of revision {revision} does not read: {why}")]
+    Unreadable {
+        revision: u64,
+        path: PathBuf,
+        why: String,
+    },
+    /// The file of the revision is another body than the one the stored set was compiled from.
+    #[error("the stored set was compiled from another file than {path} of revision {revision}")]
+    Other { revision: u64, path: PathBuf },
+}
+
+/// The blake3 of the list file at `path` of `revision`, read with
+/// [`config::ConfigManager::file_of`], which holds it to the manifest. A read of up to the bound of
+/// a list file, so a caller on a runtime runs it on a blocking thread.
+fn revision_file(
+    manager: &config::ConfigManager,
+    revision: u64,
+    path: &std::path::Path,
+) -> Result<blocklist::Checksum, NotTheFile> {
+    match manager.file_of(revision, path) {
+        Ok(Some(bytes)) => Ok(blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes())),
+        Ok(None) => Err(NotTheFile::Absent {
+            revision,
+            path: path.to_path_buf(),
+        }),
+        Err(error) => Err(NotTheFile::Unreadable {
+            revision,
+            path: path.to_path_buf(),
+            why: error.to_string(),
+        }),
+    }
+}
+
+/// `body` against the file of `revision` that `file` says, at `path`.
+fn judged(
+    file: Result<blocklist::Checksum, NotTheFile>,
+    revision: u64,
+    path: &std::path::Path,
+    body: &blocklist::Checksum,
+) -> Result<(), NotTheFile> {
+    match file? == *body {
+        true => Ok(()),
+        false => Err(NotTheFile::Other {
+            revision,
+            path: path.to_path_buf(),
+        }),
+    }
+}
+
+/// The list files of one revision, as a start holds a stored set to them.
+///
+/// One rule for [`load`] and for `tadoru blocklist status` with the server stopped, so the two
+/// cannot disagree (review LS2-C3-002, decisions 427 and 429). Where the stored body is in memory,
+/// the SHA-256 of the body against the digest of the file in the recorded manifest of the revision
+/// decides, with no read of the file. That manifest is what `verified_current` checked the
+/// generation against before a start loads. Where the body is not in memory, or the record does not
+/// read, the file is read with [`config::ConfigManager::file_of`] and its blake3 is compared with
+/// the `record.body` of the artifact. Each path is read once, so sources that share a file cost one
+/// read (review LS2-C-001), and each source compares its own body.
+///
+/// It reads files of up to the bound of a list file, so a caller on a runtime runs it on a blocking
+/// thread.
+pub struct RevisionFiles {
+    manager: Arc<config::ConfigManager>,
+    revision: u64,
+    /// The digests of the recorded manifest, read at the first need: `None` until then, and
+    /// `Some(None)` where the record did not read.
+    recorded: Option<Option<config::generation::Digests>>,
+    /// The blake3 of each file of the revision that was read, or why it did not read, by path.
+    files: std::collections::BTreeMap<PathBuf, Result<blocklist::Checksum, NotTheFile>>,
+}
+
+impl RevisionFiles {
+    /// The files of `revision`, with nothing read yet.
+    pub fn new(manager: Arc<config::ConfigManager>, revision: u64) -> Self {
+        Self {
+            manager,
+            revision,
+            recorded: None,
+            files: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The digests of the recorded manifest, or `None` where the record does not read.
+    fn recorded(&mut self) -> Option<&config::generation::Digests> {
+        if self.recorded.is_none() {
+            self.recorded = Some(self.manager.recorded_digests(self.revision).ok());
+        }
+        self.recorded.as_ref().and_then(Option::as_ref)
+    }
+
+    /// The blake3 of the file at `path` of the revision, read once.
+    fn file(&mut self, path: &std::path::Path) -> Result<blocklist::Checksum, NotTheFile> {
+        let (manager, revision) = (&self.manager, self.revision);
+        self.files
+            .entry(path.to_path_buf())
+            .or_insert_with(|| revision_file(manager, revision, path))
+            .clone()
+    }
+
+    /// Whether the stored set of `source` serves under this revision: `stored` is the stored body
+    /// where it is in memory, and `body` the `record.body` of the artifact. A source with a `url`
+    /// has no file, and passes.
+    pub fn matches(
+        &mut self,
+        source: &Source,
+        stored: Option<&[u8]>,
+        body: &blocklist::Checksum,
+    ) -> Result<(), NotTheFile> {
+        let Some(path) = source.list_path() else {
+            return Ok(());
+        };
+        let revision = self.revision;
+        // `store::held` gives the body only where its blake3 is `record.body`, so the body is the
+        // one the set was compiled from. Not `list_digest`: `snapshot_of` reads the generation
+        // again with no look at the manifest, so a file replaced after the check can be what that
+        // digest describes (review LS2-C2-001).
+        if let Some(bytes) = stored
+            && let Some(digests) = self.recorded()
+        {
+            return match digests.get(&path) {
+                Some(digest) if <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == *digest => Ok(()),
+                Some(_) => Err(NotTheFile::Other { revision, path }),
+                None => Err(NotTheFile::Absent { revision, path }),
+            };
+        }
+        let file = self.file(&path);
+        judged(file, revision, &path, body)
+    }
+
+    /// Whether the checkout holds another file at `path` than the revision: an edit, a creation or
+    /// a deletion made by hand that the next start judges, by its reconcile (decision 428).
+    ///
+    /// It says that the two differ, and nothing of what the start makes of it: the reconcile can
+    /// take the edit or refuse it, for a reason of this file or of another. The checkout is
+    /// compared with the recorded manifest, so a damaged file of the generation hides no edit
+    /// (review LS2-C3-003). Where the record does not read, it is compared with the file of the
+    /// generation, and a file there that does not read is no edit: that is damage, which
+    /// [`RevisionFiles::matches`] reports. Reads of up to the bound of a file at `path`.
+    pub fn edit_waits(&mut self, path: &std::path::Path) -> bool {
+        let checkout = checkout_file(&self.manager.roots().config.path, path);
+        if let Some(digests) = self.recorded() {
+            return match (digests.get(path), checkout) {
+                (Some(digest), InCheckout::File { sha256, .. }) => *digest != sha256,
+                (None, InCheckout::Absent) => false,
+                _ => true,
+            };
+        }
+        match (self.file(path), checkout) {
+            (Ok(running), InCheckout::File { blake3, .. }) => running != blake3,
+            (Err(NotTheFile::Absent { .. }), InCheckout::Absent) => false,
+            (Err(NotTheFile::Unreadable { .. }), _) => false,
+            _ => true,
+        }
+    }
+}
+
+/// What the checkout in the config root holds at one path, as the walk would read it.
+enum InCheckout {
+    /// A file, with the two hashes that a revision is compared by.
+    File {
+        blake3: blocklist::Checksum,
+        sha256: [u8; 32],
+    },
+    /// No file there.
+    Absent,
+    /// A file past the bound of its kind, or one that does not read, or a link on the way to it.
+    Unusable,
+}
+
+/// The file at `path` of the checkout, opened with no link followed at any step and read to the
+/// bound of a file at that place (`config::max_bytes_of`), as the walk of the config root bounds it.
+fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
+    if let Err(error) = std::fs::symlink_metadata(root.join(path))
+        && error.kind() == std::io::ErrorKind::NotFound
+    {
+        return InCheckout::Absent;
+    }
+    match read_source(root, path, config::max_bytes_of(path)) {
+        Ok((bytes, _)) => InCheckout::File {
+            blake3: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
+            sha256: sha2::Sha256::digest(&bytes).into(),
+        },
+        Err(Problem::TooLarge { .. } | Problem::Unreachable(_)) => InCheckout::Unusable,
+    }
+}
+
 /// Publish what is already on disk, so a start blocks before it fetches anything.
 ///
 /// Only a pair whose fingerprint is the one this revision names. A set compiled under other
 /// settings is not the set this revision asked for, so it waits for the pass to compile the body
-/// again (`02-atomic-list-compilation.md`).
+/// again (`02-atomic-list-compilation.md`). And for a source with a `path`, only a pair compiled
+/// from the list file that `revision` holds (review AB-P-002, decisions 427 and 429).
 ///
-/// A source with nothing usable is left to the pass that follows. Nothing here is an error: a
-/// first start has nothing on disk, and that is the ordinary case rather than a fault.
+/// `revision` is the one that [`config::ConfigManager::verified_current`] answered, and `blocking`
+/// its `blocking.toml`, from [`config::ConfigManager::snapshot_of`]. A source with nothing usable is
+/// left to the pass that follows. Nothing here is an error: a first start has nothing on disk, and
+/// that is the ordinary case rather than a fault.
 pub async fn load(
-    roots: &Roots,
-    sources: &[Source],
+    manager: &Arc<config::ConfigManager>,
+    revision: u64,
     blocking: &config::blocking::Blocking,
     held: &Arc<ArcSwap<Sources>>,
 ) -> std::collections::BTreeMap<blocklist::SourceId, i64> {
+    let roots = manager.roots();
     // When the body behind each set that loaded arrived. It is what a report says about the age of
     // the content, and it has to come from the artifact that loaded rather than from the record of
     // the last pass: a pass whose artifact write failed left a record about a body that never
     // reached the disk, and a restart then serves the older one. Found by review.
     let mut loaded = std::collections::BTreeMap::new();
-    for source in sources {
+    // The list files of the revision, as a start holds a stored set to them.
+    let mut files = RevisionFiles::new(Arc::clone(manager), revision);
+    for source in blocking.sources() {
         let state = roots.state.path.clone();
         let id = source.id().clone();
         let read = tokio::task::spawn_blocking(move || store::held(&state, &id)).await;
@@ -219,6 +425,7 @@ pub async fn load(
         let counts = found.artifact.counts;
         let arrived = found.artifact.record.fetched;
         let declared = found.artifact.record.declared;
+        let body = found.artifact.record.body;
         let compiled = found.artifact.compiled(source.scope());
         // The numbers this configuration holds a source to, against the artifact's own counts. An
         // operator who lowered a limit while the server was stopped, and a pass that published under
@@ -238,6 +445,42 @@ pub async fn load(
                 "the stored blocklist is not one this configuration would serve, so it is read again"
             );
             continue;
+        }
+        // The list file of the running revision (review AB-P-002). A crash between an upload and
+        // its pass, a rollback to an older file, and a hand edit that the watcher refused each leave
+        // a stored set of another file.
+        if source.list_path().is_some() {
+            // On a blocking thread: a read of the record, and up to 16 MiB of a read and a hash.
+            let checked = source.clone();
+            let stored = found.body;
+            let judging = tokio::task::spawn_blocking(move || {
+                let matched = files.matches(&checked, stored.as_deref(), &body);
+                (files, matched)
+            })
+            .await;
+            let matched = match judging {
+                Ok((back, matched)) => {
+                    files = back;
+                    matched
+                }
+                Err(error) => {
+                    files = RevisionFiles::new(Arc::clone(manager), revision);
+                    Err(NotTheFile::Unreadable {
+                        revision,
+                        path: source.list_path().unwrap_or_default(),
+                        why: format!("the read did not finish: {error}"),
+                    })
+                }
+            };
+            if let Err(why) = matched {
+                tracing::info!(
+                    source = source.id().as_str(),
+                    reason = %why,
+                    "the stored blocklist is not the list file of the running revision, so it is \
+                     read again"
+                );
+                continue;
+            }
         }
         loaded.insert(source.id().clone(), arrived);
         held.store(Arc::new(held.load().with(Arc::new(compiled))));
@@ -2136,6 +2379,63 @@ fn say(source: &Source, outcome: &Outcome) {
 mod tests {
     use super::*;
 
+    /// A config manager over `roots`, whose first revision is the config root as it is now.
+    fn adopted(roots: &Roots) -> Arc<config::ConfigManager> {
+        config::prepare(roots).expect("the roots are prepared");
+        let manager = config::ConfigManager::open(roots).expect("the manager opens");
+        manager
+            .adopt(100)
+            .expect("the adoption")
+            .expect("a first revision");
+        Arc::new(manager)
+    }
+
+    /// One command through the write path, and the revision it made with its `blocking.toml`.
+    fn submitted(
+        manager: &config::ConfigManager,
+        payload: config::Payload,
+    ) -> (u64, config::blocking::Blocking) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let command = config::Command {
+            id: config::CommandId::new(format!("test-{at}")).expect("an id"),
+            origin: config::ChangeOrigin::Filesystem,
+            revision: None,
+            payload,
+        };
+        let revision = manager.submit(command, 200).expect("the revision").revision;
+        let blocking = manager
+            .snapshot_of(revision)
+            .expect("the snapshot of the revision")
+            .blocking;
+        (revision, blocking)
+    }
+
+    /// Each file with its text in one new revision, made or replaced, and the revision with its
+    /// `blocking.toml`. The projection writes the files into the checkout too.
+    fn revised(
+        manager: &config::ConfigManager,
+        files: &[(&str, &str)],
+    ) -> (u64, config::blocking::Blocking) {
+        let current = manager
+            .generations()
+            .current()
+            .expect("the pointer reads")
+            .expect("a revision runs");
+        let payloads = files
+            .iter()
+            .map(|(path, text)| {
+                let path = std::path::PathBuf::from(path);
+                let content = String::from(*text);
+                match manager.file_of(current, &path).expect("the file reads") {
+                    Some(_) => config::Payload::ReplaceFile { path, content },
+                    None => config::Payload::CreateFile { path, content },
+                }
+            })
+            .collect();
+        submitted(manager, config::Payload::Batch(payloads))
+    }
+
     /// A body far short of the count its own header declares is refused, with both numbers.
     ///
     /// The sampled fixture is that shape already: a published header over a sample of the body
@@ -2424,8 +2724,12 @@ mod tests {
         assert!(paths.body.exists(), "the body was not written");
         assert!(paths.artifact.exists(), "the artifact was not written");
 
+        // The revision that runs holds the file, as the config root of a first boot does.
+        let manager = adopted(&roots);
+        let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+
         // The file in the config root goes, the way it would if somebody moved it. What is on
-        // disk in the state root is what a start serves.
+        // disk in the state root is what a start serves, held to the file of the revision.
         std::fs::remove_file(root.join("blocklists/ours.txt")).unwrap();
         let found = store::held(&roots.state.path, source.id()).expect("a matched pair");
         assert_eq!(found.body, Some(names.into_bytes()));
@@ -2447,7 +2751,7 @@ mod tests {
         // does this before it binds a listener, so the sources come from the generation rather
         // than from anything published yet.
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, blocking.sources(), &blocking, &sources).await;
+        load(&manager, 1, &blocking, &sources).await;
 
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = sources.load();
@@ -2485,19 +2789,22 @@ mod tests {
             state: decided(dir.path().join("state")),
             runtime: decided(dir.path().join("run")),
         };
+        // Each `blocking.toml` is a revision, which holds the list file of the config root.
+        let manager = adopted(&roots);
         let file = |floor: u32| {
-            std::fs::write(
-                root.join("blocking.toml"),
-                format!(
-                    "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n\
-                     exceptions = \"global\"\nmin_rules = {floor}\n"
-                ),
+            revised(
+                &manager,
+                &[(
+                    "blocking.toml",
+                    &format!(
+                        "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n\
+                         exceptions = \"global\"\nmin_rules = {floor}\n"
+                    ),
+                )],
             )
-            .unwrap();
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
         };
 
-        let strict = file(3);
+        let (_, strict) = file(3);
         let source = strict.sources()[0].clone();
         let (outcome, compiled) = pass_over(
             None,
@@ -2521,7 +2828,7 @@ mod tests {
         );
         assert!(compiled.is_none());
 
-        let loose = file(2);
+        let (loosened, loose) = file(2);
         let source = loose.sources()[0].clone();
         let (outcome, compiled) =
             pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
@@ -2533,14 +2840,14 @@ mod tests {
         // A start loads the stored set with the same scope, and holds it to the same floor.
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, loose.sources(), &loose, &sources).await;
+        load(&manager, loosened, &loose, &sources).await;
         assert_eq!(
             sources.load().get(&key).map(|set| set.scope),
             Some(blocklist::Exceptions::Global)
         );
-        let strict = file(3);
+        let (tightened, strict) = file(3);
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, strict.sources(), &strict, &sources).await;
+        load(&manager, tightened, &strict, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a stored set of two block rules loaded under a floor of three"
@@ -2574,20 +2881,23 @@ mod tests {
             state: decided(dir.path().join("state")),
             runtime: decided(dir.path().join("run")),
         };
+        // Each `blocking.toml` is a revision, which holds the list file of the config root.
+        let manager = adopted(&roots);
         let file = |action: &str, floor: u32| {
-            std::fs::write(
-                root.join("blocking.toml"),
-                format!(
-                    "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\n\
-                     {action}min_rules = {floor}\n"
-                ),
+            revised(
+                &manager,
+                &[(
+                    "blocking.toml",
+                    &format!(
+                        "[[source]]\nid = \"fixes\"\npath = \"blocklists/fixes.txt\"\n\
+                         {action}min_rules = {floor}\n"
+                    ),
+                )],
             )
-            .unwrap();
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file")
         };
         let allow = "action = \"allow\"\n";
 
-        let strict = file(allow, 5);
+        let (_, strict) = file(allow, 5);
         let source = strict.sources()[0].clone();
         let (outcome, compiled) = pass_over(
             None,
@@ -2612,7 +2922,7 @@ mod tests {
         assert!(why.to_string().contains("allow rules"), "{why}");
         assert!(compiled.is_none());
 
-        let loose = file(allow, 4);
+        let (loosened, loose) = file(allow, 4);
         let source = loose.sources()[0].clone();
         let (outcome, compiled) =
             pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
@@ -2635,16 +2945,16 @@ mod tests {
         // A restart: the stored set loads with the global scope, under the key of the allow source.
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, loose.sources(), &loose, &sources).await;
+        load(&manager, loosened, &loose, &sources).await;
         let serving = sources.load();
         let set = serving
             .get(&key)
             .expect("the stored set of the allow source");
         assert_eq!(set.scope, blocklist::Exceptions::Global);
         assert_eq!(set.rules.rules_of(blocklist::Action::Allow), 4);
-        let strict = file(allow, 5);
+        let (tightened, strict) = file(allow, 5);
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, strict.sources(), &strict, &sources).await;
+        load(&manager, tightened, &strict, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a stored set of four allow rules loaded under a floor of five"
@@ -2652,14 +2962,14 @@ mod tests {
 
         // The same source turned back to block: the stored set was compiled as allow, so it does
         // not load, and the pass reads the file again.
-        let block = file("", 1);
+        let (blocked, block) = file("", 1);
         assert_ne!(
             block.sources()[0].inputs(),
             source.inputs(),
             "a block source has the key of the allow source of before"
         );
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, block.sources(), &block, &sources).await;
+        load(&manager, blocked, &block, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a set compiled as allow loaded for a block source"
@@ -2690,8 +3000,8 @@ mod tests {
             state: decided(dir.path().join("state")),
             runtime: decided(dir.path().join("run")),
         };
-        let blocking =
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        let manager = adopted(&roots);
+        let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
         let source = blocking.sources()[0].clone();
         let (outcome, _) = pass_over(
             None,
@@ -2709,7 +3019,7 @@ mod tests {
         assert_eq!(found.artifact.inputs.to_string(), before);
 
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&roots, blocking.sources(), &blocking, &sources).await;
+        load(&manager, 1, &blocking, &sources).await;
         let key = blocklist::SourceKey::new(
             source.id().clone(),
             blocklist::Checksum::parse(before).expect("a checksum"),
@@ -2718,6 +3028,390 @@ mod tests {
             sources.load().get(&key).is_some(),
             "the stored set of a block source did not load under the fingerprint of before"
         );
+    }
+
+    /// The roots of a test in `dir`, with a list file and a `blocking.toml` that names it in the
+    /// config root, which a first revision then holds.
+    fn listed(dir: &std::path::Path, list: &str) -> Roots {
+        let root = dir.join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(root.join("blocklists/ours.txt"), list).unwrap();
+        std::fs::write(
+            root.join("blocking.toml"),
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        Roots {
+            config: decided(root),
+            state: decided(dir.join("state")),
+            runtime: decided(dir.join("run")),
+        }
+    }
+
+    /// `body` against the file `blocklists/ours.txt` of `revision`, as a start reads it.
+    fn against(
+        manager: &config::ConfigManager,
+        revision: u64,
+        body: &blocklist::Checksum,
+    ) -> Result<(), NotTheFile> {
+        let path = std::path::Path::new("blocklists/ours.txt");
+        judged(revision_file(manager, revision, path), revision, path, body)
+    }
+
+    /// What a start under `revision` serves, as the ids of the sources.
+    async fn served(
+        manager: &Arc<config::ConfigManager>,
+        revision: u64,
+        blocking: &config::blocking::Blocking,
+    ) -> Vec<String> {
+        let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let loaded = load(manager, revision, blocking, &sources).await;
+        let serving = sources.load();
+        assert_eq!(
+            loaded.len(),
+            blocking
+                .sources()
+                .iter()
+                .filter(|source| serving
+                    .get(&blocklist::SourceKey::new(
+                        source.id().clone(),
+                        source.inputs()
+                    ))
+                    .is_some())
+                .count(),
+            "the times of the sets that loaded are not the sets that serve"
+        );
+        loaded.keys().map(|id| String::from(id.as_str())).collect()
+    }
+
+    /// A pass over the one source of `blocking`, which reads the list file of the checkout.
+    async fn passed(roots: &Roots, blocking: &config::blocking::Blocking) -> Outcome {
+        let source = blocking.sources()[0].clone();
+        let (outcome, _) = pass_over(
+            None,
+            &source,
+            roots,
+            None,
+            blocking.limits_for(&source),
+            None,
+        )
+        .await;
+        outcome
+    }
+
+    /// A start serves the stored set of a list file only where it was compiled from the file of the
+    /// running revision (review AB-P-002). Three ways to a stored set of another file: a crash
+    /// between the revision of an upload and its pass, a rollback to an older file after a pass
+    /// over a newer one, and a pass over a hand edit of the checkout that no revision took. None
+    /// serves, and the stored set of the file of the revision does. A revision that holds no file at
+    /// the path serves nothing either. Break: leave out the read of the file in `load`, compare the
+    /// checksum of the file of the checkout, or answer `Ok` where the revision holds no file.
+    #[tokio::test]
+    async fn a_start_serves_no_stored_set_of_another_list_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each file keeps three names of four, so the continuity gate passes each pass.
+        let names = |last: &str| {
+            format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n")
+        };
+        let roots = listed(dir.path(), &names("d"));
+        let manager = adopted(&roots);
+        let first = manager.snapshot_of(1).expect("the first revision").blocking;
+        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        assert_eq!(served(&manager, 1, &first).await, ["ours"]);
+
+        // The upload: a revision with another file, and a stop before its pass.
+        let (uploaded, upload) = revised(&manager, &[("blocklists/ours.txt", &names("e"))]);
+        assert_eq!(
+            served(&manager, uploaded, &upload).await,
+            Vec::<String>::new(),
+            "the stored set of the file before the upload served"
+        );
+
+        // The pass of the upload, then a rollback to the first file: the stored set is newer.
+        let outcome = passed(&roots, &upload).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        assert_eq!(served(&manager, uploaded, &upload).await, ["ours"]);
+        let (rolled, back) = submitted(&manager, config::Payload::Rollback { to: 1 });
+        assert_eq!(
+            served(&manager, rolled, &back).await,
+            Vec::<String>::new(),
+            "the newer stored set served after a rollback to an older file"
+        );
+
+        // A hand edit of the checkout that no revision took, and a pass that read it.
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), names("f")).unwrap();
+        assert!(matches!(passed(&roots, &back).await, Outcome::Read { .. }));
+        assert_eq!(
+            served(&manager, rolled, &back).await,
+            Vec::<String>::new(),
+            "the stored set of a hand edit that no revision took served"
+        );
+        let stored = store::held(&roots.state.path, back.sources()[0].id()).expect("the set");
+        assert!(matches!(
+            against(&manager, rolled, &stored.artifact.record.body),
+            Err(NotTheFile::Other { revision, .. }) if revision == rolled
+        ));
+
+        // The file of the revision again, by hand, and a pass: it serves.
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), names("d")).unwrap();
+        assert!(matches!(passed(&roots, &back).await, Outcome::Read { .. }));
+        assert_eq!(served(&manager, rolled, &back).await, ["ours"]);
+
+        // A revision that holds no file at the path of the source.
+        let (gone, without) = submitted(
+            &manager,
+            config::Payload::DeleteFile {
+                path: std::path::PathBuf::from("blocklists/ours.txt"),
+            },
+        );
+        assert_eq!(served(&manager, gone, &without).await, Vec::<String>::new());
+        assert!(matches!(
+            against(&manager, gone, &stored.artifact.record.body),
+            Err(NotTheFile::Absent { revision, .. }) if revision == gone
+        ));
+    }
+
+    /// The stored body of `id` taken away, so a start has no body in memory and reads the file of
+    /// the revision.
+    fn without_body(roots: &Roots, id: &str) {
+        let id = blocklist::SourceId::new(id).expect("an id");
+        std::fs::remove_file(store::Paths::of(&roots.state.path, &id).body).expect("the body");
+    }
+
+    /// A list file of the revision that does not read as the manifest recorded it: `revision_file`
+    /// says why, and a start with no stored body in memory serves nothing for the source (review
+    /// LS2-A-004). Break: take a refused read of `file_of` as the file, or serve where the read
+    /// failed.
+    #[tokio::test]
+    async fn a_start_serves_nothing_from_a_damaged_list_file_of_the_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = listed(dir.path(), "a.example.com\n");
+        let manager = adopted(&roots);
+        let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+        assert!(matches!(
+            passed(&roots, &blocking).await,
+            Outcome::Read { .. }
+        ));
+        without_body(&roots, "ours");
+        assert_eq!(served(&manager, 1, &blocking).await, ["ours"]);
+
+        // Another inode in place of the file, so a file that another generation links stays as it
+        // was.
+        let file = manager
+            .generations()
+            .directory(1)
+            .join("blocklists/ours.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, "b.example.com\n").unwrap();
+        let stored = store::held(&roots.state.path, blocking.sources()[0].id()).expect("the set");
+        assert!(matches!(
+            against(&manager, 1, &stored.artifact.record.body),
+            Err(NotTheFile::Unreadable { revision: 1, .. })
+        ));
+        assert_eq!(served(&manager, 1, &blocking).await, Vec::<String>::new());
+    }
+
+    /// A list file of the generation replaced after `verified_current` and before `snapshot_of`
+    /// (review LS2-C2-001, decision 429): the snapshot then reads the new file, and its
+    /// `list_digest` describes it. A stored set of the new file serves neither with its stored body
+    /// in memory, which the manifest of the revision judges, nor without it, which the read of
+    /// `file_of` judges. Break: compare the stored body with `list_digest` of the snapshot.
+    #[tokio::test]
+    async fn a_list_file_replaced_after_the_check_of_the_revision_does_not_serve() {
+        let dir = tempfile::tempdir().unwrap();
+        let four = |last: &str| {
+            format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n")
+        };
+        let roots = listed(dir.path(), &four("d"));
+        let manager = adopted(&roots);
+        let first = manager.snapshot_of(1).expect("the first revision").blocking;
+        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        // A pass over a hand edit of the checkout, so the stored set is of the other file.
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("e")).unwrap();
+        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+
+        assert_eq!(manager.verified_current().expect("the check"), Some(1));
+        let file = manager
+            .generations()
+            .directory(1)
+            .join("blocklists/ours.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, four("e")).unwrap();
+        let later = manager.snapshot_of(1).expect("the snapshot").blocking;
+        assert_ne!(
+            later.sources()[0].list_digest(),
+            first.sources()[0].list_digest(),
+            "the snapshot did not read the replaced file"
+        );
+        assert_eq!(served(&manager, 1, &later).await, Vec::<String>::new());
+        without_body(&roots, "ours");
+        assert_eq!(served(&manager, 1, &later).await, Vec::<String>::new());
+    }
+
+    /// A list file with a byte that is not UTF-8, taken as bytes (task 10b): the stored set of the
+    /// same bytes serves, by the digest with the stored body in memory and by the read of the file
+    /// without it, and a revision with other bytes serves neither. Break: compare a lossy text of
+    /// the file, or the digest of another file.
+    #[tokio::test]
+    async fn a_list_file_that_is_not_text_serves_only_with_its_own_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = listed(dir.path(), "");
+        let list = |last: u8| {
+            // Many names to the one line that is not text, so the share of invalid lines passes.
+            let mut bytes: Vec<u8> = (0..40)
+                .flat_map(|at| format!("n{at}.example.com\n").into_bytes())
+                .collect();
+            bytes.extend_from_slice(&[b'd', last, b'.', b'e', b'x', b'\n']);
+            bytes
+        };
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), list(0xe9)).unwrap();
+        let manager = adopted(&roots);
+        let first = manager.snapshot_of(1).expect("the first revision").blocking;
+        assert!(first.sources()[0].list_digest().is_some());
+        let outcome = passed(&roots, &first).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
+        assert_eq!(served(&manager, 1, &first).await, ["ours"]);
+
+        let (other, changed) = submitted(
+            &manager,
+            config::Payload::ReplaceBytes {
+                path: std::path::PathBuf::from("blocklists/ours.txt"),
+                content: list(0xe8),
+            },
+        );
+        assert_ne!(
+            changed.sources()[0].list_digest(),
+            first.sources()[0].list_digest()
+        );
+        assert_eq!(
+            served(&manager, other, &changed).await,
+            Vec::<String>::new()
+        );
+
+        without_body(&roots, "ours");
+        assert_eq!(served(&manager, 1, &first).await, ["ours"]);
+        assert_eq!(
+            served(&manager, other, &changed).await,
+            Vec::<String>::new()
+        );
+    }
+
+    /// Two sources that read one list file, with stored sets of two bodies of it: only the set of
+    /// the file of the revision serves, with the stored bodies in memory and without them, where the
+    /// start reads the file once for both (review LS2-C-001). Break: keep what the first source
+    /// judged for the path in place of the file, or compare the body of the first source.
+    #[tokio::test]
+    async fn sources_that_share_a_list_file_are_judged_each_against_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = |last: &str| {
+            format!("a.example.com\nb.example.com\nc.example.com\n{last}.example.com\n")
+        };
+        let roots = listed(dir.path(), &names("d"));
+        std::fs::write(
+            roots.config.path.join("blocking.toml"),
+            "[[source]]\nid = \"one\"\npath = \"blocklists/ours.txt\"\n\n\
+             [[source]]\nid = \"two\"\npath = \"./blocklists/ours.txt\"\n",
+        )
+        .unwrap();
+        let manager = adopted(&roots);
+        let first = manager.snapshot_of(1).expect("the first revision").blocking;
+        let pass_of = |blocking: &config::blocking::Blocking, id: &str| {
+            let source = blocking
+                .sources()
+                .iter()
+                .find(|source| source.id().as_str() == id)
+                .expect("the source")
+                .clone();
+            let limits = blocking.limits_for(&source);
+            let roots = roots.clone();
+            async move { pass_over(None, &source, &roots, None, limits, None).await.0 }
+        };
+        assert!(matches!(pass_of(&first, "one").await, Outcome::Read { .. }));
+        assert!(matches!(pass_of(&first, "two").await, Outcome::Read { .. }));
+        assert_eq!(served(&manager, 1, &first).await, ["one", "two"]);
+
+        // A new file, and a pass over the second source alone.
+        let (newer, second) = revised(&manager, &[("blocklists/ours.txt", &names("e"))]);
+        assert!(matches!(
+            pass_of(&second, "two").await,
+            Outcome::Read { .. }
+        ));
+        assert_eq!(served(&manager, newer, &second).await, ["two"]);
+        assert_eq!(served(&manager, 1, &first).await, ["one"]);
+
+        without_body(&roots, "one");
+        without_body(&roots, "two");
+        assert_eq!(served(&manager, newer, &second).await, ["two"]);
+        assert_eq!(served(&manager, 1, &first).await, ["one"]);
+    }
+
+    /// The same bytes are not the same set (review AB-P-003). A stored set of the file of the
+    /// revision does not serve under another `action`, `subtree` or `format`, which change the
+    /// compile, nor under a `min_rules` that it does not reach, which changes its judgment. The
+    /// pass then compiles the file again, or refuses it. A change of `refresh_hours` alone keeps the
+    /// set. Break: serve a set whose body is the file of the revision whatever its inputs, or skip
+    /// the gates of a stored set.
+    #[tokio::test]
+    async fn a_stored_set_of_the_same_bytes_under_other_settings_does_not_serve() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = listed(
+            dir.path(),
+            "||a.example.com^\n||b.example.com^\n||c.example.com^\n",
+        );
+        let manager = adopted(&roots);
+        let first = manager.snapshot_of(1).expect("the first revision").blocking;
+        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        let base = "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n";
+
+        let (kept, interval) = revised(
+            &manager,
+            &[("blocking.toml", &format!("{base}refresh_hours = 12\n"))],
+        );
+        assert_eq!(served(&manager, kept, &interval).await, ["ours"]);
+
+        let mut changed = Vec::new();
+        for key in [
+            "action = \"allow\"",
+            "subtree = false",
+            "format = \"abp\"",
+            "min_rules = 4",
+        ] {
+            let (revision, blocking) =
+                revised(&manager, &[("blocking.toml", &format!("{base}{key}\n"))]);
+            assert_eq!(
+                served(&manager, revision, &blocking).await,
+                Vec::<String>::new(),
+                "the stored set of the same bytes served under {key}"
+            );
+            changed.push((key, blocking));
+        }
+        for (key, blocking) in &changed {
+            let outcome = passed(&roots, blocking).await;
+            match *key {
+                "min_rules = 4" => assert!(
+                    matches!(
+                        outcome,
+                        Outcome::Refused {
+                            why: gate::Refusal::TooFew {
+                                rules: 3,
+                                floor: 4,
+                                ..
+                            },
+                            ..
+                        }
+                    ),
+                    "{outcome:?}"
+                ),
+                _ => assert!(
+                    matches!(outcome, Outcome::Read { .. }),
+                    "{key}: {outcome:?}"
+                ),
+            }
+        }
     }
 
     /// A 304 publishes the stored set of a block source with the scope of the source, and holds it

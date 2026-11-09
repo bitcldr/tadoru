@@ -442,8 +442,15 @@ pub fn recorded(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
 /// its reader needs.
 #[must_use]
 pub fn stored(state_root: &Path, id: &SourceId) -> Option<Artifact> {
+    stored_with_body(state_root, id).map(|found| found.artifact)
+}
+
+/// [`stored`], with the stored body beside it where the body on disk is the one the artifact names:
+/// what a start holds a stored set of a list file to ([`crate::RevisionFiles`]).
+#[must_use]
+pub fn stored_with_body(state_root: &Path, id: &SourceId) -> Option<Held> {
     match held(state_root, id) {
-        Ok(found) => Some(found.artifact),
+        Ok(found) => Some(found),
         Err(missing) => {
             if missing.worth_saying() {
                 tracing::debug!(reason = %missing, "a stored blocklist was not read");
