@@ -113,7 +113,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | Yes            |
 | 11.06          | The refusal of every public address in `api_trust`, `http_trust` and `proxy_protocol_from`                                       | 5b           | Yes            |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | Yes            |
-| 11.06          | The fallback to a smaller `edns_upstream_payload` after a timeout, and new help                                                  | 9b           | No             |
+| 11.06          | The fallback to a smaller `edns_upstream_payload` after a timeout, and new help                                                  | 9b, 9c, 9d   | Yes            |
+| 11.06          | The fallback of `edns_upstream_payload` for a learned stub, across questions, and for an alias chain across routes               | 9e, 9f, 9g   | No             |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | No             |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | No             |
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | No             |
@@ -622,9 +623,9 @@ the setting in `tadoru/manual/configuration.md`. Each help holds at least these 
 - `edns_answer_payload`, `edns_upstream_payload`: EDNS is the extension of DNS for answers over 512
   bytes. A value above 1232 can lose an answer that the network cuts into fragments, or let a
   fragment attack forge one. `edns_upstream_payload` also acts on the check of a DNS-01 challenge
-  of ACME. Until server 11.06 task 9b, a larger answer that a way upstream drops is lost each
-  time, with no retry over TCP or with a smaller size, so the query fails, and so does a validated
-  name whose DNSSEC keys need a large answer.
+  of ACME. Since server 11.06 tasks 9b, 9c and 9d, a query over UDP above 1232 that gets no answer
+  makes the later queries over UDP of the question offer 1232, and the check of its DNSSEC
+  signatures too. The server does not try 512.
 - `denial_without_soa_ttl`: a denial with no SOA record says nothing about how long it holds. 0
   keeps none. Two resolvers that forward to each other can pass one denial back and forth, so such
   a pair keeps 0. The cache never serves it stale.
@@ -855,9 +856,26 @@ Server feature 11.06:
       buffers", with the new unit `KiB`, after 11.06 task 12. About 70 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section, its keys and the unit
   - `tests/features/settings/words.test.ts`: the words of the unit
-- [ ] 8d. The new help of `edns_upstream_payload` and its part of `manual/settings.md`, after
+- [x] 8d. The new help of `edns_upstream_payload` and its part of `manual/settings.md`, after
       11.06 task 9b: the fallback to a smaller size after a timeout. About 10 lines. No words
       table holds a help, so the test of the words stays as it is.
+  - As built: the help and the manual follow `tadoru/manual/configuration.md` of server d03e05dd,
+    after tasks 9b, 9c and 9d. A query over UDP that offers more than 1232 and gets no answer makes
+    the later queries over UDP of the question offer 1232, to the same server, the next one and the
+    check of its DNSSEC signatures. The question costs one wait where the rest of the deadline
+    holds a query at 1232 and the query over TCP after it. Where the only server of a zone does
+    not answer, each question waits the whole deadline, because the deadline cuts the query at
+    1232 and the zone is not marked as failing (decision 421). This holds only above 1232. The
+    server does not try 512. TCP and the encrypted transports keep the setting, and a setting
+    below 1232 stays. The next question and the check of a DNS-01 challenge start at the setting
+    again, and the help says so. The help defines a question, and the manual alone names the
+    refresh of a learned stub and the rest of an alias chain that leaves a route of "Forwarding by
+    name" under validation (ADR-179 of the server). The OpenAPI description of the field did not
+    change, so the fixture and `lib/api/gen/` stay those of server 5b893401.
+- [ ] 8e. The help of `edns_upstream_payload` and its part of `manual/settings.md`, after 11.06
+      tasks 9e, 9f and 9g: the refresh of a learned stub, the memory across questions and the
+      rest of an alias chain across routes. No words table holds a help, so the test of the words
+      stays as it is.
 - [ ] 9. The new help of the six listen lists, after 11.06 tasks 13 and 14. About 60 lines. Tests:
   - `tests/lib/drafts/rules.test.ts`: the restart mark of `listen` from the fixture
 - [ ] 10. The three settings of the rate limits, after 11.06 tasks 15, 16 and 17, with `inherits`
