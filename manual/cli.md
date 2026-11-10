@@ -420,7 +420,10 @@ All three work while the server runs: they ask it over its socket, the same way
 `tadoru config apply` does, and they need no token on the machine itself. With the server
 stopped they take the state root's lock and do the work themselves, which for `status` means
 reading what the server wrote last, and for the other two means fetching the list here and
-now.
+now. A list with a `path` is read from the running revision, as the server reads it, not from
+the config root. Where you edited the file or `blocking.toml` by hand while the server was
+stopped, `refresh` says that the edit waits for the next start. Before the first start no
+revision runs, so `refresh` of a list with a `path` is refused: start the server once.
 
 `status` prints a block per list: where it reads from, its action, what it is serving, when the
 body arrived, what the last pass did, how often it is read, and the problem where there is one. A

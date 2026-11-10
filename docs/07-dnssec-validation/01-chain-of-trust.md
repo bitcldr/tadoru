@@ -1340,12 +1340,14 @@ That stood until 11.05 task 4c. A chain reply now carries the count of flushes o
 resolution and the epoch of its store, and a chase of another count, or after a flush of the
 store, asks alone rather than use it. A waiter of the answer cache still serves the leader's
 answer. Since 11.05 task 4f the store makes these checks under the lock of the write, so a flush
-that ends between a check and its write cannot let the link through. One limit stays. The count of
-the server cannot tell a read during a flush, because nothing marks a flush of the cache as running.
-A resolution that starts while a flush of the cache runs can read DS evidence from the cuts of the
-walk before that store is flushed, and write a link into a chain store that the flush already
-passed. A checked proof can bring back what the flush removed that way. The evidence of the chain
-stores themselves is fenced by their epochs, which tell such a read.
+that ends between a check and its write cannot let the link through. Until 11.05 task 4h one limit
+stayed: the count of the server could not tell a read during a flush, because nothing marked a flush
+of the cache as running. A resolution that started while a flush of the cache ran could read DS
+evidence from the cuts of the walk before that store was flushed, and write a link into a chain
+store that the flush already passed, a checked proof that brought back what the flush removed. Now
+a flush of the cache marks itself running, as each chain store does, and a count that sees the mark
+holds nothing, so that resolution stores no link. The evidence of the chain stores themselves is
+fenced by their epochs.
 
 ### The switch
 

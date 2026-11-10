@@ -1450,8 +1450,7 @@ mod tests {
                                 other.flush(&Flush::All);
                             }
                             _ => {
-                                flushes.moved();
-                                flushes.moved();
+                                drop(flushes.begin());
                             }
                         }
                     }
@@ -2277,7 +2276,7 @@ mod tests {
     fn a_chain_reply_serves_another_chase_within_its_ttl_and_its_flushes() {
         let flushes = tadoru_core::Flushes::default();
         let before = flushes.seen();
-        flushes.moved();
+        drop(flushes.begin());
         let after = flushes.seen();
         let received = Instant::now();
         let second = Duration::from_secs(1);

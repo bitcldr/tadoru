@@ -879,13 +879,22 @@ top. The estimate of each is in brackets.
       reviews CR-A-001 and CR-C2-001). Tests: flush and restore a parent P between a chase's read of
       P and its write of a child, with only the epoch of the store moved: no Insecure child is
       stored; a chase hold written before a probe still stands after it.
-- [ ] 4h. `core` and `pipeline`: the count of flushes of the server sees a read during a flush.
+- [x] 4h. `core` and `pipeline`: the count of flushes of the server sees a read during a flush.
       `Flushes` gains a count of the flushes that run, as each chain store has, and
-      `DnsService::flush` begins and ends a flush around its removals. Today a resolution that
-      starts during a cache flush reads a count that holds until the second move. DS evidence from
-      the `Delegations` of the walk, read before that store is flushed, can then prove a link that
-      outlives the flush. The link is a checked proof, never a Bogus one (plan O1 of tasks 4e to
-      4g). Test: a read of the count between the two moves of a flush does not hold. [about 120]
+      `DnsService::flush` begins and ends a flush around its removals. Before, a resolution that
+      started during a cache flush read a count that held until the second move. DS evidence from
+      the `Delegations` of the walk, read before that store is flushed, could then prove a link that
+      outlived the flush. The link was a checked proof, never a Bogus one (plan O1 of tasks 4e to
+      4g). Built: `Flushes::begin` marks the flush running and moves the count, and the drop of
+      what it returns moves the count and ends the mark, in the orders of the chain stores; a
+      `Seen` that sees a mark never holds. `Flushes::moved` is gone. Tests: a read of the count
+      between the two moves of a flush does not hold; a read while two flushes run does not; a
+      flush that unwinds ends; every order of two flushes and a read; a link written from a count
+      read inside `DnsService::flush`, after its removals, is not stored; the count of a read before
+      the flush no longer holds at its first removal. [about 120]
+- [ ] 4i. `resolver`: the chain store uses `tadoru_core::Flushes` and `Seen` in place of its own
+      copy of the mark protocol, which removes about 80 lines of `chain.rs` and one order test
+      (review FC-A-004). [about 100]
 - [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
       scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
       exchange, and the path of a race. Tests with fake upstreams:

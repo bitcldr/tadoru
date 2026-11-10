@@ -61,7 +61,10 @@ the root to a file outside it: nothing cheap tells one from an ordinary file, an
 needs the write access that would let somebody edit the list itself.
 
 A file source is read on the same timer as a URL source. Its modification time and size
-take the place of the entity tag, so a file that has not changed costs a `stat` call.
+take the place of the entity tag, so a file that has not changed costs a `stat` call. Since
+11.02 task 12, a pass reads the list file from the generation of its revision rather than from
+the config root, and records no size and time: the revision and the blake3 of the body name
+the file (`11-console-parity/02-allow-and-block-lists.md`).
 
 ### One name per line, and the line decides its form
 

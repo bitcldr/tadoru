@@ -356,7 +356,7 @@ fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
         return InCheckout::Absent;
     }
     match read_source(root, path, config::max_bytes_of(path)) {
-        Ok((bytes, _)) => InCheckout::File {
+        Ok(bytes) => InCheckout::File {
             blake3: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
             sha256: sha2::Sha256::digest(&bytes).into(),
         },
@@ -507,11 +507,8 @@ enum Arrived {
         /// The URL that answered, which is the last hop rather than the one asked for.
         from: String,
     },
-    /// A body read out of the config root, with the size and time that stand in for a validator.
-    File {
-        bytes: Vec<u8>,
-        local: artifact::Local,
-    },
+    /// The list file of the revision of the pass, read from its generation.
+    File { bytes: Vec<u8> },
     /// The body already on disk, with the record it came with.
     Stored {
         bytes: Vec<u8>,
@@ -625,14 +622,18 @@ impl Passing {
 pub struct Refresher {
     /// The configuration, and the lock that keeps a revision still while a set is published.
     live: Arc<Live>,
-    /// Where the files are.
-    roots: Roots,
+    /// The generations, which a pass reads a list file from, and the roots
+    /// (`11-console-parity/02-allow-and-block-lists.md`, "The read from the generation").
+    manager: Arc<config::ConfigManager>,
     /// The HTTPS client, where this machine has a certificate store this build can read.
     fetcher: Option<Fetcher>,
     /// The compiled sets the query path reads.
     held: Arc<ArcSwap<Sources>>,
     /// What the last pass over each source did, in memory.
     reported: Arc<ArcSwap<record::Records>>,
+    /// When the timer reads each source next, as the sweep sets each deadline (review AB-P-014).
+    /// Only the sweep writes it, so a refresh somebody asks for moves no time in it.
+    next_reads: ArcSwap<NextReads>,
     /// One pass at a time.
     passing: Arc<Passing>,
     /// The source whose pass panics, which is how a test reaches the answer a panic gives.
@@ -642,6 +643,10 @@ pub struct Refresher {
     /// waits for. How a test holds a run in the middle.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     wait_at: std::sync::OnceLock<Waiting>,
+    /// The same for a pass of the sweep, which a test holds before its read (review LA-C-001). No
+    /// pass that somebody asked for waits on it.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    sweep_waits_at: std::sync::OnceLock<Waiting>,
 }
 
 /// The source of `Refresher::wait_at`, the permit it adds as it waits, and the permit it waits for.
@@ -762,7 +767,7 @@ impl Refresher {
     #[must_use]
     pub fn new(
         live: Arc<Live>,
-        roots: Roots,
+        manager: Arc<config::ConfigManager>,
         fetcher: Option<Fetcher>,
         held: Arc<ArcSwap<Sources>>,
         reported: Arc<ArcSwap<record::Records>>,
@@ -770,16 +775,26 @@ impl Refresher {
     ) -> Self {
         Self {
             live,
-            roots,
+            manager,
             fetcher,
             held,
             reported,
+            next_reads: ArcSwap::from_pointee(NextReads::default()),
             passing,
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: std::sync::OnceLock::new(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             wait_at: std::sync::OnceLock::new(),
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+            sweep_waits_at: std::sync::OnceLock::new(),
         }
+    }
+
+    /// When the timer reads each source next, as the sweep last set it. A route filters each one
+    /// against its own snapshot with [`NextReads::next_at`].
+    #[must_use]
+    pub fn next_reads(&self) -> Arc<NextReads> {
+        self.next_reads.load_full()
     }
 
     /// Make every pass over `id` in a refresh somebody asked for panic, and no pass of the sweep.
@@ -806,7 +821,22 @@ impl Refresher {
         }
     }
 
-    /// A build without debug assertions holds neither hook above. Twins of their names make such a
+    /// Make every pass of the sweep over `id` add a permit to `entered`, then wait for a permit of
+    /// `gate` and give it back, before its read. No pass that somebody asked for waits. It is armed
+    /// once: a second call panics, and the first one holds.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn sweep_waits_at(
+        &self,
+        id: blocklist::SourceId,
+        entered: Arc<tokio::sync::Semaphore>,
+        gate: Arc<tokio::sync::Semaphore>,
+    ) {
+        if self.sweep_waits_at.set((id, entered, gate)).is_err() {
+            panic!("armed once");
+        }
+    }
+
+    /// A build without debug assertions holds none of the hooks above. Twins of their names make such a
     /// build fail to compile where the gate is lost (`04-command-write-path.md`).
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
@@ -815,6 +845,10 @@ impl Refresher {
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn wait_at(&self) {}
+
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn sweep_waits_at(&self) {}
 
     /// One pass over one source, now, because somebody asked for it.
     ///
@@ -880,10 +914,10 @@ impl Refresher {
         for id in ids {
             let outcome = match self.named(&id) {
                 None => SourceRefreshed::Removed,
-                Some((source, limits)) => {
+                Some((source, limits, revision)) => {
                     let records = self.records().await;
                     match self
-                        .pass_named(&source, limits, records, None, Some(&mut bodies))
+                        .pass_named(&source, limits, revision, records, None, Some(&mut bodies))
                         .await
                     {
                         Passed::Ran(attempt) => SourceRefreshed::Ran(attempt),
@@ -899,9 +933,9 @@ impl Refresher {
         ran
     }
 
-    /// The source as the running revision names it, and the numbers it is held to, from one
-    /// snapshot.
-    fn named(&self, id: &blocklist::SourceId) -> Option<(Source, gate::Limits)> {
+    /// The source as the running revision names it, the numbers it is held to, and that revision,
+    /// from one snapshot.
+    fn named(&self, id: &blocklist::SourceId) -> Option<(Source, gate::Limits, u64)> {
         let snapshot = self.live.snapshot();
         let source = snapshot
             .blocking
@@ -910,7 +944,7 @@ impl Refresher {
             .find(|source| source.id() == id)?
             .clone();
         let limits = snapshot.blocking.limits_for(&source);
-        Some((source, limits))
+        Some((source, limits, snapshot.revision))
     }
 
     /// What every source last did, from the file with anything newer in memory kept.
@@ -921,7 +955,7 @@ impl Refresher {
     /// empty map would rewrite `attempts.toml` with one source in it and lose the rest. Found by
     /// review.
     async fn records(&self) -> record::Records {
-        let state = self.roots.state.path.clone();
+        let state = self.manager.roots().state.path.clone();
         let stored = tokio::task::spawn_blocking(move || store::attempts(&state))
             .await
             .unwrap_or_default();
@@ -943,7 +977,7 @@ impl Refresher {
         id: &blocklist::SourceId,
         accept: Option<blocklist::Checksum>,
     ) -> Refreshed {
-        let Some((source, limits)) = self.named(id) else {
+        let Some((source, limits, revision)) = self.named(id) else {
             return Refreshed::Unknown;
         };
         let records = self.records().await;
@@ -972,7 +1006,7 @@ impl Refresher {
             }
         }
         match self
-            .pass_named(&source, limits, records, accept, None)
+            .pass_named(&source, limits, revision, records, accept, None)
             .await
         {
             Passed::Ran(attempt) => Refreshed::Ran(attempt),
@@ -980,7 +1014,8 @@ impl Refresher {
         }
     }
 
-    /// The pass over one source the revision names, and its publish and its record.
+    /// The pass over one source the revision names, and its publish and its record. `revision` is
+    /// the revision of the snapshot that named it, whose list file the pass reads.
     ///
     /// `bodies` is the run's list of bodies, where the caller is a refresh of every source. A
     /// refresh of one source passes none and writes no duplicate: that comparison is over the
@@ -990,6 +1025,7 @@ impl Refresher {
         &self,
         source: &Source,
         limits: gate::Limits,
+        revision: u64,
         mut records: record::Records,
         accepting: Option<blocklist::Checksum>,
         bodies: Option<&mut Bodies>,
@@ -1008,24 +1044,32 @@ impl Refresher {
         let id = source.id();
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = self.held.load().get(&key).map(|set| set.rules.clone());
-        let (outcome, mut compiled) = pass_over(
+        let passed = pass_over(
             self.fetcher.as_ref(),
             source,
-            &self.roots,
+            Revision {
+                manager: &self.manager,
+                number: revision,
+            },
             serving.as_ref(),
             limits,
             accepting,
         )
         .await;
+        // A list file that did not read under a revision that no longer runs: the caller is told
+        // that the configuration moved, as after a change of its keys (decision 259).
+        let Some((outcome, mut compiled)) = kept(&self.live, revision, passed) else {
+            tracing::debug!(
+                source = id.as_str(),
+                "a refresh read a list file of a revision that no longer runs, so nothing was \
+                 kept for it"
+            );
+            return Passed::Superseded;
+        };
 
         let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
         let (still_wanted, replaced) = self.live.while_current(|snapshot| {
-            let wanted = snapshot.blocking.sources().iter().any(|named| {
-                named.id() == source.id()
-                    && named.inputs() == source.inputs()
-                    && named.origin() == source.origin()
-                    && snapshot.blocking.limits_for(named) == limits
-            });
+            let wanted = names_as_read(snapshot, source, limits);
             let mut replaced = None;
             if wanted
                 && publishing
@@ -1077,7 +1121,7 @@ impl Refresher {
 
         records.insert(id.clone(), attempt.clone());
         self.reported.store(Arc::new(records.clone()));
-        let state = self.roots.state.path.clone();
+        let state = self.manager.roots().state.path.clone();
         let written =
             tokio::task::spawn_blocking(move || store::write_attempts(&state, &records)).await;
         if let Ok(Err(problem)) = written {
@@ -1092,6 +1136,10 @@ impl Refresher {
 
 /// When one source is next due, and what settings that was decided under.
 ///
+/// The sweep keeps one for each source it read, and publishes them all as [`NextReads`], so a
+/// route can say when the next read is (`11-console-parity/02-allow-and-block-lists.md`, "The time
+/// of the next read").
+///
 /// The settings travel with the time because a deadline is only good for the source it was set for.
 /// A URL edit, or a change to a setting the compiled bytes depend on, makes the source due now: the
 /// old deadline was for the old address (`02-atomic-list-compilation.md`). Found by review, which
@@ -1100,8 +1148,9 @@ impl Refresher {
 /// floor is fixing a refusal they just read, and a version of this that kept the deadline made them
 /// wait a day to find out whether the fix worked. Found by review.
 #[derive(Debug, Clone)]
-struct Deadline {
-    /// When the source is next read.
+struct NextRead {
+    /// When the source is next read, on the monotonic clock. A route turns it into a wall time
+    /// when it reads it (decision 438).
     at: tokio::time::Instant,
     /// The fingerprint of the compile settings it was set under.
     inputs: blocklist::Checksum,
@@ -1109,12 +1158,54 @@ struct Deadline {
     origin: Origin,
     /// The numbers a body of this source has to pass.
     limits: gate::Limits,
+    /// The digest of the list file of the revision it was set under. A revision with another file
+    /// makes the source due now, so an upload is read by the pass that its revision wakes
+    /// (`11-console-parity/02-allow-and-block-lists.md`, "The deadline").
+    list_digest: Option<[u8; 32]>,
 }
 
-impl Deadline {
+impl NextRead {
     /// Whether this deadline is still one for this source under these numbers.
     fn stands_for(&self, source: &Source, limits: gate::Limits) -> bool {
-        self.inputs == source.inputs() && &self.origin == source.origin() && self.limits == limits
+        self.inputs == source.inputs()
+            && &self.origin == source.origin()
+            && self.limits == limits
+            && self.list_digest == source.list_digest()
+    }
+}
+
+/// The deadline of each source that the sweep read, by id, as the sweep last set them.
+///
+/// Published whole after each change, so a reader takes one consistent map without a lock. It
+/// drops the ids that the revision no longer names, as the sweep's own map does.
+#[derive(Debug, Clone, Default)]
+pub struct NextReads(std::collections::BTreeMap<blocklist::SourceId, NextRead>);
+
+impl NextReads {
+    /// When the timer reads `source` next, in seconds since 1970, where `blocking` names it as the
+    /// deadline was set for and the deadline is still ahead.
+    ///
+    /// `None` before the first pass of the sweep over the source, where it is due now, and at once
+    /// after a revision changes its place, its list file, its compile settings or the limits of its
+    /// gate: the old deadline was for the source as it used to be read (review AB-P-014).
+    ///
+    /// The wall time is the clock now plus what is left of the deadline, rounded up to the next
+    /// second, so it follows a step of the wall clock and is never in the past while the deadline
+    /// is ahead (decision 438).
+    #[must_use]
+    pub fn next_at(&self, source: &Source, blocking: &config::blocking::Blocking) -> Option<i64> {
+        let next = self.0.get(source.id())?;
+        if !next.stands_for(source, blocking.limits_for(source)) {
+            return None;
+        }
+        let left = next
+            .at
+            .checked_duration_since(tokio::time::Instant::now())?;
+        if left.is_zero() {
+            return None;
+        }
+        let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        Some(unix_time().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)))
     }
 }
 
@@ -1125,16 +1216,20 @@ pub async fn keep_current(
     // The same state a refresh somebody asks for uses, because it is the same pass.
     let Refresher {
         live,
-        roots,
+        manager,
         fetcher,
         held,
         reported,
+        next_reads,
         passing,
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: _,
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             wait_at: _,
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        sweep_waits_at,
     } = refresher.as_ref();
+    let roots = manager.roots();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every
     // restart would meet no blocklists (`02-atomic-list-compilation.md`). Found by review.
@@ -1148,8 +1243,12 @@ pub async fn keep_current(
     // their file changes every hour is read hourly while one that changes daily is read daily
     // (`02-atomic-list-compilation.md`). A source with no entry here is due now, which is every
     // source of a first pass and every source somebody just named.
-    let mut due: std::collections::BTreeMap<blocklist::SourceId, Deadline> =
+    // Each change of it is published to `next_reads`, so a route says when the next read is.
+    let mut due: std::collections::BTreeMap<blocklist::SourceId, NextRead> =
         std::collections::BTreeMap::new();
+    let publish = |due: &std::collections::BTreeMap<blocklist::SourceId, NextRead>| {
+        next_reads.store(Arc::new(NextReads(due.clone())));
+    };
     // Whether this is the first sweep of the run, which is the only one whose records come from
     // another run of this server.
     let mut first_sweep = true;
@@ -1165,14 +1264,17 @@ pub async fn keep_current(
             tracing::warn!("nothing will pass over the blocklist sources again");
             return;
         };
-        // The revision this pass is for, read before the pass rather than after it. Reading it
-        // afterwards marked a revision that landed while the pass ran as one this had already
-        // done, and its change then waited a day. Found by review.
-        let running = live.revision();
         // One snapshot for the whole sweep. A source and the numbers it is held to have to come
         // from the same revision: reading the sources here and the file's numbers again later
         // combined a source from one revision with a threshold from another. Found by review.
-        let blocking = live.snapshot().blocking.clone();
+        let snapshot = live.snapshot();
+        // The revision this pass is for, read before the pass rather than after it. Reading it
+        // afterwards marked a revision that landed while the pass ran as one this had already
+        // done, and its change then waited a day. Found by review. It is the revision of the
+        // snapshot, whose generation each list file is read from (review AB-A-001).
+        let running = snapshot.revision;
+        let blocking = snapshot.blocking.clone();
+        drop(snapshot);
         let sources: Vec<Source> = blocking.sources().to_vec();
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
@@ -1243,19 +1345,44 @@ pub async fn keep_current(
                 continue;
             }
 
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+            if let Some((id, entered, gate)) = sweep_waits_at.get()
+                && id == source.id()
+            {
+                entered.add_permits(1);
+                drop(gate.acquire().await);
+            }
+
             // What this source is serving now, under the key this revision names. It is what the
             // continuity gate compares a new body against.
             let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
             let serving = held.load().get(&key).map(|set| set.rules.clone());
-            let (outcome, mut compiled) = pass_over(
+            let passed = pass_over(
                 fetcher.as_ref(),
                 source,
-                roots,
+                Revision {
+                    manager,
+                    number: running,
+                },
                 serving.as_ref(),
                 limits,
                 None,
             )
             .await;
+            // A list file that did not read under a revision that no longer runs. The source keeps
+            // no deadline, so the sweep of the revision that runs reads it again (decision 259).
+            let Some((outcome, mut compiled)) = kept(live, running, passed) else {
+                tracing::debug!(
+                    source = source.id().as_str(),
+                    "a list file of a revision that no longer runs did not read, so it is read \
+                     again under the one that runs"
+                );
+                // The deadline this removes is behind the clock, or no longer stands for the
+                // source, so no route showed it. The publish keeps the map the same as `due`.
+                due.remove(source.id());
+                publish(&due);
+                continue;
+            };
             // When this source is next due, and how long that leaves before the next wake-up. A
             // source that did not arrive is tried again soon rather than tomorrow: the first pass
             // of a boot often runs before the network is up, and waiting a day for that is a
@@ -1273,13 +1400,15 @@ pub async fn keep_current(
             let wait = next(every);
             due.insert(
                 source.id().clone(),
-                Deadline {
+                NextRead {
                     at: tokio::time::Instant::now() + wait,
                     inputs: source.inputs(),
                     origin: source.origin().clone(),
                     limits,
+                    list_digest: source.list_digest(),
                 },
             );
+            publish(&due);
             tracing::debug!(
                 source = source.id().as_str(),
                 minutes = every.as_secs() / 60,
@@ -1311,15 +1440,7 @@ pub async fn keep_current(
             // compiled sets is tens of megabytes of free: work that has nothing to do with
             // publishing, done while a revision waits for the lock. Found by review.
             let (still_wanted, replaced) = live.while_current(|snapshot| {
-                let wanted = snapshot.blocking.sources().iter().any(|named| {
-                    named.id() == source.id()
-                        && named.inputs() == source.inputs()
-                        && named.origin() == source.origin()
-                        // And under the same numbers. A pass that gated a body against the numbers
-                        // of an older revision publishes content this one may refuse. Found by
-                        // review.
-                        && snapshot.blocking.limits_for(named) == limits
-                });
+                let wanted = names_as_read(snapshot, source, limits);
                 let mut replaced = None;
                 if wanted
                     && publishing
@@ -1456,6 +1577,7 @@ pub async fn keep_current(
             ),
         }
         due.retain(|id, _| named.contains(id));
+        publish(&due);
 
         // The record of a source that left goes with its files. Narrowing happens inside the loop
         // as well, beside each write, and a sweep where no source was due never enters that loop.
@@ -1629,19 +1751,77 @@ fn keys(sources: &[Source]) -> Vec<blocklist::SourceKey> {
         .collect()
 }
 
+/// The revision whose generation a pass reads a list file from: the revision of the snapshot that
+/// named the source, among the generations of `manager` (review AB-A-001).
+#[derive(Clone, Copy)]
+pub(crate) struct Revision<'a> {
+    pub(crate) manager: &'a Arc<config::ConfigManager>,
+    pub(crate) number: u64,
+}
+
+/// A list file of the revision of a pass that did not read, with why: an error of
+/// [`config::ConfigManager::file_of`]. The prune of an old generation gives one as well as a
+/// damaged file, so what it means depends on whether the revision still runs ([`kept`]).
+#[derive(Debug)]
+pub(crate) struct Unread(NotTheFile);
+
+/// What a pass keeps of `passed` under `revision`. A list file that did not read under a revision
+/// that still runs is `unreachable`, with the error, and is tried again after [`RETRY`]. Under a
+/// revision that no longer runs the generation can be one that a prune deleted, so the pass keeps
+/// nothing: `None`, with no publish, no record and no deadline (decision 259, review AB-C-001).
+/// The guard of a publish alone does not see this, because the digest of the source can stay the
+/// same across the prune.
+fn kept(
+    live: &Live,
+    revision: u64,
+    passed: Result<(Outcome, Option<Compiled>), Unread>,
+) -> Option<(Outcome, Option<Compiled>)> {
+    match passed {
+        Ok(passed) => Some(passed),
+        Err(Unread(why)) if live.revision() == revision => {
+            Some((Outcome::Unreachable(why.to_string()), None))
+        }
+        Err(Unread(_)) => None,
+    }
+}
+
+/// Whether `snapshot` still names `source` as its pass read it: the same id, fingerprint and
+/// place, and the same numbers and list file. One rule for both guards of a publish, the sweep's and
+/// that of a refresh somebody asks for.
+///
+/// The numbers, because a pass that gated a body against the numbers of an older revision publishes
+/// content this one may refuse. Found by review. The list file, because a pass can read file A
+/// under one revision while the next brings file B (review AB-P-001). Such a pass publishes
+/// nothing and writes no record, and the set of A serves until B is compiled: the digest is not in
+/// the fingerprint.
+fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Limits) -> bool {
+    snapshot.blocking.sources().iter().any(|named| {
+        named.id() == source.id()
+            && named.inputs() == source.inputs()
+            && named.origin() == source.origin()
+            && snapshot.blocking.limits_for(named) == limits
+            && named.list_digest() == source.list_digest()
+    })
+}
+
 /// One source: get its body, read it, and say what it held.
 ///
 /// The fetcher is optional because a machine whose certificate store gave nothing usable can
-/// still read a file in its own config root. Gating both on TLS made a local list depend on
+/// still read a list file of its own configuration. Gating both on TLS made a local list depend on
 /// something it never touches. Found by review.
-pub async fn pass_over(
+///
+/// A list file is read from the generation of `revision`, never from the checkout, so the bytes are
+/// the bytes of the revision whatever the projection did (review AB-A-001). `Err` where that read
+/// fails, which only the caller can judge ([`kept`]).
+pub(crate) async fn pass_over(
     fetcher: Option<&Fetcher>,
     source: &Source,
-    roots: &Roots,
+    revision: Revision<'_>,
     serving: Option<&Rules>,
     limits: gate::Limits,
     accepting: Option<blocklist::Checksum>,
-) -> (Outcome, Option<Compiled>) {
+) -> Result<(Outcome, Option<Compiled>), Unread> {
+    let roots = revision.manager.roots();
     // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
     // so it happens on a blocking thread rather than on the runtime's own.
     let state = roots.state.path.clone();
@@ -1700,7 +1880,7 @@ pub async fn pass_over(
     if let Some(body) = stored {
         // No baseline for the continuity gate: the set on disk was compiled under other settings,
         // so its rules are not comparable with the ones this body is about to become.
-        return read_and_publish(
+        return Ok(read_and_publish(
             source,
             roots,
             Arrived::Stored {
@@ -1712,7 +1892,7 @@ pub async fn pass_over(
             limits,
             None,
         )
-        .await;
+        .await);
     }
 
     // No validators for a pass that is accepting a body either. A 304 answers "the body you have is
@@ -1739,13 +1919,13 @@ pub async fn pass_over(
     let fetched = match source.origin() {
         Origin::Url(url) => {
             let Some(fetcher) = fetcher else {
-                return (
+                return Ok((
                     Outcome::Unreachable(String::from(
                         "this machine has no certificate store this build can use, so nothing \
                          is fetched over https",
                     )),
                     None,
-                );
+                ));
             };
             let asking = Asking {
                 url: url.clone(),
@@ -1795,19 +1975,19 @@ pub async fn pass_over(
                             &limits,
                         )
                     {
-                        return (Outcome::Refused { why, body, expires }, None);
+                        return Ok((Outcome::Refused { why, body, expires }, None));
                     }
-                    return (
+                    return Ok((
                         Outcome::Unchanged {
                             body,
                             expires,
                             fetched,
                         },
                         compiled,
-                    );
+                    ));
                 }
                 Err(Problem::TooLarge { bytes, limit }) => {
-                    return (
+                    return Ok((
                         // No checksum: the read stopped at the limit, so this server never held
                         // the whole body to hash.
                         Outcome::Refused {
@@ -1817,46 +1997,66 @@ pub async fn pass_over(
                             expires: None,
                         },
                         None,
-                    );
+                    ));
                 }
-                Err(Problem::Unreachable(said)) => return (Outcome::Unreachable(said), None),
+                Err(Problem::Unreachable(said)) => return Ok((Outcome::Unreachable(said), None)),
             }
         }
-        Origin::Path(path) => {
-            // On a blocking thread. Reading 46 megabytes from a disk on the runtime's own
-            // thread stalls every query that thread was going to answer. Found by review.
-            let root = roots.config.path.clone();
-            let inside = path.clone();
-            let cap = limits.bytes;
-            match tokio::task::spawn_blocking(move || read_source(&root, &inside, cap)).await {
-                Ok(Ok((bytes, local))) => Arrived::File { bytes, local },
-                // The same answers a fetch gives, so a file past the limit is refused rather
-                // than reported as a file that could not be reached. Found by review.
-                Ok(Err(Problem::TooLarge { bytes, limit })) => {
-                    return (
-                        // No checksum: the read stopped at the limit, so this server never held
-                        // the whole body to hash.
-                        Outcome::Refused {
-                            why: gate::Refusal::TooLargeToRead { read: bytes, limit },
-                            body: None,
-                            // No header either: the read stopped at the limit.
-                            expires: None,
-                        },
-                        None,
-                    );
+        Origin::Path(written) => {
+            // The file of the revision, held to its manifest, on a blocking thread: up to 16 MiB of
+            // a read and a hash. The read stops at the bound of the file, 16 MiB under
+            // `blocklists/` and 4 MiB elsewhere.
+            let path = source.list_path().unwrap_or_else(|| written.clone());
+            let (manager, number) = (Arc::clone(revision.manager), revision.number);
+            let at = path.clone();
+            match tokio::task::spawn_blocking(move || manager.file_of(number, &at)).await {
+                Ok(Ok(Some(bytes))) => {
+                    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                    // A file larger than the source may be is refused rather than reported as one
+                    // that could not be reached. The whole file was read, so its size is known
+                    // exactly: `TooLarge`, not the answer of a read that stopped (review LA-C-002).
+                    if size > limits.bytes {
+                        return Ok((
+                            Outcome::Refused {
+                                why: gate::Refusal::TooLarge {
+                                    bytes: size,
+                                    limit: limits.bytes,
+                                },
+                                body: None,
+                                expires: None,
+                            },
+                            None,
+                        ));
+                    }
+                    Arrived::File { bytes }
                 }
-                Ok(Err(Problem::Unreachable(said))) => return (Outcome::Unreachable(said), None),
+                // Tried again after the half minute, as a file that is missing.
+                Ok(Ok(None)) => {
+                    let absent = NotTheFile::Absent {
+                        revision: number,
+                        path,
+                    };
+                    return Ok((Outcome::Unreachable(absent.to_string()), None));
+                }
+                Ok(Err(error)) => {
+                    return Err(Unread(NotTheFile::Unreadable {
+                        revision: number,
+                        path,
+                        why: error.to_string(),
+                    }));
+                }
                 Err(error) => {
-                    return (
-                        Outcome::Unreachable(format!("reading the file failed: {error}")),
-                        None,
-                    );
+                    return Err(Unread(NotTheFile::Unreadable {
+                        revision: number,
+                        path,
+                        why: format!("the read did not finish: {error}"),
+                    }));
                 }
             }
         }
     };
 
-    read_and_publish(source, roots, fetched, named, baseline, limits, accepting).await
+    Ok(read_and_publish(source, roots, fetched, named, baseline, limits, accepting).await)
 }
 ///
 /// A file in the config root differs from a published list in one number: the floor. Three names
@@ -1901,10 +2101,11 @@ async fn read_and_publish(
             };
             (bytes, record)
         }
-        Arrived::File { bytes, local } => {
+        // No size and time of the file: the revision says which file this is, and the checksum of
+        // the body says which bytes.
+        Arrived::File { bytes } => {
             let record = artifact::Record {
                 url: named.clone(),
-                local: Some(local),
                 fetched: unix_time(),
                 body: blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes()),
                 ..artifact::Record::default()
@@ -2108,11 +2309,12 @@ fn unix_time() -> i64 {
         })
 }
 
-/// One file source, read from inside the config root.
+/// One file of the checkout, read from inside the config root, for the offline status, which
+/// compares the checkout with the revision ([`RevisionFiles::edit_waits`]). A pass reads a list
+/// file from the generation instead (`11-console-parity/02-allow-and-block-lists.md`).
 ///
-/// The path was checked when the revision was made, and a symbolic link can arrive after that
-/// (`01-blocklist-engine.md`). So this opens every step again as it reads, rather than trusting
-/// the earlier check.
+/// A symbolic link can arrive in the checkout at any time (`01-blocklist-engine.md`). So this
+/// opens every step as it reads, rather than trusting an earlier check.
 ///
 /// One component at a time, each with `O_NOFOLLOW`, and each relative to the directory the last
 /// step opened. That is what closes the race a check-then-open cannot: below the config root, no
@@ -2138,29 +2340,9 @@ fn read_source(
     root: &std::path::Path,
     inside: &std::path::Path,
     limit: u64,
-) -> Result<(Vec<u8>, artifact::Local), Problem> {
+) -> Result<Vec<u8>, Problem> {
     let file = open_inside(root, inside)?;
-    let whole = root.join(inside);
-
-    // The size and the modification time of the file that was opened, not of the path. A file
-    // has no entity tag, so these are what a later pass compares to decide whether to read it
-    // again (`02-atomic-list-compilation.md`). They come off the handle, so they describe the
-    // bytes about to be read rather than whatever the path names now.
-    let found = file.metadata().map_err(|error| {
-        Problem::Unreachable(format!("{} does not read: {error}", whole.display()))
-    })?;
-    let local = artifact::Local {
-        bytes: found.len(),
-        modified: found
-            .modified()
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| i64::try_from(since.as_secs()).ok())
-            .unwrap_or_default(),
-    };
-
-    let bytes = read_open(file, whole.as_path(), limit)?;
-    Ok((bytes, local))
+    read_open(file, root.join(inside).as_path(), limit)
 }
 
 /// The file this path names, opened without following a link at any step.
@@ -2390,6 +2572,21 @@ mod tests {
         Arc::new(manager)
     }
 
+    /// A config manager over `roots` that publishes each revision to the live configuration beside
+    /// it, as a running server's does, with its first revision the config root as it is now.
+    fn running(roots: &Roots) -> (Arc<Live>, Arc<config::ConfigManager>) {
+        config::prepare(roots).expect("the roots are prepared");
+        let live = Arc::new(Live::starting());
+        let manager = config::ConfigManager::open(roots)
+            .expect("the manager opens")
+            .with_live(Arc::clone(&live));
+        manager
+            .adopt(100)
+            .expect("the adoption")
+            .expect("a first revision");
+        (live, Arc::new(manager))
+    }
+
     /// One command through the write path, and the revision it made with its `blocking.toml`.
     fn submitted(
         manager: &config::ConfigManager,
@@ -2436,6 +2633,32 @@ mod tests {
         submitted(manager, config::Payload::Batch(payloads))
     }
 
+    /// The revision that runs.
+    fn current(manager: &config::ConfigManager) -> u64 {
+        manager
+            .generations()
+            .current()
+            .expect("the pointer reads")
+            .expect("a revision runs")
+    }
+
+    /// [`pass_over`] under the revision that runs, whose list file reads.
+    async fn pass_now(
+        manager: &Arc<config::ConfigManager>,
+        fetcher: Option<&Fetcher>,
+        source: &Source,
+        serving: Option<&Rules>,
+        limits: gate::Limits,
+    ) -> (Outcome, Option<Compiled>) {
+        let revision = Revision {
+            manager,
+            number: current(manager),
+        };
+        pass_over(fetcher, source, revision, serving, limits, None)
+            .await
+            .expect("the list file of the revision reads")
+    }
+
     /// A body far short of the count its own header declares is refused, with both numbers.
     ///
     /// The sampled fixture is that shape already: a published header over a sample of the body
@@ -2472,22 +2695,23 @@ mod tests {
         // from nothing. Found by review of a test that began with an empty state root.
         let good: String = (0..500).map(|at| format!("n{at}.example.com\n")).collect();
         std::fs::write(root.join("blocklists/ours.txt"), &good).unwrap();
+        let manager = adopted(&roots);
         let (first, held_now) =
-            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
+            pass_now(&manager, None, &source, None, gate::Limits::published()).await;
         assert!(matches!(first, Outcome::Read { .. }), "{first:?}");
         let serving = held_now.expect("a compiled set").rules;
         let paths = store::Paths::of(&roots.state.path, source.id());
         let artifact_before = std::fs::read(&paths.artifact).expect("the artifact");
 
-        // Then the sample, whose header declares the whole published file's count.
-        std::fs::copy(&published, root.join("blocklists/ours.txt")).unwrap();
-        let (outcome, compiled) = pass_over(
+        // Then the sample, whose header declares the whole published file's count, in a revision.
+        let sample = std::fs::read_to_string(&published).expect("the fixture");
+        revised(&manager, &[("blocklists/ours.txt", &sample)]);
+        let (outcome, compiled) = pass_now(
+            &manager,
             None,
             &source,
-            &roots,
             Some(&serving),
             gate::Limits::published(),
-            None,
         )
         .await;
         let Outcome::Refused { why, body, .. } = &outcome else {
@@ -2562,8 +2786,8 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source").clone();
 
-        let (outcome, _) =
-            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
+        let manager = adopted(&roots);
+        let (outcome, _) = pass_now(&manager, None, &source, None, gate::Limits::published()).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
         let found = store::held(&roots.state.path, source.id()).expect("a pair");
@@ -2592,9 +2816,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024)
-                .unwrap()
-                .0,
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
             b"ads.example.com\n".to_vec()
         );
 
@@ -2655,8 +2877,9 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source");
 
+        let manager = adopted(&roots);
         let (outcome, compiled) =
-            pass_over(None, source, &roots, None, gate::Limits::published(), None).await;
+            pass_now(&manager, None, source, None, gate::Limits::published()).await;
         let Outcome::Read { counts, .. } = &outcome else {
             panic!("a published list did not read: {outcome:?}");
         };
@@ -2714,19 +2937,19 @@ mod tests {
             config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
         let source = blocking.sources().first().expect("the source").clone();
 
-        // The pass, which reads the file and writes the pair.
+        // The revision that runs holds the file, as the config root of a first boot does.
+        let manager = adopted(&roots);
+        let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
+
+        // The pass, which reads the file of the revision and writes the pair.
         let (outcome, compiled) =
-            pass_over(None, &source, &roots, None, gate::Limits::published(), None).await;
+            pass_now(&manager, None, &source, None, gate::Limits::published()).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
 
         let paths = store::Paths::of(&roots.state.path, source.id());
         assert!(paths.body.exists(), "the body was not written");
         assert!(paths.artifact.exists(), "the artifact was not written");
-
-        // The revision that runs holds the file, as the config root of a first boot does.
-        let manager = adopted(&roots);
-        let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
 
         // The file in the config root goes, the way it would if somebody moved it. What is on
         // disk in the state root is what a start serves, held to the file of the revision.
@@ -2736,14 +2959,10 @@ mod tests {
         assert_eq!(found.artifact.inputs, source.inputs());
         assert_eq!(found.artifact.rules, compiled.rules);
         assert_eq!(found.artifact.record.url, "blocklists/ours.txt");
-        assert!(
-            found
-                .artifact
-                .record
-                .local
-                .is_some_and(|local| local.bytes > 0),
-            "a file source records its size and time, which are what it has instead of an \
-             entity tag"
+        assert_eq!(
+            found.artifact.record.local, None,
+            "a list file of a revision records no size and time: the revision and the checksum \
+             say which file it is"
         );
         assert!(found.artifact.record.fetched > 0);
 
@@ -2806,15 +3025,8 @@ mod tests {
 
         let (_, strict) = file(3);
         let source = strict.sources()[0].clone();
-        let (outcome, compiled) = pass_over(
-            None,
-            &source,
-            &roots,
-            None,
-            strict.limits_for(&source),
-            None,
-        )
-        .await;
+        let (outcome, compiled) =
+            pass_now(&manager, None, &source, None, strict.limits_for(&source)).await;
         let Outcome::Refused { why, .. } = &outcome else {
             panic!("two block rules passed a floor of three: {outcome:?}");
         };
@@ -2831,7 +3043,7 @@ mod tests {
         let (loosened, loose) = file(2);
         let source = loose.sources()[0].clone();
         let (outcome, compiled) =
-            pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
+            pass_now(&manager, None, &source, None, loose.limits_for(&source)).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
         assert_eq!(compiled.scope, blocklist::Exceptions::Global);
@@ -2899,15 +3111,8 @@ mod tests {
 
         let (_, strict) = file(allow, 5);
         let source = strict.sources()[0].clone();
-        let (outcome, compiled) = pass_over(
-            None,
-            &source,
-            &roots,
-            None,
-            strict.limits_for(&source),
-            None,
-        )
-        .await;
+        let (outcome, compiled) =
+            pass_now(&manager, None, &source, None, strict.limits_for(&source)).await;
         let Outcome::Refused { why, .. } = &outcome else {
             panic!("four allow rules passed a floor of five: {outcome:?}");
         };
@@ -2925,7 +3130,7 @@ mod tests {
         let (loosened, loose) = file(allow, 4);
         let source = loose.sources()[0].clone();
         let (outcome, compiled) =
-            pass_over(None, &source, &roots, None, loose.limits_for(&source), None).await;
+            pass_now(&manager, None, &source, None, loose.limits_for(&source)).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         let compiled = compiled.expect("a compiled set");
         assert_eq!(compiled.scope, blocklist::Exceptions::Global);
@@ -3003,15 +3208,8 @@ mod tests {
         let manager = adopted(&roots);
         let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
         let source = blocking.sources()[0].clone();
-        let (outcome, _) = pass_over(
-            None,
-            &source,
-            &roots,
-            None,
-            blocking.limits_for(&source),
-            None,
-        )
-        .await;
+        let (outcome, _) =
+            pass_now(&manager, None, &source, None, blocking.limits_for(&source)).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
         let before = "ab1bd3845f76b4618ec9f6954415095917c2cb0c65040a76b78073360121be26";
@@ -3088,19 +3286,35 @@ mod tests {
         loaded.keys().map(|id| String::from(id.as_str())).collect()
     }
 
-    /// A pass over the one source of `blocking`, which reads the list file of the checkout.
-    async fn passed(roots: &Roots, blocking: &config::blocking::Blocking) -> Outcome {
+    /// A pass over the one source of `blocking`, which reads the list file of the revision that
+    /// runs.
+    async fn passed(
+        manager: &Arc<config::ConfigManager>,
+        blocking: &config::blocking::Blocking,
+    ) -> Outcome {
         let source = blocking.sources()[0].clone();
-        let (outcome, _) = pass_over(
-            None,
-            &source,
-            roots,
-            None,
-            blocking.limits_for(&source),
-            None,
-        )
-        .await;
-        outcome
+        let limits = blocking.limits_for(&source);
+        pass_now(manager, None, &source, None, limits).await.0
+    }
+
+    /// The pair that a build before task 12 wrote for the one source of `blocking` from `body`, a
+    /// hand edit of the checkout that no revision took: that build read the list file of the
+    /// checkout.
+    async fn stored_from_checkout(
+        manager: &Arc<config::ConfigManager>,
+        blocking: &config::blocking::Blocking,
+        body: &str,
+    ) -> Outcome {
+        let source = &blocking.sources()[0];
+        let arrived = Arrived::File {
+            bytes: body.as_bytes().to_vec(),
+        };
+        let limits = blocking.limits_for(source);
+        let roots = manager.roots();
+        let named = named_origin(source);
+        read_and_publish(source, roots, arrived, named, None, limits, None)
+            .await
+            .0
     }
 
     /// A start serves the stored set of a list file only where it was compiled from the file of the
@@ -3120,7 +3334,10 @@ mod tests {
         let roots = listed(dir.path(), &names("d"));
         let manager = adopted(&roots);
         let first = manager.snapshot_of(1).expect("the first revision").blocking;
-        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        assert!(matches!(
+            passed(&manager, &first).await,
+            Outcome::Read { .. }
+        ));
         assert_eq!(served(&manager, 1, &first).await, ["ours"]);
 
         // The upload: a revision with another file, and a stop before its pass.
@@ -3132,7 +3349,7 @@ mod tests {
         );
 
         // The pass of the upload, then a rollback to the first file: the stored set is newer.
-        let outcome = passed(&roots, &upload).await;
+        let outcome = passed(&manager, &upload).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         assert_eq!(served(&manager, uploaded, &upload).await, ["ours"]);
         let (rolled, back) = submitted(&manager, config::Payload::Rollback { to: 1 });
@@ -3142,9 +3359,11 @@ mod tests {
             "the newer stored set served after a rollback to an older file"
         );
 
-        // A hand edit of the checkout that no revision took, and a pass that read it.
+        // The stored set of a hand edit of the checkout that no revision took, as a build before
+        // task 12 wrote it.
         std::fs::write(roots.config.path.join("blocklists/ours.txt"), names("f")).unwrap();
-        assert!(matches!(passed(&roots, &back).await, Outcome::Read { .. }));
+        let outcome = stored_from_checkout(&manager, &back, &names("f")).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         assert_eq!(
             served(&manager, rolled, &back).await,
             Vec::<String>::new(),
@@ -3156,9 +3375,12 @@ mod tests {
             Err(NotTheFile::Other { revision, .. }) if revision == rolled
         ));
 
-        // The file of the revision again, by hand, and a pass: it serves.
-        std::fs::write(roots.config.path.join("blocklists/ours.txt"), names("d")).unwrap();
-        assert!(matches!(passed(&roots, &back).await, Outcome::Read { .. }));
+        // A pass, with the hand edit still in the checkout: it reads the file of the revision, and
+        // that serves.
+        assert!(matches!(
+            passed(&manager, &back).await,
+            Outcome::Read { .. }
+        ));
         assert_eq!(served(&manager, rolled, &back).await, ["ours"]);
 
         // A revision that holds no file at the path of the source.
@@ -3193,7 +3415,7 @@ mod tests {
         let manager = adopted(&roots);
         let blocking = manager.snapshot_of(1).expect("the first revision").blocking;
         assert!(matches!(
-            passed(&roots, &blocking).await,
+            passed(&manager, &blocking).await,
             Outcome::Read { .. }
         ));
         without_body(&roots, "ours");
@@ -3229,10 +3451,14 @@ mod tests {
         let roots = listed(dir.path(), &four("d"));
         let manager = adopted(&roots);
         let first = manager.snapshot_of(1).expect("the first revision").blocking;
-        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
-        // A pass over a hand edit of the checkout, so the stored set is of the other file.
-        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("e")).unwrap();
-        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        assert!(matches!(
+            passed(&manager, &first).await,
+            Outcome::Read { .. }
+        ));
+        // A pass over a hand edit of the checkout by a build before task 12, so the stored set is
+        // of the other file.
+        let outcome = stored_from_checkout(&manager, &first, &four("e")).await;
+        assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
         assert_eq!(manager.verified_current().expect("the check"), Some(1));
         let file = manager
@@ -3272,7 +3498,7 @@ mod tests {
         let manager = adopted(&roots);
         let first = manager.snapshot_of(1).expect("the first revision").blocking;
         assert!(first.sources()[0].list_digest().is_some());
-        let outcome = passed(&roots, &first).await;
+        let outcome = passed(&manager, &first).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
         assert_eq!(served(&manager, 1, &first).await, ["ours"]);
 
@@ -3327,8 +3553,8 @@ mod tests {
                 .expect("the source")
                 .clone();
             let limits = blocking.limits_for(&source);
-            let roots = roots.clone();
-            async move { pass_over(None, &source, &roots, None, limits, None).await.0 }
+            let manager = Arc::clone(&manager);
+            async move { pass_now(&manager, None, &source, None, limits).await.0 }
         };
         assert!(matches!(pass_of(&first, "one").await, Outcome::Read { .. }));
         assert!(matches!(pass_of(&first, "two").await, Outcome::Read { .. }));
@@ -3364,7 +3590,10 @@ mod tests {
         );
         let manager = adopted(&roots);
         let first = manager.snapshot_of(1).expect("the first revision").blocking;
-        assert!(matches!(passed(&roots, &first).await, Outcome::Read { .. }));
+        assert!(matches!(
+            passed(&manager, &first).await,
+            Outcome::Read { .. }
+        ));
         let base = "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n";
 
         let (kept, interval) = revised(
@@ -3390,7 +3619,7 @@ mod tests {
             changed.push((key, blocking));
         }
         for (key, blocking) in &changed {
-            let outcome = passed(&roots, blocking).await;
+            let outcome = passed(&manager, blocking).await;
             match *key {
                 "min_rules = 4" => assert!(
                     matches!(
@@ -3457,8 +3686,9 @@ mod tests {
         };
 
         let loose = file(2);
+        let manager = adopted(&roots);
         let source = loose.sources()[0].clone();
-        let pass = |limits| pass_over(Some(&fetcher), &source, &roots, None, limits, None);
+        let pass = |limits| pass_now(&manager, Some(&fetcher), &source, None, limits);
         let (outcome, _) = pass(loose.limits_for(&source)).await;
         assert!(matches!(outcome, Outcome::Read { .. }), "{outcome:?}");
 
@@ -3514,9 +3744,7 @@ mod tests {
         std::fs::create_dir(root.join("real")).unwrap();
         std::fs::write(root.join("real/ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(root, std::path::Path::new("real/ours.txt"), 1024)
-                .unwrap()
-                .0,
+            read_source(root, std::path::Path::new("real/ours.txt"), 1024).unwrap(),
             b"ads.example.com\n".to_vec()
         );
     }
@@ -3552,18 +3780,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("ours.txt"), "ads.example.com\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("./ours.txt"), 1024)
-                .unwrap()
-                .0,
+            read_source(dir.path(), std::path::Path::new("./ours.txt"), 1024).unwrap(),
             b"ads.example.com\n".to_vec()
         );
 
         std::fs::create_dir(dir.path().join("lists")).unwrap();
         std::fs::write(dir.path().join("lists/theirs.txt"), "more.example.net\n").unwrap();
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("lists/./theirs.txt"), 1024)
-                .unwrap()
-                .0,
+            read_source(dir.path(), std::path::Path::new("lists/./theirs.txt"), 1024).unwrap(),
             b"more.example.net\n".to_vec()
         );
     }
@@ -3583,9 +3807,7 @@ mod tests {
         std::fs::hard_link(&target, dir.path().join("ours.txt")).unwrap();
 
         assert_eq!(
-            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024)
-                .unwrap()
-                .0,
+            read_source(dir.path(), std::path::Path::new("ours.txt"), 1024).unwrap(),
             b"ads.example.com\n".to_vec(),
             "a hard link is the file, and the walk cannot see a second name for it"
         );
@@ -3782,11 +4004,12 @@ mod tests {
         };
 
         let before = of("https://lists.example.com/one.txt", true);
-        let deadline = Deadline {
+        let deadline = NextRead {
             at: tokio::time::Instant::now() + Duration::from_secs(3600),
             inputs: before.inputs(),
             origin: before.origin().clone(),
             limits: gate::Limits::published(),
+            list_digest: before.list_digest(),
         };
         let same = gate::Limits::published();
         assert!(deadline.stands_for(&before, same));
@@ -3861,25 +4084,14 @@ mod tests {
             state: decided(dir.path().join("state")),
             runtime: decided(dir.path().join("run")),
         };
-        std::fs::create_dir_all(&roots.state.path).unwrap();
-        let blocking =
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
-        let id = blocking.sources()[0].id().clone();
-        let live = Arc::new(Live::new(config::Snapshot::new(
-            1,
-            config::Node::default(),
-            config::Server::default(),
-            blocking,
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        )));
+        let (live, manager) = running(&roots);
+        let id = live.snapshot().blocking.sources()[0].id().clone();
         let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
         let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
         let passing = Arc::new(Passing::new());
         let refresher = Arc::new(Refresher::new(
             Arc::clone(&live),
-            roots,
+            Arc::clone(&manager),
             None,
             Arc::clone(&held),
             Arc::clone(&reported),
@@ -3909,7 +4121,8 @@ mod tests {
         ));
 
         // A body that keeps a quarter of the names is refused by the continuity gate.
-        std::fs::write(&list, names(50)).unwrap();
+        let quarter = String::from_utf8(names(50)).unwrap();
+        revised(&manager, &[("blocklists/ours.txt", &quarter)]);
         let ran = refresher.one(&id, None).await;
         let Refreshed::Ran(attempt) = ran else {
             panic!("the second pass did not run: {ran:?}");
@@ -3990,7 +4203,7 @@ mod tests {
     /// A config root, a state root and a refresher over them, for the tests of a run of every source.
     struct Bench {
         _dir: tempfile::TempDir,
-        root: std::path::PathBuf,
+        manager: Arc<config::ConfigManager>,
         live: Arc<Live>,
         held: Arc<ArcSwap<Sources>>,
         reported: Arc<ArcSwap<record::Records>>,
@@ -4018,21 +4231,6 @@ mod tests {
         )
     }
 
-    fn snapshot_of(root: &std::path::Path, revision: u64, text: &str) -> config::Snapshot {
-        std::fs::write(root.join("blocking.toml"), text).unwrap();
-        let blocking =
-            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
-        config::Snapshot::new(
-            revision,
-            config::Node::default(),
-            config::Server::default(),
-            blocking,
-            config::clients::Checked::default(),
-            std::collections::BTreeMap::new(),
-            std::sync::Arc::default(),
-        )
-    }
-
     impl Bench {
         fn new(text: &str, fetcher: Option<Fetcher>) -> Self {
             let dir = tempfile::tempdir().unwrap();
@@ -4047,14 +4245,14 @@ mod tests {
                 state: decided(dir.path().join("state")),
                 runtime: decided(dir.path().join("run")),
             };
-            std::fs::create_dir_all(&roots.state.path).unwrap();
-            let live = Arc::new(Live::new(snapshot_of(&root, 1, text)));
+            std::fs::write(root.join("blocking.toml"), text).unwrap();
+            let (live, manager) = running(&roots);
             let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
             let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
             let passing = Arc::new(Passing::new());
             let refresher = Arc::new(Refresher::new(
                 Arc::clone(&live),
-                roots,
+                Arc::clone(&manager),
                 fetcher,
                 Arc::clone(&held),
                 Arc::clone(&reported),
@@ -4062,7 +4260,7 @@ mod tests {
             ));
             Self {
                 _dir: dir,
-                root,
+                manager,
                 live,
                 held,
                 reported,
@@ -4071,16 +4269,75 @@ mod tests {
             }
         }
 
+        /// A revision with `body` as the list file of `id`.
         fn list(&self, id: &str, body: &[u8]) {
-            std::fs::write(self.root.join(format!("blocklists/{id}.txt")), body).unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            revised(&self.manager, &[(&format!("blocklists/{id}.txt"), &body)]);
         }
 
-        fn publish(&self, revision: u64, text: &str) {
-            self.live.publish(snapshot_of(&self.root, revision, text));
+        /// A revision with `text` as its `blocking.toml`.
+        fn publish(&self, text: &str) {
+            revised(&self.manager, &[("blocking.toml", text)]);
         }
 
         fn id(id: &str) -> blocklist::SourceId {
             blocklist::SourceId::new(id).unwrap()
+        }
+
+        /// The record of `id`, once a pass wrote one, within ten seconds.
+        async fn recorded(&self, id: &str) -> record::Attempt {
+            let id = Self::id(id);
+            let found = async {
+                loop {
+                    if let Some(attempt) = self.reported.load().get(&id) {
+                        return attempt.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), found)
+                .await
+                .expect("no pass recorded the source")
+        }
+
+        /// Whether the set that serves `id` blocks `name`.
+        fn blocks(&self, id: &str, name: &str) -> bool {
+            let key = blocklist::Key::new(name.split('.').map(str::as_bytes)).expect("a key");
+            self.held.load().sets().any(|set| {
+                set.id == Self::id(id)
+                    && matches!(set.decide(&key), blocklist::Decision::Blocked(_))
+            })
+        }
+
+        /// When the timer reads `id` next, as a route of the running revision asks for it.
+        fn next_at(&self, id: &str) -> Option<i64> {
+            let snapshot = self.live.snapshot();
+            let source = snapshot
+                .blocking
+                .sources()
+                .iter()
+                .find(|source| source.id().as_str() == id)?;
+            self.refresher
+                .next_reads()
+                .next_at(source, &snapshot.blocking)
+        }
+
+        /// The monotonic deadline of `id` that the sweep last published, whatever it stands for.
+        fn deadline(&self, id: &str) -> Option<tokio::time::Instant> {
+            let next = self.refresher.next_reads();
+            next.0.get(&Self::id(id)).map(|next| next.at)
+        }
+
+        /// Wait until `done` holds, within ten seconds.
+        async fn until(&self, done: impl Fn(&Self) -> bool) {
+            let waited = async {
+                while !done(self) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), waited)
+                .await
+                .expect("waited ten seconds");
         }
 
         /// Wait until the timer waits in the queue of the pass `count` times in all.
@@ -4222,7 +4479,7 @@ mod tests {
             path_source("p"),
             path_source("e"),
         );
-        bench.publish(2, &second);
+        bench.publish(&second);
         gate.add_permits(1);
         let ran = run.await.unwrap();
         assert_eq!(
@@ -4236,6 +4493,15 @@ mod tests {
         );
         assert_eq!(attempt_of_run(&ran, "b").state, record::State::Read);
         assert_eq!(attempt_of_run(&ran, "p").state, record::State::Unreachable);
+        let absent = attempt_of_run(&ran, "p")
+            .unreachable
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            absent.starts_with("revision ")
+                && absent.ends_with(" holds no file at blocklists/p.txt"),
+            "{absent}"
+        );
         let targets: Vec<String> = origin
             .requests()
             .into_iter()
@@ -4255,7 +4521,7 @@ mod tests {
             path_source("p"),
             path_source("e"),
         );
-        bench.publish(3, &third);
+        bench.publish(&third);
         gate.add_permits(1);
         let ran = run.await.unwrap();
         assert_eq!(
@@ -4371,7 +4637,7 @@ mod tests {
         ));
         bench.queued(1).await;
         let after = format!("{}{}", url_source("a", &origin, "/a"), path_source("y"));
-        bench.publish(2, &after);
+        bench.publish(&after);
         first.add_permits(1);
         let ran = run.await.unwrap();
         assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
@@ -4398,6 +4664,562 @@ mod tests {
         assert!(records.get(&Bench::id("x")).is_none());
         drop(records);
         assert_eq!(bench.held.load().len(), 2, "a and y serve");
+        sweeping.abort();
+    }
+
+    /// An upload whose projection is late (review AB-A-001). One revision replaces the file of `a`
+    /// and adds `up` with its file, and the checkout keeps the old file of `a` and lacks the file of
+    /// `up`, as before the projection runs. The pass that the revision wakes serves the new names
+    /// of both, with no `unreachable`: it reads the generation, and the deadline of `a` stands for
+    /// its old file. Break: read the checkout, or leave `list_digest` out of the deadline.
+    #[tokio::test]
+    async fn an_upload_serves_the_file_of_its_revision_before_the_projection() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        assert_eq!(bench.recorded("a").await.state, record::State::Read);
+        assert!(!bench.blocks("a", "b7.example.com"));
+
+        // The sweep waits while the revision lands and the checkout goes back.
+        let held = bench.passing.hold().await.expect("the pass");
+        let checkout = bench.manager.roots().config.path.clone();
+        let text = format!("{}{}", path_source("a"), path_source("up"));
+        let (newer, older) = ([names("a", 200), names("b", 20)].concat(), names("a", 200));
+        revised(
+            &bench.manager,
+            &[
+                ("blocking.toml", &text),
+                ("blocklists/a.txt", std::str::from_utf8(&newer).unwrap()),
+                (
+                    "blocklists/up.txt",
+                    std::str::from_utf8(&names("up", 200)).unwrap(),
+                ),
+            ],
+        );
+        std::fs::write(checkout.join("blocklists/a.txt"), &older).unwrap();
+        std::fs::remove_file(checkout.join("blocklists/up.txt")).unwrap();
+        drop(held);
+
+        let up = bench.recorded("up").await;
+        assert_eq!(up.state, record::State::Read, "{up:?}");
+        assert!(bench.blocks("up", "up7.example.com"));
+        assert_eq!(bench.recorded("a").await.state, record::State::Read);
+        assert!(
+            bench.blocks("a", "b7.example.com"),
+            "the file of the revision did not serve"
+        );
+        sweeping.abort();
+    }
+
+    /// A hand edit of the checkout that no revision takes, as after the watcher refuses it, is not
+    /// served: a pass reads the file of the revision. Break: read the checkout.
+    #[tokio::test]
+    async fn a_hand_edit_that_no_revision_took_is_not_served() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let checkout = bench.manager.roots().config.path.join("blocklists/a.txt");
+        std::fs::write(&checkout, names("f", 200)).unwrap();
+        let ran = bench.refresher.one(&Bench::id("a"), None).await;
+        assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        assert!(bench.blocks("a", "a7.example.com"));
+        assert!(!bench.blocks("a", "f7.example.com"), "the hand edit served");
+    }
+
+    /// A pass held in the middle while a revision changes the list file alone (review AB-P-001):
+    /// it read the file of its revision, so it publishes nothing and writes no record, and its
+    /// caller hears that the configuration moved. The sweep holds to the same rule, which is one
+    /// function. Break: leave `list_digest` out of `names_as_read`.
+    #[tokio::test]
+    async fn a_pass_over_a_file_that_a_revision_replaced_publishes_nothing() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .wait_at(Bench::id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        let refresher = Arc::clone(&bench.refresher);
+        let ran = tokio::spawn(async move { refresher.one(&Bench::id("a"), None).await });
+        drop(entered.acquire().await.expect("the pass waits"));
+        bench.list("a", &names("b", 200));
+        gate.add_permits(1);
+        let ran = ran.await.unwrap();
+        assert!(matches!(ran, Refreshed::Superseded), "{ran:?}");
+        assert!(
+            bench.held.load().is_empty(),
+            "the file of the revision before published"
+        );
+        assert!(bench.reported.load().get(&Bench::id("a")).is_none());
+
+        // A later revision that keeps the file still names the source as the pass read it.
+        let snapshot = bench.live.snapshot();
+        let source = &snapshot.blocking.sources()[0];
+        let limits = snapshot.blocking.limits_for(source);
+        bench.publish(&format!("{}refresh_hours = 12\n", path_source("a")));
+        assert!(names_as_read(&bench.live.snapshot(), source, limits));
+        drop(snapshot);
+    }
+
+    /// A pass of the sweep held while a revision changes the list file alone (reviews LA-C-001
+    /// and AB-P-001): it reads the file of its own revision, so it publishes nothing and writes no
+    /// record, and the next sweep serves the new file. Break: the guard of the sweep without
+    /// `list_digest`.
+    #[tokio::test]
+    async fn a_sweep_over_a_file_that_a_revision_replaced_publishes_nothing() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        let armed = (Bench::id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        bench.refresher.sweep_waits_at.set(armed).unwrap();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        drop(entered.acquire().await.expect("the first sweep waits"));
+        bench.list("a", &[names("a", 200), names("b", 20)].concat());
+        gate.add_permits(1);
+
+        // The next sweep at the hook: the pass of the first one is over.
+        drop(entered.acquire().await.expect("the next sweep waits"));
+        assert!(
+            bench.held.load().is_empty(),
+            "the file of the revision before published"
+        );
+        assert!(bench.reported.load().get(&Bench::id("a")).is_none());
+        gate.add_permits(1);
+        assert_eq!(bench.recorded("a").await.state, record::State::Read);
+        assert!(bench.blocks("a", "b7.example.com"));
+        sweeping.abort();
+    }
+
+    /// A list file of the revision past `max_source_bytes`, read whole: `TooLarge` with its exact
+    /// size, nothing served and no pair written (review LA-C-002). Break: answer `TooLargeToRead`,
+    /// or publish it.
+    #[tokio::test]
+    async fn a_list_file_past_the_bytes_of_its_source_is_refused_with_its_size() {
+        let text = format!("{}max_source_bytes = 2048\n", path_source("a"));
+        let bench = Bench::new(&text, None);
+        let body = names("a", 200);
+        bench.list("a", &body);
+        let Refreshed::Ran(attempt) = bench.refresher.one(&Bench::id("a"), None).await else {
+            panic!("the pass did not run");
+        };
+        assert_eq!(attempt.state, record::State::Refused);
+        assert_eq!(
+            attempt.problem,
+            Some(gate::Refusal::TooLarge {
+                bytes: body.len() as u64,
+                limit: 2048,
+            })
+        );
+        assert!(bench.held.load().is_empty());
+        let state = &bench.manager.roots().state.path;
+        let paths = store::Paths::of(state, &Bench::id("a"));
+        assert!(
+            !paths.artifact.exists() && !paths.body.exists(),
+            "a pair was written"
+        );
+    }
+
+    /// A list file of the running revision that does not read is a real error: the pass records
+    /// `unreachable` with it. Break: take every read error for a stale generation.
+    #[tokio::test]
+    async fn a_damaged_list_file_of_the_running_revision_is_unreachable() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let revision = current(&bench.manager);
+        let file = bench
+            .manager
+            .generations()
+            .directory(revision)
+            .join("blocklists/a.txt");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, names("x", 200)).unwrap();
+        let Refreshed::Ran(attempt) = bench.refresher.one(&Bench::id("a"), None).await else {
+            panic!("the pass did not run");
+        };
+        assert_eq!(attempt.state, record::State::Unreachable);
+        let why = attempt.unreachable.as_deref().unwrap_or_default();
+        assert!(why.contains("does not read"), "{why}");
+        assert!(bench.held.load().is_empty());
+    }
+
+    /// A refresh somebody asked for, held while a revision lands and the generation it read its
+    /// source under goes: it answers that the configuration moved, and writes no record (decision
+    /// 259). Break: record the read error of a revision that no longer runs.
+    #[tokio::test]
+    async fn a_refresh_over_a_pruned_generation_is_superseded() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let read = current(&bench.manager);
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .wait_at(Bench::id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        let refresher = Arc::clone(&bench.refresher);
+        let ran = tokio::spawn(async move { refresher.one(&Bench::id("a"), None).await });
+        drop(entered.acquire().await.expect("the pass waits"));
+        revised(&bench.manager, &[("other.txt", "x\n")]);
+        std::fs::remove_dir_all(bench.manager.generations().directory(read)).unwrap();
+        gate.add_permits(1);
+        let ran = ran.await.unwrap();
+        assert!(matches!(ran, Refreshed::Superseded), "{ran:?}");
+        assert!(bench.reported.load().get(&Bench::id("a")).is_none());
+
+        // And the next refresh reads the file of the revision that runs.
+        let ran = bench.refresher.one(&Bench::id("a"), None).await;
+        assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        assert!(bench.blocks("a", "a7.example.com"));
+    }
+
+    /// A prune of the generation of a long sweep, with the digest of the source the same (review
+    /// AB-C-001, decision 259). The sweep is held at `u`, a revision lands that keeps the file of
+    /// `p`, and the generation of the sweep goes. The pass over `p` writes no record and keeps no
+    /// deadline, so the sweep of the revision that runs reads `p` again at once. Break: record the
+    /// read error whatever the revision, or keep a deadline of the stale pass.
+    #[tokio::test]
+    async fn a_pass_over_a_pruned_generation_reads_again_under_the_revision_that_runs() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("u", 200)).after(&gate),
+            crate::fetch::tests::Canned::ok(&names("u", 200)),
+        ])
+        .await;
+        let text = format!("{}{}", url_source("u", &origin, "/u"), path_source("p"));
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        bench.list("p", &names("p", 200));
+        let swept = current(&bench.manager);
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        origin.arrivals(1).await;
+
+        // A revision that changes another file, and the prune of the generation of the sweep.
+        let (later, blocking) = revised(&bench.manager, &[("other.txt", "x\n")]);
+        assert_eq!(
+            blocking.sources()[1].list_digest(),
+            bench.manager.snapshot_of(swept).unwrap().blocking.sources()[1].list_digest()
+        );
+        std::fs::remove_dir_all(bench.manager.generations().directory(swept)).unwrap();
+
+        // Next in the queue of the pass, so the sweep after this one waits for the look below.
+        let passing = Arc::clone(&bench.passing);
+        let (looked, look) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        let (seen, done) = (Arc::clone(&looked), Arc::clone(&look));
+        let inspector = tokio::spawn(async move {
+            let held = passing.hold().await;
+            seen.add_permits(1);
+            drop(done.acquire().await);
+            drop(held);
+        });
+        bench.queued(1).await;
+        gate.add_permits(1);
+        drop(looked.acquire().await.expect("the look"));
+        assert!(bench.reported.load().get(&Bench::id("u")).is_some());
+        assert!(
+            bench.reported.load().get(&Bench::id("p")).is_none(),
+            "the stale pass wrote a record"
+        );
+        assert!(!bench.blocks("p", "p7.example.com"));
+        look.add_permits(1);
+        inspector.await.unwrap();
+
+        let attempt = bench.recorded("p").await;
+        assert_eq!(attempt.state, record::State::Read, "{attempt:?}");
+        assert!(bench.blocks("p", "p7.example.com"));
+        assert_eq!(current(&bench.manager), later);
+        sweeping.abort();
+    }
+
+    /// A restart after a revision that changed the file, with a stored set of the old file: the old
+    /// set does not serve, and the first pass serves the new file. Break: serve the stored set at
+    /// the start, or read the old file in the pass.
+    #[tokio::test]
+    async fn a_restart_after_a_new_file_serves_the_new_file_and_not_the_stored_set() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let ran = bench.refresher.one(&Bench::id("a"), None).await;
+        assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        assert!(!bench.blocks("a", "b7.example.com"));
+        bench.list("a", &[names("a", 200), names("b", 20)].concat());
+
+        // The restart: nothing serves, then the start loads, then the first sweep runs.
+        let snapshot = bench.live.snapshot();
+        let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let loaded = load(&bench.manager, snapshot.revision, &snapshot.blocking, &held).await;
+        assert!(loaded.is_empty(), "the stored set of the old file served");
+        assert!(held.load().is_empty());
+        let restarted = Bench {
+            held: Arc::clone(&held),
+            reported: Arc::new(ArcSwap::from_pointee(record::Records::new())),
+            ..bench
+        };
+        let refresher = Arc::new(Refresher::new(
+            Arc::clone(&restarted.live),
+            Arc::clone(&restarted.manager),
+            None,
+            Arc::clone(&restarted.held),
+            Arc::clone(&restarted.reported),
+            Arc::new(Passing::new()),
+        ));
+        let sweeping = tokio::spawn(keep_current(refresher, loaded));
+        // The record of the pass before the restart is on disk, so the set itself says when the
+        // first sweep served.
+        let serving = async {
+            while !restarted.blocks("a", "b7.example.com") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), serving)
+            .await
+            .expect("the first sweep did not serve the new file");
+        sweeping.abort();
+    }
+
+    /// A deadline that is behind the clock gives no time, and one ahead of it gives the wall clock
+    /// now plus what is left, rounded up (decision 438). Break: drop the check of the monotonic
+    /// clock in `NextReads::next_at`, or take the wall time from anything but the clock now.
+    #[test]
+    fn a_next_read_that_is_due_gives_no_time() {
+        let blocking = config::blocking::Blocking::validate(
+            config::raw::Blocking {
+                source: Some(vec![config::raw::Source {
+                    id: Some(String::from("ours")),
+                    url: Some(String::from("https://lists.example.com/one.txt")),
+                    ..config::raw::Source::default()
+                }]),
+                ..config::raw::Blocking::default()
+            },
+            std::path::Path::new("blocking.toml"),
+        )
+        .expect("a checked file");
+        let source = &blocking.sources()[0];
+        let at = |at: tokio::time::Instant| {
+            let next = NextRead {
+                at,
+                inputs: source.inputs(),
+                origin: source.origin().clone(),
+                limits: blocking.limits_for(source),
+                list_digest: source.list_digest(),
+            };
+            NextReads([(source.id().clone(), next)].into_iter().collect())
+        };
+        let now = tokio::time::Instant::now();
+        assert_eq!(at(now).next_at(source, &blocking), None, "due now");
+        let ahead = at(now + Duration::from_secs(3600));
+        let before = unix_time();
+        let shown = ahead.next_at(source, &blocking).expect("a time ahead");
+        let after = unix_time();
+        assert!(
+            shown > before + 3599 && shown <= after + 3600,
+            "{shown} from {before}..{after}"
+        );
+        // A fifth of a second left rounds up to the next second, never to the second now.
+        let before = unix_time();
+        let soon = at(tokio::time::Instant::now() + Duration::from_millis(200));
+        let shown = soon.next_at(source, &blocking).expect("a time ahead");
+        assert!(shown > before, "{shown} is in the past of {before}");
+        assert_eq!(NextReads::default().next_at(source, &blocking), None);
+    }
+
+    /// The address of a host that refuses the connection: a port of loopback that nothing holds.
+    async fn refusing() -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        format!("https://localhost:{port}/list.txt")
+    }
+
+    /// `next_at` after the pass of `a`, while the sweep is held before `down`: the interval of the
+    /// record from the wall clock, a tenth longer at most by the jitter. Then `down`, whose host
+    /// refuses the connection, shows the half minute of the retry. Before the first pass there is
+    /// none (review AB-P-014). Break: publish no deadline as the sweep sets it, or give the retry
+    /// the interval.
+    #[tokio::test]
+    async fn the_next_read_is_the_deadline_of_the_sweep() {
+        let origin = crate::fetch::tests::Origin::start(Vec::new()).await;
+        let down = format!(
+            "[[source]]\nid = \"down\"\nurl = \"{}\"\n",
+            refusing().await
+        );
+        let text = format!("{}{down}", path_source("a"));
+        let bench = Bench::new(&text, Some(origin.fetcher()));
+        bench.list("a", &names("a", 200));
+        assert_eq!(bench.next_at("a"), None, "a time before the first pass");
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .sweep_waits_at(Bench::id("down"), Arc::clone(&entered), Arc::clone(&gate));
+        let before = unix_time();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+
+        // The sweep is parked before `down`, so the only publish behind it is the one of `a`.
+        drop(entered.acquire().await.expect("the sweep waits at down"));
+        let after = unix_time();
+        let read = bench.reported.load()[&Bench::id("a")].clone();
+        assert_eq!(read.state, record::State::Read);
+        let every = i64::from(read.interval_minutes.expect("an interval")) * 60;
+        let at = bench
+            .next_at("a")
+            .expect("a next read while the sweep is parked");
+        assert!(
+            at >= before + every && at <= after + every + every / 10 + 1,
+            "{at} for {every} s from {before}..{after}"
+        );
+        assert_eq!(bench.next_at("down"), None, "a time before its first pass");
+
+        gate.add_permits(1);
+        let before = unix_time();
+        let unread = bench.recorded("down").await;
+        let after = unix_time();
+        assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
+        let retry = i64::try_from(RETRY.as_secs()).unwrap();
+        let again = bench.next_at("down").expect("a retry");
+        assert!(
+            again >= before + retry && again <= after + retry + retry / 10 + 1,
+            "{again} for the retry from {before}..{after}"
+        );
+        sweeping.abort();
+    }
+
+    /// A revision that changes the list file or the place of a source hides its next read at once,
+    /// while the sweep is held on an earlier source and has not set a new deadline. A source that
+    /// the revision left as it was keeps its time, and the sweep after the hold sets the new ones.
+    /// Break: give the time without `stands_for` in `NextReads::next_at`.
+    #[tokio::test]
+    async fn a_change_of_a_source_hides_its_next_read_at_once() {
+        let text: String = ["a", "b", "c", "d"].map(path_source).concat();
+        let bench = Bench::new(&text, None);
+        for id in ["a", "b", "c", "d"] {
+            bench.list(id, &names(id, 200));
+        }
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(1)),
+        );
+        let armed = (Bench::id("a"), Arc::clone(&entered), Arc::clone(&gate));
+        bench.refresher.sweep_waits_at.set(armed).unwrap();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.recorded("d").await;
+        assert!(bench.next_at("d").is_some(), "no next read of d");
+        let kept = bench.deadline("d");
+        for id in ["a", "b", "c"] {
+            assert!(bench.next_at(id).is_some(), "no next read of {id}");
+        }
+
+        // The next sweep waits at `a`. The revision changes the file of `a` and of `b`, and moves
+        // `c` to another file.
+        let holding = gate.acquire().await.unwrap();
+        let moved = text.replace("blocklists/c.txt", "blocklists/c2.txt");
+        let (a, b, c) = (names("x", 200), names("y", 200), names("z", 200));
+        let (a, b, c) = (
+            String::from_utf8(a).unwrap(),
+            String::from_utf8(b).unwrap(),
+            String::from_utf8(c).unwrap(),
+        );
+        revised(
+            &bench.manager,
+            &[
+                ("blocklists/a.txt", &a),
+                ("blocklists/b.txt", &b),
+                ("blocklists/c2.txt", &c),
+                ("blocking.toml", &moved),
+            ],
+        );
+        drop(entered.acquire_many(2).await.expect("the next sweep waits"));
+        for id in ["a", "b", "c"] {
+            assert_eq!(bench.next_at(id), None, "the old deadline of {id} shows");
+        }
+        assert!(
+            bench.next_at("d").is_some(),
+            "an unchanged source lost its time"
+        );
+        assert_eq!(bench.deadline("d"), kept, "an unchanged source moved");
+
+        drop(holding);
+        bench
+            .until(|bench| ["a", "b", "c"].iter().all(|id| bench.next_at(id).is_some()))
+            .await;
+        sweeping.abort();
+    }
+
+    /// A refresh of one source and a refresh of every source move no deadline, so `next_at` stays
+    /// as the sweep set it. Break: publish a deadline from a pass somebody asked for.
+    #[tokio::test]
+    async fn a_refresh_somebody_asks_for_leaves_the_next_read() {
+        let bench = Bench::new(&path_source("a"), None);
+        bench.list("a", &names("a", 200));
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.recorded("a").await;
+        assert!(bench.next_at("a").is_some(), "no next read");
+        let at = bench.deadline("a");
+        let checked = bench.reported.load()[&Bench::id("a")].checked_at;
+
+        // A second later, so the record of each refresh is a new one.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let ran = bench.refresher.one(&Bench::id("a"), None).await;
+        assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        assert_eq!(bench.deadline("a"), at, "a refresh of one source moved it");
+        let ran = bench.refresher.all().await;
+        assert_eq!(outcomes(&ran), [(String::from("a"), "ran")]);
+        assert_eq!(
+            bench.deadline("a"),
+            at,
+            "a refresh of every source moved it"
+        );
+        assert!(bench.next_at("a").is_some());
+        assert!(bench.reported.load()[&Bench::id("a")].checked_at > checked);
+        sweeping.abort();
+    }
+
+    /// The published map drops a source that the revision no longer names, as the sweep's own map
+    /// does. Break: publish nothing after the narrowing at the end of a sweep.
+    #[tokio::test]
+    async fn a_source_that_left_leaves_the_next_reads() {
+        let text = format!("{}{}", path_source("a"), path_source("b"));
+        let bench = Bench::new(&text, None);
+        bench.list("a", &names("a", 200));
+        bench.list("b", &names("b", 200));
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.recorded("b").await;
+        let held =
+            |bench: &Bench, id: &str| bench.refresher.next_reads().0.contains_key(&Bench::id(id));
+        assert!(held(&bench, "b"));
+        bench.publish(&path_source("a"));
+        bench.until(|bench| !held(bench, "b")).await;
+        assert!(held(&bench, "a"));
         sweeping.abort();
     }
 }

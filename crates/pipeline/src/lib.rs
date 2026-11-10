@@ -369,6 +369,11 @@ pub struct DnsService {
     /// of any setting keeps what was learned, and a change of the latency settings, which starts
     /// the health of a route again, keeps it too (`02-forwarder-and-cache/01-upstream-client.md`).
     edns_marks: Arc<resolver::EdnsMarks>,
+    /// The servers that lost a datagram of more than 1232 bytes, by address and port, each offered
+    /// 1232 at most for a minute. Every policy it builds puts the table in the client of its
+    /// forwarders and of its walk, so the two share it and a reload keeps it. A change of
+    /// `edns_upstream_payload` clears it (`11-console-parity/06-transport-settings.md`, task 9f).
+    payload_marks: Arc<resolver::PayloadMarks>,
     /// The counts of the zone transfers: the starts, the places, the octets and the versions they
     /// hold (`12-zone-replication/02-axfr.md`). Shared by every clone and kept across a reload, so
     /// a revision resets none of them.
@@ -3067,6 +3072,10 @@ struct Spend {
     begun: std::sync::atomic::AtomicBool,
     /// The share, `None` while a chase holds it.
     left: std::sync::Mutex<Option<resolver::Share>>,
+    /// The size that the datagrams of the question offer, on every route it crosses: once a
+    /// datagram of one half that offered more than 1232 bytes was lost, every half after it offers
+    /// 1232 (task 9g of `11-console-parity/06-transport-settings.md`, decision 418).
+    offer: resolver::Offer,
 }
 
 impl Spend {
@@ -3076,7 +3085,13 @@ impl Spend {
             deadline,
             begun: std::sync::atomic::AtomicBool::new(false),
             left: std::sync::Mutex::new(Some(resolver::Share::default())),
+            offer: resolver::Offer::default(),
         }
+    }
+
+    /// The offer of the question, which each half shares.
+    fn offer(&self) -> &resolver::Offer {
+        &self.offer
     }
 
     /// Whether an earlier half spent any of the share. A later half that runs out of a share that
@@ -4067,18 +4082,40 @@ impl DnsService {
             learned: Arc::default(),
             in_force: Arc::default(),
             edns_marks: Arc::default(),
+            payload_marks: Arc::default(),
             transfers: Arc::default(),
         }
     }
 
     /// `settings`, with the client of its forwarders reading and writing the table of servers that
-    /// refuse the OPT record that this service keeps.
+    /// refuse the OPT record that this service keeps, and the clients of its forwarders and of its
+    /// walk the table of servers that lost a large datagram. A size of `edns_upstream_payload`
+    /// other than the one the marks were made under clears them: the binary builds both clients
+    /// from that one setting, and the forwarding client says it.
     fn marking(&self, mut settings: Settings) -> Settings {
+        self.payload_marks
+            .follow(settings.forwarding.resolution.client().payload_size());
         settings.forwarding.resolution = settings
             .forwarding
             .resolution
-            .with_edns_marks(Arc::clone(&self.edns_marks));
+            .with_edns_marks(Arc::clone(&self.edns_marks))
+            .with_payload_marks(Arc::clone(&self.payload_marks));
+        settings.walk = settings.walk.map(|walk| match walk {
+            WalkBase::Root(walk) => {
+                WalkBase::Root(walk.with_payload_marks(Arc::clone(&self.payload_marks)))
+            }
+            WalkBase::Stubs(walk) => {
+                WalkBase::Stubs(walk.with_payload_marks(Arc::clone(&self.payload_marks)))
+            }
+        });
         settings
+    }
+
+    /// The servers that lost a large datagram, which the clients of every policy of this service
+    /// share. The refresh of a learned stub, whose client the binary builds, reads and writes them
+    /// too (`11-console-parity/06-transport-settings.md`, task 9f).
+    pub fn payload_marks(&self) -> Arc<resolver::PayloadMarks> {
+        Arc::clone(&self.payload_marks)
     }
 
     /// This service, with the stub zones that learn their servers reading them from `learned`,
@@ -4808,9 +4845,12 @@ impl DnsService {
     /// the counters take the counts.
     pub fn flush(&self, flush: &cached::Flush) -> cached::Flushed {
         // Before anything goes, so a write the resolutions in flight still make lands before the
-        // removal and goes with it. And once more after, below.
-        self.flushes.moved();
+        // removal and goes with it. The flush runs until this drops, below, and a resolution that
+        // starts in between stores nothing (11.05 task 4h).
+        let running = self.flushes.begin();
         let policy = self.policy.load();
+        #[cfg(test)]
+        tests::in_flush(tests::InFlush::BeforeRemovals);
         // The cache holds the answers and the spans, and it counts both.
         let removed = self.cache.flush(flush);
         let flushed = cached::Flushed {
@@ -4840,10 +4880,13 @@ impl DnsService {
         ] {
             counter!(cache::telemetry::FLUSHED, "store" => store).increment(count as u64);
         }
-        // A resolution that started while the removal ran read the count of the first move, and it
-        // can have read a cut the removal had not reached yet. The second move drops its writes as
-        // well. A resolution that starts after this reads only what the flush left.
-        self.flushes.moved();
+        // A resolution that started while the removal ran can have read a cut the removal had not
+        // reached yet, and its count does not hold. The end moves the count before it ends the
+        // mark, so a read that saw the count during the flush and no mark after it is dropped too.
+        // One that starts after this reads only what the flush left.
+        #[cfg(test)]
+        tests::in_flush(tests::InFlush::AfterRemovals);
+        drop(running);
         flushed
     }
 
@@ -9083,9 +9126,9 @@ impl Forwarder {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
         // One offer for the resolution and the chase of its reply, so a question whose datagram of
-        // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). A later
-        // half of a chase across routes starts with an offer of its own (task 9g).
-        let offer = resolver::Offer::default();
+        // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). Where the
+        // question crosses routes, every half shares the offer of its spend (task 9g).
+        let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
         let resolved = self
             .resolution
             .resolve_offering(request, &self.upstreams, &self.health, until, &offer, path)
@@ -9830,15 +9873,16 @@ impl Forwarder {
         let deadline = until.map_or(own, |until| until.min(own));
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
-        // One offer for the walk of a stub and the chase of its reply (task 9d).
-        let offer = resolver::Offer::default();
+        // One offer for the walk of a stub and the chase of its reply (task 9d), the offer of the
+        // question where it crosses routes (task 9g).
+        let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
         let walked = match (walk, spend) {
             // The walk from the root judges its answer itself, so it takes the share of the
             // question for its own chases and gives back the rest (ADR-179). Review found it
             // starting each later half on a fresh budget.
             (RouteWalk::Root(walk), Some(spend)) => {
                 let (walked, left) = walk
-                    .resolve_sharing(request, deadline, spend.take(), path)
+                    .resolve_sharing(request, deadline, spend.take(), spend.offer(), path)
                     .await;
                 spend.give_share(left);
                 walked
@@ -13246,6 +13290,7 @@ impl<'a> Answer<'a> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod fallback;
+    mod memory;
 
     use super::*;
     use dns_proto::Edns;
@@ -24562,6 +24607,116 @@ mod tests {
         chain
             .get(&Name::from_text("example").unwrap(), Instant::now())
             .map(|proved| proved.link().clone())
+    }
+
+    /// Where [`DnsService::flush`] calls [`in_flush`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum InFlush {
+        /// After its begin, before its first removal.
+        BeforeRemovals,
+        /// After its last removal, before its end.
+        AfterRemovals,
+    }
+
+    /// What a test has a flush do, and where.
+    type FlushHook = (InFlush, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static IN_FLUSH: std::cell::RefCell<Vec<FlushHook>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Have the next flush on this thread run `then` at `at`, once.
+    fn at_flush(at: InFlush, then: impl FnOnce() + 'static) {
+        IN_FLUSH.with(|hooks| hooks.borrow_mut().push((at, Box::new(then))));
+    }
+
+    /// Called by [`DnsService::flush`] at `at`, on the thread that flushes. It runs what the test
+    /// set there, once.
+    pub(super) fn in_flush(at: InFlush) {
+        let then = IN_FLUSH.with(|hooks| {
+            let mut hooks = hooks.borrow_mut();
+            let found = hooks.iter().position(|(set, _)| *set == at)?;
+            Some(hooks.remove(found).1)
+        });
+        if let Some(then) = then {
+            then();
+        }
+    }
+
+    /// A flush begins before its first removal: there, a count read before the flush no longer
+    /// holds, and nor does one read then (11.05 task 4h, review FC-A-002). Break: begin the flush
+    /// after the removal of the cache, and both still hold at the hook.
+    #[tokio::test]
+    async fn a_flush_begins_before_its_first_removal() {
+        let service = DnsService::new().built_with(settings());
+        let before = service.flushes().seen();
+        let held = Arc::new(Mutex::new(None));
+        {
+            let (service, held) = (service.clone(), Arc::clone(&held));
+            at_flush(InFlush::BeforeRemovals, move || {
+                let flushes = service.flushes();
+                *held.lock().unwrap() =
+                    Some((flushes.since(before), flushes.since(flushes.seen())));
+            });
+        }
+        service.flush(&tadoru_core::cached::Flush::All);
+        assert_eq!(*held.lock().unwrap(), Some((true, true)));
+        assert!(service.flushes().since(before));
+        assert!(!service.flushes().since(service.flushes().seen()));
+    }
+
+    /// A count of the server's flushes read while a flush runs, after it passed the chain stores
+    /// and before its end, does not hold (11.05 task 4h). A link written from it into the chain
+    /// store that the flush passed is refused there, as a resolution that starts during the flush
+    /// and reads the cuts of the walk before their removal writes it, and the store holds no link
+    /// after the flush. A count read after the flush stores. Breaks: a count read under a mark
+    /// holds, as before the task, or the flush ends before the hook; either way the link is stored.
+    #[tokio::test]
+    async fn a_link_from_a_count_read_during_a_flush_is_not_stored() {
+        let validator = validating(resolver::testing::Signed::around_now(".").anchor());
+        let service = DnsService::new().built_with(Settings {
+            dnssec: Some(Arc::clone(&validator)),
+            ..settings()
+        });
+        let zone = Name::from_text("example").unwrap();
+        let write = {
+            let (service, chain, zone) =
+                (service.clone(), Arc::clone(&validator.chain), zone.clone());
+            move || {
+                let grounds = resolver::chain::Grounds {
+                    fence: &resolver::chain::Fence::EMPTY,
+                    seen: Some((service.flushes().seen(), service.flushes())),
+                };
+                let link = resolver::Link::Insecure(tadoru_core::Unsigned::Proved);
+                let lives = Duration::from_secs(3600);
+                let now = Instant::now();
+                chain.insert(
+                    zone.clone(),
+                    link,
+                    lives,
+                    resolver::Above::Anchor,
+                    grounds,
+                    now,
+                )
+            }
+        };
+        let during = Arc::new(Mutex::new(None));
+        {
+            let (during, write) = (Arc::clone(&during), write.clone());
+            at_flush(InFlush::AfterRemovals, move || {
+                *during.lock().unwrap() = Some(write());
+            });
+        }
+        service.flush(&tadoru_core::cached::Flush::All);
+        assert_eq!(
+            *during.lock().unwrap(),
+            Some(false),
+            "a write during the flush"
+        );
+        assert!(validator.chain.get(&zone, Instant::now()).is_none());
+        assert!(write(), "a write after the flush");
+        assert!(validator.chain.get(&zone, Instant::now()).is_some());
     }
 
     /// A flush between two chases of one question (11.05 task 4c, CR-P-001). Chase A starts and
@@ -47455,6 +47610,86 @@ mod tests {
                         1,
                         "the forward's part"
                     );
+                }
+
+                /// [`alias_alone`] with `public` behind a path that drops each datagram over 1232
+                /// bytes where `lossy` says so, and a service that validates with `root`, forwards
+                /// to `public` and asks `corp.test` on `dc`: as a `[[forward]]`, or as a stub
+                /// where `stub` says so. Each query offers 4096 and waits 300 ms an attempt.
+                async fn lossy_alias(lossy: bool, stub: bool) -> (Served, DnsService) {
+                    let (root, public, dc) = alias_alone();
+                    public.lossy.store(lossy, Ordering::SeqCst);
+                    let stubs: &[(&str, &[&Served])] = match stub {
+                        true => &[("corp.test", &[&dc])],
+                        false => &[],
+                    };
+                    let mut settings =
+                        sized_settings(4096, &root, &public, stubs, Vec::new(), Arc::default())
+                            .await;
+                    settings.forwarding.resolution = Resolution::new(
+                        resolver::UpstreamClient::new()
+                            .with_payload_size(4096)
+                            .with_timeout(Duration::from_millis(300)),
+                        resolver::RetryPolicy::default(),
+                    );
+                    if !stub {
+                        let forward = tadoru_core::Forward::new(
+                            name("corp.test"),
+                            tadoru_core::Forwarder::Plain(dc.serve().await),
+                            Vec::new(),
+                            tadoru_core::Dnssec::Validate,
+                            true,
+                        );
+                        settings.forwards = tadoru_core::Forwards::of(vec![forward]);
+                    }
+                    (dc, DnsService::new().built_with(settings))
+                }
+
+                /// An alias that leaves the ordinary route after a lost datagram asks the route of
+                /// its target at 1232 (task 9g). The first datagram to `public`, at 4096, is lost,
+                /// and the second, at 1232, comes back cut and is read over TCP. The alias leaves
+                /// for the `[[forward]]` of `corp.test`, and every datagram to `dc`, the target and
+                /// the keys of its chase, offers 1232, because the halves of the question share
+                /// one offer. The control, a path that carries 4096, offers `dc` 4096. Break: give
+                /// a later half an offer of its own in `Forwarder::forward_traced`, and `dc` hears
+                /// 4096 after the loss.
+                #[tokio::test]
+                async fn an_alias_that_leaves_a_route_after_a_lost_datagram_asks_its_target_at_1232()
+                 {
+                    for (lossy, size) in [(true, 1232), (false, 4096)] {
+                        let (dc, service) = lossy_alias(lossy, false).await;
+                        let answer = answer_from(&service, &alias_query()).await;
+                        assert_eq!(answer.rcode(), Rcode::NOERROR, "{lossy}");
+                        assert_eq!(
+                            data_of(&answer),
+                            [RData::Cname(name("www.corp.test")), RData::A(GOOD)],
+                            "{lossy}"
+                        );
+                        let offered = dc.offered(false);
+                        assert!(!offered.is_empty(), "{lossy}");
+                        assert!(
+                            offered.iter().all(|offer| *offer == size),
+                            "{lossy}: {offered:?}"
+                        );
+                    }
+                }
+
+                /// The same where the target sits in a stub: the walk of the stub, a later half,
+                /// offers its server 1232 after the loss on the ordinary route. Break: give the
+                /// walk of a stub in `Forwarder::recurse` an offer of its own, and `dc` hears 4096.
+                #[tokio::test]
+                async fn an_alias_into_a_stub_after_a_lost_datagram_asks_the_stub_at_1232() {
+                    for (lossy, size) in [(true, 1232), (false, 4096)] {
+                        let (dc, service) = lossy_alias(lossy, true).await;
+                        let answer = answer_from(&service, &alias_query()).await;
+                        assert_eq!(answer.rcode(), Rcode::NOERROR, "{lossy}");
+                        let offered = dc.offered(false);
+                        assert!(!offered.is_empty(), "{lossy}");
+                        assert!(
+                            offered.iter().all(|offer| *offer == size),
+                            "{lossy}: {offered:?}"
+                        );
+                    }
                 }
 
                 /// The service of a chain across three routes: the ordinary route's alias into

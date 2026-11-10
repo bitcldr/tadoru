@@ -272,7 +272,7 @@ url          the URL or the path it came from           u32 length, then bytes
 etag         the entity tag, or empty                   u32 length, then bytes
 modified     the origin's Last-Modified, or empty       u32 length, then bytes
 encoding     how the stored body is encoded, or empty   u32 length, then bytes
-local        a path source's size and modification time  u64 and i64, zero for a URL
+local        a path source's size and modification time  u64 and i64, zero (see below)
 fetched      seconds since the epoch                    i64
 body         blake3 of the body as fetched              32 bytes
 counts       lines, candidates, rules, duplicates,      9 x u32
@@ -313,7 +313,9 @@ about one bad rule starts with which version of which list.
 The `encoding` field is what makes the stored body readable later. A body kept as it
 arrived is often gzip, and a reader that guesses at that is a reader that fails after a
 format bump. A `path` source has no entity tag, so its size and modification time are its
-validators, and they live in the same header.
+validators, and they live in the same header. Since 11.02 task 12, `local` is zero for every
+source: a pass reads a list file from the generation of its revision, so the revision and the
+blake3 in `body` name the file (`11-console-parity/02-allow-and-block-lists.md`).
 
 The URL is recorded beside the fingerprint and is not part of it. Two reasons. The compiled
 bytes do not depend on where the body came from. And a URL edit has to leave the old content

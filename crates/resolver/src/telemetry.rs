@@ -64,6 +64,13 @@ pub const EDNS_MARKS: &str = "dns_upstream_edns_marks_total";
 /// no count of answers saved (`11-console-parity/06-transport-settings.md`, task 9b).
 pub const PAYLOAD_FALLBACKS: &str = "dns_upstream_payload_fallbacks_total";
 
+/// Servers marked as losing a large datagram: a datagram with an OPT record that offered more than
+/// 1232 bytes waited its whole timeout with no reply, so the server is offered 1232 at most for a
+/// minute ([`crate::PayloadMarks`]). Once per new mark, a mark after the end of the last one or
+/// after an eviction included, whatever the question. It proves no loss of fragments, and no
+/// answer saved (`11-console-parity/06-transport-settings.md`, task 9f).
+pub const PAYLOAD_MARKS: &str = "dns_upstream_payload_marks_total";
+
 /// Replies whose response code says the upstream failed rather than answered,
 /// so the resolver asked the next one. Labelled by that code.
 ///
@@ -233,6 +240,7 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         PAYLOAD_FALLBACKS,
+        PAYLOAD_MARKS,
         UPSTREAM_REJECTIONS,
         ADDRESS_BOUND,
         COALESCED,
@@ -254,6 +262,7 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         PAYLOAD_FALLBACKS,
+        PAYLOAD_MARKS,
         UPSTREAM_REJECTIONS,
         ADDRESS_BOUND,
         COALESCED,
@@ -312,6 +321,7 @@ mod tests {
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
         assert_eq!(PAYLOAD_FALLBACKS, "dns_upstream_payload_fallbacks_total");
+        assert_eq!(PAYLOAD_MARKS, "dns_upstream_payload_marks_total");
         assert_eq!(UPSTREAM_REJECTIONS, "dns_upstream_rejections_total");
         assert_eq!(ADDRESS_BOUND, "dns_address_bound_total");
         assert_eq!(COALESCED, "dns_coalesced_queries_total");

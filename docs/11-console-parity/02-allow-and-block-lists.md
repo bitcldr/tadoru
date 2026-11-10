@@ -386,7 +386,12 @@ reads one file of a revision, and holds its bytes to the digest that the manifes
   - Where the revision still runs, the error is real. The pass records `unreachable` with the
     error, and tries again after the half minute.
   The digest of the source can stay the same across the prune, so the guard of the publish alone
-  does not see this case. The rule above does.
+  does not see this case. The rule above does. `kept` in `refresh.rs` is the rule, for the sweep
+  and for a refresh that a person asks for alike.
+- `tadoru blocklist refresh` with the server stopped reads the list file from the running
+  revision too, and takes that revision for its snapshot. With no revision yet, a source with a
+  `path` is refused with words that say the first start takes the files and reads the list. The
+  pass no longer reads the checkout, so before the first start it has no file to read (task 12).
 - The path that the read takes is `Source::list_path()`, the path of the source with each `./`
   step taken out (review AB-A-014). `file_of` answers `None` for a path with a step that is not a
   plain name, and `path_of` keeps `./` today. `origin()` keeps the path as the file writes it, so
@@ -436,7 +441,8 @@ the same path in an earlier generation passes (decision 422, review LP-C2-001).
 **The publish.** A pass can read file A under revision N, and revision N+1 can bring file B while A
 compiles (review AB-P-001). Both guards of a publish, in `pass_once` and in `keep_current`, compare
 the id, the inputs, the origin and the limits under `while_current` today. Each also compares
-`list_digest` now. A pass can read a file that is no longer the file of the running revision. Such
+`list_digest` now, through one function of both, `names_as_read`. A pass can read a file that is
+no longer the file of the running revision. Such
 a pass publishes nothing and writes no record, as a pass after a change of its keys does. The
 digest stays out of `inputs()`, so the set of the old file keeps serving until the new one is
 compiled.
@@ -731,10 +737,11 @@ Each `SourceReport` gains `next_at`, in seconds since 1970: when the timer reads
 
 - The timer keeps a deadline for each source on the monotonic clock, inside `keep_current`. At each
   deadline that it sets, it also publishes a `NextRead` in a new `ArcSwap<NextReads>` of
-  `Refresher`, beside `reported` (review AB-P-014). A `NextRead` holds the wall time of the
-  deadline, its monotonic time, and what the deadline stands for: the inputs, the origin, the
-  limits and the `list_digest`. The map drops the ids that the revision no longer names, as `due`
-  does.
+  `Refresher`, beside `reported` (review AB-P-014). A `NextRead` holds the monotonic time of the
+  deadline and what the deadline stands for: the inputs, the origin, the limits and the
+  `list_digest`. The map drops the ids that the revision no longer names, as `due` does.
+  `NextRead` is the deadline itself, and a route reads the map through `Refresher::next_reads`, so
+  no new handle is wired into the server.
 - The route gives `next_at` only where the `NextRead` stands for the source as the snapshot of the
   route names it, and its monotonic time is still ahead. A revision can change the URL, the file
   or the limits of a source while the refresher still works on an earlier source. The old deadline
@@ -743,8 +750,12 @@ Each `SourceReport` gains `next_at`, in seconds since 1970: when the timer reads
   now. The interval is a tenth longer at most, by the jitter, and `next_at` holds the jitter.
 - A source that did not answer shows the half minute of its retry.
 - A refresh that a person asks for moves no deadline, so it leaves `next_at` as it was.
-- A step of the wall clock moves the real time of the read and not `next_at`, until the next
-  deadline. The schema says that the time is an estimate.
+- The route turns the deadline into a wall time when it reads it: the wall clock now, plus what is
+  left of the deadline, rounded up to the next second (decision 438). So `next_at` follows a step of
+  the wall clock at once, and it is never in the past while the deadline is ahead. The schema says
+  that the time is an estimate.
+- A change of `refresh_hours` or `min_refresh_minutes` leaves `next_at` as it was, because the
+  deadline does not stand for the interval. The new interval counts from the read after it.
 - `RefreshAll` reads its `report` through `report_of`, so it gains `next_at` too.
 
 ### The catalog
@@ -769,7 +780,7 @@ Each `KnownList` holds:
 | `subtree`   | Whether a plain name of it covers the names under it                          |
 | `names`     | An estimate of how many names it held, at `as_of`                             |
 | `as_of`     | The date of that estimate, `YYYY-MM-DD`                                       |
-| `source`    | The id of a source of the running revision that reads this `url`, where one does |
+| `source`    | The id of the first source of the running revision that reads this `url`, where one does. The scheme and the host count without case, the rest byte for byte |
 
 `source` comes from the running snapshot, so the console marks a list that is in use. The table has
 no `id` that a source must take: the console proposes it, and the operator can change it. The
@@ -779,13 +790,21 @@ The rules that a test holds:
 
 - Each entry becomes a valid `[[source]]` through `Blocking::validate`, with its `id`, `url`,
   `action`, `format` and `subtree`.
-- The ids and the URLs are unique. Each address and each home page is `https`. Each entry has a
-  license, and `as_of` is a real date.
+- The ids and the URLs are unique. Each address and each home page is `https`, with a host and a
+  port of 1 to 65535 where it names one. Each entry has a title, a publisher, a license and a count
+  of names, and `as_of` is a real date that is not after the day of the test.
+- An entry has the topic `fixes` where its action is `allow`, and only there.
 - No text of the table holds the name of a rival product that the maintainer named (review
   AB-A-025). The test reads every text field, `url`, `homepage` and `license` included, and the
   comments of the evidence: it reads `catalog.rs` itself with `include_str!`. A list whose
   publisher is such a product stays out of the table, so a title stays as its publisher writes it.
+  The test is in `catalog/tests.rs`, and it holds the names with each letter one on, so that file
+  does not spell them either. A name that is also a word of English counts as a whole word alone.
+  Another name counts inside a word, and across a hyphen, a space or a digit.
 - At most 40 entries.
+
+The fields of `KnownList` are private, and `BLOCKLISTS` is its only value, so each entry that a
+route reads is one that the test held. `Topic` is an enum with a `word`, as `Action` has.
 
 The rules that the evidence holds (review of question 5). A test cannot prove that a list is a DNS
 list, that its publisher keeps it, or that its license lets a server read it. So the task that
@@ -902,6 +921,9 @@ the last task of the phase that changes a type.
 - A list file serves the bytes of the running revision only, read from the generation. A hand
   edit of it in the config root serves after the watcher takes it as a revision. An edit that the
   watcher refuses never serves, and the old set stays.
+- `tadoru blocklist refresh` with the server stopped reads the list file of the running revision
+  too. Where the checkout differs from the revision, it says that a hand edit waits, as the status
+  does. Before the first start, it refuses a source with a `path` (decision 434).
 - The check refuses a source whose `path` names a file that the watcher skips, such as an
   editor's file. The message names the file and says to rename it. A config root of today with
   such a source does not start after the upgrade ("An upgrade").
@@ -1248,7 +1270,7 @@ AB-A-021).
         of a hand edit that the watcher refused: none serves, and the offline status agrees
       - a stored set with the same bytes and another action, `subtree`, `format` or `min_rules`:
         compiled or judged again
-- [ ] 12. `blocklist-sources` and `tadoru`: the pass reads a list file from the generation. This
+- [x] 12. `blocklist-sources` and `tadoru`: the pass reads a list file from the generation. This
       commit claims the serving of the bytes of the revision, and the start of task 11 holds it.
       `Refresher::new` takes the `ConfigManager`. The read by `file_of` at the revision of the
       snapshot of the pass, on a blocking thread. A file that the revision does not hold, and the
@@ -1263,7 +1285,12 @@ AB-A-021).
         the snapshot that runs (review AB-C-001).
       - a restart after a revision that changed the file, with a stored set of the old file: the old
         set does not serve, and the first pass serves the new file
-- [ ] 13. `blocklist-sources` and `api`: `next_at`. `Refresher` publishes `NextReads` with what each
+- [ ] 12b. `blocklist-sources`: a file that an immutable revision does not hold, and a damaged
+      list file of the running revision, are tried again at the ordinary interval of the source
+      and warn once, not every half minute (review LA-A-006). Tests: a revision with no file at the
+      path, and a damaged file of the running generation: the next read is at the interval, and
+      the log says it once
+- [x] 13. `blocklist-sources` and `api`: `next_at`. `Refresher` publishes `NextReads` with what each
       deadline stands for, and the route filters it against its snapshot and the monotonic clock.
       `manual/api.md` and `manual/blocking.md`. Tests:
       - `next_at` after a pass, within the jitter of the interval
@@ -1271,11 +1298,11 @@ AB-A-021).
         source, while the refresher is held on an earlier source
       - the half minute after a host that did not answer
       - a refresh asked for leaves it as it was
-- [ ] 14. `config`: `config::catalog::BLOCKLISTS` and `KnownList`, with the evidence of each entry
+- [x] 14. `config`: `config::catalog::BLOCKLISTS` and `KnownList`, with the evidence of each entry
       in a comment and the tests of the rules that a test can hold, every text field and the
       comments included. Tests: each rule, and a broken entry for each rule, refused by the test.
       The review reads the evidence.
-- [ ] 15. `api`: `GET /api/blocking/catalog`, with `source` from the running snapshot.
+- [x] 15. `api`: `GET /api/blocking/catalog`, with `source` from the running snapshot.
       `manual/api.md` and `manual/blocking.md`. Tests: the answer holds every entry, `source` names
       a source with the same URL, and a viewer reads it.
 - [ ] 16. `api`: the check of a list for an upload, with no route. `Compiler` and

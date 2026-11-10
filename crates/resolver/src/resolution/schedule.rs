@@ -343,7 +343,8 @@ impl<'a> Schedule<'a> {
             Some(budget) => Sends::within(allowance).spending(budget),
             None => Sends::within(allowance),
         }
-        .offering(&self.offer);
+        .offering(&self.offer)
+        .uncut(full);
         Begin::Send(Attempt {
             client: &resolution.client,
             request: self.request,
@@ -706,6 +707,48 @@ mod tests {
         );
         assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
         assert_eq!(b.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// An attempt marks its upstream as losing large datagrams only where its wait was a whole
+    /// timeout (decision 433). Under a bound of 150 ms from the caller, as a later half of a chase
+    /// has, the attempt of 300 ms is cut, the question fails, and the silent upstream is not
+    /// marked. With no bound, its first attempt waits the whole 300 ms and marks it. Break: give
+    /// every attempt `uncut`, and the cut attempt marks the upstream.
+    #[tokio::test]
+    async fn an_attempt_marks_its_upstream_only_after_a_whole_wait() {
+        let policy = RetryPolicy {
+            deadline: Duration::from_millis(700),
+            max_retries: 1,
+            backoff: Duration::from_millis(10),
+        };
+        let marks = std::sync::Arc::new(crate::PayloadMarks::default());
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_payload_size(4096)
+                .with_timeout(Duration::from_millis(300)),
+            policy,
+        )
+        .with_payload_marks(std::sync::Arc::clone(&marks));
+        let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = silent.local_addr().unwrap();
+        let upstreams = [Upstream::udp([address])];
+        let health = UpstreamHealth::new(&upstreams);
+        let request = Request::new(question());
+        let cut = resolution
+            .resolve_offering(
+                &request,
+                &upstreams,
+                &health,
+                Some(Instant::now() + Duration::from_millis(150)),
+                &Offer::default(),
+                &mut Path::off(),
+            )
+            .await;
+        assert!(cut.is_err());
+        assert!(!marks.smaller(address, std::time::Instant::now()));
+        let whole = resolution.resolve(&request, &upstreams, &health).await;
+        assert!(whole.is_err());
+        assert!(marks.smaller(address, std::time::Instant::now()));
     }
 
     /// A forwarded question whose datagram at 4096 is lost on a path that drops fragments asks

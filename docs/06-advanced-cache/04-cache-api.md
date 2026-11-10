@@ -436,7 +436,9 @@ the start of `Iteration::resolve`, from the same counter, which `build_ordinary`
 `Iteration::with_flushes`. A flush moves the count twice. The first move comes before it removes
 anything, so a write that the test lets through lands before the removal, and the removal takes it.
 The second comes after, so a resolution that started during the removal, and read a cut the removal
-had not reached yet, is dropped too. That makes the second read in the walk safe: whenever it
+had not reached yet, is dropped too. Since 11.05 task 4h a flush also marks itself running from
+before its first move to after its second, with a count of the flushes that run, and a read that
+sees a mark holds nothing at once. That makes the second read in the walk safe: whenever it
 reads, before, during or after a flush, only a read after the flush stores. Each write asks again
 just before it runs. The test runs before the write takes the store's lock, so one window stays: a flush that moves the count and passes that
 store between the test and the lock lets one answer through. The window is one lock acquisition,

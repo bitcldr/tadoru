@@ -110,24 +110,33 @@ async fn ask(
         // walk asks a server again, because one lost datagram is no reason to give up a primary.
         // The tries are one question to one address, so they share one allowance: three queries
         // over each transport (RFC 9520 section 3.1). Each try could otherwise send five.
+        // They share one offer too, so a try after a lost datagram of more than 1232 bytes offers
+        // 1232 (task 9e of `11-console-parity/06-transport-settings.md`). An offer for each try
+        // asked the same size again, and a path that drops fragments lost each try.
         let mut allowance = resolver::Allowance::FULL;
+        let offer = resolver::Offer::default();
         for _ in 0..QUESTION_TRIES {
             if allowance.left(resolver::UpstreamProtocol::Udp) == 0 {
                 resolver::BoundStep::Initial.refused();
                 break;
             }
             // Each copy waits the timeout of the client, the `upstream_timeout` of the revision,
-            // and the refresh as a whole waits no longer than `until`.
-            let attempt = until.min(tokio::time::Instant::now() + client.timeout());
+            // and the refresh as a whole waits no longer than `until`. Only a copy whose wait
+            // `until` did not cut can mark its primary as losing large datagrams (decision 433).
+            let whole = tokio::time::Instant::now() + client.timeout();
+            let attempt = until.min(whole);
+            let sends = resolver::client::Sends::within(allowance)
+                .offering(&offer)
+                .uncut(attempt == whole);
             let exchange = client
-                .exchange(
+                .exchange_counted(
                     &request,
                     resolver::UpstreamProtocol::Udp,
                     &resolver::UpstreamAddress::plain(primary),
                     attempt,
                     resolver::Recursion::Clear,
                     resolver::client::OnMismatch::Escalate,
-                    allowance,
+                    &sends,
                 )
                 .await;
             allowance = allowance.after(exchange.used);
@@ -462,6 +471,8 @@ impl Task {
 /// refreshed when [`next_refresh`] says, [`AT_ONCE`] at most at once, each within
 /// [`REFRESH_LIMIT`], and what it learned is settled with [`settle`]. A revision wakes the task,
 /// so a new stub is refreshed at once, and the client is built again for it with `client_of`.
+/// The client reads and writes the servers that lost a large datagram that `service` keeps, so a
+/// primary that the walk of its stub asks too is offered 1232 by both (task 9f).
 /// The task takes over from `start` with the stubs of the last commit, so a revision that lands
 /// after it is followed from what the start loaded. Gives the count of the refreshes that ended,
 /// which a test waits on.
@@ -505,7 +516,8 @@ pub(crate) fn watch(
                 .as_ref()
                 .is_none_or(|(revision, _)| *revision != snapshot.revision)
             {
-                task.client = Some((snapshot.revision, client_of(&snapshot)));
+                let client = client_of(&snapshot).with_payload_marks(service.payload_marks());
+                task.client = Some((snapshot.revision, client));
             }
             let now = SystemTime::now();
             task.start_due(&held, now);
@@ -578,14 +590,31 @@ pub(crate) mod tests {
         socket: SocketAddr,
         asked: Arc<AtomicUsize>,
         from: Arc<Mutex<Option<std::net::IpAddr>>>,
+        /// The type of each question that came, and the size its OPT record offered, in order.
+        offers: Arc<Mutex<Vec<Offered>>>,
     }
 
+    /// The type of a question, and the size that the OPT record of its query offered.
+    type Offered = (RecordType, Option<u16>);
+
     async fn primary_with(silent: bool, drops: usize, address: [u8; 4]) -> Primary {
+        primary_through(silent, drops, address, u16::MAX).await
+    }
+
+    /// The same, behind a path that drops the reply to each query that offers more than `carries`
+    /// bytes, as a path that drops fragments loses a large answer.
+    async fn primary_through(
+        silent: bool,
+        drops: usize,
+        address: [u8; 4],
+        carries: u16,
+    ) -> Primary {
         let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         let local = socket.local_addr().unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
         let from = Arc::new(Mutex::new(None));
-        let (counted, seen) = (Arc::clone(&asked), Arc::clone(&from));
+        let offers = Arc::new(Mutex::new(Vec::new()));
+        let (counted, seen, offered) = (Arc::clone(&asked), Arc::clone(&from), Arc::clone(&offers));
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             let mut copies: HashMap<(Name<'static>, RecordType), usize> = HashMap::new();
@@ -597,6 +626,11 @@ pub(crate) mod tests {
                 }
                 let query = Message::parse(&buffer[..len]).unwrap();
                 let question = query.questions[0].clone().into_owned();
+                let size = query.edns.as_ref().map(|edns| edns.payload_size);
+                offered.lock().unwrap().push((question.qtype, size));
+                if size.is_some_and(|size| size > carries) {
+                    continue;
+                }
                 let copy = copies
                     .entry((question.name.clone(), question.qtype))
                     .or_default();
@@ -633,6 +667,7 @@ pub(crate) mod tests {
             socket: local,
             asked,
             from,
+            offers,
         }
     }
 
@@ -720,9 +755,19 @@ pub(crate) mod tests {
         live: &Arc<config::Live>,
         client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
     ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
+        started_on(pipeline::DnsService::new(), dir, live, client_of)
+    }
+
+    /// The same, for `service`.
+    fn started_on(
+        service: pipeline::DnsService,
+        dir: &Path,
+        live: &Arc<config::Live>,
+        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.to_path_buf(), Arc::clone(&held));
-        let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
+        let service = service.with_learned_stubs(Arc::clone(&held));
         let snapshot = config::Snapshot::clone(&live.snapshot());
         live.publish_after(snapshot, |snapshot| {
             start.commit(&snapshot.stubs);
@@ -796,6 +841,40 @@ pub(crate) mod tests {
         )
         .await
         .expect_err("three copies at most");
+    }
+
+    /// Behind a path that drops each answer to a query that offers more than 1232 bytes, the first
+    /// try of each question offers 4096 and is lost, and the second offers 1232 and is answered:
+    /// the tries of a question share one offer (task 9e). The client keeps no memory of servers,
+    /// so only the offer of the question can lower the second try. The next question starts at
+    /// 4096 again. The control, a path that carries 4096, hears each question once at 4096.
+    /// Break: an offer for each try, and every try offers 4096, is lost, and the refresh fails.
+    #[tokio::test]
+    async fn the_tries_of_a_question_share_one_offer() {
+        let client = client().with_payload_size(4096);
+        let fragile = primary_through(false, 0, [10, 0, 0, 53], 1232).await;
+        let learned = refresh(&client, &name("corp.example"), &[fragile.socket], until())
+            .await
+            .expect("the second try of each question offers 1232");
+        assert_eq!(learned.servers().servers().len(), 1);
+        let questions = [
+            RecordType::SOA,
+            RecordType::NS,
+            RecordType::A,
+            RecordType::AAAA,
+        ];
+        let twice: Vec<_> = questions
+            .iter()
+            .flat_map(|qtype| [(*qtype, Some(4096)), (*qtype, Some(1232))])
+            .collect();
+        assert_eq!(*fragile.offers.lock().unwrap(), twice);
+
+        let carrying = primary_through(false, 0, [10, 0, 0, 53], 4096).await;
+        refresh(&client, &name("corp.example"), &[carrying.socket], until())
+            .await
+            .expect("a path that carries 4096");
+        let once: Vec<_> = questions.iter().map(|qtype| (*qtype, Some(4096))).collect();
+        assert_eq!(*carrying.offers.lock().unwrap(), once);
     }
 
     /// A primary on one port for UDP and TCP that refuses the OPT record, truncates the question
@@ -982,6 +1061,75 @@ pub(crate) mod tests {
         live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
         until_done(|| built.lock().unwrap().contains(&2)).await;
         assert_eq!(*built.lock().unwrap(), [1, 2], "a client per revision");
+    }
+
+    /// A refresh whose time ends before the timeout of its client cuts the wait of its first try,
+    /// so its loss marks no primary, though it turns the offer of its question. A refresh with the
+    /// time for a whole wait marks the primary (decision 433, review EM-A-003). Break: give each
+    /// try `uncut` whatever `until` leaves, and the cut refresh marks the primary.
+    #[tokio::test]
+    async fn a_refresh_whose_time_cuts_the_wait_marks_no_primary() {
+        let fragile = primary_through(false, 0, [10, 0, 0, 53], 1232).await;
+        let marks = Arc::new(resolver::PayloadMarks::default());
+        let client = client()
+            .with_payload_size(4096)
+            .with_payload_marks(Arc::clone(&marks));
+        let apex = name("corp.example");
+        let short = tokio::time::Instant::now() + Duration::from_millis(100);
+        refresh(&client, &apex, &[fragile.socket], short)
+            .await
+            .expect_err("the time ends in the first wait");
+        until_done(|| !fragile.offers.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            *fragile.offers.lock().unwrap(),
+            [(RecordType::SOA, Some(4096))]
+        );
+        assert!(!marks.smaller(fragile.socket, std::time::Instant::now()));
+        refresh(&client, &apex, &[fragile.socket], until())
+            .await
+            .expect("a whole refresh learns");
+        assert!(marks.smaller(fragile.socket, std::time::Instant::now()));
+    }
+
+    /// The client of the task reads and writes the servers that lost a large datagram that the
+    /// service keeps (task 9f). Behind a path that drops each answer to a query that offers more
+    /// than 1232, the first try of the SOA is lost at 4096 and marks the primary, and every later
+    /// question of the refresh offers 1232 at once. The mark is in the table of the service.
+    /// Break: build the client of the task without the table, and each question is lost at 4096
+    /// first.
+    #[tokio::test]
+    async fn the_task_marks_a_primary_in_the_table_of_the_service() {
+        let fragile = primary_through(false, 0, [10, 0, 0, 53], 1232).await;
+        let dir = tempfile::tempdir().unwrap();
+        let primaries = [fragile.socket];
+        let live = Arc::new(config::Live::starting());
+        live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
+        // The table follows the size of the forwarding client, and the binary builds it and the
+        // client of the refresh from one setting.
+        let service = pipeline::DnsService::new();
+        let mut settings = service.settings();
+        settings.forwarding.resolution = resolver::Resolution::new(
+            resolver::UpstreamClient::new().with_payload_size(4096),
+            resolver::RetryPolicy::default(),
+        );
+        service.reload(1, settings);
+        let marks = service.payload_marks();
+        let (held, _) = started_on(service, dir.path(), &live, |_| {
+            client().with_payload_size(4096)
+        });
+        until_done(|| held.get(&corp()).is_some()).await;
+        assert!(held.get(&corp()).is_some(), "the refresh learned nothing");
+        assert!(marks.smaller(fragile.socket, std::time::Instant::now()));
+        assert_eq!(
+            *fragile.offers.lock().unwrap(),
+            [
+                (RecordType::SOA, Some(4096)),
+                (RecordType::SOA, Some(1232)),
+                (RecordType::NS, Some(1232)),
+                (RecordType::A, Some(1232)),
+                (RecordType::AAAA, Some(1232)),
+            ]
+        );
     }
 
     /// A stub survives a restart without its primary: the start serves the servers of its

@@ -292,6 +292,8 @@ pub const ROUTES: &[Route] = &[
     read("/api/blocking", Needs::Viewer, true),
     read("/api/revisions", Needs::Viewer, true),
     read("/api/revisions/{revision}/difference", Needs::Viewer, true),
+    // No socket: no command of the command line reads the table of known lists.
+    read("/api/blocking/catalog", Needs::Viewer, false),
     read("/api/blocking/sources", Needs::Viewer, true),
     read("/api/blocking/state", Needs::Viewer, true),
     // No socket: no command of the command line searches (ADR-093 point 2).
@@ -1325,6 +1327,7 @@ mod tests {
             .route("/api/accounts", axum::routing::get(ran).post(ran))
             .route("/api/tokens", axum::routing::get(ran).post(ran))
             .route("/api/nothing", axum::routing::get(ran))
+            .route("/api/blocking/catalog", axum::routing::get(ran))
             .route("/api/blocking/refresh", axum::routing::post(ran))
             .route(
                 "/api/blocking/sources/{id}/refresh",
@@ -1551,6 +1554,24 @@ mod tests {
         }
     }
 
+    /// The catalog refuses the socket's word at the guard, before its handler: the row has `socket`
+    /// false. The handler would refuse too, so only a sentinel handler tells. A viewer reaches it.
+    /// Break: set `socket` to true on the row of `GET /api/blocking/catalog`.
+    #[tokio::test]
+    async fn the_catalog_row_refuses_the_socket_before_the_handler() {
+        let (_dir, state, _manager, viewer) = crate::testing::served_as(Role::Viewer);
+        let socket = guarded(state.clone(), Door::Socket);
+        assert_eq!(
+            ask(&socket, "GET", "/api/blocking/catalog", None, true).await,
+            (StatusCode::UNAUTHORIZED, false)
+        );
+        let api = guarded(state, Door::Api);
+        assert_eq!(
+            ask(&api, "GET", "/api/blocking/catalog", Some(&viewer), false).await,
+            (StatusCode::OK, true)
+        );
+    }
+
     /// A credential that arrives wins over the socket's word, so a bad one is refused there too.
     #[tokio::test]
     async fn a_credential_wins_over_the_socket() {
@@ -1696,6 +1717,7 @@ mod tests {
             ),
             ("post", "/api/blocking/refresh", &["401", "403", "429"]),
             ("get", "/api/blocking/search", &["401", "429"]),
+            ("get", "/api/blocking/catalog", &["401", "429"]),
             (
                 "put",
                 "/api/accounts/{account}/password",

@@ -5614,7 +5614,7 @@ fn status_offline(roots: &Roots) -> Result<Vec<Reported>, String> {
 
 /// The rows the files hold, with no server running, and the lines to say beside them.
 ///
-/// The configuration is the running generation, as [`configured`] reads it, and each row is what
+/// The configuration is the running generation, as [`configured_in`] reads it, and each row is what
 /// that revision serves: a stored set of a list file is held to the file of the revision, as
 /// `blocklist_sources::load` holds it (decision 428). The status does not guess what the reconcile
 /// of the next start makes of a hand edit. Where the checkout differs from the revision, in
@@ -5785,7 +5785,7 @@ fn say_unreadable(roots: &Roots) {
     }
 }
 
-/// The lists the configuration names, with no server running.
+/// The lists the configuration names, with no server running, read through `manager`.
 ///
 /// From the generation rather than from the checkout in the config root, where there is one. The
 /// generation is what the server runs and what the artifacts on disk were compiled under, so a
@@ -5793,11 +5793,6 @@ fn say_unreadable(roots: &Roots) {
 /// under it would write an artifact the next start refuses. The checkout is the answer only on a
 /// state root with no generation at all, which is a server that has never started
 /// (`03-config-store-and-api/06-config-cli.md`).
-fn configured(roots: &Roots) -> Result<config::blocking::Blocking, String> {
-    configured_in(&open(roots)?, roots)
-}
-
-/// [`configured`], with the config manager open already.
 fn configured_in(
     manager: &ConfigManager,
     roots: &Roots,
@@ -5857,7 +5852,7 @@ fn pass_over(roots: &Roots, source: &str, accept: Option<&str>) -> Result<(), St
 
     match answering(roots)? {
         Some(server) => pass_over_online(&server, &id, accept),
-        None => pass_over_offline(roots, &id, accept),
+        None => pass_over_offline(roots, &id, accept).map(drop),
     }
 }
 
@@ -5895,24 +5890,47 @@ fn pass_over_online(
 /// It takes the state root, builds what one pass needs, and runs the same pass the server would:
 /// the fetch, the gates, the artifact on disk and the record beside it. The compiled set it
 /// publishes lives as long as this process, which is what a pass with no server to serve it means.
+///
+/// The pass reads the list file of the running revision. Where the checkout differs from it, the
+/// lines of [`edits_waiting`] are said on standard error and answered too.
 fn pass_over_offline(
     roots: &Roots,
     id: &blocklist::SourceId,
     accept: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let _claim = claim(roots, PASS_WAY_OUT)?;
-    let blocking = configured(roots)?;
-    if !blocking.sources().iter().any(|source| source.id() == id) {
+    let manager = std::sync::Arc::new(open(roots)?);
+    let blocking = configured_in(&manager, roots)?;
+    let Some(source) = blocking.sources().iter().find(|source| source.id() == id) else {
         return Err(format!(
             "the configuration names no list called {}. `tadoru blocklist status` lists the ones \
              it does",
             id.as_str()
         ));
+    };
+    // The pass reads a list file from the generation of the running revision, as the server does.
+    // Before the first start there is none, and the checkout is no file of a revision.
+    let running = manager
+        .generations()
+        .current()
+        .map_err(|error| error.to_string())?;
+    if running.is_none() && source.list_path().is_some() {
+        return Err(format!(
+            "no revision runs yet, so the list file of {} is in no revision to read. The first \
+             start takes the files of the config root as a revision, and reads the list",
+            id.as_str()
+        ));
+    }
+    let said = running.map_or_else(Vec::new, |revision| {
+        edits_waiting(&manager, revision, source)
+    });
+    for line in &said {
+        eprintln!("{line}");
     }
     // The rest of the configuration is the defaults, because a pass reads nothing else from it. The
-    // snapshot exists for the revision the pass publishes under, and one command is one revision.
+    // snapshot is the running revision, whose list files the pass reads.
     let live = std::sync::Arc::new(config::Live::new(config::Snapshot::new(
-        1,
+        running.unwrap_or_default(),
         config::Node::default(),
         config::Server::default(),
         blocking,
@@ -5938,7 +5956,7 @@ fn pass_over_offline(
     };
     let refresher = std::sync::Arc::new(blocklist_sources::Refresher::new(
         std::sync::Arc::clone(&live),
-        roots.clone(),
+        manager,
         fetcher,
         std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty())),
         std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
@@ -5949,7 +5967,7 @@ fn pass_over_offline(
 
     let accepting = accept.and_then(blocklist::Checksum::parse);
     let outcome = runtime.block_on(refresher.one(id, accepting));
-    match outcome {
+    let done = match outcome {
         blocklist_sources::Refreshed::Ran(attempt) => {
             say_attempt(id, &attempt);
             Ok(())
@@ -5977,7 +5995,38 @@ fn pass_over_offline(
         blocklist_sources::Refreshed::Failed => Err(String::from(
             "the pass ended without an answer, and what happened is in this command's own output",
         )),
+    };
+    done.map(|()| said)
+}
+
+/// The lines of a hand edit that waits, for a pass with the server stopped: where the checkout
+/// differs from `revision` in `blocking.toml` or in the list file of `source`, the pass reads the
+/// revision and the next start judges the edit, as the status says (decision 428).
+fn edits_waiting(
+    manager: &std::sync::Arc<ConfigManager>,
+    revision: u64,
+    source: &config::blocking::Source,
+) -> Vec<String> {
+    let mut files = blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(manager), revision);
+    let mut said = Vec::new();
+    if files.edit_waits(Path::new(config::blocking::FILE)) {
+        said.push(format!(
+            "tadoru blocklist: a hand edit of {} is waiting, and the next start judges it. This \
+             pass reads what revision {revision} holds",
+            config::blocking::FILE
+        ));
     }
+    if let Some(path) = source.list_path()
+        && files.edit_waits(&path)
+    {
+        said.push(format!(
+            "tadoru blocklist: {}: a hand edit of {} is waiting, and the next start judges it. \
+             This pass reads the file of revision {revision}",
+            source.id().as_str(),
+            path.display()
+        ));
+    }
+    said
 }
 
 /// What one pass wrote, printed from the record it made.
@@ -11566,29 +11615,51 @@ mod tests {
     /// With no generation, nothing runs, so the status with the server stopped claims no stored set
     /// of a list file, whatever the checkout holds, and a line says that the config root waits for
     /// the first start (decision 428, review LS2-A-002). The first start then adopts the checkout
-    /// and serves the set of its file. Break: judge against the checkout, or say no line.
+    /// and serves the set of its file. A pass with the server stopped has no revision to read the
+    /// list file from yet, so it is refused (11.02 task 12). Break: judge against the checkout, say
+    /// no line, or read the checkout in the pass.
     #[test]
     fn the_status_before_the_first_start_says_that_the_config_root_waits() {
+        let rooted = |dir: &std::path::Path| {
+            let decided = |name: &str| Decided {
+                path: dir.join(name),
+                source: Source::Flag,
+            };
+            let roots = Roots {
+                config: decided("config"),
+                state: decided("state"),
+                runtime: decided("run"),
+            };
+            config::prepare(&roots).unwrap();
+            std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
+            std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("d")).unwrap();
+            std::fs::write(
+                roots.config.path.join(config::blocking::FILE),
+                "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+            )
+            .unwrap();
+            roots
+        };
         let dir = tempfile::tempdir().unwrap();
-        let decided = |name: &str| Decided {
-            path: dir.path().join(name),
-            source: Source::Flag,
-        };
-        let roots = Roots {
-            config: decided("config"),
-            state: decided("state"),
-            runtime: decided("run"),
-        };
-        config::prepare(&roots).unwrap();
-        std::fs::create_dir_all(roots.config.path.join("blocklists")).unwrap();
-        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("d")).unwrap();
-        std::fs::write(
-            roots.config.path.join(config::blocking::FILE),
-            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
-        )
-        .unwrap();
+        let roots = rooted(dir.path());
         let id = blocklist::SourceId::new("ours").unwrap();
-        pass_over_offline(&roots, &id, None).unwrap();
+        let refused = pass_over_offline(&roots, &id, None).unwrap_err();
+        assert!(refused.contains("no revision runs yet"), "{refused}");
+        assert!(blocklist_sources::stored(&roots.state.path, &id).is_none());
+        // The stored set of the same file, from another state root after its first start.
+        let other = tempfile::tempdir().unwrap();
+        let started = rooted(other.path());
+        ConfigManager::open(&started).unwrap().adopt(100).unwrap();
+        pass_over_offline(&started, &id, None).unwrap();
+        let (from, to) = (
+            started.state.path.join(blocklist_sources::DIRECTORY),
+            roots.state.path.join(blocklist_sources::DIRECTORY),
+        );
+        std::fs::create_dir_all(&to).unwrap();
+        for file in std::fs::read_dir(&from).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
         assert!(blocklist_sources::stored(&roots.state.path, &id).is_some());
 
         let (rows, said) = offline_rows(&roots).unwrap();
@@ -11603,6 +11674,43 @@ mod tests {
             ]
         );
         assert_eq!(a_start_serves(&roots), ["ours"]);
+    }
+
+    /// A refresh with the server stopped and a hand edit in the checkout reads the file of the
+    /// running revision, and says that the edit waits, as the status does (decision 428, review
+    /// LA-A-002). Break: drop the lines, or read the checkout.
+    #[test]
+    fn a_refresh_of_a_stopped_server_says_that_a_hand_edit_waits() {
+        let (_dir, roots) = adopted();
+        submitted(
+            &roots,
+            config::blocking::FILE,
+            "[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n",
+        );
+        listed(&roots, "blocklists/ours.txt", &four("d"));
+        let id = blocklist::SourceId::new("ours").unwrap();
+        assert_eq!(
+            pass_over_offline(&roots, &id, None).unwrap(),
+            Vec::<String>::new()
+        );
+
+        std::fs::write(roots.config.path.join("blocklists/ours.txt"), four("e")).unwrap();
+        let said = pass_over_offline(&roots, &id, None).unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(
+                "tadoru blocklist: ours: a hand edit of blocklists/ours.txt is \
+                                 waiting, and the next start judges it."
+            ),
+            "{said:?}"
+        );
+        assert_eq!(
+            one_row(&roots).0,
+            "ok",
+            "the pass did not read the file of the revision"
+        );
+        let stored = blocklist_sources::stored_with_body(&roots.state.path, &id).unwrap();
+        assert_eq!(stored.body, Some(four("d").into_bytes()));
     }
 
     /// What `blocklist_sources::load` serves under `revision`, with no reconcile and no check of the
@@ -13256,7 +13364,7 @@ mod tests {
 
         let (_dir, roots) = adopted();
         damage_running(&roots, config::blocking::FILE);
-        damaged(&configured(&roots).expect_err("blocking.toml"));
+        damaged(&configured_in(&open(&roots).unwrap(), &roots).expect_err("blocking.toml"));
     }
 
     /// The node settings come from the config root only where no revision runs. A running

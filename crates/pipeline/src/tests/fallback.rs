@@ -6,15 +6,18 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// The sets that a test server answers, by the name and the type asked.
+type Table = std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>;
+
 /// The table of `signed_forwarding` for the signed `root` and `example`, behind the lossy path.
 /// Each reply carries 100 unsigned records for other names in its additional section, so every
 /// reply passes 1232. Answers the address, and the offer of each datagram in order.
-async fn lossy_signed(
+pub(super) async fn lossy_signed(
     root: &resolver::testing::Signed,
     example: &resolver::testing::Signed,
     path: usize,
 ) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>>>) {
-    let mut table = std::collections::HashMap::new();
+    let mut table = Table::new();
     table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
     table.insert(
         ("example.".to_string(), RecordType::DS),
@@ -28,6 +31,12 @@ async fn lossy_signed(
         ("www.example.".to_string(), RecordType::A),
         example.sign(vec![a_record("www.example")]),
     );
+    lossy_serving(table, path).await
+}
+
+/// A server of `table` behind a path that carries datagrams of `path` bytes at most, as in
+/// [`lossy_signed`].
+async fn lossy_serving(table: Table, path: usize) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>>>) {
     let table = Arc::new(table);
     let reply = move |query: &[u8]| -> Vec<u8> {
         let bytes = scripted_reply(&table, &[], &Mutex::default(), query);
@@ -155,16 +164,23 @@ async fn the_chase_of_a_forwarded_answer_offers_what_its_question_offers() {
 /// answers the keys of `root` and the DS of `example`, signed, with AA set. Anything else is
 /// NXDOMAIN. Answers the address, and the offer of each datagram in order.
 #[cfg(debug_assertions)]
-async fn signed_root(
+pub(super) async fn signed_root(
     root: &resolver::testing::Signed,
     example: &resolver::testing::Signed,
 ) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>>>) {
-    let mut table = std::collections::HashMap::new();
+    let mut table = Table::new();
     table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
     table.insert(
         ("example.".to_string(), RecordType::DS),
         root.sign(vec![example.ds()]),
     );
+    root_serving(table).await
+}
+
+/// A root on loopback that primes with one server at `192.0.2.1` and answers the sets of `table`
+/// with AA set, and NXDOMAIN for anything else, as in [`signed_root`].
+#[cfg(debug_assertions)]
+async fn root_serving(table: Table) -> (std::net::SocketAddr, Arc<Mutex<Vec<u16>>>) {
     let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
     let local = socket.local_addr().unwrap();
     let offers: Arc<Mutex<Vec<u16>>> = Arc::default();
@@ -183,12 +199,15 @@ async fn signed_root(
             let key = (question.name.to_string().to_lowercase(), question.qtype);
             if question.name.is_root() && question.qtype == RecordType::NS {
                 let ttl = Ttl::new(300).unwrap();
-                reply.answers.push(Record::new(
-                    Name::root(),
-                    Class::IN,
-                    ttl,
-                    RData::Ns(Name::from_text("a.root-servers.net").unwrap()),
-                ));
+                // The NS set of the table where it holds one, signed, and the bare set otherwise.
+                reply.answers = table.get(&key).cloned().unwrap_or_else(|| {
+                    vec![Record::new(
+                        Name::root(),
+                        Class::IN,
+                        ttl,
+                        RData::Ns(Name::from_text("a.root-servers.net").unwrap()),
+                    )]
+                });
                 reply.additionals.push(Record::new(
                     Name::from_text("a.root-servers.net").unwrap(),
                     Class::IN,
@@ -256,6 +275,111 @@ async fn the_walk_from_the_root_asks_a_chain_question_at_the_offer_of_the_questi
         assert!(
             heard.iter().all(|offer| *offer == at_root),
             "{fell_back}: {heard:?}"
+        );
+    }
+}
+
+/// An alias out of a validating `[[forward]]` into a name of the ordinary route, where the ordinary
+/// route is the walk from the root (task 9g, review EM-A-004). The first datagram to the forward,
+/// at 4096, is lost, and the second, at 1232, comes back cut and is read over TCP. The alias leaves
+/// for `www.target`, which the walk from the root asks as a later half of the question, through
+/// `Iteration::resolve_sharing`. Every datagram that the root hears offers 1232: priming, its keys,
+/// the DS of `corp.test` that the chase of the first half asks, and the target. The control, a
+/// path that carries 4096, offers 4096 throughout. Break: hand the walk from the root a new offer
+/// in `Forwarder::recurse`, and the root hears the target at 4096.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_alias_out_of_a_forward_asks_the_walk_from_the_root_at_the_offer_of_its_question() {
+    for (path, at_root) in [(1232, 1232), (4096, 4096)] {
+        let root = resolver::testing::Signed::around_now(".");
+        let corp = resolver::testing::Signed::around_now("corp.test");
+        let mut table = std::collections::HashMap::new();
+        table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+        table.insert(
+            (".".to_string(), RecordType::NS),
+            root.sign(vec![Record {
+                name: Name::root(),
+                class: Class::IN,
+                ttl: Ttl::new(300).unwrap(),
+                rdata: RData::Ns(Name::from_text("a.root-servers.net").unwrap()),
+            }]),
+        );
+        table.insert(
+            ("corp.test.".to_string(), RecordType::DS),
+            root.sign(vec![corp.ds()]),
+        );
+        table.insert(
+            ("www.target.".to_string(), RecordType::A),
+            root.sign(vec![a_record("www.target")]),
+        );
+        let (root_server, heard) = root_serving(table).await;
+        let mut forwarded = std::collections::HashMap::new();
+        forwarded.insert(
+            ("corp.test.".to_string(), RecordType::DNSKEY),
+            corp.key_set(),
+        );
+        forwarded.insert(
+            ("alias.corp.test.".to_string(), RecordType::A),
+            corp.sign(vec![Record {
+                name: Name::from_text("alias.corp.test").unwrap(),
+                class: Class::IN,
+                ttl: Ttl::new(300).unwrap(),
+                rdata: RData::Cname(Name::from_text("www.target").unwrap()),
+            }]),
+        );
+        let (dc, at_forward) = lossy_serving(forwarded, path).await;
+        let client = || {
+            resolver::UpstreamClient::new()
+                .with_payload_size(4096)
+                .with_timeout(Duration::from_millis(300))
+        };
+        let walk = resolver::Iteration::new(
+            client(),
+            Arc::new(resolver::Delegations::default()),
+            resolver::Limits::default(),
+        )
+        .with_minimiser(resolver::Minimiser::new(resolver::Mode::Off))
+        .with_hints(vec![std::net::IpAddr::V4([192, 0, 2, 1].into())])
+        .with_route(std::net::IpAddr::V4([192, 0, 2, 1].into()), root_server);
+        let mut settings = Settings {
+            walk: Some(WalkBase::Root(walk)),
+            dnssec: Some(validating(root.anchor())),
+            forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                Name::from_text("corp.test").unwrap(),
+                tadoru_core::Forwarder::Plain(dc),
+                Vec::new(),
+                tadoru_core::Dnssec::Validate,
+                true,
+            )]),
+            ..settings()
+        };
+        settings.forwarding.resolution =
+            Resolution::new(client(), resolver::RetryPolicy::default());
+        let service = DnsService::new().built_with(settings);
+        let answer = answer_from(
+            &service,
+            &query_with_dnssec_ok(b"\x05alias\x04corp\x04test\x00", RecordType::A),
+        )
+        .await;
+        assert_eq!(answer.rcode(), Rcode::NOERROR, "{path}");
+        let types: Vec<RecordType> = answer
+            .answers
+            .iter()
+            .map(Record::record_type)
+            .filter(|rtype| *rtype != RecordType::RRSIG)
+            .collect();
+        assert_eq!(types, [RecordType::CNAME, RecordType::A], "{path}");
+        let forwarded = at_forward.lock().unwrap().clone();
+        assert_eq!(
+            forwarded[..2],
+            [4096, at_root],
+            "{path}: the loss on the forward"
+        );
+        let heard = heard.lock().unwrap().clone();
+        assert!(!heard.is_empty(), "{path}");
+        assert!(
+            heard.iter().all(|offer| *offer == at_root),
+            "{path}: {heard:?}"
         );
     }
 }

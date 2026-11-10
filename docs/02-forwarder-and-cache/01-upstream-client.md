@@ -188,9 +188,22 @@ state through its budget. A larger answer then comes back with TC and is read
 over TCP. The record, DO, CD and every option stay, so no rule of the retry
 without the record applies. A stream, a datagram without the record and a reply
 of any kind start nothing. A stream and a setting of 1232 or less keep their
-size. A single exchange, such as the DNS-01 check or the refresh of a learned
-stub, and the part of an alias chain on another route have offers of their own
-(tasks 9e and 9g). See `11-console-parity/06-transport-settings.md`, task 9b.
+size. The tries of one question of the refresh of a learned stub share one
+offer (task 9e), and so do the parts of an alias chain across routes (task 9g).
+A single exchange, such as the DNS-01 check, has an offer of its own. See
+`11-console-parity/06-transport-settings.md`, task 9b.
+
+**A server that lost a large datagram is remembered for one minute.** Where such
+a datagram waited its whole timeout, one that the deadline of the question did
+not cut, its server is marked by address and port, and every question in the
+next minute offers it at most 1232 over UDP from its first query. The forwarders
+and the walk share one table, which a reload keeps. A mark mostly ends by its
+minute, or by a change of `edns_upstream_payload`. A UDP reply from the server
+that one packet of 1500 bytes cannot carry, more than 1472 bytes from an IPv4
+server or 1452 from an IPv6 one, forgets it too. A mark that a chance loss made
+costs up to a minute: only the answers of that server that are larger than 1232
+go over TCP, and they fail where TCP does not finish inside the deadline. See
+`11-console-parity/06-transport-settings.md`, task 9f.
 
 ### The flags we send, and the flags we return
 

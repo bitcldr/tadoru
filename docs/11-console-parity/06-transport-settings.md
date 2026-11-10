@@ -186,15 +186,15 @@ What task 9b built (decision 418):
   walk shares it, with its lookups, its chase, priming and the forwarders of a stub. The
   `Schedule` of a forwarded resolution takes the offer of its budget where it has one, and a new
   one otherwise, and gives it to the probe of an upstream at rest and to each attempt
-  (`Sends::offering`, review EF-A-005). A single exchange, such as the DNS-01 probe or the refresh
-  of a learned stub, has its own, so its loss changes no later query (task 9e).
+  (`Sends::offering`, review EF-A-005). A single exchange, such as the DNS-01 probe, has its own,
+  so its loss changes no later query. The tries of a question of the refresh of a learned stub
+  share one since task 9e.
 - What an operator sees: `dns_upstream_payload_fallbacks_total` counts each start, once per offer
   however many exchanges time out at once: once per question, the probe of an upstream at rest
   included, and once per single exchange. It counts a question that fails after it, and one that
   sends nothing more, so it is no count of answers saved (review EF-A-004). One debug line names the server and the size. The manual says the
   cost: one timeout of the question, 2 seconds of 3 by default.
-- A memory of a server across questions was not built: it saves the timeout of each later
-  question, but it needs a table and its bound, and a dead server would mark itself (task 9f).
+- A memory of a server across questions was not built in 9b. Task 9f builds it.
 
 What task 9c built (decision 418, review EF-P-001):
 
@@ -236,8 +236,8 @@ What task 9d built (decision 418, review EF-P-002):
   `Budget`. The walk of a stub whose reply the pipeline chases shares it with that chase too.
 - A chain question that another question leads in the single flight of the chain store goes out
   with the offer of the leader, and the waiters send nothing.
-- A later half of a chase across routes (ADR-179) starts with an offer of its own (task 9g), and so
-  do the probes of the routes.
+- A later half of a chase across routes (ADR-179) started with an offer of its own, which task 9g
+  ends. The probes of the routes keep an offer of their own.
 - A test runs a cold validated question under the policy of the server, 2 seconds an attempt and 3
   a question, through a path that drops each reply of more than 1232 bytes. The first datagram is
   lost, and the second and each of the three chain questions offer 1232, come back cut and are
@@ -248,6 +248,98 @@ What task 9d built (decision 418, review EF-P-002):
   (review EF-C-003). A pipeline test asks the walk from the root a chain question through
   `Forwarder::ask_unjudged`, as a chase asks it: handed the offer of a question that fell back,
   the walk asks the root at 1232, priming included.
+
+What task 9e built (decision 418):
+
+- The refresh of a learned stub (`tadoru/src/learned.rs`, `ask`) asks each question of a primary
+  up to three times over UDP. Each try built its own `Sends`, so its own offer, and a try after a
+  lost datagram of more than 1232 bytes asked the same size again. Now each question makes one
+  `Offer`, and each try calls `exchange_counted` with `Sends::within(allowance).offering(&offer)`.
+  `exchange` built the same `Sends` with an offer of its own, so the allowance and the count stay
+  as they were. The next question of the refresh starts at the setting again.
+- The counter counts once per question of the refresh, not once per lost try.
+- A test puts a primary behind a path that drops the answer to a query that offers more than 1232.
+  Each of the four questions is heard at 4096 and then at 1232, and the refresh learns its server.
+
+What task 9f built (decisions 432 and 433, review EM-P-001 to EM-P-008):
+
+- `resolver::PayloadMarks` holds the servers that lost a large datagram, by address and port,
+  each for one minute (`MARK_LIFE`), at most 4096. A full table drops the marks that ended, and
+  where none ended, the 256 that end soonest, the oldest, in one scan. A lookup reads one entry.
+  It drops the marks that ended at most every 10 seconds, and a count keeps an empty table free of
+  the lock. With no lookup, nothing sweeps, so ended marks wait in memory, within the bound.
+- Under a writer that marks new servers into a full table without a stop, about 500,000 marks a
+  second, four threads that look up wait about 0.5 µs at the median, 15 µs at the 99th
+  percentile and 80 µs at the 99.9th, in a release build (review EM-P-006). The first version
+  dropped one mark per scan: each mark then held the lock for a scan of 15 µs, and a lookup waited
+  16 ms at the 99th percentile. A real stream of marks is far slower, because each mark needs a
+  whole timeout of a query.
+- The key is the destination alone. Only the UDP datagram of plain DNS reads or writes the table:
+  the stream after TC, TCP and the encrypted transports keep the setting. So a node with several
+  source addresses, NAT or anycast shares one mark per server across its paths.
+- What marks a server: the loss of 9b (a timeout of a datagram with an OPT record that offered
+  more than 1232), where the deadline of the exchange was a whole timeout of the client from the
+  send. The caller that chooses the deadline says so with `Sends::uncut`: the forwarding
+  `Schedule` (`Attempt.full`), the probe of an upstream at rest, the walk (`until == full`), each
+  half of a hedge, and the refresh of a learned stub. Every other exchange marks nothing, which
+  fails safe. Each server whose datagram was lost is marked, not only the one that started the
+  fallback of its question. A live mark keeps its end: a second loss does not renew it.
+- What a mark does: the datagram offers the least of the setting, the offer of the question and
+  1232. It never raises a setting below 1232, and it never turns the offer of the question, so
+  the other servers of that question keep the setting.
+- What forgets a mark: mostly its end, or a change of `edns_upstream_payload`.
+  `DnsService::marking` calls `PayloadMarks::follow` with the size of the forwarding client, which
+  the binary builds from the same setting as the walk's client. Each mark carries the size of the
+  client that lost the datagram, and `mark` refuses a size other than the one the table follows,
+  so a query still in flight under the old size cannot mark after the change (review EM-A-001).
+  An eviction forgets a mark too, and so does a UDP reply of that server that the client accepted
+  and that one packet of 1500 bytes cannot carry: more than 1472 bytes on the wire from an IPv4
+  server, more than 1452 from an IPv6 one (`PayloadMarks::proves_fragments`, decision 436). The
+  size its OPT record offers does not count. A reply of 1233 to 1472 bytes fits one packet on
+  most paths, so it proves nothing, and neither does a reply at 1232 with TC or a timeout at
+  1232.
+- Who shares it: `DnsService` holds one table for its life, and `marking` gives it to the clients
+  of the forwarders and of the walk of each policy (both `WalkBase` kinds, so the walks of stubs
+  and priming, and the forwarding `Resolution`, which the forwarders of a stub and each
+  `[[forward]]` take), so a reload and a rebuild of the stubs keep it. The
+  refresh of a learned stub reads it through `DnsService::payload_marks`. The DNS-01 probe and
+  NOTIFY have none. A restart forgets it, and nothing of it is on disk.
+- The 9c retry: a marked server is offered 1232, so its silence is no loss of a large datagram and
+  earns no retry. Decision 432: a dead zone of one address, setting above 1232. The first question
+  waits at the setting and marks the server, and the deadline cuts its retry: DeadlineSpent, the
+  zone unmarked, as in 9c. A second question within the minute asks at 1232 at once. Where that
+  wait runs its whole timeout, the zone is marked failing by the rule of every zone, and later
+  questions fail at once for `failure_ttl`. A wait that the deadline cuts never marks a zone.
+- The cost of a chance loss (decision 433): up to a minute of queries at 1232 to that server. Its
+  large answers then need TCP, and where TCP does not finish inside the deadline, the question
+  fails, though the server serves TCP.
+- What an operator sees: `dns_upstream_payload_marks_total` counts each new mark, a mark after an
+  end or an eviction included. `dns_upstream_payload_fallbacks_total` keeps its meaning: one
+  start per shared offer. Two servers lost in one question are one start and two marks, and a cut
+  loss is a start and no mark. Neither counter proves a loss of fragments or a saved answer. One
+  debug line names each mark and each mark forgotten by a large reply.
+
+What task 9g built (decision 418, review EM-P-004):
+
+- A client question that `ask_elsewhere` sends to a forwarding route that validates has one
+  `Spend` for all its halves (ADR-179 point 5). `Spend` now holds one `Offer` too, made with it.
+  `Forwarder::forward_traced` takes it for the resolution and the chase of each half, the first
+  half included, and `Forwarder::recurse` for the walk of a stub and for the walk from the root.
+  So a loss of a datagram of more than 1232 bytes in one half makes every half after it offer 1232.
+- `Iteration::resolve_sharing` takes the offer. Its branch with a validator builds its walk with
+  `Walk::offering`, and its branch without one calls `resolve_offering` and gives the share back
+  as it came.
+- Unchanged: a chase out of a zone of this server or out of a stub has no `Spend`, so each of its
+  routes keeps an offer of its own. A half that joins the flight of another question sends nothing
+  of its own. A later half on another route, such as a `[[forward]]` on the LAN behind a public
+  first half, takes a fallen offer too, and its large answers come back with TC and go over TCP.
+- Tests: an alias of the ordinary route whose first datagram at 4096 is lost leaves for a
+  `[[forward]]`, and its server hears 1232 on every datagram, and 4096 where the path carries
+  4096. The same holds for an alias into a stub, and for an alias out of a validating
+  `[[forward]]` into a name of the walk from the root: priming, the keys of the root, the DS of the
+  forward and the target all offer 1232 at the root (review EM-A-004). A resolver test holds both
+  branches of `resolve_sharing`, handed an offer that fell back and a new one. A chase across
+  three routes, where a loss in the second half makes the third offer 1232, has no test.
 
 The manual row of each says the cost of a value above 1232: an answer that is fragmented on the way
 can be lost, or forged by a fragment attack.
@@ -1158,14 +1250,17 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
 - [x] 9d. `resolver` and `pipeline`: the chase of a forwarded answer, and its chain questions on
       every route, share the offer of the question (decision 418, review EF-P-002). Tests: a cold
       validated question with large DNSKEY answers under the default policy. [about 100]
-- [ ] 9e. `tadoru`: the refresh of a learned stub shares one offer across the retries of each
-      question (decision 418).
-- [ ] 9f. `resolver`: remember a server that lost a large datagram across questions, for a short
-      while and within a bound, so a later question does not pay the timeout again (decision
-      418).
-- [ ] 9g. `pipeline`: a later half of a chase across routes (ADR-179) shares the offer of its
+- [x] 9e. `tadoru`: the refresh of a learned stub shares one offer across the retries of each
+      question (decision 418). Tests: a primary behind a path that drops each answer over 1232
+      hears each question at 4096 and then at 1232. [about 25]
+- [x] 9f. `resolver`: remember a server that lost a large datagram across questions, for a short
+      while and within a bound, so a later question does not pay the timeout again (decisions
+      418, 432 and 433). Tests: a second question asks a marked server at 1232 at once, a cut wait
+      marks nothing, a large reply and a new setting forget a mark, a reload keeps the table, and
+      a dead zone of one address is marked failing after one whole wait at 1232. [about 380]
+- [x] 9g. `pipeline`: a later half of a chase across routes (ADR-179) shares the offer of its
       question, through `Spend`. Tests: an alias that leaves a route after a lost datagram asks
-      the route of its target at 1232.
+      the route of its target at 1232. [about 60]
 - [x] 10. `config`, `server` and `tadoru`: the three waits of TCP, read at each accept into `Waits`,
       and carried to `starts_as_dns`, the writer, both drains and the queue of a transfer. The
       renamed waits of DoQ and HTTP/3. Tests:

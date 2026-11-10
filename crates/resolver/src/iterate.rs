@@ -618,6 +618,17 @@ impl Iteration {
         self
     }
 
+    /// The same, offering 1232 at most for a minute to a server that lost a larger datagram,
+    /// reading and writing `marks` ([`UpstreamClient::with_payload_marks`]). The walk of a stub and
+    /// priming take the client of their walk, so they read it too. The forwarders of a stub take
+    /// the forwarding `Resolution`, which gets the table through
+    /// [`crate::Resolution::with_payload_marks`].
+    #[must_use]
+    pub fn with_payload_marks(mut self, marks: Arc<crate::PayloadMarks>) -> Self {
+        self.client = self.client.with_payload_marks(marks);
+        self
+    }
+
     /// The same, shortening names by `minimiser`.
     #[must_use]
     pub fn with_minimiser(mut self, minimiser: Minimiser) -> Self {
@@ -756,19 +767,26 @@ impl Iteration {
     /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of a
     /// client question whose aliases crossed routes before this walk, and giving back what is left
     /// (ADR-179). The walk keeps its own bound of queries besides. A walk that validates nothing
-    /// gives the share back as it came. Each exchange of the walk is recorded in `path`.
+    /// gives the share back as it came. Each exchange of the walk is recorded in `path`, and each
+    /// datagram offers what `offer`, the state of that client question, says (task 9g of
+    /// `11-console-parity/06-transport-settings.md`), with a validator or without.
     pub async fn resolve_sharing(
         &self,
         request: &Request<'_>,
         deadline: Instant,
         share: Share,
+        offer: &Offer,
         path: &mut Path,
     ) -> (Result<Walked, IterationError>, Share) {
         let Some(validator) = self.validator.as_ref() else {
-            return (self.resolve_traced(request, deadline, path).await, share);
+            let walked = self.resolve_offering(request, deadline, offer, path).await;
+            return (walked, share);
         };
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
+        let mut walk = Walk::new(self.limits)
+            .offering(offer)
+            .seeing(seen)
+            .tracing(path.nested());
         let mut judging =
             Judging::new(validator, &request.question.name, walk.seen()).sharing(share);
         let resolved = self
@@ -1942,7 +1960,11 @@ impl Iteration {
                                 until,
                                 Recursion::Clear,
                                 on_mismatch,
-                                &Sends::within(allowance).spending(walk.budget()),
+                                // A wait that no deadline of the walk cut is the one whose loss
+                                // marks its server (decision 433).
+                                &Sends::within(allowance)
+                                    .spending(walk.budget())
+                                    .uncut(until == full),
                             )
                             .await;
                         let exchange = match carries {
@@ -2499,8 +2521,12 @@ impl Iteration {
     ) -> Result<Raced, IterationError> {
         let started = Instant::now();
         let lead_address = UpstreamAddress::plain(lead_socket);
+        // The caller cut `until` to the deadline of the walk where that came sooner than a whole
+        // timeout, so a wait to an earlier `until` is a whole one, and only its loss marks the
+        // server (decision 433).
         let lead_sends = Sends::within(walk.allowance(lead_socket, &sent.asking.question))
-            .spending(walk.budget());
+            .spending(walk.budget())
+            .uncut(until < sent.deadline);
         let first = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
@@ -2539,7 +2565,8 @@ impl Iteration {
         let second_until = sent.deadline.min(second_started + self.client.timeout());
         let second_address = UpstreamAddress::plain(second_socket);
         let second_sends = Sends::within(walk.allowance(second_socket, &sent.asking.question))
-            .spending(walk.budget());
+            .spending(walk.budget())
+            .uncut(second_started + self.client.timeout() <= sent.deadline);
         let second = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
@@ -3891,6 +3918,8 @@ fn chase_of_sets(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod fallback;
+    mod memory;
+    mod sharing;
 
     use super::*;
     use dns_proto::Soa;
@@ -4700,7 +4729,13 @@ mod tests {
         };
         let (walked, back) = namespace
             .iteration
-            .resolve_sharing(&request, deadline, start, &mut Path::off())
+            .resolve_sharing(
+                &request,
+                deadline,
+                start,
+                &Offer::default(),
+                &mut Path::off(),
+            )
             .await;
         let verdict = walked.expect("a walk").verdict.expect("the walk validates");
         assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
@@ -4712,7 +4747,13 @@ mod tests {
         };
         let (walked, back) = namespace
             .iteration
-            .resolve_sharing(&request, deadline, spent, &mut Path::off())
+            .resolve_sharing(
+                &request,
+                deadline,
+                spent,
+                &Offer::default(),
+                &mut Path::off(),
+            )
             .await;
         assert!(
             matches!(walked, Err(IterationError::Spent(Bound::Chain))),
@@ -4811,7 +4852,7 @@ mod tests {
         ));
         let flushes = tadoru_core::Flushes::default();
         let before = flushes.seen();
-        flushes.moved();
+        drop(flushes.begin());
         let after = flushes.seen();
         let question = Question {
             name: name("example"),
@@ -5540,7 +5581,7 @@ mod tests {
         let root = FakeServer::serve(Box::new(move |query| {
             // The flush lands while the root answers the first walk.
             if !first.swap(true, Ordering::SeqCst) {
-                moving.moved();
+                drop(moving.begin());
             }
             Some(referral(
                 query,
