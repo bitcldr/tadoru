@@ -567,6 +567,30 @@ pub struct UpstreamClient {
     /// keeps no such memory. The pipeline gives the forwarding clients and the walk's client one
     /// table for the life of its service (`11-console-parity/06-transport-settings.md`, task 9f).
     payload_marks: Option<std::sync::Arc<PayloadMarks>>,
+    /// A gate for tests alone, which each stream after a truncated datagram waits at once it holds
+    /// its permit and its socket, and before it connects (review WG2-07).
+    #[cfg(test)]
+    stream_gate: Option<std::sync::Arc<StreamGate>>,
+}
+
+/// The gate of [`UpstreamClient::with_stream_gate`]. A stream that reaches it adds one permit to
+/// `reached`, and then waits for one permit of `release`.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct StreamGate {
+    pub(crate) reached: tokio::sync::Semaphore,
+    pub(crate) release: tokio::sync::Semaphore,
+}
+
+#[cfg(test)]
+impl StreamGate {
+    /// A gate that holds every stream until a test releases it.
+    pub(crate) fn shut() -> Self {
+        Self {
+            reached: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        }
+    }
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -612,7 +636,18 @@ impl UpstreamClient {
             encrypted: None,
             edns_marks: None,
             payload_marks: None,
+            #[cfg(test)]
+            stream_gate: None,
         }
+    }
+
+    /// The same, holding each stream after a truncated datagram at `gate`, with its permit and its
+    /// socket taken and before it connects.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_stream_gate(mut self, gate: std::sync::Arc<StreamGate>) -> Self {
+        self.stream_gate = Some(gate);
+        self
     }
 
     /// Ask a server that refused the OPT record without one for five minutes, over the transport
@@ -1631,6 +1666,13 @@ impl UpstreamClient {
         // connect, at the prefix, or halfway through the body, and a deadline
         // per step would let a slow peer hold us for the sum of them.
         let exchange = async {
+            #[cfg(test)]
+            if let Some(gate) = &self.stream_gate {
+                gate.reached.add_permits(1);
+                if let Ok(permit) = gate.release.acquire().await {
+                    permit.forget();
+                }
+            }
             let mut stream = connect(target, self.local()).await?;
 
             // The prefix and the body in one write, so they land in one
