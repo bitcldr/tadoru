@@ -1462,13 +1462,14 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         runtime of the server stopped (review R-ES-003). The first one is recorded, with the line
         `asked to stop, so the server stops after the step that runs`. The second one ends the
         process, and so does the first one once the stop began (`Stops::begin_stop`).
-        `Stops::pending` reads the record, and it also reads streams of its own without waiting,
-        so a signal that the driver marked counts before the thread runs (review R-ES-001). A
+        `Stops::pending` reads the streams of the thread under their lock, with no wait for a
+        signal, so a signal that the driver marked counts before the thread runs (review R-ES-001).
+        The look can wait for that lock, which the thread holds only for reads that never wait. A
         signal in the moment between its delivery by the kernel and the broadcast of a driver of
         tokio is seen by the next look, not by the one that runs: tokio gives no earlier hold of it
-        (R-ES-001 stays partial on that). The thread alone counts the signals, so the copy of the
-        first one that it reads after `Stops` began the stop on it is not a second one (review
-        R-ES2-001).
+        (R-ES-001 stays partial on that). Each signal that a stream gives is one receipt, whoever
+        reads it, so the thread never reads again the first one, on which `Stops` began the stop
+        (review R-ES2-001, and task 6c of `11-console-parity/04-logs-and-stats.md`).
         The start looks for a stop after each step that can take long: the open of the config
         manager, the serial witness, the recovery, the adoption, the pass over the config root,
         the replay of the journals, the moves of the serial witness and the prune. On a stop it
@@ -1477,17 +1478,19 @@ binary changed. That task opened the gate, and the binary now sends NOTIFY.
         on its own, so each one finishes, and a cut between two of them is what the recovery of the
         next start settles. The load of the blocklists writes nothing, so a signal cuts it. The
         look in `run` stays the last one. `manual/install.md` says all of it. The test
-        `an_early_stop` runs four cases, each with a control:
+        `an_early_stop` runs five cases, each with a control:
         - a SIGTERM in the debug hold `TADORU_TEST_HOLD_EARLY` before the replay: the replay
           finishes, the start stops with success before the step `published`, and a third run
           recovers nothing and serves the serial of the update;
-        - the same with the record of the thread a second late (`TADORU_TEST_DELAY_FORWARD`);
+        - the same with the collector of the signals held before its first read
+          (`TADORU_TEST_HOLD_COLLECTOR`, which replaced `TADORU_TEST_DELAY_FORWARD` in task 6c);
         - a SIGTERM in the hold `TADORU_TEST_HOLD_IN_LOAD`, inside the load of the blocklists:
           the start stops while the load is still held (review R-ES-002);
         - a second SIGTERM in the hold `TADORU_TEST_HOLD_AFTER_RUNTIME`, after the runtime
           stopped: the warning and status 1;
-        - one SIGTERM that the thread records a second late, with the stop held after the
-          runtime: no warning past that second, and only a second SIGTERM gives status 1.
+        - one SIGTERM that the look reads while the collector is held, with the stop held after
+          the runtime: once the collector goes on, no warning, and only a second SIGTERM gives
+          status 1.
         Breaks: the hold before the listen, no look after the steps, a look that reads the record
         alone, the load with no look at a signal, and a thread that no longer hears after the stop
         began. Each fails its case 3 of 3.

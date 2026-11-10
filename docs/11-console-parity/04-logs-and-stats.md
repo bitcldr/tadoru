@@ -199,16 +199,39 @@ the stop, or 500 milliseconds from a second signal, whichever comes first.
 
 The lines that still wait at the exit are lost, as today.
 
-The exit status of a second signal, as built in the first commit of task 6 (`main.rs`):
+The exit status of a second signal, as built in task 6 and task 6c (`main.rs`):
 
-- The thread of the signals records a forced stop before the drain of a second signal. Where the
-  stop then ends before that thread calls its exit, the server still ends with status 1 (review
-  LS-C-002).
-- The thread reads whether the stop began before it reads whether a first signal was recorded. A
-  stop that a signal began records that signal first, so the one signal that began the stop is
+- One collector holds the one stream of each signal. Its thread waits on them, and a look of the
+  start reads them with no wait for a signal, so a look does not wait for the thread (review
+  R-ES-001). The look can wait for the lock of the streams, which the thread holds only for reads
+  that never wait. The look reads outside the budget of tokio, so a look in a task that spent its
+  budget still sees a marked stream (review S6C-3).
+- The thread makes the streams, and the start waits until it did. Tokio keeps the handler of a
+  signal for the rest of the process. So where the thread cannot start, no stream exists, and
+  SIGTERM and SIGINT keep their default action, rather than a handler that nobody reads (review
+  LS-C6-001). A panic of the thread after it made the streams stays a known limit: nothing
+  restarts the thread, the handlers stay, and only a look of the start still reads a signal.
+  Whichever reads a signal takes it as a receipt, and counts and judges it under one lock. So a
+  signal that one reader took is never read again by the other. Task 6 had two streams of each
+  signal: one for the looks and one for the thread. The stream of the thread gave two signals as
+  one where both came before it read. So a look began the stop on the first SIGTERM, the thread
+  lost the second one, and the stop did not end (review LS-C2-002).
+- The first receipt is published under the lock, so the stop that it begins comes after it. A
+  later receipt, or a first one after a stop that began with no signal, ends the process. The
+  judge and the start of the stop take the same lock. So the one signal that began the stop is
   never taken for a second one (review LS-C2-003).
-- Two signals that come before the thread reads its stream are still seen as one. Task 6c fixes
-  that (review LS-C2-002).
+- The receipt that ends the stop records a forced stop before the drain of the log. Where the stop
+  then ends before the thread calls its exit, the server still ends with status 1 (review
+  LS-C-002). Where a look takes that receipt, it wakes the thread, which ends the process (review
+  LS-C6-003).
+- The tests synchronize on debug marks, not on sleeps (review LS-C6-002).
+  `TADORU_TEST_OBSERVE_SIGNALS` counts each signal that tokio broadcast, on streams of its own.
+  `TADORU_TEST_MARK_RECEIPTS` writes a line for each receipt, and `TADORU_TEST_MARK_POLLED` marks
+  each read of the thread that found nothing to act on. `TADORU_TEST_HOLD_COLLECTOR` holds the
+  thread before its first read, and `TADORU_TEST_HOLD_AFTER_POLL` after it.
+  `TADORU_TEST_FAIL_SIGNALS_THREAD` stops the thread from starting.
+- Two signals that come before either reader reads are still one receipt, as tokio gives them. The
+  stop has not begun on either of them then, so it begins, and the next signal ends it.
 
 As built in task 6 (`pipe.rs`):
 
@@ -938,7 +961,7 @@ top. The estimate of each is in brackets.
       - a stop with standard output blocked: the process exits at the deadline, and no thread is
         joined in a write
       - a second signal, a dead distributor and a dead sink [about 300]
-- [ ] 6c. `tadoru`: one collector of the signals, which publishes its first receipt before the
+- [x] 6c. `tadoru`: one collector of the signals, which publishes its first receipt before the
       stop begins, and which counts each receipt. Today two streams read the same signals, and a
       stream merges two signals that come before it is read, so a second SIGTERM can be lost and
       the stop does not end (review LS-C2-002, O5 of task 6). Tests: a hook pauses the collector

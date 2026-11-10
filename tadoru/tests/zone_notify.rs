@@ -657,12 +657,13 @@ fn a_signal_in_an_early_step_lets_it_finish_and_stops() {
     an_early_stop(Early::Step);
 }
 
-/// The same where the thread of the signals records the signal a second late: the look after the
-/// step reads the signal off its own streams, so the start stops all the same (review R-ES-001).
-/// Break: a look that reads the record of the thread alone, and the start goes on to the moves.
+/// The same where the collector of the signals is held before its first read: the look after the
+/// step reads the streams of the collector itself, so the start stops all the same (review
+/// R-ES-001). Break: a look that reads the record of the collector alone, and the start goes on to
+/// the moves.
 #[cfg(debug_assertions)]
 #[test]
-fn a_signal_that_the_thread_records_late_still_stops_the_start() {
+fn a_signal_that_the_collector_reads_late_still_stops_the_start() {
     an_early_stop(Early::Late);
 }
 
@@ -686,14 +687,15 @@ fn a_second_signal_after_the_runtime_ends_the_early_stop() {
     an_early_stop(Early::Again);
 }
 
-/// One signal, which the thread of the signals records a second late, after `Stops` read it and
-/// the stop began on it: the stop waits in its hold after the runtime past that second, with no
-/// warning, and only a second signal ends it with status 1 (review R-ES2-001). Control: with the
-/// hold let go, the stop ends with status 0. Break: a thread that reads the begun stop as a second
-/// signal, and the process ends with status 1 while it is held.
+/// One signal, which the look of the start read while the collector of the signals was held, and
+/// on which the stop began: once the collector goes on, the stop waits in its hold after the
+/// runtime, with no warning, and only a second signal ends it with status 1 (reviews R-ES2-001 and
+/// LS-C2-002). Control: with the hold let go, the stop ends with status 0. Break: a look that
+/// counts a stream of its own, so the collector reads the one signal again as a second one, and
+/// the process ends with status 1 while it is held.
 #[cfg(debug_assertions)]
 #[test]
-fn one_signal_that_the_thread_hears_late_is_not_a_second_one() {
+fn one_signal_that_the_collector_reads_late_is_not_a_second_one() {
     an_early_stop(Early::LateAgain);
 }
 
@@ -703,14 +705,14 @@ fn one_signal_that_the_thread_hears_late_is_not_a_second_one() {
 enum Early {
     /// The hold before the replay, released once the server logged the signal.
     Step,
-    /// The same hold, with the record of the thread a second late, released once the kernel
-    /// handed the signal over.
+    /// The same hold, with the collector of the signals held before its first read, released
+    /// once the kernel handed the signal over.
     Late,
     /// The hold inside the load of the blocklists, never released in the signal case.
     Load,
     /// The hold before the replay, then the hold after the runtime stopped, and a second signal.
     Again,
-    /// `Late` and `Again` together: the thread hears the first signal only after the stop began.
+    /// `Late` and `Again` together: the collector goes on only after the stop began.
     LateAgain,
 }
 
@@ -738,6 +740,9 @@ fn an_early_stop(case: Early) {
         let hold = dir.path().join("hold-early");
         let after = dir.path().join("hold-after-runtime");
         let late = dir.path().join("late");
+        let receipts = dir.path().join("receipts");
+        let polled = dir.path().join("polled");
+        let observed = dir.path().join("observed");
         // The steps of the start, at debug, beside the hold.
         let steps = Path::new("info,tadoru::start=debug");
         let mut holds: Vec<(&str, &Path)> = vec![("TADORU_LOG", steps)];
@@ -746,11 +751,17 @@ fn an_early_stop(case: Early) {
             _ => holds.push(("TADORU_TEST_HOLD_EARLY", &hold)),
         }
         match case {
-            Early::Late => holds.push(("TADORU_TEST_DELAY_FORWARD", &late)),
+            Early::Late => {
+                holds.push(("TADORU_TEST_HOLD_COLLECTOR", &late));
+                holds.push(("TADORU_TEST_OBSERVE_SIGNALS", &observed));
+            }
             Early::Again => holds.push(("TADORU_TEST_HOLD_AFTER_RUNTIME", &after)),
             Early::LateAgain => {
-                holds.push(("TADORU_TEST_DELAY_FORWARD", &late));
+                holds.push(("TADORU_TEST_HOLD_COLLECTOR", &late));
                 holds.push(("TADORU_TEST_HOLD_AFTER_RUNTIME", &after));
+                holds.push(("TADORU_TEST_MARK_RECEIPTS", &receipts));
+                holds.push(("TADORU_TEST_MARK_POLLED", &polled));
+                holds.push(("TADORU_TEST_OBSERVE_SIGNALS", &observed));
             }
             Early::Step | Early::Load => {}
         }
@@ -760,6 +771,13 @@ fn an_early_stop(case: Early) {
             "{case:?}: the early step was not reached: {}",
             logged(dir.path(), 2)
         );
+        if matches!(case, Early::Late | Early::LateAgain) {
+            assert!(
+                appears(&late),
+                "{case:?}: the collector was not held: {}",
+                logged(dir.path(), 2)
+            );
+        }
         let asked = "asked to stop, so the server stops after the step that runs";
         let again = matches!(case, Early::Again | Early::LateAgain);
         if signal || again {
@@ -769,7 +787,15 @@ fn an_early_stop(case: Early) {
                 "{case:?}: SIGTERM still waits: {}",
                 logged(dir.path(), 2)
             );
-            if !matches!(case, Early::Late | Early::LateAgain) {
+            if matches!(case, Early::Late | Early::LateAgain) {
+                // The collector is held, so nothing records the signal before the look. The
+                // observer says that tokio broadcast it, so the look of the start finds it marked.
+                assert!(
+                    holds_within(&observed, "SIGTERM 1 SIGINT 0"),
+                    "{case:?}: tokio did not broadcast SIGTERM: {:?}",
+                    std::fs::read_to_string(&observed)
+                );
+            } else {
                 assert!(
                     logs_within(dir.path(), 2, asked, Duration::from_secs(10)),
                     "{case:?}: the signal was not recorded: {}",
@@ -786,8 +812,21 @@ fn an_early_stop(case: Early) {
                 "the hold after the runtime was not reached: {}",
                 logged(dir.path(), 2)
             );
-            // Past the second for which the thread waits before it reads the one signal.
-            std::thread::sleep(Duration::from_secs(2));
+            let received = || std::fs::read_to_string(&receipts).unwrap_or_default();
+            assert_eq!(received(), "SIGTERM first look\n");
+            // The collector goes on once the stop began on the signal that the look read, and
+            // its first read, which the mark says, finds nothing.
+            std::fs::remove_file(&late).expect("the hold of the collector goes");
+            assert!(
+                appears(&polled),
+                "the collector did not read: {}",
+                logged(dir.path(), 2)
+            );
+            assert_eq!(
+                received(),
+                "SIGTERM first look\n",
+                "the one signal was read again"
+            );
             assert!(
                 process.try_wait().expect("a status").is_none(),
                 "the one signal ended the stop: {}",
@@ -847,6 +886,10 @@ fn an_early_stop(case: Early) {
                     plain(dir.path(), 2)
                 );
                 let text = plain(dir.path(), 2);
+                // A running server waits for the record of the collector, so it goes on first.
+                if case == Early::Late {
+                    std::fs::remove_file(&late).expect("the hold of the collector goes");
+                }
                 stop(Server { process });
                 assert!(!text.contains("stopping before the start ends"), "{text}");
                 text
@@ -1134,9 +1177,24 @@ fn terminated(process: &std::process::Child) {
     assert!(sent.success(), "SIGTERM was not sent");
 }
 
+/// Whether the file `path` holds exactly `text` within 10 seconds, as the counts that the debug
+/// observer of the signals (`TADORU_TEST_OBSERVE_SIGNALS`) writes.
+#[cfg(debug_assertions)]
+fn holds_within(path: &Path, text: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
 /// Whether the SIGTERM sent to `process` left the signals that wait for it within 10 seconds,
-/// which says that its handler took it. Linux shows those in `/proc/<pid>/status`, as the masks
-/// `SigPnd` of the thread and `ShdPnd` of the process.
+/// which says that a handler took it. Linux shows those in `/proc/<pid>/status`, as the masks
+/// `SigPnd` of the main thread alone and `ShdPnd` of the process. `kill` sends to the process, so
+/// the signal waits in `ShdPnd` until a thread takes it. It says nothing of what tokio did next.
 #[cfg(debug_assertions)]
 fn delivered(process: &std::process::Child) -> bool {
     const SIGTERM: u64 = 1 << (15 - 1);

@@ -490,59 +490,117 @@ fn a_stop_that_ends_first_keeps_the_status_of_a_second_signal() {
     }
 }
 
-/// One signal that the thread of the signals reads while the stop begins does not end the stop
-/// as a second one (review LS-C2-003). The start is held before its replay, so nothing records the
-/// signal yet. The thread reads its first value, and a hold keeps it there. The start then goes
-/// on, records the signal and begins its stop, and a second hold keeps the stop after its runtime.
-/// Only then does the thread read its second value, and the stop ends with status 0 once its hold
-/// goes. Break: the thread reads whether the signal was recorded before whether the stop began,
-/// and the one signal ends the process with status 1.
+/// Whether the file `path` holds exactly `text` within 10 seconds. The debug marks of the
+/// collector of the signals write there: `TADORU_TEST_OBSERVE_SIGNALS` the counts of the signals
+/// that tokio broadcast, `TADORU_TEST_MARK_RECEIPTS` a line for each receipt.
+#[cfg(debug_assertions)]
+fn holds(path: &Path, text: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// What the file `path` holds now, or nothing.
+#[cfg(debug_assertions)]
+fn held_now(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Send `signal` to `server`, and wait until tokio broadcast it: the counts that the observer of
+/// the signals writes to `observed` read `counts`. The observer reads its own streams, so the
+/// streams of the collector are marked for the signal once the counts show it.
+#[cfg(debug_assertions)]
+fn signalled(server: &Running, signal: rustix::process::Signal, observed: &Path, counts: &str) {
+    let pid = rustix::process::Pid::from_child(&server.0);
+    rustix::process::kill_process(pid, signal).expect("the signal goes");
+    assert!(
+        holds(observed, counts),
+        "tokio did not broadcast {signal:?}: the counts are {:?}",
+        held_now(observed)
+    );
+}
+
+/// The debug holds and marks of the collector of the signals that a test gives, each a path in
+/// `dir`, as `TADORU_TEST_<name>`.
+#[cfg(debug_assertions)]
+fn marks(dir: &Path, names: &[&str]) -> Vec<(String, std::path::PathBuf)> {
+    names
+        .iter()
+        .map(|name| (format!("TADORU_TEST_{name}"), dir.join(name.to_lowercase())))
+        .collect()
+}
+
+/// Start the server with standard output in `out.log` of `dir`, at `info`, and the holds and
+/// marks `names`. Gives the server and the path of each mark by its name.
+#[cfg(debug_assertions)]
+fn spawned_marked(
+    dir: &Path,
+    names: &[&str],
+) -> (Running, impl Fn(&str) -> std::path::PathBuf + use<>) {
+    let marked = marks(dir, names);
+    let out = std::fs::File::create(dir.join("out.log")).expect("a file for standard output");
+    let mut env: Vec<(&str, &str)> = vec![("TADORU_LOG", "info")];
+    env.extend(
+        marked
+            .iter()
+            .map(|(variable, path)| (variable.as_str(), path.to_str().expect("a path"))),
+    );
+    let server = spawned(dir, out.into(), &env);
+    let paths = marked;
+    let path = move |name: &str| {
+        paths
+            .iter()
+            .find(|(variable, _)| variable.strip_prefix("TADORU_TEST_") == Some(name))
+            .map(|(_, path)| path.clone())
+            .expect("a mark that the test gave")
+    };
+    (server, path)
+}
+
+/// One signal that the collector of the signals reads before the stop begins is one receipt: the
+/// look of the start after it reads the record and not the signal again, and the stop that it
+/// begins ends with status 0 once its hold goes (review LS-C2-003). The start is held before its
+/// replay, so the collector alone reads the signal, and its receipt marks `SIGTERM first
+/// collector`. The start goes on, and every look comes before its stop, which a hold keeps after
+/// its runtime. There the receipts are still that one line. Break: a look that counts a stream of
+/// its own, as before task 6c, so the one signal is a second receipt, `SIGTERM again look`, and
+/// the process ends with status 1 before its stop is held.
 #[cfg(debug_assertions)]
 #[test]
-fn one_signal_read_as_the_stop_begins_is_no_second_one() {
+fn one_signal_that_the_collector_reads_first_is_no_second_one() {
     let (dir, _) = data_dir();
-    let early = dir.path().join("hold-early");
-    let between = dir.path().join("hold-between-reads");
-    let after = dir.path().join("hold-after-runtime");
-    let env = [
-        ("TADORU_LOG", "info"),
-        ("TADORU_TEST_HOLD_EARLY", early.to_str().expect("a path")),
-        (
-            "TADORU_TEST_HOLD_BETWEEN_READS",
-            between.to_str().expect("a path"),
-        ),
-        (
-            "TADORU_TEST_HOLD_AFTER_RUNTIME",
-            after.to_str().expect("a path"),
-        ),
-    ];
-    let mut server = spawned(dir.path(), Stdio::null(), &env);
+    let (mut server, path) = spawned_marked(
+        dir.path(),
+        &["HOLD_EARLY", "HOLD_AFTER_RUNTIME", "MARK_RECEIPTS"],
+    );
     assert!(
-        appeared(&early),
+        appeared(&path("HOLD_EARLY")),
         "the start was not held: {}",
         errors(dir.path())
     );
     terminated(&server);
     assert!(
-        appeared(&between),
-        "the thread did not read the signal: {}",
-        errors(dir.path())
+        holds(&path("MARK_RECEIPTS"), "SIGTERM first collector\n"),
+        "the collector did not read the signal: {:?}",
+        held_now(&path("MARK_RECEIPTS"))
     );
-    std::fs::remove_file(&early).expect("the hold of the start goes");
+    std::fs::remove_file(path("HOLD_EARLY")).expect("the hold of the start goes");
     assert!(
-        appeared(&after),
-        "the stop did not begin: {}",
+        appeared(&path("HOLD_AFTER_RUNTIME")),
+        "the stop did not begin: {:?} {}",
+        held_now(&path("MARK_RECEIPTS")),
         errors(dir.path())
     );
-    std::fs::remove_file(&between).expect("the hold of the thread goes");
-    // Time for a thread that took the signal for a second one to end the process.
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        server.0.try_wait().expect("a status").is_none(),
-        "the one signal ended the stop: {}",
-        errors(dir.path())
+    assert_eq!(
+        held_now(&path("MARK_RECEIPTS")),
+        "SIGTERM first collector\n"
     );
-    std::fs::remove_file(&after).expect("the hold of the stop goes");
+    std::fs::remove_file(path("HOLD_AFTER_RUNTIME")).expect("the hold of the stop goes");
     let status = ended(&mut server, STOP);
     assert_eq!(
         status.and_then(|status| status.code()),
@@ -550,6 +608,277 @@ fn one_signal_read_as_the_stop_begins_is_no_second_one() {
         "{}",
         errors(dir.path())
     );
+}
+
+/// A second signal that comes while the collector of the signals is held before its first read
+/// ends the stop once the collector goes on: the warning, and status 1 (task 6c, review
+/// LS-C2-002). The start is held before its replay. The first SIGTERM comes, the start goes on,
+/// its look reads that signal, and its stop begins and is held after its runtime. Then the second
+/// SIGTERM comes, and the observer of the signals says that tokio broadcast it, so the stream of
+/// the collector holds it beside the first where it never gave the first. Only then does the
+/// collector go on. Control: with no second signal, the collector goes on, its first read finds
+/// nothing, and the stop ends with status 0 once its hold goes. Break: the two streams of before
+/// task 6c, one for the looks and one for the thread: the stream of the thread gives the two
+/// signals as one, which the thread takes for the first, and the stop stays in its hold.
+#[cfg(debug_assertions)]
+#[test]
+fn a_second_signal_before_the_first_read_of_the_collector_ends_the_stop() {
+    for again in [true, false] {
+        let (dir, _) = data_dir();
+        let (mut server, path) = spawned_marked(
+            dir.path(),
+            &[
+                "HOLD_COLLECTOR",
+                "HOLD_EARLY",
+                "HOLD_AFTER_RUNTIME",
+                "OBSERVE_SIGNALS",
+                "MARK_RECEIPTS",
+                "MARK_POLLED",
+            ],
+        );
+        assert!(
+            appeared(&path("HOLD_COLLECTOR")) && appeared(&path("HOLD_EARLY")),
+            "again {again}: the collector or the start was not held: {}",
+            errors(dir.path())
+        );
+        let observed = path("OBSERVE_SIGNALS");
+        signalled(
+            &server,
+            rustix::process::Signal::TERM,
+            &observed,
+            "SIGTERM 1 SIGINT 0",
+        );
+        std::fs::remove_file(path("HOLD_EARLY")).expect("the hold of the start goes");
+        assert!(
+            appeared(&path("HOLD_AFTER_RUNTIME")),
+            "again {again}: the stop did not begin: {}",
+            errors(dir.path())
+        );
+        assert_eq!(held_now(&path("MARK_RECEIPTS")), "SIGTERM first look\n");
+        if again {
+            signalled(
+                &server,
+                rustix::process::Signal::TERM,
+                &observed,
+                "SIGTERM 2 SIGINT 0",
+            );
+        }
+        std::fs::remove_file(path("HOLD_COLLECTOR")).expect("the hold of the collector goes");
+        if again {
+            let status = ended(&mut server, Duration::from_secs(5));
+            assert_eq!(
+                status.and_then(|status| status.code()),
+                Some(1),
+                "the second signal did not end the stop: {:?} {}",
+                held_now(&path("MARK_RECEIPTS")),
+                errors(dir.path())
+            );
+            assert_eq!(
+                held_now(&path("MARK_RECEIPTS")),
+                "SIGTERM first look\nSIGTERM again collector\n"
+            );
+            assert!(
+                held_now(&dir.path().join("out.log"))
+                    .contains("asked again to stop, so the stop ends here"),
+                "{}",
+                errors(dir.path())
+            );
+            continue;
+        }
+        assert!(
+            appeared(&path("MARK_POLLED")),
+            "the control: the collector did not read: {}",
+            errors(dir.path())
+        );
+        assert_eq!(
+            held_now(&path("MARK_RECEIPTS")),
+            "SIGTERM first look\n",
+            "the control: the one signal was read again"
+        );
+        std::fs::remove_file(path("HOLD_AFTER_RUNTIME")).expect("the hold of the stop goes");
+        let status = ended(&mut server, STOP);
+        assert_eq!(
+            status.and_then(|status| status.code()),
+            Some(0),
+            "the control: {}",
+            errors(dir.path())
+        );
+    }
+}
+
+/// The signals that [`a_look_that_takes_two_signals_ends_the_stop_through_the_collector`] sends.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    /// SIGTERM, then SIGINT.
+    Both,
+    /// SIGTERM alone.
+    Term,
+    /// SIGINT alone.
+    Int,
+}
+
+/// A look of the start that takes two signals at once ends the stop through the collector of the
+/// signals: the warning and status 1 (review LS-C6-003). The collector reads once, so its waker
+/// is set in the streams, and a hold keeps its thread there, with the start held before its
+/// replay. SIGTERM and SIGINT come, and the observer says that tokio broadcast both. The start
+/// goes on, its look takes `SIGTERM first look` and `SIGINT again look`, and the stop is held
+/// after its runtime. Only the collector can then end the process, once its hold goes. Controls:
+/// SIGTERM alone and SIGINT alone, where the collector reads again after its hold, finds nothing,
+/// and the stop ends with status 0 once its hold goes. Break: a look that drops the forced receipt
+/// that it took, so the thread never acts on it, and the stop stays in its hold. A look that does
+/// not wake the thread is no break: the broadcast of tokio woke the thread already, as its waker
+/// was set in the streams.
+#[cfg(debug_assertions)]
+#[test]
+fn a_look_that_takes_two_signals_ends_the_stop_through_the_collector() {
+    for sent in [Sent::Both, Sent::Term, Sent::Int] {
+        let (dir, _) = data_dir();
+        let (mut server, path) = spawned_marked(
+            dir.path(),
+            &[
+                "HOLD_AFTER_POLL",
+                "HOLD_EARLY",
+                "HOLD_AFTER_RUNTIME",
+                "OBSERVE_SIGNALS",
+                "MARK_RECEIPTS",
+                "MARK_POLLED",
+            ],
+        );
+        assert!(
+            appeared(&path("HOLD_AFTER_POLL")) && appeared(&path("HOLD_EARLY")),
+            "{sent:?}: the collector or the start was not held: {}",
+            errors(dir.path())
+        );
+        // The first read of the collector marked this before its hold.
+        std::fs::remove_file(path("MARK_POLLED")).expect("the mark of the first read goes");
+        let observed = path("OBSERVE_SIGNALS");
+        if sent != Sent::Int {
+            signalled(
+                &server,
+                rustix::process::Signal::TERM,
+                &observed,
+                "SIGTERM 1 SIGINT 0",
+            );
+        }
+        if sent != Sent::Term {
+            let counts = match sent {
+                Sent::Both => "SIGTERM 1 SIGINT 1",
+                _ => "SIGTERM 0 SIGINT 1",
+            };
+            signalled(&server, rustix::process::Signal::INT, &observed, counts);
+        }
+        std::fs::remove_file(path("HOLD_EARLY")).expect("the hold of the start goes");
+        assert!(
+            appeared(&path("HOLD_AFTER_RUNTIME")),
+            "{sent:?}: the stop did not begin: {}",
+            errors(dir.path())
+        );
+        let receipts = match sent {
+            Sent::Both => "SIGTERM first look\nSIGINT again look\n",
+            Sent::Term => "SIGTERM first look\n",
+            Sent::Int => "SIGINT first look\n",
+        };
+        assert_eq!(held_now(&path("MARK_RECEIPTS")), receipts, "{sent:?}");
+        std::fs::remove_file(path("HOLD_AFTER_POLL")).expect("the hold of the collector goes");
+        if sent == Sent::Both {
+            let status = ended(&mut server, Duration::from_secs(5));
+            assert_eq!(
+                status.and_then(|status| status.code()),
+                Some(1),
+                "the forced stop of the look did not end the process: {}",
+                errors(dir.path())
+            );
+            assert!(
+                held_now(&dir.path().join("out.log"))
+                    .contains("asked again to stop, so the stop ends here"),
+                "{}",
+                errors(dir.path())
+            );
+            continue;
+        }
+        assert!(
+            appeared(&path("MARK_POLLED")),
+            "{sent:?}: the collector did not read after the look: {}",
+            errors(dir.path())
+        );
+        assert_eq!(held_now(&path("MARK_RECEIPTS")), receipts, "{sent:?}");
+        assert!(
+            server.0.try_wait().expect("a status").is_none(),
+            "{sent:?}: the one signal ended the stop: {}",
+            errors(dir.path())
+        );
+        std::fs::remove_file(path("HOLD_AFTER_RUNTIME")).expect("the hold of the stop goes");
+        let status = ended(&mut server, STOP);
+        assert_eq!(
+            status.and_then(|status| status.code()),
+            Some(0),
+            "{sent:?}: {}",
+            errors(dir.path())
+        );
+    }
+}
+
+/// A start whose thread of the signals cannot start listens for no signal, so SIGTERM keeps its
+/// default action and ends the process at once, by the signal, with the warning of the start
+/// written (review LS-C6-001). The start is held before its replay when SIGTERM comes. Control:
+/// with the thread, the same SIGTERM is a receipt, the process waits for its step, and it stops
+/// with status 0 once the hold goes. Break: the streams made before the thread starts, which
+/// tokio keeps for the process, so the signal is taken and nobody reads it, and the process
+/// stays in its hold.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_with_no_thread_of_the_signals_keeps_their_default_action() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    for failed in [true, false] {
+        let (dir, _) = data_dir();
+        let mut names = vec!["HOLD_EARLY", "MARK_RECEIPTS"];
+        if failed {
+            names.push("FAIL_SIGNALS_THREAD");
+        }
+        let (mut server, path) = spawned_marked(dir.path(), &names);
+        assert!(
+            appeared(&path("HOLD_EARLY")),
+            "failed {failed}: the start was not held: {}",
+            errors(dir.path())
+        );
+        terminated(&server);
+        if failed {
+            let status = ended(&mut server, Duration::from_secs(5));
+            assert_eq!(
+                status.and_then(|status| status.signal()),
+                Some(15),
+                "SIGTERM did not end the process: {status:?} {}",
+                errors(dir.path())
+            );
+            assert!(
+                held_now(&dir.path().join("out.log"))
+                    .contains("cannot listen for a signal to stop"),
+                "{}",
+                errors(dir.path())
+            );
+            assert_eq!(held_now(&path("MARK_RECEIPTS")), "");
+            continue;
+        }
+        assert!(
+            holds(&path("MARK_RECEIPTS"), "SIGTERM first collector\n"),
+            "the control: the collector did not read the signal: {}",
+            errors(dir.path())
+        );
+        assert!(
+            server.0.try_wait().expect("a status").is_none(),
+            "the control: SIGTERM did not wait for the step"
+        );
+        std::fs::remove_file(path("HOLD_EARLY")).expect("the hold of the start goes");
+        let status = ended(&mut server, STOP);
+        assert_eq!(
+            status.and_then(|status| status.code()),
+            Some(0),
+            "the control: {}",
+            errors(dir.path())
+        );
+    }
 }
 
 /// A start whose thread of the log cannot start fails before anything else: status 1, the reason
