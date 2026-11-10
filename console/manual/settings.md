@@ -380,6 +380,25 @@ must not be longer than "Deadline of a resolution". If it is longer, the server 
 and the field says why. To go back to the value of "Upstreams", click "Use the default" under the
 field, and save.
 
+### Forwarders asked at once
+
+"Forwarders asked at once" in "Resolution" sets how many forwarders the server asks at the same
+time for one question. It stands after "Retries of a forwarder". The value is 1 or 2, and 1 by
+default.
+
+With 1, the server asks one forwarder at a time, and the next one only after a failure. With 2, most
+questions that a client waits for go to two forwarders at once. About one in ten still goes to one
+forwarder alone, so the server keeps measuring each one. With only one forwarder, 2 changes nothing.
+The server checks each answer, such as its DNSSEC signatures and its addresses for "Rebinding
+protection". The first answer that passes goes to the client, and the server stops the other query.
+So a forwarder that is slow now and then costs the client less time.
+
+The cost is more queries upstream. The forwarders get about twice the queries. The fastest
+forwarder and the one after it in the list both see most names, and they can tell that the two
+queries are one question. After the last forwarder comes the first. A row of "Forwarding by name"
+with more than one resolver asks two of them at once. Work in the background, such as an early
+refresh of an answer in the cache, still asks one forwarder at a time. The change needs no restart.
+
 ### The size of a message over UDP
 
 Plain DNS limits a message over UDP to 512 bytes. EDNS is the extension of DNS for larger

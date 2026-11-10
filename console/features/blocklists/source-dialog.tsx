@@ -3,11 +3,12 @@ import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { useApi } from "@/contexts/api"
+import { BACK_WORDS } from "@/features/blocklists/catalog"
 import {
   type Action,
   actionOf,
@@ -15,6 +16,7 @@ import {
   gateHelp,
   GATES,
   offersAction,
+  placesOf,
   SOURCE_MEMBERS,
   type SourceInputs,
   sourceInputs,
@@ -74,13 +76,33 @@ type SourceFormProps = Omit<SourceDialogProps, "open" | "onClose"> & {
   // The server knows `action`, so the form offers "What the list does".
   offered: boolean
   onAction: (action: Action) => void
+  // The values that a new source starts with, such as those of a known list.
+  start?: Entry
+  // The places that "Where the list is" offers.
+  places?: readonly Where[]
+  // The form shows second in its drawer, after the picker of a known list.
+  // Its "Back" goes back to the picker, and loses the inputs (ADR-070.3).
+  back?: { onBack: () => void }
 }
 
-function SourceForm({ entry, added, base, taken, offered, onDone, onAction }: SourceFormProps) {
+// The fields of a source and its footer. The drawer of a known list shows it
+// as its second view (catalog-drawer.tsx).
+export function SourceForm({
+  entry,
+  added,
+  base,
+  taken,
+  offered,
+  onDone,
+  onAction,
+  start,
+  places = placesOf(false),
+  back,
+}: SourceFormProps) {
   const { t } = useTranslation()
   const id = useId()
   // What the form opened with, so a close asks only after a change.
-  const [opened] = useState<SourceInputs>(() => sourceInputs(entry, base))
+  const [opened] = useState<SourceInputs>(() => sourceInputs(start ?? entry, base))
   const [inputs, setInputs] = useState<SourceInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const set = (key: string, value: string | boolean) => {
@@ -169,12 +191,23 @@ function SourceForm({ entry, added, base, taken, offered, onDone, onAction }: So
             {text("id")}
           </Row>
         ) : null}
-        <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
-          <NativeSelect id={`${id}-where`} value={where} onChange={(event) => set("where", event.target.value)}>
-            <NativeSelectOption value="url">{t("blocklists.dialog.url")}</NativeSelectOption>
-            <NativeSelectOption value="path">{t("blocklists.dialog.path")}</NativeSelectOption>
-          </NativeSelect>
-        </Row>
+        {places.length === 1 ? (
+          // One place is no choice, so the form names it as text.
+          <Field>
+            <FieldTitle>{t("blocklists.dialog.where")}</FieldTitle>
+            <p className="text-sm">{t(`blocklists.dialog.${where}`)}</p>
+          </Field>
+        ) : (
+          <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
+            <NativeSelect id={`${id}-where`} value={where} onChange={(event) => set("where", event.target.value)}>
+              {places.map((place) => (
+                <NativeSelectOption key={place} value={place}>
+                  {t(`blocklists.dialog.${place}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Row>
+        )}
         <Row
           id={`${id}-origin`}
           label={t(where === "url" ? "blocklists.dialog.urlLabel" : "blocklists.dialog.pathLabel")}
@@ -225,10 +258,17 @@ function SourceForm({ entry, added, base, taken, offered, onDone, onAction }: So
           </div>
         </details>
       </FormDrawerBody>
-      <FormDrawerFooter edited={inputsEdited(opened, inputs)}>
-        <FormDrawerCancel />
-        <Button type="submit">{t("settings.table.done")}</Button>
-      </FormDrawerFooter>
+      {back ? (
+        <FormDrawerFooter edited={inputsEdited(opened, inputs)} onBack={back.onBack} backLoses armed={BACK_WORDS}>
+          <FormDrawerCancel word="back" />
+          <Button type="submit">{t("settings.table.done")}</Button>
+        </FormDrawerFooter>
+      ) : (
+        <FormDrawerFooter edited={inputsEdited(opened, inputs)}>
+          <FormDrawerCancel />
+          <Button type="submit">{t("settings.table.done")}</Button>
+        </FormDrawerFooter>
+      )}
     </form>
   )
 }

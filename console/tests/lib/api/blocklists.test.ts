@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { acceptBlocklist, readBlocklists, refreshAllBlocklists, refreshBlocklist } from "../../../lib/api/blocklists.ts"
+import {
+  acceptBlocklist,
+  readBlocklists,
+  readCatalog,
+  refreshAllBlocklists,
+  refreshBlocklist,
+} from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
@@ -28,6 +34,19 @@ test("readBlocklists sends GET /api/blocking/sources and gives the sources", asy
   assert.equal(calls[0]?.url, "/api/blocking/sources")
   assert.equal(calls[0]?.init.method, "GET")
   assert.deepEqual(result, { ok: true, data: sources, etag: undefined })
+})
+
+test("readCatalog sends GET /api/blocking/catalog with Accept JSON and gives the known lists", async () => {
+  const catalog = [{ id: "hagezi-pro", url: "https://cdn.example.net/pro.txt", source: "hagezi-pro" }]
+  const { calls, send } = stubFetch(() => json(catalog))
+  const result = await readCatalog(undefined, send)
+  assert.equal(calls[0]?.url, "/api/blocking/catalog")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.equal(new Headers(calls[0]?.init.headers).get("accept"), "application/json")
+  assert.deepEqual(result, { ok: true, data: catalog, etag: undefined })
+  const failed = await readCatalog(undefined, stubFetch(() => problem(500, "/problems/500", "Store failed")).send)
+  assert.ok(!failed.ok)
+  assert.equal(failed.problem.status, 500)
 })
 
 test("readBlocklists passes its signal to fetch", async () => {

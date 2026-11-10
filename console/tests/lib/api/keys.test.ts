@@ -251,3 +251,18 @@ test("a restart of a list with no data reads its first page", async () => {
   assert.match(list.pages()?.[0] ?? "", /^first /)
   list.stop()
 })
+
+test("a save of blocking.toml marks the known lists stale, and a save of server.toml does not", async () => {
+  const client = makeQueryClient()
+  const catalog = watched(client, keys.blockingCatalog)
+  await settle(client)
+
+  await startChange(client)({ kind: "settings", file: "server" })
+  await settle(client)
+  assert.equal(catalog.reads.count, 1)
+
+  await startChange(client)({ kind: "settings", file: "blocking" })
+  await settle(client)
+  assert.equal(catalog.reads.count, 2)
+  catalog.stop()
+})

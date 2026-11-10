@@ -23,8 +23,8 @@ and no size. If a list allows names, the line counts the two kinds of rules apar
 "224,572 block rules" and "1,240 allow rules".
 
 On the right is "Read again". Click it to read the lists again, for example after you changed
-`blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all" and "Add a
-list".
+`blocking.toml` on the server. Next to it, an `operator` and an `admin` see "Refresh all", "Add a
+known list" and "Add a list".
 
 ## When the setting turns blocking off
 
@@ -193,6 +193,9 @@ it, so you can make several changes and save them together.
     server then refuses the save until the group stops naming the list. For a list that allows
     names, the question says that other lists can block those names after the save. A removed list stays in the
     table, struck out, with "Undo", until you save.
+- "Add a known list": opens a panel with the lists that this release of Tadoru knows. "Add a known
+  list" below says how to use it. An older server does not know these lists, so the page shows no
+  such button.
 - "What the list does" in the panel has two choices. "Block these names" blocks each name of the
   list. "Allow these names" answers each name of the list as usual, for each group that uses the
   list, whatever another list or your own blocked names say. For an allow list, the panel does not
@@ -210,6 +213,47 @@ it, so you can make several changes and save them together.
   keep the form, click a field: the button says "Cancel" again.
 - A changed row has a line at its left edge, and a word next to its name: "new", "changed", "moved"
   or "removed".
+
+### Add a known list
+
+The panel "Add a known list" shows the lists that this release of Tadoru knows, in the order of the
+server. The server keeps this table itself and does not fetch it.
+
+1. Click "Add a known list". The panel opens at the right side of the page. On a phone, it rises
+   from the bottom.
+2. Type in "Find a list" to show only the lists that hold each of your words in their title, their
+   publisher or their topic. For example, "oisd ads" finds a list by its title and its topic. Case
+   and accents do not count. Enter does nothing here.
+3. Under "Lists", pick a list. Each list gives its title and its "Topic", such as "Ads and
+   tracking". Under the lists, the panel shows the list that you picked:
+   - "Action": "Blocks names" or "Allows names".
+   - "Publisher" and "License".
+   - "Size": for example "About 224,572 names on 2026-09-15". The number is an estimate of that
+     date, not the size of the list today.
+   - "Home page": opens the page of the publisher in a new tab.
+4. Click "Use this list". The panel shows the form of a new list, with the name, the web address,
+   what the list does, how the server reads it, and the switch of the names under each name. The
+   title says "Add a list". "Where the list is" says "A web address", and you cannot change it.
+5. Change the name if you want, then click "Done". If another list has the name, the form says so,
+   and you type another name.
+
+After "Done", the list goes to the end of the table, and the panel shows the known lists again.
+The list that you added now says "In your changes as" and its name, so you cannot pick it twice. A
+list that the server reads already says "In use as" and the name of that list. Nothing goes to the
+server until you save, as "Save the changes" below says.
+
+"Back" in the form, Escape, a click outside, the close button and a swipe go back to the known
+lists, with your pick and your search. If you changed the form, the first of them turns "Back" red,
+and it says "Discard and go back". A line beside it says "Click again to go back without your
+changes.". On a phone, the back gesture of the phone closes the panel.
+
+In the list of known lists, "Cancel", Escape, a click outside, the close button and a swipe close the
+panel at once.
+
+If you click "Use this list" with no list picked, the panel says "Pick a list.". While no list
+that the panel shows can be picked, "Use this list" is off. If no list holds your words, it says "No known list matches. Try another word.". If the server knows no list, it
+says "This server knows no lists. Add a list by its address.". If the panel cannot read the known
+lists, it says "The known lists did not load.", with the words of the server and "Try again".
 
 ### Save the changes
 
