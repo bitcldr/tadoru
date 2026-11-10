@@ -522,15 +522,16 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] The task of the binary that answers `SearchControl` from `DnsService::search`: the
       conversion, a search that panics, the end of the task, and the wiring.
       `manual/blocking.md` and `manual/troubleshooting.md`. (#343)
-- [ ] The console uses the routes: the edit controls of the blocklists page and of the devices page,
+- [x] The console uses the routes: the edit controls of the blocklists page and of the devices page,
       "Refresh all" on the new route with a console ADR that supersedes console ADR-021, and the
       search page. The pin of `01-console-listener.md` moves to a console release that has them
-      (needs the release workflow).
+      (needs the release workflow). Built from `console/` since ADR-351: the server embeds the
+      console of the same checkout, which has all of them.
       - The pin `0.1.0-alpha.2` has the edit controls of the blocklists page and "Refresh all" on
         the new route (console ADR-044). It still reads the devices without an edit, and it has no
         search page. Both console tasks landed on 2026-11-05 and 2026-11-06 (the edit of the
-        devices, and the Search lists page), so this line waits only for a console release that
-        has them and for its pin.
+        devices, and the Search lists page), so this line waited only for a console release that
+        has them and for its pin. ADR-351 removed the pin, so a build from `just all` holds them.
 
 ## Testing
 

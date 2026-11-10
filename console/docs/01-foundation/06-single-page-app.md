@@ -415,7 +415,6 @@ with `server.proxy`. The browser sees one origin, as on `console_listen`. The va
 | ----------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------- |
 | `pnpm dev`                                            | `next dev`                                        | `vite`                                                        |
 | `pnpm build`                                          | `next build`, `csp-hashes.ts`, `inline-styles.ts` | `tsc --noEmit`, `vite build`, `not-found.ts`, `csp-hashes.ts` |
-| `pnpm release`                                        | Zip of `out/`                                     | The same                                                      |
 | `pnpm serve:csp`                                      | Serves `out/` with the policy                     | The same, with the fallbacks of the server                    |
 | `pnpm api:types`                                      | `openapi-typescript`                              | Hey API (`07-server-state.md`)                                |
 | `pnpm type-check`, `lint`, `format:check`, `test:run` | The same                                          | The same                                                      |
@@ -435,9 +434,9 @@ So `/x/../api/health` gives 400, and goes to no API. It also sends the policy as
 writes it, with `object-src`, `base-uri` and `form-action`. A folder without its last `/` gets no
 redirect, because `out/` has no folder with an `index.html`.
 
-The release zip stays the same in form. Vite names each chunk by a hash of its content. So two
-builds of one commit give the same `out/`, and the test of `scripts/release.ts` still holds. The
-build ID of git goes with `scripts/build-id.ts`.
+Vite names each chunk by a hash of its content, so two builds of one commit give the same `out/`.
+The build ID of git goes with `scripts/build-id.ts`. The release zip of that time went later, with
+decision 465 (ADR-071).
 
 ### Tests
 
@@ -504,6 +503,16 @@ numbers in parentheses are the estimated changed lines, tests included.
       files to the typed `Link` and `useNavigate`, and remove the wrapper. Update
       `05-page-map.md`, `06-serve/01-zones.md` (lines 224, 459 and 714), the addresses of
       `06-serve/02-zone-files-and-stubs.md`, and `manual/zones.md`. (about 420)
+- [ ] Name the sources of Tailwind, so the CSS of a build reads the code of the console alone:
+      `@import "tailwindcss" source(none);` in `app/globals.css`, and one `@source` for each
+      directory that the image copies (`app`, `components`, `contexts`, `features`, `hooks`, `i18n`
+      and `lib`). Today Tailwind scans each file that git does not ignore, `tests/`, `docs/` and
+      `manual/` too, which the image leaves out. A local build and a build of the image then give
+      two CSS files and two digests of `out/` (found on 2026-11-10: `13db1dac331bbb3c` and
+      `b1689b427c1b086c`). Classes that only a test holds, such as `font-[500]` of
+      `tests/components/font-weight.test.ts` and `hover:opacity-[0.8]` of
+      `tests/app/contrast.test.ts`, are the likely cause. A test holds that a build with
+      `tests/`, `docs/` and `manual/` moved aside gives the same `out/`.
 
 ## Testing
 
@@ -533,5 +542,5 @@ The checks by hand run against a live server, in both themes and at 360 px. They
 - The browser console shows no CSP refusal on any page, on `pnpm serve:csp`.
 - `out/csp-hashes.json` has an empty `script-src` list. `out/404.html` is the same as
   `out/index.html`. `out/assets/` holds the fonts, and no CSS holds a `data:` address. Two builds of
-  one commit give the same zip digest.
-- The server builds with the new zip in its pin, and serves each address of the table.
+  one tree give the same digest of `out/` in the line of the server build.
+- `just all` builds the server with this console, and it serves each address of the table.

@@ -39,7 +39,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   then, a reload opens the login page. The console sends `Accept: application/json` on every read,
   because `text/plain` in `Accept` makes some routes answer TOML.
 
-## ADR-004: Two listeners, and the console build is pinned
+## ADR-004: Two listeners, and the console build is pinned (the pinned release superseded by ADR-071)
 
 - **Context:** RustFS serves its API on one port and its console on a second port. The second port
   serves the API routes too, so the browser calls the API on its own origin. A switch turns the
@@ -2176,3 +2176,22 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - A later picker of a catalog follows this form, and its feature file cites this ADR.
   - `closeStep` gains the step `back` with task 3 of `02-forwarders.md`, and the flag `backLoses`
     with task 4 of `03-blocklists.md`.
+
+## ADR-071: The server builds the console from `console/`, and the console has no release of its own (supersedes the release of ADR-004)
+
+- **Context:** The server and the console are one repository since decision 461 of the maintainer.
+  ADR-004 had this repository publish each release as a zip file with its SHA-256, and the server
+  pinned that digest. Server ADR-351 now builds the console from `console/` and embeds `out/`, so
+  the server no longer reads a zip.
+- **Decision:** The console has no release of its own (decision 465). `pnpm release`,
+  `scripts/release.ts`, its test and the release workflow go. `pnpm build` still writes `out/` and
+  `out/csp-hashes.json`, and the server checks both as it builds (server ADR-351). The two
+  listeners of ADR-004 stay.
+- **Consequences:**
+  - A console change reaches the server in the same commit, with no release and no pin.
+  - `script-src` of `csp-hashes.json` must stay empty, because the server refuses a script hash.
+  - No workflow builds the console two times to show that the build is reproducible. The build of
+    the server prints a digest of `out/`. Two local builds of one tree gave one digest, but no
+    gate holds it (server ADR-351). A build in the image gave another digest than a local one,
+    because Tailwind scans `tests/`, `docs/` and `manual/`, which the image leaves out. A task of
+    `01-foundation/06-single-page-app.md` names the sources of Tailwind.

@@ -2,8 +2,8 @@
 
 ## Goal
 
-A user can log in to a running Tadoru, move between empty pages in the shell, and log out. A
-release of the console is a zip file that the server can embed.
+A user can log in to a running Tadoru, move between empty pages in the shell, and log out. The
+server can embed the build of the console.
 
 ## Exit criteria
 
@@ -15,7 +15,6 @@ release of the console is a zip file that the server can embed.
 - [x] The console reads the contract number of the API at start, and shows a mismatch.
 - [x] The build stops on an inline script, writes the SHA-256 of the styles of Sonner, and the
       pages load under the content security policy of `01-architecture.md`.
-- [ ] A release workflow publishes the zip file and its SHA-256.
 - [x] The console is a Vite single-page app with TanStack Router. `out/` holds `index.html`,
       `404.html` and `csp-hashes.json`, and `script-src` has no hash (ADR-045). The build of
       `package.json` and `app/router.tsx` do it. `tests/build.test.ts` holds the order of the
@@ -35,9 +34,9 @@ release of the console is a zip file that the server can embed.
 - [x] The code sits in a folder per feature, and the lint refuses an import from one feature into
       another, or from the core into a feature (ADR-048).
 
-The release workflow and `pnpm release` exist, and a test makes sure that two runs give the same
-zip file. The workflow did not run yet, because this repository has no git remote. So the last
-criterion stays open until the first tag runs it.
+The criterion "A release workflow publishes the zip file and its SHA-256" went with decision 465
+of 2026-11-10 (ADR-071). The server builds the console from `console/` and embeds `out/`, so the
+console has no release of its own, and the zip, `pnpm release` and the workflow went.
 
 The count of the new rows of the query log stays outside a query function by design (ADR-053).
 Its poll counts the rows after the newest page, and merges the count into the cache with
@@ -49,7 +48,8 @@ Its poll counts the rows after the newest page, and merges the count into the ca
 2. `02-api-client.md` - the generated types, the client, the problem type, the contract check.
 3. `03-session.md` - setup, login, logout, the forgery token in memory, the session context.
 4. `04-feedback.md` - toasts, the question before an action, the loading, empty and error states.
-5. `05-release.md` - the hashes of the inline scripts, the zip file, the release workflow.
+5. `05-release.md` - the hashes of the inline scripts and styles. The zip file and the release
+   workflow went with decision 465.
 6. `06-single-page-app.md` - the move from Next.js to Vite and TanStack Router, and the path
    address of a zone.
 7. `07-server-state.md` - TanStack Query for the answers of the server, and the client that Hey

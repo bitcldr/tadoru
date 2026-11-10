@@ -1,6 +1,6 @@
 # Building and Testing the Console from Its Source
 
-Use this page to build the console, run its checks, and make the zip of a release. To run the
+Use this page to build the console and run its checks. To run the
 console against a server while you change it, read
 [Running the Console from Its Source](local-development.md).
 
@@ -63,22 +63,9 @@ The console is then at `http://127.0.0.1:3100/`. Set `PORT` to use another port.
 of a page, such as `http://127.0.0.1:3100/settings/dns/`, opens that page, as on the server. A
 missing file, such as `/nothing.txt`, gets the status 404.
 
-## Make a release
-
-```bash
-pnpm build
-pnpm release
-```
-
-`pnpm release` writes the zip of `out/` and its SHA-256 sum to `dist/`, both in `console/`. The
-server does not read the zip: a build of the server embeds `out/` itself.
-
-The release workflow sits in `console/.github/workflows/release.yml`. GitHub does not run it there,
-so a tag does not publish a console release now. Until the workflow moves to the root, make a
-release with `pnpm release` on your machine. The tags of the console in this repository have the
-prefix `console-`, such as `console-v0.1.0-alpha.2`. The workflow expects a tag such as `v0.1.0`
-that equals the version in `package.json`. It checks and builds two times. If the two sums agree,
-it publishes the zip and its sum.
+The console has no release of its own. A build of the server builds this folder and embeds
+`out/`. The tags of the console in this repository have the prefix `console-`, such as
+`console-v0.1.0-alpha.2`. They name the releases of the old console repository.
 
 ## Read the API types again
 

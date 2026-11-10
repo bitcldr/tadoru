@@ -50,7 +50,7 @@ alone never builds this folder: it embeds what `out/` holds.
 The console builds with Node and pnpm, in the versions that `mise.toml` at the root of the
 repository pins.
 [Building and Testing the Console from Its Source](manual/building.md) has the tools, the checks,
-the build and the release. Run its commands in this folder, `console/`. [Running the Console from Its Source](manual/local-development.md) runs
+and the build. Run its commands in this folder, `console/`. [Running the Console from Its Source](manual/local-development.md) runs
 the console against a local server while you change it.
 
 ## Documentation
@@ -73,7 +73,7 @@ the console against a local server while you change it.
 | [The Accounts](manual/accounts.md)                                     | Make, change and remove accounts, and their tokens                  |
 | [Your Account](manual/your-account.md)                                 | Your own password and your own tokens                               |
 | [Running the Console from Its Source](manual/local-development.md)     | Run the console on your computer against a local server             |
-| [Building and Testing the Console from Its Source](manual/building.md) | The tools, the checks, the build and the release                    |
+| [Building and Testing the Console from Its Source](manual/building.md) | The tools, the checks and the build                                 |
 
 The manual of the server is [The Tadoru Manual](../manual/README.md). Its
 [API Reference](../manual/api.md) lists every route that the console calls.

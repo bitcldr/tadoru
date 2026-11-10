@@ -1620,8 +1620,8 @@ curl --cacert ca.pem -s https://dns.example.net:5343/api/health
   ADR-351.
 - ADR-008, ADR-018, ADR-020, ADR-025, ADR-033, ADR-059, ADR-086 and ADR-087 in
   `00-project/02-decisions.md`, and the three drafts of this feature.
-- Console ADR-001, ADR-002, ADR-003, ADR-004 and ADR-017 in the decision log of `tadoru-console`,
-  and its `scripts/release.ts`.
+- Console ADR-001, ADR-002, ADR-003, ADR-004, ADR-017 and ADR-071 in `console/docs/`, and the
+  `scripts/release.ts` that ADR-071 removed.
 - `03-config-store-and-api/09-http-api.md` and `10-auth-tokens.md` - the API and its credentials.
 - `08-encrypted-transports/01-dot.md`, `02-doh.md` and `06-acme.md` - the certificate, its slots,
   the handshake and the rules that these doors copy.

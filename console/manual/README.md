@@ -23,7 +23,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
 | [The Accounts](accounts.md)                                     | Make, change and remove accounts, and their tokens (first draft)          |
 | [Your Account](your-account.md)                                 | Your own password and your own tokens (first draft)                       |
 | [Running the Console from Its Source](local-development.md)     | Run the console with `pnpm dev` against a local server                    |
-| [Building and Testing the Console from Its Source](building.md) | The tools, the checks, the build, the release and the API types           |
+| [Building and Testing the Console from Its Source](building.md) | The tools, the checks, the build and the API types                        |
 
 Start at [Setting Up the First Administrator](setup.md) on a new server, or at
 [Logging In and Out](logging-in.md) on a server that has accounts. A page joins this table in the

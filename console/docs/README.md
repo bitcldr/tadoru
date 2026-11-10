@@ -16,7 +16,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 
 | Phase         | Status      | Notes                                                                                                                     |
 | ------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 01 foundation | in progress | The release workflow waits for a git remote, and the screenshots of 01-shell.md wait for a browser                        |
+| 01 foundation | in progress | One open task: the sources of Tailwind (06-single-page-app.md). The release workflow went with ADR-071                    |
 | 02 monitor    | done        | Exit criteria met. The cache design waits                                                                                 |
 | 03 filter     | done        | Exit criteria met. The edits of `blocking.toml` and `clients.toml` are done, ADR-040 and ADR-062                          |
 | 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer                                               |

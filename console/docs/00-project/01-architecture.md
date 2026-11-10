@@ -17,17 +17,17 @@ browser ── https://host:console_listen ──> Tadoru
   `node.toml`.
 - A Tadoru build without its `console` Cargo feature has no console files.
 
-The server records this in an ADR of its own repository. The console follows it (ADR-004).
+The server records this in an ADR of its own (server ADR-088, ADR-351). The console follows it
+(ADR-004, ADR-071).
 
 ## The build
 
 `pnpm build` checks the types with `tsc`, then Vite builds a single-page app into `out/`
 (ADR-045). `out/index.html` is the one page. It loads `/theme.js` and the code of the console, and
 TanStack Router draws each page in the browser. `scripts/not-found.ts` copies `index.html` to
-`out/404.html`, because the server needs that file in each release. The release workflow of this
-repository packs `out/` into a zip file and publishes it with its SHA-256. The Tadoru repository
-keeps the version and the digest in a file, and its release workflow downloads that exact file. A
-new console in the server is a commit in the server repository.
+`out/404.html`, because the server needs that file in each build. `just all` at the root of the
+repository builds the console, then a server that embeds `out/` (server ADR-351). A change of the
+console reaches the server in the same commit. The console has no release of its own (ADR-071).
 
 Nothing runs on a server except Tadoru, so the build has these limits:
 
@@ -40,12 +40,11 @@ Nothing runs on a server except Tadoru, so the build has these limits:
 `vite.config.ts` holds the build options. In development, `pnpm dev` runs the dev server of Vite,
 which forwards `/api` to `TADORU_API_URL` of `.env.local`. So the browser still sees one origin.
 
-The server pins the SHA-256 of the zip file, so two builds of one commit must give the same zip:
-
-- Vite names each file of `out/assets/` with a hash of its content.
-- `scripts/release.ts` writes the zip itself with `node:zlib`. It sorts the entries by path, gives
-  each entry the time 1980-01-01 00:00, and writes no extra field. A test makes sure that two runs
-  give one digest.
+The server builds the console from this folder and embeds `out/` (server ADR-351, ADR-071). Vite
+names each file of `out/assets/` with a hash of its content. Two local builds of one tree gave one
+digest of `out/` on 2026-11-10, but no gate holds it. The CSS of the image can differ, because
+Tailwind scans each file that git does not ignore, and the image leaves `tests/`, `docs/` and
+`manual/` out (a task of `06-single-page-app.md`).
 
 ## The content security policy
 
