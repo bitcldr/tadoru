@@ -366,7 +366,7 @@ fn a_drain_waits_for_the_lines_before_it() {
 #[test]
 fn a_full_pipe_drops_new_lines() {
     let sink = Sink::new(true, Mode::Fine);
-    let (pipe, receiver) = Pipe::unstarted(
+    let (pipe, receiver, ring) = Pipe::unstarted(
         Bounds {
             lines: 4,
             bytes: 1 << 20,
@@ -379,7 +379,7 @@ fn a_full_pipe_drops_new_lines() {
     put_all(&pipe, &sink, (0..9).map(|i| format!("{i}\n")).collect());
     assert_eq!(lost(&pipe, Loss::QueueFull), 5);
     assert_eq!(pipe.shared().pipe.full_bytes.load(Ordering::Relaxed), 0);
-    pipe.spawn(receiver, sink.clone()).unwrap();
+    pipe.spawn(receiver, ring, sink.clone()).unwrap();
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(sink.text(), "0\n1\n2\n3\n");
     assert_eq!(lost(&pipe, Loss::StdoutFull), 0);
@@ -1034,6 +1034,7 @@ fn the_counter_of_losses_holds_the_count_since_the_start() {
         ("too_large", 1),
         ("write_failed", 0),
         ("writer_gone", 0),
+        ("ring_busy", 0),
     ] {
         assert!(
             text.contains(&format!(
@@ -1623,7 +1624,7 @@ fn a_stop_with_full_queues_passes_each_barrier() {
         lines: 4,
         bytes: 1 << 20,
     };
-    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    let (pipe, receiver, ring) = Pipe::unstarted(lines, lines);
     put_all(&pipe, &sink, (0..4).map(|i| format!("{i}\n")).collect());
     let answer = draining(&pipe);
     until(&pipe, &sink, "the barrier in the full pipe", |shared| {
@@ -1631,7 +1632,7 @@ fn a_stop_with_full_queues_passes_each_barrier() {
     });
     put(&pipe, "refused\n");
     assert_eq!(lost(&pipe, Loss::QueueFull), 1);
-    pipe.spawn(receiver, sink.clone()).unwrap();
+    pipe.spawn(receiver, ring, sink.clone()).unwrap();
     assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::Written));
     assert_eq!(sink.text(), "0\n1\n2\n3\n");
 
@@ -1776,7 +1777,7 @@ fn a_dead_distributor_is_not_waited_for() {
         lines: 16,
         bytes: 1 << 20,
     };
-    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    let (pipe, receiver, ring) = Pipe::unstarted(lines, lines);
     put(&pipe, "a\n");
     put(&pipe, "b\n");
     let answer = draining_for(&pipe, Duration::from_secs(3));
@@ -1785,7 +1786,7 @@ fn a_dead_distributor_is_not_waited_for() {
     });
     pipe.shared().crash.store(true, Ordering::Relaxed);
     let began = Instant::now();
-    pipe.spawn(receiver, sink.clone()).unwrap();
+    pipe.spawn(receiver, ring, sink.clone()).unwrap();
     assert_eq!(answer.recv_timeout(DEADLINE), Ok(Drained::WriterGone));
     assert!(
         began.elapsed() < Duration::from_secs(2),
@@ -1897,11 +1898,11 @@ fn a_dead_distributor_leaves_no_count_in_the_pipe() {
         lines: 4,
         bytes: 1 << 20,
     };
-    let (pipe, receiver) = Pipe::unstarted(lines, lines);
+    let (pipe, receiver, ring) = Pipe::unstarted(lines, lines);
     put_all(&pipe, &sink, (0..4).map(|i| format!("{i}\n")).collect());
     assert_eq!(queued(&pipe, Side::Pipe), 4);
     pipe.shared().crash.store(true, Ordering::Relaxed);
-    pipe.spawn(receiver, sink.clone()).unwrap();
+    pipe.spawn(receiver, ring, sink.clone()).unwrap();
     until(
         &pipe,
         &sink,
@@ -1934,3 +1935,7 @@ fn a_slot_is_back_before_its_drain_ends() {
     assert_eq!(pipe.drain(DEADLINE), Drained::Written);
     assert_eq!(barriers(&pipe), 0);
 }
+
+/// The ring of recent lines as the thread `log` writes it. Its hooks are in a debug build alone.
+#[cfg(debug_assertions)]
+mod ring;

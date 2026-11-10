@@ -339,6 +339,26 @@ As built in task 7b (`api/src/logs/read.rs`, review LR-P-003):
   so a read that says `stopped` holds each line that the ring will ever hold (review LR-7B-001). A
   read takes a lock that a panic poisoned, and reads the ring as it is.
 
+As built in task 7c (`tadoru/src/logging/pipe.rs`, reviews LR-P-002, LR-P-004 and LR-P-011):
+
+- The thread `log` hands each event to the ring before standard output, as the same `Arc` for a
+  line of 64 KiB or less. Plain text never reaches the ring. The pipe gives its reservation back
+  after both.
+- While the backlog of the ring holds lines, the thread tries the ring before each item that it
+  takes, plain text and barriers included, and waits for the next item until one interval of
+  100 ms after its last try at most. So a held line reaches the ring on a quiet log too.
+- An event that never reached the ring counts once in the `lost` of the ring: a refused target,
+  `too_large`, `queue_full`, `ring_busy`, and `writer_gone` of a line left in the pipe. Plain text
+  and the losses of standard output do not count there. `ring_busy` is in the metric and not in the
+  warning on standard output (decision 459).
+- When the thread `log` ends, it closes the writer of the ring. Each line of the backlog that a
+  reader kept out of the ring counts as `writer_gone` in the metric too.
+- The epoch is a random number of the system. Where the system gives none, it is the nanoseconds of
+  the clock at the start mixed with the process id, and a clock before 1970 counts as 0. Two runs
+  with the same process id at the same nanosecond, such as a restored snapshot of a machine, then
+  share the epoch, and a cursor of the old run reads as one of this run. The console can then skip
+  lines or show a wrong gap, and it never sees a line that a read does not give (decision 459).
+
 ### `GET /api/logs`
 
 The route reads the ring alone (decision 3).
@@ -1036,7 +1056,7 @@ top. The estimate of each is in brackets.
       LR-P-003), a read of 1 MiB and one line more, a cursor of another epoch, a cursor that left
       the ring, and a filtered poll that names the newest line it looked at (review LG-A-002)
       [about 190]
-- [ ] 7c. `tadoru`: the thread `log` writes the ring, with the retry before each item and at an
+- [x] 7c. `tadoru`: the thread `log` writes the ring, with the retry before each item and at an
       absolute deadline, `ring_busy`, the accounts of an event, and the close that counts the lost
       backlog as `writer_gone`. `manual/observability.md`. Tests:
       - lines of 1 MiB and 7 MiB under a held lock, each sent and written apart: the copies stay
