@@ -52,6 +52,18 @@ SHA-256 hashes of the styles that the server allows in its content security poli
 `out/` holds an inline script, an event handler attribute such as `onload`, or a `javascript:`
 link, the build stops. The policy of the server refuses each of them.
 
+The image of the server copies the code of the console, but not `tests/`, `docs/` or `manual/`.
+Tailwind reads only the sources that `app/globals.css` names, and the image copies each of them.
+To see that the files of the image give the same `out/` as your checkout, run this command. It
+builds a copy of the checkout and a copy of the files of the image, with the Node of your
+machine. It does not run the build stage of the image itself. It prints the digest of each
+`out/`. If the two builds differ, it names each file that differs and fails. It leaves your
+`out/` as it was.
+
+```bash
+pnpm check:same-build
+```
+
 To open the build with the policy of the server, run this command. Set `TADORU_API_URL` to the
 address of a server, as on [Running the Console from Its Source](local-development.md):
 
