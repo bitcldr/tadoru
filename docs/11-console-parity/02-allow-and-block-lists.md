@@ -613,8 +613,10 @@ route refuses a list that the pass refuses, before a revision is spent on it.
   - `current`: the set that serves the source now, read once from the compiled sets that the
     refresher publishes. The key is the key of the source as the new revision names it: its id and
     its `inputs()` after the change of `action` (review AB-A-005). The pass reads `current` under
-    that key too. An upload can turn a block list into an allow list. It then has no `current`, so
-    the continuity gate does not compare it with the old block set. None for a new source.
+    that key too. Where no set serves under that key, `current` is the set on disk of the source,
+    where it was compiled under those inputs, as the pass falls back to it (review UC-16-002). An
+    upload can turn a block list into an allow list. It then has no `current`, so the continuity
+    gate does not compare it with the old block set. None for a new source.
   - `declared`: the count that the header of the body declares, read by the same reader of the
     header as the pass.
   - `bytes`: the length of the body.
@@ -625,6 +627,10 @@ route refuses a list that the pass refuses, before a revision is spent on it.
     as a refresh that a person asks for. The pass of the upload then judges against that set. Where
     the gate refuses, the source is `refused`, with its numbers, as for any source.
 - There is no permit of its own. The place of the large bodies admits one upload at a time.
+- The caller says whether the continuity gate runs (`list_upload::check::Continuity`). Task 18
+  skips it, because in that commit the gate refuses no upload, and the pass refuses a smaller list
+  after the revision. From task 19, a request with no `accept` runs it, and a request with
+  `accept` skips it. Every other gate runs in each case.
 
 **A smaller list (decision 6).** Where the continuity gate alone refuses the body, and the request
 names no `accept`, the route answers `409 list-shrinks`. The problem carries the numbers of the gate
@@ -680,6 +686,7 @@ the reader cannot use is counted, not refused. The file is refused whole where a
 | ------------------------------------------------------- | -------------------------------------------------- |
 | A declared length past 16 MiB, or a body past it        | `413 body-too-large`                               |
 | Not UTF-8                                               | `400 unreadable-body`                              |
+| Past the `max_source_bytes` of its source               | `422 list-unusable`, with the bytes, and no counts |
 | No rule: empty, blank lines or comments alone           | `422 list-unusable`, with the counts               |
 | More unreadable lines than `max_invalid_percent` allows | `422 list-unusable`, with the share and the counts |
 | A compiled set past `max_compiled_bytes`                | `422 list-unusable`, with the bytes                |
@@ -691,6 +698,23 @@ the reader cannot use is counted, not refused. The file is refused whole where a
 The detail of each refusal names the gate and its numbers, in the words that
 `last_attempt.problem` uses for the same refusal. The problem carries `counts` too, so the console
 shows what the reader made of the file.
+
+The members of the two problems are flat, beside the members of RFC 9457. The problems of the
+record route have the same shape (decision 450). `list-unusable` names its gate in
+`gate`: `too_large`, `not_a_list`, `too_few`, `too_big` or `drifted`. The numbers of that gate are
+present, and the others are absent: `bytes` and `limit`, `invalid` and `candidates`, `rules` and
+`floor`, or `declared`, `read` and `short`. `limit` is bytes for `too_large` and `too_big`, and a
+percentage for the other two. `list-shrinks` has `rules`, `before`, `retained`, `kept`, `share`,
+`checksum` and `counts`, always. A gate that refuses before the sort, `not_a_list`, leaves out
+`duplicates`, `cancelled` and `cancels_unmatched` of its `counts`: the sort makes them, and it did
+not run. The words of `gate` are API words in snake case, not the words of
+`attempts.toml`. A list past the `max_source_bytes` of its source is `too_large`, as the pass
+refuses it: the bound is a setting of the source, and `413` is the bound of the route (decision 449).
+
+A keyed retry of a refused upload keeps the words of its first answer alone. It answers
+`409 already-refused` with them as `detail`, as every keyed refusal of the API does (decision
+448). A client can lose the first answer. To read the numbers and the checksum again, it sends the
+request again, with a new key or with none. The manual says so with the route (task 18).
 
 ### The list file of a source: read and delete
 
@@ -999,7 +1023,9 @@ tests the start and the answers of the older build after these steps.
 4. A body that stops before its end, or past its 10 seconds: the guard answers, and nothing is
    written.
 5. A client that goes away during the check or the write: the blocking tasks run to their end and
-   keep the place of the large bodies until then. A command that was submitted lands or not by the
+   keep the place of the large bodies until then. A check that nobody waits for stops at its next
+   step: the read, the sort and the gates of the compiled set are its steps. A step that started
+   runs to its end. A command that was submitted lands or not by the
    pointer, and a keyed retry gets its answer.
 6. A check that passes, and a pass after the revision that refuses: the source is `refused`, with
    its gate and its numbers, as for any source.
@@ -1305,16 +1331,29 @@ AB-A-021).
 - [x] 15. `api`: `GET /api/blocking/catalog`, with `source` from the running snapshot.
       `manual/api.md` and `manual/blocking.md`. Tests: the answer holds every entry, `source` names
       a source with the same URL, and a viewer reads it.
-- [ ] 16. `api`: the check of a list for an upload, with no route. `Compiler` and
+- [x] 16. `api`: the check of a list for an upload, with no route. `Compiler` and
       `gate::admissible`, with the reading and the limits of the source as the new revision will
       name them. `current` is the serving set under the key of the new revision, and `declared` the
-      count of the header. It runs on a blocking thread by a deadline, and keeps a `Charge` until
-      its task ends. The schemas of `list-unusable` and `list-shrinks`. Tests:
+      count of the header. The caller says whether the continuity gate runs. It runs on a blocking
+      thread by a deadline, and keeps a `Charge` until its task ends. A check that nobody waits for
+      stops at its next step. Task 16b holds the schemas. Tests:
       - each row of the table of "A malformed file" that the check answers
       - the check and the pass agree on the same body and the same serving set, for each action
       - an explicit `min_share_percent` and `max_count_drift_percent`
       - a change of action: no `current`, so no continuity (review AB-A-005)
-      - a check past its deadline: the task ends later, and its `Charge` goes with it
+      - the continuity gate skipped, with every other gate still on
+      - a set on disk that nothing serves: the baseline of the check and of the pass alike
+      - the cheap gates before the sort, and counts of the sort that a refusal before it leaves
+        unknown
+      - a check past its deadline, a caller that goes away, a thread that starts after both, a last
+        gate that crosses the deadline, and a verdict taken after it: the task ends later, and its
+        `Charge` goes with it
+      - a thread that panics, one that the runtime cancels, and a compile that fails
+- [x] 16b. `api`: the problems `list-unusable` and `list-shrinks`, with no route: their schemas,
+      the answer of each refusal of the check, and the words of the record for the detail. A list
+      past the `max_source_bytes` of its source is `422 list-unusable` with the gate `too_large`.
+      The counts of a refusal before the sort leave out the numbers of the sort. Tests: each
+      document whole, against a literal, and each schema with its required members.
 - [ ] 17. `api`: the parts of the upload, with no route: the identity, the look for a repeat, the
       check of a shared file and the build of the `Batch` against a revision, with the change of
       `action` and the removal of `exceptions`. Tests of each part against a snapshot built by hand:

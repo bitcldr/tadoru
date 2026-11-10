@@ -61,6 +61,7 @@ pub struct Server {
     forwarder_timeout: Option<Duration>,
     /// `None` where the file names none: a forwarder then takes `max_retries`.
     forwarder_retries: Option<usize>,
+    forwarder_concurrency: Concurrency,
     latency_alpha: u32,
     cache_bytes: usize,
     minimum_ttl: u32,
@@ -111,6 +112,30 @@ pub enum Minimization {
     Strict,
     /// Send the whole name.
     Off,
+}
+
+/// How many forwarders one question asks at once: `forwarder_concurrency`, 1 or 2.
+///
+/// The pipeline's own type runs the race. This one is the setting, because `config` does not
+/// depend on the pipeline. See `docs/11-console-parity/05-resolver-and-forwarders.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Concurrency {
+    /// One forwarder at a time, as before.
+    #[default]
+    One,
+    /// Two forwarders at once for a question that a client waits for, and the first answer that
+    /// passes.
+    Two,
+}
+
+impl Concurrency {
+    /// The number the file writes.
+    pub fn count(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
 }
 
 /// Which address family the recursive mode reaches a name server over
@@ -333,6 +358,13 @@ impl Server {
         self.forwarder_retries.unwrap_or(self.max_retries)
     }
 
+    /// How many forwarders a question that a client waits for asks at once:
+    /// `forwarder_concurrency`. Background work, such as a prefetch, asks one at a time whatever
+    /// this says.
+    pub fn forwarder_concurrency(&self) -> Concurrency {
+        self.forwarder_concurrency
+    }
+
     /// How far one measurement moves an upstream's average round-trip time, in
     /// hundredths.
     pub fn latency_alpha(&self) -> u32 {
@@ -452,6 +484,8 @@ impl Server {
     const DEADLINE_MS: (u64, u64) = (100, 10_000);
     /// RFC 9520 section 3.1 wants a bound per server. Ten is past any use.
     const RETRIES: (u32, u32) = (0, 10);
+    /// Forwarders asked at once. A third doubles the queries again and seldom wins.
+    const CONCURRENCY: (u32, u32) = (1, 2);
     /// Hundredths. Zero would freeze every average at its first sample.
     const ALPHA: (u32, u32) = (1, 100);
     /// One shard's worth. The cache enforces its own per-shard floor, and the
@@ -679,6 +713,7 @@ impl Server {
         Rule::of("max_retries", &[between(Self::RETRIES)]),
         Rule::of("forwarder_timeout_ms", &[between_u64(Self::DEADLINE_MS)]),
         Rule::of("forwarder_retries", &[between(Self::RETRIES)]),
+        Rule::of("forwarder_concurrency", &[between(Self::CONCURRENCY)]),
         Rule::of("latency_alpha", &[between(Self::ALPHA)]),
         Rule::of(
             "cache_bytes",
@@ -941,6 +976,16 @@ impl Server {
             None => None,
             Some(n) => {
                 Some(check::in_range(file, "forwarder_retries", n, Self::RETRIES, "")? as usize)
+            }
+        };
+        let forwarder_concurrency = match raw.forwarder_concurrency {
+            None => defaults.forwarder_concurrency,
+            Some(n) => {
+                match check::in_range(file, "forwarder_concurrency", n, Self::CONCURRENCY, "")? {
+                    1 => Concurrency::One,
+                    // The range leaves 2 alone.
+                    _ => Concurrency::Two,
+                }
             }
         };
 
@@ -1480,6 +1525,7 @@ impl Server {
             max_retries: max_retries as usize,
             forwarder_timeout,
             forwarder_retries,
+            forwarder_concurrency,
             latency_alpha,
             cache_bytes,
             minimum_ttl,
@@ -2139,6 +2185,7 @@ impl Default for Server {
             // No value of their own: a forwarder takes the two above.
             forwarder_timeout: None,
             forwarder_retries: None,
+            forwarder_concurrency: Concurrency::One,
             latency_alpha: 20,
             cache_bytes: 64 * 1024 * 1024,
             minimum_ttl: 0,
@@ -2326,6 +2373,7 @@ impl From<&Server> for raw::Server {
             forwarder_retries: server
                 .forwarder_retries
                 .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            forwarder_concurrency: Some(server.forwarder_concurrency.count()),
             latency_alpha: Some(server.latency_alpha),
             cache_bytes: Some(server.cache_bytes as u64),
             minimum_ttl: Some(server.minimum_ttl),
@@ -2941,6 +2989,8 @@ mod tests {
             // the deadline's ceiling refuses 10001 first.
             case("forwarder_retries", "10", Some("11"), ""),
             case("forwarder_retries", "0", None, ""),
+            case("forwarder_concurrency", "1", Some("0"), ""),
+            case("forwarder_concurrency", "2", Some("3"), ""),
             case("latency_alpha", "1", Some("0"), ""),
             case("latency_alpha", "100", Some("101"), ""),
             // Zero is the smallest a count can be, so there is nothing below it
@@ -3066,12 +3116,32 @@ mod tests {
             (None, None)
         );
         let text = toml::to_string(&shape).unwrap();
-        assert!(!text.contains("forwarder_"), "{text}");
+        assert!(
+            !text.contains("forwarder_timeout_ms") && !text.contains("forwarder_retries"),
+            "{text}"
+        );
         let fresh = parse("").unwrap();
         assert_eq!(
             (fresh.forwarder_timeout(), fresh.forwarder_retries()),
             (Duration::from_millis(2000), 2)
         );
+    }
+
+    /// `forwarder_concurrency` reads 1 where the file names none and 2 where it says so, and the
+    /// shape of the file writes the value back, so a file with the key parses, writes back and
+    /// parses to the same value (RACE-11). 0 and 3 are refused by the test of every range. Break:
+    /// read 2 as one at a time.
+    #[test]
+    fn forwarder_concurrency_is_one_by_default_and_two_where_set() {
+        let fresh = parse("").unwrap();
+        assert_eq!(fresh.forwarder_concurrency(), Concurrency::One);
+        assert_eq!(raw::Server::from(&fresh).forwarder_concurrency, Some(1));
+        let two = parse("forwarder_concurrency = 2").unwrap();
+        assert_eq!(two.forwarder_concurrency(), Concurrency::Two);
+        let shape = raw::Server::from(&two);
+        assert_eq!(shape.forwarder_concurrency, Some(2));
+        let again = parse(&toml::to_string(&shape).unwrap()).unwrap();
+        assert_eq!(again.forwarder_concurrency(), Concurrency::Two);
     }
 
     /// With its keys, a forwarder takes them, and `upstream_timeout_ms` and `max_retries` keep
@@ -3953,6 +4023,7 @@ mod tests {
             max_retries = 0
             forwarder_timeout_ms = 10000
             forwarder_retries = 10
+            forwarder_concurrency = 2
             latency_alpha = 100
             cache_bytes = 32768
             minimum_ttl = 300

@@ -54,6 +54,13 @@ pub const PADDED: &str = "dns_padded_responses_total";
 /// REFUSED, and the error's own label when nobody answered at all.
 pub const FORWARD_FAILURES: &str = "dns_forward_failures_total";
 
+/// Forwarded questions that raced two upstreams, two of whose exchanges went out at once, by how
+/// the race ended: `first` where the first usable reply to arrive passed the checks, `later` where it
+/// failed them and a later one passed, and `none` where none passed. A failure code or a timeout is
+/// no usable reply, so it never makes `first` or `later`
+/// (`11-console-parity/05-resolver-and-forwarders.md`).
+pub const FORWARD_RACES: &str = "dns_forward_races_total";
+
 /// Questions the recursive mode could not walk to an answer, labelled by the reason: `unresolvable`
 /// and `alias_loop` are the network's, and the rest are this server's own, such as `queries` for a
 /// spent budget or `priming` for a root it could not reach.
@@ -458,6 +465,7 @@ mod tests {
         NOTIFY_MESSAGES,
         NOTIFY_WAITING,
         FORWARD_FAILURES,
+        FORWARD_RACES,
         RUNNING_REVISION,
         LOG_DROPPED,
         BLOCKING_DISABLED,
@@ -518,6 +526,7 @@ mod tests {
         NOTIFY_ROUNDS,
         NOTIFY_MESSAGES,
         FORWARD_FAILURES,
+        FORWARD_RACES,
         LOG_DROPPED,
         DNSSEC_VALIDATIONS,
         DNSSEC_BOGUS,

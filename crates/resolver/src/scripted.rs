@@ -30,11 +30,27 @@ pub(crate) enum Act {
     /// A reply with this code and no OPT record, which is how a server that refuses EDNS answers
     /// FORMERR.
     Code(Rcode),
+    /// No reply at all.
+    Silent,
 }
 
 /// The script: the transport, the place of the query among those of its transport, from one, and
 /// whether it carried an OPT record.
 pub(crate) type Script = dyn Fn(Over, usize, bool) -> Act + Send + Sync;
+
+/// A UDP socket and a TCP listener on one loopback port number, which is what a real server of
+/// both transports looks like. Another process can hold the number for TCP, so a new pair is
+/// tried, up to 20 times. A single try failed about one run in fifty.
+pub(crate) async fn one_port() -> (UdpSocket, TcpListener) {
+    for _ in 0..20 {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            return (socket, listener);
+        }
+    }
+    panic!("no port was free for both UDP and TCP");
+}
 
 /// A server on one loopback port for both transports.
 pub(crate) struct Scripted {
@@ -45,22 +61,19 @@ pub(crate) struct Scripted {
 
 impl Scripted {
     pub(crate) async fn serve(script: Box<Script>) -> Self {
+        Self::serve_after(script, std::time::Duration::ZERO).await
+    }
+
+    /// The same, where each reply over UDP leaves `delay` after its query came, so a test of a
+    /// race makes one upstream slower than another. The replies of two queries do not wait for
+    /// each other.
+    pub(crate) async fn serve_after(script: Box<Script>, delay: std::time::Duration) -> Self {
         let script: Arc<Script> = Arc::from(script);
-        // The port of the datagram socket, taken again by a listener. Another process can hold
-        // the same number for TCP, so the pair is tried again.
-        let (socket, listener) = 'pair: {
-            for _ in 0..20 {
-                let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-                let port = socket.local_addr().unwrap().port();
-                if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
-                    break 'pair (socket, listener);
-                }
-            }
-            panic!("no port was free for both UDP and TCP");
-        };
+        let (socket, listener) = one_port().await;
         let address = socket.local_addr().unwrap();
         let (udp, tcp) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (counting, datagrams) = (Arc::clone(&udp), Arc::clone(&script));
+        let socket = Arc::new(socket);
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
@@ -70,7 +83,11 @@ impl Scripted {
                 let at = counting.fetch_add(1, Ordering::SeqCst) + 1;
                 let act = datagrams(Over::Udp, at, query.edns.is_some());
                 if let Some(reply) = reply(&query, act) {
-                    let _ = socket.send_to(&reply, from).await;
+                    let socket = Arc::clone(&socket);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let _ = socket.send_to(&reply, from).await;
+                    });
                 }
             }
         });
@@ -130,6 +147,7 @@ fn reply(query: &Message<'_>, act: Act) -> Option<Vec<u8>> {
             None
         }
         Act::Answer(address) | Act::Flipped(address) => Some(address),
+        Act::Silent => return None,
     };
     if let Some(address) = address {
         message.answers.push(Record::new(

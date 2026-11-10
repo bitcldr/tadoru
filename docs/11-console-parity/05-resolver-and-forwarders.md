@@ -151,13 +151,21 @@ holds. A candidate wins only where it passes these steps:
 3. `rebound` gives `Ordinary` or `Allowed`. An `Allowed` candidate passes. As today, its answer goes
    to the client that asked and not to the cache. A `Refused` candidate fails.
 
-Where no candidate passes, the race keeps the rules of today for the reply that goes out:
+Where no candidate passes, one reply goes out, by this rank (the maintainer, 2026-11-09, Q3 (a)):
 
-- The best failure reply wins, by the rule of `rejected` in `Resolution`. A Bogus candidate beats a
-  failure code, so a client with CD still gets the Bogus data (`fail_bogus`), as it does today.
-- Where every candidate that replied was refused by rebinding protection, the refusal of today goes
-  out, with its source, its upstream and its verdict.
-- Where no candidate replied, the timeout goes out, as today.
+1. A candidate that ran out of a share of the budget that an earlier one reduced: SERVFAIL, costly,
+   with no failure entry and no hold (decision 346).
+2. A Bogus candidate, so a client with CD still gets the Bogus data (`fail_bogus`), as it does
+   today.
+3. A candidate whose chase gave no verdict, of either kind.
+4. A candidate that rebinding protection refused: the refusal of today, with its source, its
+   upstream and its verdict.
+5. The route's own answer: the failure reply that `rejected` in `Resolution` keeps, or, where no
+   upstream replied with one, the error of today, such as the timeout.
+
+Two candidates of one rank go to the earlier one. The rank reads why each candidate failed, not
+the code of its answer, so two SERVFAIL answers of different causes rank apart (`fallback`, task
+7b).
 
 No candidate writes its answer to the cache before it wins. Validation fetches DNSKEY and DS answers
 on the route of the answer, as today, and those go to the cache as today. They are true whichever
@@ -198,6 +206,24 @@ step for each member of a pair.
 - Where both exchanges of a pair fail, the scheduler starts the next pair: the next two upstreams in
   the order, or one where one is left. It goes on until the attempts or the deadline end.
 
+Each exchange has a turn, which says whether it waits out the backoff and whether it counts in
+`dns_upstream_retries_total`. The backoff comes once before a pair, so only its first member waits.
+A member can take the place of one that sent nothing, after a skip or a move to an open connection.
+It then has the turn of a second member.
+
+| Turn          | Exchange                                    | Backoff before it | Counts a retry |
+| ------------- | ------------------------------------------- | ----------------- | -------------- |
+| `First`       | The first member of the first pair          | No                | No             |
+| `Beside`      | The second member of the first pair         | No                | No             |
+| `Retry`       | The first member of a later pair            | Yes               | Yes            |
+| `RetryBeside` | The second member of a later pair           | No                | Yes            |
+
+One attempt at a time takes `First`, then `Retry` for each attempt after it, as today. Task 5a
+split the step of an attempt in two halves, `Schedule::place` and `Schedule::ready`. The wait of
+the backoff comes between them, so a race keeps a place across a wait that it can drop. The order
+of the checks stays as it was. An address whose alias chain cannot be walked is skipped before the
+backoff and the retry count. An address with no allowance left is skipped after both.
+
 It keeps each rule of the loop of today:
 
 - the backoff between attempts
@@ -215,6 +241,16 @@ With three upstreams where only the third answers, the question gets that answer
 - An exploration turn (`UpstreamHealth::choose`) sends the explored upstream alone, with no race. So
   a slow upstream that never wins a race still gets a sample at each turn of exploration, as today.
   The share of those turns stays as it is.
+- An upstream with no sample goes alone too (the maintainer, 2026-11-09). The order puts it first,
+  before any comparison. In a race, a slow upstream with no sample can lose every race. Each loser
+  is dropped with no sample, so that upstream then never gets one, and it stays first in every
+  order. An upstream with no sample that keeps meeting a shortage of this machine gets no sample,
+  as today. It still goes alone, and the next upstream answers.
+- The choice of the first upstream says why it was chosen, in the same call that moved the counters
+  of the turns. `UpstreamHealth::choose_among` answers a `Choice` with the reason `Only`,
+  `Unknown`, `Fastest` or `Explore`, and `Order::sampling` is true for `Unknown` and `Explore`. A
+  second read of a counter can see the turn of another question, so the order never reads one
+  again (review RACE-07).
 - Where only one upstream is not at rest, the query goes to it alone.
 - A `[[forward]]` races inside its own `to`.
 - Both queries ask the same question. A server that sees both can tell that they are one question.
@@ -252,14 +288,23 @@ win. So the rule as it is drains a live connection again and again.
 
 - An entry that `Race::settle` drops is marked settled. It does not count toward `DRAIN_AT`.
 - `settle` drops the caller of the entry, and with it the timeout of that caller. So the connection
-  gives a settled entry a deadline of its own: the moment of its write plus the timeout of its
-  attempt.
+  gives a settled entry a deadline of its own: the moment of its write plus the timeout of the
+  forwarder, which is the write limit that the frame carries. Task 6 chose this over the deadline of
+  the attempt, which the connection does not hold (review T6-03).
 - At that deadline, a settled entry with no reply becomes an ordinary abandoned entry, and counts
   toward `DRAIN_AT` as today. So a dead upstream still drains.
 - A settled or abandoned entry keeps its ID, and its place of `MOST_PENDING`, until its reply comes
   or the connection closes, as a written ID stays taken today. So a new query on the connection
   never takes the ID of a query that can still get a reply. A late reply reaches nobody.
 - The pending table of `tcp://` follows the same rules.
+- As built in task 6: `Schedule::lose` marks the `Sends` of the exchange settled before it drops
+  the exchange. An entry whose query leaves with that mark, after its frame was written and before
+  the deadline, keeps the deadline. The count of abandoned entries is read when a query leaves, as
+  before, and when a query asks. An ask that finds 16 due starts the drain and is refused. Where no
+  query waits on the connection, it closes at that ask, because no query is left to close it. The
+  connection is noted for its key until its stream dropped, after the socket of the stream went
+  back to the budget. Every replacement of that key, whoever opens it, waits for that before it
+  takes a socket (reviews T6-001, T6-V2-01, T6-V2-02).
 
 #### Accounting
 
@@ -290,8 +335,9 @@ The query log names the upstream of the last `Answer` step of the path that a se
 (`Path::answered`). So a race keeps the steps of each exchange apart.
 
 - Each exchange records into a path of its own, and so does the judgement of a candidate.
-- The selected reply is the reply that goes out: the winner, or the failure reply that `rejected`
-  picks where no candidate passes. Its exchange keeps its own outcome, a failure code included.
+- The selected reply is the reply that goes out: the winner, or where no candidate passes, the
+  reply that the rank of that case picks, a candidate or the route's own answer. Its exchange keeps
+  its own outcome, a failure code included.
 - At the end of the race, the race joins the paths into the path of the question. It keeps room for
   the step of the selected reply first. `Path::absorb` keeps at most `MAX_STEPS` (64). So the race
   joins the other steps into what is left. It counts each step past it in `left_out`, as `absorb`
@@ -806,6 +852,10 @@ Zeus logged these picks as decisions 297 to 307, for the review of the maintaine
 12. 346 (after the review of ADR-341): a candidate of a race can run out of a share of the budget
     that an earlier candidate reduced. It then fails for that question alone, as point 6 of ADR-179
     says for a later half: SERVFAIL, costly, with no failure entry and no hold.
+13. 451 (the maintainer, 2026-11-09, Q3 (a)): where no candidate of a race passes, the reply that
+    goes out follows a rank: a candidate that ran out of a reduced share, then a Bogus candidate,
+    then a candidate with no verdict, then a rebinding refusal, then the route's own answer, its
+    failure reply or its error. Two of one rank go to the earlier candidate.
 
 ## Tasks
 
@@ -895,73 +945,218 @@ top. The estimate of each is in brackets.
 - [ ] 4i. `resolver`: the chain store uses `tadoru_core::Flushes` and `Seen` in place of its own
       copy of the mark protocol, which removes about 80 lines of `chain.rs` and one order test
       (review FC-A-004). [about 100]
-- [ ] 5. `resolver`: `Resolution::race`, `Race::next` and `Race::settle`, with no setting. The
-      scheduler of pairs, the turn of exploration alone, the drop of a loser, the counters of each
-      exchange, and the path of a race. Tests with fake upstreams:
-      - candidates come in the order of arrival, and `settle` drops the rest
-      - after `settle`, no query of the loser leaves: no retry, no stream after TC, no retry without
-        OPT
-      - three upstreams where only the third answers: the second pair gets it
-      - an exploration turn sends one upstream, which gets its sample
-      - a dropped loser counts once in `dns_upstream_queries_total` and `dns_upstream_chosen_total`,
-        with no sample
-      - the second exchange of a pair is not a retry
-      - the path ends with the winner, and each loser is `Lost`
-      - a rejected candidate whose judgement fills the 64 steps: the winner's step is kept, and the
-        rest is in `left_out`
-      - a race where no candidate passes: the path ends with the failure reply that `rejected` picks
-      - a budget with one socket: the race runs as one exchange
-      - property: for any order of arrival and any set of results, each exchange counts once and no
-        upstream is asked twice in one pair [about 400]
-- [ ] 6. `resolver`: the pending table of DoT marks an entry that `settle` drops as settled, and a
-      settled entry does not count toward `DRAIN_AT`. Tests:
-      - many races against a slow but live DoT upstream keep one connection
-      - a dead upstream still drains at `DRAIN_AT`
-      - a settled entry with no reply becomes abandoned at its own deadline, and counts toward
-        `DRAIN_AT` then
-      - a settled entry keeps its ID past that deadline. A new query on the connection gets another
-        ID. The late reply of the settled one does not reach it.
-      - a reply or the close of the connection frees the ID. [about 200]
-- [ ] 7. `pipeline`: the loop of judgement in `DnsService::fetch`, with `Forwarder::race` and
-      `Forwarder::judge`, and `Race::next` polled while it judges. Validation, then rebinding
-      protection. The shared `Spend`, with `Spend::until` where the caller gives none. No write of a
-      candidate. The reply where none passes. `dns_forward_races_total`. `manual/observability.md`
-      and `10-web-console/06-query-log.md`. Tests:
-      - a fast SERVFAIL and a slow answer: the slow one wins
-      - a fast Bogus answer and a slow Secure one: the Secure one wins, and nothing of the Bogus one
-        is in the cache
-      - a fast answer with a private address and a slow public one: the public one wins
-      - a fast answer whose alias leads into a local zone (`alias_inside`) and a slow clean one: the
-        clean one wins
-      - an `Allowed` candidate wins, and is not in the cache
-      - a Bogus candidate and a later SERVFAIL: a client with CD gets the Bogus data
-      - a first judgement that spends most of the budget: the second gets what is left, not more
-      - a race with no `Spend` from its caller: one budget across both candidates
-      - a fast reply that spends `failures` or `hashes`, and a slow Secure one: SERVFAIL for that
-        question, no failure entry in the cache, and the next question gets the Secure answer
-        (review A341-001)
-      - A wins while B replied during its judgement: the query log names A
-      - a bounded run of the `pipeline` fuzz target, 60 seconds [about 400]
-- [ ] 8. `config`, `pipeline` and `tadoru`: `forwarder_concurrency`, its rule, the wiring, and
-      background work at 1. `manual/configuration.md`, with the row of `max_concurrent_resolutions`.
-      Tests:
-      - with 2, two queries at once to two upstreams of the list
-      - one upstream not at rest: one query
-      - a `[[forward]]` races inside its `to`
-      - a prefetch with the setting at 2: one query
-      - control: with 1, the forward of today [about 200]
-- [ ] 9. `resolver`: the group of the walk, with no setting: its members, its admission, their
-      states, `Iteration::lose` for each loser, the grace of a member with no sample, and the query
-      with a client subnet alone. Tests:
+- [x] 5a. `resolver`: the scheduler gets ready for a race, with no change of behavior.
+      `Schedule::begin` splits into `place` and `ready` around its wait. `Turn` gains the turns of
+      a second member. `Attempt::exchange` owns what it sends, with `Arc<Sends>`. The move search
+      of `Schedule::end` passes over a set of members that are out, empty in the single path.
+      Tests: the tests of `Resolution` pass with no change. A move search that is given a busy
+      upstream passes over it to the next connected one, and ends with `NoSocket` where none is
+      left. In the single path, an address with no allowance left skipped at a retry still waits
+      the backoff and counts the retry, and an unwalkable address waits for neither, against
+      literal counts. [about 200]
+- [x] 5b. `resolver`: `choose_among` answers why it chose, and `Order::sampling` reads it, with no
+      change of the order. An open upstream with no sample is `Unknown` even where it is the one
+      open (review ATH-5B-01). Tests:
+      - the reason of each branch (fastest, exploration, no sample, one open), against a counter
+        set by hand, and a lone open upstream with no sample is `Unknown` and its order samples
+      - choices on four threads at once each name the branch of their own turn
+      - the order read again after a probe carries the reason of that read
+      - every pattern of rests over three upstreams, and three with an upstream with no sample, at
+        the turns 0, 89, 90, 99 and 100: the order, whether it samples, and how far it moves each
+        counter, against literals (review ATH-5B-02) [about 100]
+- [x] 5c. `resolver`: the path of a race, with no race yet. `Path::absorb_leaving`,
+      `Path::lose_replies`, and the join of the steps of the members, their roles, the judgement
+      paths and the selected member. The new module `resolution/race.rs` is declared in
+      `resolution.rs`, and its items carry a narrow `cfg_attr(not(test), expect(dead_code))` that
+      5d removes (RACE-16). Tests:
+      - the selected step is last and is what `Path::answered` reads, though it started first. Each
+        other candidate is `Lost`, a failed member keeps its outcome, and a judgement follows its
+        member
+      - a failure reply that is selected is the answer, and with nothing selected `answered` finds
+        nothing
+      - a judgement of 70 chain questions leaves the 64th place to the selected step, and 8 in
+        `left_out`
+      - a step of a judgement with the purpose `Answer` is a chain question, never the answer
+      - `absorb_leaving` keeps its spare places, and `lose_replies` leaves a timeout and a chain
+        question as they are [about 130]
+- [x] 5d. `resolver`: `Resolution::race`, `Race::next`, `Race::settle`, `Race::unanswered` and
+      `Race::join`, with no setting: the pairs, admission, the sampled turn alone, the state that
+      outlives a drop of `next`, the count of a dropped member, and the waker rule. The allowances
+      of dead code of 5a to 5c are gone. `Race::raced` says that two members were out at once and
+      both sent a query. A candidate arrives when its exchange completes, members that complete
+      together end one at a time and stay out until then, and a move goes on from the cursor
+      (reviews R5D-V2-01, R5D-V2-02, A-01, A-02). Tests, on loopback servers that answer after a
+      delay:
+      - candidates come in the order of arrival, and `settle` drops the rest: the loser's server
+        hears one datagram, the loser counts once in `dns_upstream_queries_total` and
+        `dns_upstream_chosen_total` with no sample, a second `settle` counts nothing, the second
+        member of the first pair is no retry, and the path ends with the winner
+      - after `settle`, no stream after TC, no retry without OPT, and no sample of a silent loser.
+        Without it, the stream, the retry and the sample come
+      - a candidate arrives when its exchange completes, after a datagram of another ID too, and
+        replies that came while the race was not polled come out in the order of the members
+      - members that complete together end one at a time: a fail and an answer give the answer
+        with no new pair, and two fails twice are charged in order
+      - three upstreams where only the third answers: the second pair gets it, as one retry
+      - a turn of exploration and an upstream with no sample go alone and get their sample. A
+        turn of the fastest sends two
+      - after a sampled turn that fails, a pair races. After one that gives a candidate, nothing
+        starts
+      - a budget of one socket runs one exchange and is no race, one upstream of two addresses
+        asks one at a time, and so do two upstreams of one address
+      - an upstream at rest goes beside nobody
+      - a skipped place is filled again in its pair: in the first pair with no retry, in a later
+        pair after its backoff as one retry, the same with `next` dropped every millisecond
+      - a move after a socket shortage fills its place in the pair, and goes on from the cursor
+      - an upstream with no sample short of sockets stays alone, with no sample
+      - with no candidate, `unanswered` gives the last failure reply and its member
+      - `next` dropped during a backoff, while every member waits, and with a candidate queued
+        loses nothing
+      - a race dropped from outside counts what ended, and the race is `Send`
+      - property: 418 cases of three servers that answer, fail, keep silent or truncate, in two
+        orders, settled or run to the end, listed apart, as one upstream of two addresses, or as
+        one address twice, and with more attempts than upstreams. Each exchange counts once, each
+        server hears and is charged what the steps say left, nothing leaves after the end, and no
+        member goes out beside its upstream or its address [about 350]
+- [x] 6. `resolver`: the pending table of DoT marks an entry that `settle` drops as settled, a
+      settled entry does not count toward `DRAIN_AT` before its own deadline, and an `ask` that finds
+      the drain due closes a connection that no query waits on. Tests:
+      - 40 losers of a live server, settled while their frames wait, leave the connection open with
+        their IDs, the late replies free them, and the next query is answered. A query that stops
+        waiting with no mark is abandoned at once
+      - 16 settled entries before their deadline leave the connection open. After it, the next
+        query is refused, and with nothing waiting the connection closes and the stream ends
+      - with a query still waiting, the refused ask leaves the connection open until that query
+        leaves
+      - a settled entry keeps its ID past its deadline, the late reply frees it and reaches nobody,
+        and a settled frame that never left frees its ID at once
+      - `Schedule::lose` marks the exchange settled before it drops it
+      - a drain that an ask finds due with nothing waiting, and a budget of one socket, still moves
+        the query once to a new connection, after the old stream dropped. The stream drops before
+        its release is published, and a replacement of another caller waits for the release too
+      - the deadline runs from the write with the limit of its own frame, a settle in the middle
+        of a write leaves the frame whole, 15 aged entries leave the connection open and the 16th
+        drains it, a close frees a settled ID, and a settled frame that never left spends nothing
+        [about 200]
+- [x] 7a. `pipeline`: `Forwarder::forward_traced` splits into `Forwarder::judge`, which answers a
+      `ForwardJudged` with its typed failure, reads the time the reply arrived and the flag
+      `alone` of the candidate, and `Forwarder::unanswered`, both with the one `Judging` of the
+      question (`Forwarder::judging`). No change of behavior. The field `failure` carries a narrow
+      `cfg_attr(not(test), expect(dead_code))`, which 7c removes (RACE-16). Tests:
+      - the tests of `pipeline` pass with no change
+      - a reply judged 30 s after it arrived has its TTL of 300 aged to 270, and one judged at
+        once keeps 300 or 299, and each answer keeps the arrival it was given
+      - each failure of the single path is typed: a failure code, Bogus, a chase with no verdict
+        (`Unjudged(Unknown)`), and `Spent` where `alone` holds, for a deadline spent and for a
+        share of the budget spent
+      - a chain question to a learned stub past its expire is `Unjudged(StubExpired)` with code 22,
+        with `alone` and without it: only `Unknown` becomes `Spent` [about 200]
+- [x] 7b. `pipeline`: the rank of the reply where no candidate passes, as one pure function over
+      the typed failures and what the route said, with no caller in the query path yet: `fallback`
+      over the failed candidates answers the one whose answer goes out, or none where the route's
+      own answer goes out. `Failure` gains `Refused`, which the loop of 7c sets. The function and
+      the variant carry a narrow `cfg_attr(not(test), expect(dead_code))`, which 7c removes
+      (RACE-16). Tests:
+      - each rank beats every rank after it, in either order
+      - ties go to the earlier candidate, and the two kinds of `Unjudged` are one rank
+      - a failure code goes to the route's own answer
+      - two SERVFAIL answers of different causes, `Spent` and `Unjudged`, rank apart [about 130]
+- [x] 7c. `pipeline` and `tadoru`: `Concurrency` in `Forwarding`, `Forwarder::race`, the loop of
+      judgement in `DnsService::fetch` with `Race::next` polled while it judges, the source guard of
+      the upstream, background work at 1, `dns_forward_races_total`, `manual/observability.md` and
+      `10-web-console/06-query-log.md`, and the end of the allowances of 7a and 7b. The binary sets
+      `Concurrency::One` until task 8. Tests:
+      - a fast SERVFAIL and a slow answer give the slow answer, and a fast answer and a slow one
+        the fast one, with both asked, each counted `first`. With one at a time, the first upstream
+        alone is asked, and no race is counted
+      - a fast Bogus answer and a slow Secure one give the Secure one, counted `later`, and nothing
+        of the Bogus one is in the cache. A Bogus candidate and a SERVFAIL give a client with CD the
+        Bogus data, counted `none`
+      - a prefetch of a route with `Two` asks one upstream, and a question that a client waits for
+        asks both
+      - one budget for the question: a fast reply that spends 15 of the 16 failed crypto calls and a
+        slow Secure one give SERVFAIL, spent and not failed, with no failure entry and no hold of
+        the client, and the next question gets the Secure answer. The same with DNSSEC OK, with no
+        Spend of the caller, with a fresh one, and as a later half with a reduced share, where the
+        answer names no upstream
+      - a candidate that waits while another is judged ages from its arrival: a Secure reply of three
+        seconds, queued 2.1 seconds behind a Bogus one, goes out with one second left, counted
+        `later`. Where the first is Secure, it wins after the second completed: it names the first
+        upstream, and the step of the second is lost
+      - rebinding protection reads each candidate: a fast private address and a slow public one
+        give the public one, with no refusal counted; two private addresses give SERVFAIL with the
+        source and the upstream, counted once; an alias into a zone of this server loses to a clean
+        answer; an allowed private address goes out and is not cached
+      - where nothing passes: an unjudged answer names no upstream and keeps the steps of its chase;
+        two failure codes give the failure reply, which names the upstream of its code, counted
+        `none`; two silent upstreams give the error answer, counted `none`; a later half past its
+        deadline starts no race and asks nobody
+      - a turn alone that answers counts no race, and a failed turn alone and the pair after it
+        count one
+      - a Bogus reply of three seconds that goes out after a wait of 2.1 seconds for the other
+        exchange has exactly one second left; with the moments set by hand, the reply that goes out
+        loses the whole seconds since its arrival less those its judgement took, in the answer and
+        the authority sections, a lifetime of zero stays zero, and one of one second judged at 0.6 s
+        and sent at 1.2 s leaves with none
+      - behind stale data, a spent race writes no recheck entry and the stale answer stands
+      - on a route that does not validate, a race with every member silent writes the recheck entry
+        behind stale data; with DNSSEC OK it bypasses the cache, costs the question and holds the
+        client off, and a spent later half costs the machine [about 360]
+- [x] 8. `config` and `tadoru`: `forwarder_concurrency` in `raw.rs` and `Server`, its rule, its
+      line in the default `server.toml`, and the wiring in `build_forwarding`.
+      `manual/configuration.md`, with the row of `max_concurrent_resolutions`. Fresh seeds of
+      `setting_write` and `settings_body`, and `manual/api.md`. The pipeline changes no code: 7c
+      reads `Concurrency`. Tests:
+      - the rule: 0 and 3 refused with the name of the setting, 1 and 2 taken
+      - absent reads 1, and 2 reads 2; the shape of the file writes the value, and a file with 2
+        writes back and parses to 2, in the round trip of the far ends of the file too
+      - the forwarding of a file with no key and with 1 is one at a time, and with 2 two at once
+      - with 2, three names make four queries over two forwarders of the list, two each, and as
+        many over the `to` of a `[[forward]]`. Control: with 1, three names make three queries
+      - on one service, a reload from 1 to 2 over the same list keeps the samples, and the next
+        question asks both forwarders
+      - a prefetch with `Two` asks one upstream (7c) [about 200]
+- [x] 9a. `resolver`: the bookkeeping of the hedge takes a list, with no change of behavior. `ask`
+      keeps a list of the members that lost. `Pending` records the step of each member by its place,
+      in member order. One rule (`admits`) admits each member that `hedge_for` sends beside its
+      lead. The plan of task 9 split it into 9a to 9d (decisions 455 and 456, review WG-16). Tests:
+      - the tests of the walk pass with no change, the hedge and the race of two families included
+      - the steps of three members go in member order wherever the member read sits, a read that
+        sent nothing leaves no step, and an exchange outside a hedge is member 0 alone [about 120]
+- [ ] 9b. `resolver`: one engine for the hedge and the race of two families, `Iteration::group`.
+      A tie goes to the lead. The arrival of a reply is the end of its exchange, through the grace.
+      At the settlement of the group, a loser that ended is booked. An address that sent nothing is not held
+      as asked. Each of the four is a correction with its own test (decision 456). Tests:
+      - the end of the lead before the delay, useful or not, starts no second
+      - a tie goes to the lead, and a ready member that is not polled does not advance
+      - the stamp of the arrival survives the grace, and the grace has one deadline
+      - a loser booked once, and a useful loser is no refusal
+      - the sockets of a dropped member go back before the next exchange needs both
+      - a drop of the walk with a reply that asks for more sends nothing, and a drop with a TCP
+        query not sent gives it back
+      - one case per row of the accounting of a member [about 250]
+- [ ] 9c. `resolver`: a wait that the deadline of the walk cut is no silence of its server (review
+      WG-13). Tests: three cut losses do not rest an address and three uncut ones do, and a timeout
+      after TC is no silence, cut or uncut. [about 30]
+- [ ] 9d. `resolver`: the group of the walk, with no setting: `Parallel` and
+      `Iteration::with_parallel`, its members, its admission with a reservation of the first
+      queries, and their states. `Iteration::lose` books each loser. An exploration turn goes alone.
+      A member with no sample, and the probe, get the grace. A local refusal lets the walk go on. A
+      query with a client subnet goes alone where its zone can carry the subnet, and the hedge keeps
+      its rule. Tests:
       - 3 members to a zone of three servers: the first useful reply is read
       - a lame first reply and a useful second: the second is read
       - a walk with room for 2: a group of 2
-      - two names on one address: one member
-      - every member silent: the zone is silent. A local refusal of one member: not silent
+      - two names on one address: one member. Three addresses of one name server: a group of three
+      - every member silent: the zone is silent. A local refusal of one member: not silent, and a
+        fourth server answers
       - a silent member with no sample: measured as a failure after one group, and not the lead of
         the next
       - a walk near its 64 queries: refused past them, with each loser charged once
-      - a query with a client subnet: one query, as today [about 400]
+      - a query with a client subnet: one query, as today, and the hedge of `One` keeps its rule
+        toward the root, a top-level domain and a zone of `ecs_exclude`
+      - an exploration turn goes alone, the probe gets the grace, and the reservation holds
+      - property: three servers of four kinds, in two orders, with `Two` and `Three` [about 360]
 - [ ] 10. `config`, `pipeline` and `tadoru`: `recursion_parallel`, its rule, the wiring, background
       work at 1, and the rows of `recursion_parallel` and `hedge`. `manual/configuration.md`. Tests:
       - with 2, two queries at the first exchange

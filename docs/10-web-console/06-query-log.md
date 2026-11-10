@@ -676,6 +676,15 @@ The steps come from the places that hold each fact today:
   sent nothing, such as one with no socket, is no step. Where that half found no socket and the
   half read said nothing useful, the walk ends with the limit of this server, after the step of the
   half read is recorded.
+- **A race of forwarders.** Where a route races, a forwarded question that a client waits for
+  races two upstreams (`11-console-parity/05-resolver-and-forwarders.md`, "The path of a
+  race"). Each exchange is a step, and so is each chain question of the judgement of a candidate.
+  The steps of the other members go first, in the order they started: a member whose reply did not
+  go out is `lost`, a member that failed keeps the word of its error or its code, and the chain
+  questions of a candidate follow its step. The step of the reply that went out comes last, the
+  winner or the reply that the rank picks where none passed, so the upstream of a row names the
+  server whose reply the client got. A SERVFAIL that this server wrote names no upstream. One
+  place of the 64 is kept for the last step, and the steps past the rest count in `left_out`.
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
   through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
   absorbs it as `Lookup`, on an error too. It passes the deadline of the lookup into the resolution

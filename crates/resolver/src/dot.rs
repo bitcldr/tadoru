@@ -55,7 +55,15 @@ pub(crate) struct Answer {
 pub(crate) struct Dot {
     tls: TlsConnector,
     pool: Pool<DotConnection>,
+    /// The connections that an ask closed as drained, by key, until their streams dropped. A
+    /// replacement for a key here waits for that drop before it takes a socket of the budget,
+    /// whoever opens it, so no caller can reach a full budget while the old socket is still held
+    /// (reviews T6-001, T6-V2-02).
+    releasing: Releasing,
 }
+
+/// The connections of a [`Dot`] that wait for the release of their streams, by key.
+type Releasing = Arc<Mutex<HashMap<Key, Arc<Shared>>>>;
 
 impl Dot {
     /// DNS over TLS on `client`, the DoT client of `TlsClients`. This starts the task that
@@ -66,6 +74,7 @@ impl Dot {
         Self {
             tls: TlsConnector::from(client),
             pool,
+            releasing: Arc::default(),
         }
     }
 
@@ -163,6 +172,7 @@ impl Dot {
                             name.clone(),
                             self.pool.clone(),
                             budget.clone(),
+                            (Arc::clone(&self.releasing), key.clone()),
                         )
                     })
                     .await
@@ -183,6 +193,20 @@ impl Dot {
                     }
                     Err(Refusal::Closed) => {
                         self.pool.lost(&key, pooled.generation);
+                        if !moved {
+                            moved = true;
+                            continue;
+                        }
+                        return Err(UpstreamError::ConnectionLost { address: target });
+                    }
+                    // This ask closed a drained connection that nothing waits on. Its socket goes
+                    // back once the stream drops, outside the lock of the connection, before the
+                    // move opens a new one, so a full budget does not refuse the move.
+                    // The connection noted itself as it closed, so every replacement of the key,
+                    // this one and those of other callers, waits for its release.
+                    Err(Refusal::Drained) => {
+                        self.pool.lost(&key, pooled.generation);
+                        drop(pooled);
                         if !moved {
                             moved = true;
                             continue;
@@ -225,7 +249,23 @@ async fn open(
     name: ServerName<'static>,
     pool: Pool<DotConnection>,
     budget: SocketBudget,
+    (releasing, key): (Releasing, Key),
 ) -> Result<(DotConnection, SocketAddr), UpstreamError> {
+    // A connection of this key that an ask closed as drained gives its socket back first.
+    let old = releasing
+        .lock()
+        .ok()
+        .and_then(|releasing| releasing.get(&key).cloned());
+    if let Some(old) = old {
+        old.released().await;
+        if let Ok(mut releasing) = releasing.lock()
+            && releasing
+                .get(&key)
+                .is_some_and(|held| Arc::ptr_eq(held, &old))
+        {
+            releasing.remove(&key);
+        }
+    }
     // The connection holds this place in the budget for as long as its socket lives.
     let permit = budget.acquire()?;
     let rules = pool.rules();
@@ -248,7 +288,10 @@ async fn open(
         "resumed" => if resumed { "true" } else { "false" },
     )
     .increment(1);
-    Ok((DotConnection::start(Budgeted::new(stream, permit)), local))
+    Ok((
+        DotConnection::start(Budgeted::new(stream, permit), Some((releasing, key))),
+        local,
+    ))
 }
 
 /// Why a query on an open connection got no answer.
@@ -258,6 +301,11 @@ enum Refusal {
     Busy,
     /// The connection closed or drains, and nothing went out on it.
     Closed,
+    /// This ask found the drain of the connection due with no query waiting on it, and closed it.
+    /// Its socket goes back to the budget once both halves of its stream dropped. The connection
+    /// noted itself as it closed, so a replacement of its key waits for that in `open` (reviews
+    /// T6-001, T6-V3-01).
+    Drained,
     /// The connection closed before the answer. `served` says whether it answered a query before
     /// this one, which makes a send on a new connection worth its cost.
     Lost { served: bool },
@@ -277,7 +325,9 @@ struct Frame {
 /// A query that stops waiting before the writer takes its frame leaves, and its ID is free at once.
 /// One that stops after it leaves its entry abandoned: the ID stays taken until the answer arrives
 /// or the connection closes. A late answer then finds the abandoned entry, so it never reaches a
-/// newer query that drew the same ID for the same question.
+/// newer query that drew the same ID for the same question. One that a race settled after its
+/// write leaves its entry settled until its deadline, and abandoned after it, with its ID taken in
+/// the same way.
 struct Entry {
     /// Tells this entry apart from a later one with the same ID, so the writer never sends the
     /// frame of a query that stopped waiting.
@@ -286,6 +336,17 @@ struct Entry {
     written: bool,
     /// Where the answer goes, or `None` once the query stopped waiting after the write.
     answer: Option<oneshot::Sender<Vec<u8>>>,
+    /// How long the write of its frame can take: the timeout of the forwarder, which the frame
+    /// carries (`forwarder_timeout_ms`, else `upstream_timeout_ms`).
+    limit: Duration,
+    /// When the writer took the frame.
+    written_at: Option<Instant>,
+    /// Until when the entry is settled: a race dropped its query at the win of another, before the
+    /// moment of its write plus `limit`, the timeout of the forwarder (review T6-03). Until then it is no abandoned
+    /// entry, so a live server that answers a loser late does not drain the connection. After it, a
+    /// settled entry with no reply is abandoned, as a dead server's are
+    /// (`11-console-parity/05-resolver-and-forwarders.md`, "A loser on a shared connection").
+    settled: Option<Instant>,
 }
 
 /// The queries that wait on one connection, by ID.
@@ -306,6 +367,17 @@ struct Waiting {
 }
 
 impl Waiting {
+    /// The entries whose query stopped waiting after the write and that count toward
+    /// [`DRAIN_AT`] at `now`: each one with no reply, but a settled one before its deadline.
+    fn abandoned(&self, now: Instant) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| {
+                entry.answer.is_none() && entry.settled.is_none_or(|until| until <= now)
+            })
+            .count()
+    }
+
     /// Whether a draining connection has no query left that waits on it, so it can close.
     fn drained(&self) -> bool {
         self.draining && self.entries.values().all(|entry| entry.answer.is_none())
@@ -318,9 +390,121 @@ struct Shared {
     waiting: Mutex<Waiting>,
     /// Tells the writer to close the stream.
     stop: Notify,
+    /// Both halves of the stream dropped, so its socket went back to the budget, and the
+    /// notification of it.
+    released: std::sync::atomic::AtomicBool,
+    gone: Notify,
+    /// Where an ask that closes this connection as drained notes it, under the key of its pool,
+    /// and the key. Set where the connection was opened for a [`Dot`].
+    note: Option<(Releasing, Key)>,
+}
+
+/// The stream of a connection, which tells its [`Shared`] when it drops: once both halves of a
+/// split dropped, and with them the place of the socket in the budget.
+struct Watched<S> {
+    /// `None` only inside its drop, which destroys it first.
+    inner: Option<S>,
+    shared: Arc<Shared>,
+}
+
+impl<S> Watched<S> {
+    /// The stream, or the error of one that is gone.
+    fn inner(&mut self) -> std::io::Result<&mut S> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))
+    }
+}
+
+impl<S> Drop for Watched<S> {
+    /// The stream goes first, and with it the place of its socket in the budget, and only then
+    /// the release is published, so a replacement that waits for it finds the socket free (review
+    /// T6-V2-01).
+    fn drop(&mut self) {
+        drop(self.inner.take());
+        self.shared
+            .released
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shared.gone.notify_waiters();
+        // The note of this connection goes with its release, where no newer one took the key
+        // (review T6-V3-02).
+        if let Some((releasing, key)) = &self.shared.note
+            && let Ok(mut releasing) = releasing.lock()
+            && releasing
+                .get(key)
+                .is_some_and(|held| std::ptr::eq(Arc::as_ptr(held), Arc::as_ptr(&self.shared)))
+        {
+            releasing.remove(key);
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner() {
+            Ok(inner) => std::pin::Pin::new(inner).poll_read(cx, buf),
+            Err(error) => std::task::Poll::Ready(Err(error)),
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.inner() {
+            Ok(inner) => std::pin::Pin::new(inner).poll_write(cx, buf),
+            Err(error) => std::task::Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner() {
+            Ok(inner) => std::pin::Pin::new(inner).poll_flush(cx),
+            Err(error) => std::task::Poll::Ready(Err(error)),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner() {
+            Ok(inner) => std::pin::Pin::new(inner).poll_shutdown(cx),
+            Err(error) => std::task::Poll::Ready(Err(error)),
+        }
+    }
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared").finish_non_exhaustive()
+    }
 }
 
 impl Shared {
+    /// Wait until both halves of the stream dropped.
+    async fn released(&self) {
+        loop {
+            let gone = self.gone.notified();
+            tokio::pin!(gone);
+            gone.as_mut().enable();
+            if self.released.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            gone.await;
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Waiting> {
         match self.waiting.lock() {
             Ok(waiting) => waiting,
@@ -337,8 +521,17 @@ impl Shared {
     /// query leaves. Review found abandoned entries kept until the connection dropped. The reader
     /// and the writer both close, so a second close finds every entry without its sender, and
     /// leaves them to their queries.
-    fn close(&self, waiting: &mut Waiting) {
+    fn close(self: &Arc<Self>, waiting: &mut Waiting) {
         if !waiting.closed {
+            // Noted as it closes, under the lock of its table, so any caller that finds it closed
+            // already finds the note, and a replacement of its key waits until its stream dropped
+            // and its socket is back in the budget: a drain that a query leaving or an ask makes,
+            // a write that failed, and a stream that ended alike (reviews T6-V3-01, T6-001).
+            if let Some((releasing, key)) = &self.note
+                && let Ok(mut releasing) = releasing.lock()
+            {
+                releasing.insert(key.clone(), Arc::clone(self));
+            }
             waiting.closed = true;
             waiting
                 .entries
@@ -366,12 +559,19 @@ impl DotConnection {
     ///
     /// The writer ends once every handle dropped, or once the connection closes, and it stops
     /// the reader then. So the stream closes when the writer ends.
-    fn start<S>(stream: S) -> Self
+    fn start<S>(stream: S, note: Option<(Releasing, Key)>) -> Self
     where
-        S: AsyncRead + AsyncWrite + Send + 'static,
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
+        let shared = Arc::new(Shared {
+            note,
+            ..Shared::default()
+        });
+        let stream = Watched {
+            inner: Some(stream),
+            shared: Arc::clone(&shared),
+        };
         let (read, write) = tokio::io::split(stream);
-        let shared = Arc::new(Shared::default());
         // The channel holds as many frames as the map holds queries.
         let (frames, queued) = mpsc::channel(MOST_PENDING);
         let reader = tokio::spawn(read_answers(read, Arc::clone(&shared))).abort_handle();
@@ -398,6 +598,16 @@ impl DotConnection {
         let (answer, waiting) = oneshot::channel();
         let (id, number, served) = {
             let mut waiting = self.inner.shared.lock();
+            // Settled entries that reached their deadline with no reply count from now, so a dead
+            // server reached only by races still drains. Where nothing waits on the connection, it
+            // closes here, because no query is left to close it as it leaves (review RACE-05).
+            if !waiting.closed && waiting.abandoned(Instant::now()) >= DRAIN_AT {
+                waiting.draining = true;
+                if waiting.drained() {
+                    self.inner.shared.close(&mut waiting);
+                    return Err(Refusal::Drained);
+                }
+            }
             if waiting.closed || waiting.draining {
                 return Err(Refusal::Closed);
             }
@@ -419,6 +629,9 @@ impl DotConnection {
                     number,
                     written: false,
                     answer: Some(answer),
+                    limit: write_limit,
+                    written_at: None,
+                    settled: None,
                 },
             );
             (id, number, waiting.served)
@@ -460,14 +673,16 @@ impl DotConnection {
 /// where the writer took its frame, unless the reader or a close took it first.
 ///
 /// The entry that makes [`DRAIN_AT`] abandoned starts the drain, and the last query to leave a
-/// draining connection closes it.
+/// draining connection closes it. A query that a race settled leaves its written entry settled
+/// until its deadline, which counts toward [`DRAIN_AT`] only after it, and starts no drain as it
+/// leaves.
 ///
 /// It holds the permit of the query too. The query stays counted where the writer took its frame,
 /// or where the reader took the entry with an answer. A frame that never left its queue, a close
 /// before the writer took it included, leaves the permit to its attempt, which gives back the
 /// allowance. Found by review.
 struct Leaving<'a, 'p, 's> {
-    shared: &'a Shared,
+    shared: &'a Arc<Shared>,
     id: u16,
     number: u64,
     permit: &'p mut SendPermit<'s>,
@@ -493,12 +708,16 @@ impl Drop for Leaving<'_, '_, '_> {
         // A closed connection reads no answer, so the entry of a query that leaves it goes.
         if entry.written && !closed {
             entry.answer = None;
-            let abandoned = waiting
-                .entries
-                .values()
-                .filter(|entry| entry.answer.is_none())
-                .count();
-            if abandoned >= DRAIN_AT {
+            let now = Instant::now();
+            // A query that a race settled before the timeout of its attempt is kept apart until
+            // then, with its ID and its place, and does not start a drain.
+            if self.permit.settled()
+                && let Some(until) = entry.written_at.map(|at| at + entry.limit)
+                && now < until
+            {
+                entry.settled = Some(until);
+            }
+            if waiting.abandoned(now) >= DRAIN_AT {
                 waiting.draining = true;
             }
         } else {
@@ -542,6 +761,7 @@ async fn write_frames<S: AsyncWrite>(
             match waiting.entries.get_mut(&frame.id) {
                 Some(entry) if !closed && entry.number == frame.entry => {
                     entry.written = true;
+                    entry.written_at = Some(Instant::now());
                     true
                 }
                 _ => false,
@@ -1134,7 +1354,7 @@ pub(crate) mod tests {
     /// A connection over an in-memory pipe that holds `buffer` bytes, and the end of the peer.
     fn piped(buffer: usize) -> (DotConnection, DuplexStream) {
         let (client, server) = tokio::io::duplex(buffer);
-        (DotConnection::start(client), server)
+        (DotConnection::start(client, None), server)
     }
 
     /// A write limit that no test reaches but the one that tests it.
@@ -1553,7 +1773,7 @@ pub(crate) mod tests {
         .await;
         // The peer holds its end open and never reads again.
         let server_end = server_end.unwrap();
-        let connection = DotConnection::start(client.unwrap());
+        let connection = DotConnection::start(client.unwrap(), None);
 
         let started = Instant::now();
         let first = send_limited(&connection, padded(1, 300), LIMIT);
@@ -1699,5 +1919,594 @@ pub(crate) mod tests {
         assert_eq!(open().as_deref(), Some("1"));
         without_port_of(&dot, &address);
         assert_eq!(open().as_deref(), Some("0"));
+    }
+
+    /// A query whose frame can take `limit` to write, which a race settles after `after`: its
+    /// `Sends` is marked settled before the query drops, as `Schedule::lose` marks it.
+    fn send_settled(
+        connection: &DotConnection,
+        query: Vec<u8>,
+        limit: Duration,
+        after: Duration,
+    ) -> tokio::task::JoinHandle<Option<Result<Answer, Refusal>>> {
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            let length = u16::try_from(query.len()).unwrap();
+            let sends = Sends::default();
+            let mut permit = permit(&sends);
+            let asking = connection.ask(&query, length, limit, &mut permit);
+            tokio::pin!(asking);
+            match tokio::time::timeout(after, &mut asking).await {
+                Ok(answer) => Some(answer),
+                Err(_) => {
+                    sends.settle();
+                    None
+                }
+            }
+        })
+    }
+
+    /// The entries that a query stopped waiting on, and of them the settled ones.
+    fn left_behind(waiting: &Waiting) -> (usize, usize) {
+        let stopped = waiting
+            .entries
+            .values()
+            .filter(|entry| entry.answer.is_none());
+        let settled = stopped
+            .clone()
+            .filter(|entry| entry.settled.is_some())
+            .count();
+        (stopped.count(), settled)
+    }
+
+    /// Ask `query` on the connection now, and answer whether the connection refused it as closed
+    /// or draining.
+    async fn refused(connection: &DotConnection, query: Vec<u8>) -> bool {
+        let sends = Sends::default();
+        let mut permit = permit(&sends);
+        let length = u16::try_from(query.len()).unwrap();
+        let asking = connection.ask(&query, length, SLOW, &mut permit);
+        matches!(
+            tokio::time::timeout(Duration::from_millis(10), asking).await,
+            Ok(Err(Refusal::Closed | Refusal::Drained))
+        )
+    }
+
+    /// Many races against a server that answers late but answers keep the connection: 40 losers
+    /// settled while their frames wait for a reply, more than `DRAIN_AT`, leave it open and
+    /// keep their IDs, the late replies free them, and the connection answers the next query.
+    /// Control: one query that stops waiting with no settle mark is abandoned at once. Break:
+    /// count a settled entry as abandoned in `Waiting::abandoned`, and the connection drains at 16.
+    #[tokio::test(start_paused = true)]
+    async fn settled_losers_of_a_live_server_keep_the_connection() {
+        let (connection, mut peer) = piped(64 * 1024);
+        let mut frames = Vec::new();
+        for n in 0..40 {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(10),
+                Duration::from_millis(10),
+            ));
+            frames.push(within(read_frame(&mut peer)).await.unwrap());
+        }
+        until(&connection, |waiting| left_behind(waiting) == (40, 40)).await;
+        {
+            let waiting = connection.inner.shared.lock();
+            assert!(!waiting.draining && !waiting.closed);
+            assert_eq!(waiting.entries.len(), 40, "each settled ID stays taken");
+        }
+        for frame in &frames {
+            write_frame(&mut peer, frame).await;
+        }
+        until(&connection, |waiting| waiting.entries.is_empty()).await;
+        let next = query(77);
+        let asking = send(&connection, next.clone());
+        let frame = within(read_frame(&mut peer)).await.unwrap();
+        write_frame(&mut peer, &frame).await;
+        assert_echo(&asking.await.unwrap().ok().unwrap(), &next);
+
+        drop(send_for(&connection, query(78), Duration::from_millis(10)));
+        within(read_frame(&mut peer)).await.unwrap();
+        until(&connection, |waiting| left_behind(waiting) == (1, 0)).await;
+    }
+
+    /// A settled entry with no reply becomes abandoned at its own deadline, the write plus the
+    /// timeout of its attempt, here 2 s. Before it, 16 of them leave the connection open and a
+    /// query goes out. After it, the next query finds the drain due: the connection is refused as
+    /// draining, and with no query waiting it closes at once, so the peer sees the stream end
+    /// (review RACE-05). Breaks: never let a settled entry age (the query after the deadline goes
+    /// out); set `draining` in `ask` with no close (the stream stays open).
+    #[tokio::test(start_paused = true)]
+    async fn settled_entries_past_their_deadline_drain_at_the_next_query() {
+        let (connection, mut peer) = piped(64 * 1024);
+        for n in 0..u8::try_from(DRAIN_AT).unwrap() {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(2),
+                Duration::from_millis(10),
+            ));
+            within(read_frame(&mut peer)).await.unwrap();
+        }
+        until(&connection, |waiting| {
+            left_behind(waiting) == (DRAIN_AT, DRAIN_AT)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let before = query(90);
+        let asking = send_for(&connection, before.clone(), Duration::from_millis(50));
+        assert_eq!(
+            body(&within(read_frame(&mut peer)).await.unwrap()),
+            &before[2..],
+            "a query before the deadline goes out"
+        );
+        assert!(asking.await.unwrap().is_none());
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            refused(&connection, query(91)).await,
+            "the drain was not due"
+        );
+        {
+            let waiting = connection.inner.shared.lock();
+            assert!(
+                waiting.draining && waiting.closed,
+                "nothing waits, so it closes"
+            );
+        }
+        assert!(
+            within(read_frame(&mut peer)).await.is_none(),
+            "the stream stayed open"
+        );
+    }
+
+    /// Where a query still waits on the connection when the drain comes due, the ask is refused,
+    /// and the connection closes only when that query leaves, here with its answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_due_drain_waits_for_the_last_query() {
+        let (connection, mut peer) = piped(64 * 1024);
+        let lasting = query(99);
+        let last = send_for(&connection, lasting.clone(), Duration::from_secs(30));
+        let waits = within(read_frame(&mut peer)).await.unwrap();
+        for n in 0..u8::try_from(DRAIN_AT).unwrap() {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(2),
+                Duration::from_millis(10),
+            ));
+            within(read_frame(&mut peer)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(refused(&connection, query(91)).await);
+        {
+            let waiting = connection.inner.shared.lock();
+            assert!(
+                waiting.draining && !waiting.closed,
+                "closed while a query waited"
+            );
+        }
+        write_frame(&mut peer, &waits).await;
+        assert_echo(&last.await.unwrap().unwrap().ok().unwrap(), &lasting);
+        until(&connection, |waiting| waiting.closed).await;
+    }
+
+    /// A settled entry keeps its ID past its deadline, until its reply or the close: the entry is
+    /// still there after the deadline, and a new query on the connection waits under another ID.
+    /// The late reply frees the settled ID and reaches nobody, so the new query still waits. A
+    /// settled query whose frame never left frees its ID at once and spends nothing. Breaks:
+    /// remove the entry of a settled query (the ID goes free); hand the late reply to any waiter.
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_entry_keeps_its_id_until_its_reply() {
+        let (connection, mut peer) = piped(64 * 1024);
+        drop(send_settled(
+            &connection,
+            query(1),
+            Duration::from_secs(2),
+            Duration::from_millis(10),
+        ));
+        let late = within(read_frame(&mut peer)).await.unwrap();
+        let id = u16::from_be_bytes([late[0], late[1]]);
+        until(&connection, |waiting| left_behind(waiting) == (1, 1)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            connection.inner.shared.lock().entries.contains_key(&id),
+            "the settled ID went free before its reply"
+        );
+        let waiting_one = query(2);
+        let asking = send_for(&connection, waiting_one.clone(), Duration::from_secs(30));
+        let frame = within(read_frame(&mut peer)).await.unwrap();
+        assert_ne!(u16::from_be_bytes([frame[0], frame[1]]), id);
+        write_frame(&mut peer, &late).await;
+        until(&connection, |waiting| !waiting.entries.contains_key(&id)).await;
+        assert!(
+            !asking.is_finished(),
+            "the late reply reached the new query"
+        );
+        write_frame(&mut peer, &frame).await;
+        assert_echo(&asking.await.unwrap().unwrap().ok().unwrap(), &waiting_one);
+
+        // A frame that waits behind a blocked write, settled: its ID goes at once.
+        let (connection, _peer) = piped(64);
+        let _first = send(&connection, padded(1, 300));
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        let queued = send_settled(
+            &connection,
+            query(2),
+            Duration::from_secs(2),
+            Duration::from_millis(10),
+        );
+        assert!(queued.await.unwrap().is_none());
+        assert_eq!(connection.inner.shared.lock().entries.len(), 1);
+    }
+
+    /// A drain that an ask finds due, with nothing waiting on the connection and a budget of one
+    /// socket that the old connection holds, still moves the query to a new connection once: the
+    /// ask waits until the old stream dropped and its socket is back (review T6-001). 16 queries
+    /// to a server that reads and never answers are settled after their write, with a write
+    /// limit of 200 ms. After it, the next query opens a second connection, which answers. Break:
+    /// move at once with no wait for the release, and the move finds no socket left.
+    #[tokio::test]
+    async fn a_due_drain_moves_the_query_once_within_a_full_budget() {
+        let mut peer = peer(NAME).await;
+        let dot = dot(peer.roots.clone());
+        let budget = crate::SocketBudget::new(1);
+        let limit = Duration::from_millis(200);
+        // Each query is asked until the server read its frame, however long the handshake of
+        // the first takes, then settled and dropped.
+        let mut silent = None;
+        for n in 0..u8::try_from(DRAIN_AT).unwrap() {
+            let sends = Sends::default();
+            let nth = query(n);
+            let asked = dot.ask(&peer.address, &nth, soon(), limit, &budget, &sends);
+            tokio::pin!(asked);
+            let reading = async {
+                let stream = match silent.as_mut() {
+                    Some(stream) => stream,
+                    None => silent.insert(peer.streams.recv().await.unwrap()),
+                };
+                read_frame(stream).await
+            };
+            let frame = within(async {
+                tokio::select! {
+                    asked = &mut asked => panic!("the silent server answered: {asked:?}"),
+                    frame = reading => frame,
+                }
+            })
+            .await;
+            assert!(frame.is_some());
+            sends.settle();
+        }
+        let silent = silent.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let last = query(77);
+        let serving = async {
+            let mut stream = peer.streams.recv().await.unwrap();
+            let frame = read_frame(&mut stream).await.unwrap();
+            write_frame(&mut stream, &frame).await;
+            stream
+        };
+        let (answer, _second) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &last, soon(), LIMIT, &budget, sent()),
+                serving
+            )
+        })
+        .await;
+        assert_echo(&answer.expect("the move found a socket"), &last);
+        drop(silent);
+    }
+
+    /// The deadline of a settled entry runs from its write, with the limit of its own frame, and
+    /// a settle in the middle of a write leaves the frame whole (review T6-02):
+    ///
+    /// - a frame queued behind a blocked write is written 1 s after its query, and is settled
+    ///   until its write plus 2 s, not its query plus 2 s;
+    /// - two frames with limits of 1 s and 5 s on one connection age apart;
+    /// - a frame settled while its write was cut in two by a full pipe reaches the peer whole.
+    ///
+    /// Breaks: run the deadline from the insert (the queued frame ages at 2 s); use one limit for
+    /// the connection (the 5 s one ages at 1 s).
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_deadline_runs_from_the_write_with_its_own_limit() {
+        let (connection, mut peer) = piped(64);
+        let blocking = padded(1, 300);
+        let _first = send(&connection, blocking.clone());
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        let queued = send_settled(
+            &connection,
+            query(2),
+            Duration::from_secs(2),
+            Duration::from_millis(1100),
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(body(&read_frame(&mut peer).await.unwrap()), &blocking[2..]);
+        within(read_frame(&mut peer)).await.unwrap();
+        assert!(queued.await.unwrap().is_none());
+        let settled_until = |connection: &DotConnection| {
+            let waiting = connection.inner.shared.lock();
+            let mut until: Vec<Option<Instant>> = waiting
+                .entries
+                .values()
+                .filter(|entry| entry.answer.is_none())
+                .map(|entry| entry.settled)
+                .collect();
+            until.sort();
+            until
+        };
+        let start = Instant::now();
+        assert_eq!(settled_until(&connection).len(), 1);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        let waiting_abandoned =
+            |connection: &DotConnection| connection.inner.shared.lock().abandoned(Instant::now());
+        assert_eq!(
+            waiting_abandoned(&connection),
+            0,
+            "aged from the query, not the write, at {:?}",
+            start.elapsed()
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            waiting_abandoned(&connection),
+            1,
+            "aged at its write plus 2 s"
+        );
+
+        let (connection, mut peer) = piped(64 * 1024);
+        for (n, limit) in [(1, 1), (2, 5)] {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(limit),
+                Duration::from_millis(10),
+            ));
+            within(read_frame(&mut peer)).await.unwrap();
+        }
+        until(&connection, |waiting| left_behind(waiting) == (2, 2)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            waiting_abandoned(&connection),
+            1,
+            "the 1 s one aged, the 5 s one not"
+        );
+
+        let (connection, mut peer) = piped(64);
+        let long = padded(3, 300);
+        let cut = send_settled(&connection, long.clone(), SLOW, Duration::from_millis(10));
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        assert!(cut.await.unwrap().is_none());
+        assert_eq!(
+            body(&within(read_frame(&mut peer)).await.unwrap()),
+            &long[2..]
+        );
+        assert_eq!(left_behind(&connection.inner.shared.lock()), (1, 1));
+    }
+
+    /// 15 settled entries past their deadline leave the connection open, and a query still goes
+    /// out; the 16th makes the next query find the drain due (review T6-02). A queued frame that a
+    /// race settled spends nothing of its allowance, and a close frees a settled ID.
+    #[tokio::test(start_paused = true)]
+    async fn the_sixteenth_aged_entry_drains_and_a_close_frees_settled_ids() {
+        let (connection, mut peer) = piped(64 * 1024);
+        for n in 0..u8::try_from(DRAIN_AT - 1).unwrap() {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(1),
+                Duration::from_millis(10),
+            ));
+            within(read_frame(&mut peer)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let goes = query(80);
+        let asking = send_for(&connection, goes.clone(), Duration::from_millis(50));
+        assert_eq!(
+            body(&within(read_frame(&mut peer)).await.unwrap()),
+            &goes[2..]
+        );
+        assert!(asking.await.unwrap().is_none(), "15 aged and 1 abandoned");
+        assert!(
+            refused(&connection, query(81)).await,
+            "the 16th makes the drain due"
+        );
+
+        let (connection, peer) = piped(64 * 1024);
+        drop(send_settled(
+            &connection,
+            query(1),
+            Duration::from_secs(10),
+            Duration::from_millis(10),
+        ));
+        until(&connection, |waiting| left_behind(waiting) == (1, 1)).await;
+        drop(peer);
+        until(&connection, |waiting| {
+            waiting.closed && waiting.entries.is_empty()
+        })
+        .await;
+
+        let (connection, _peer) = piped(64);
+        let _first = send(&connection, padded(1, 300));
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        let left = {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                let sends = Sends::default();
+                {
+                    let mut permit = permit(&sends);
+                    let query = query(2);
+                    let length = u16::try_from(query.len()).unwrap();
+                    let asking = connection.ask(&query, length, SLOW, &mut permit);
+                    tokio::pin!(asking);
+                    let _ = tokio::time::timeout(Duration::from_millis(10), &mut asking).await;
+                    sends.settle();
+                }
+                sends.left().total()
+            })
+        };
+        assert_eq!(
+            left.await.unwrap(),
+            0,
+            "a settled frame that never left spent nothing"
+        );
+    }
+
+    /// The stream of a connection is destroyed before its release is published: an inner stream
+    /// that reads the mark of the release as it drops sees it unset, and the mark is set after
+    /// (review T6-V2-01). Break: publish the release before the stream drops.
+    #[test]
+    fn the_stream_drops_before_its_release() {
+        struct Probe {
+            shared: Arc<Shared>,
+            seen: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let released = self
+                    .shared
+                    .released
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                self.seen
+                    .store(released, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let shared = Arc::new(Shared::default());
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let watched = Watched {
+            inner: Some(Probe {
+                shared: Arc::clone(&shared),
+                seen: Arc::clone(&seen),
+            }),
+            shared: Arc::clone(&shared),
+        };
+        drop(watched);
+        assert!(
+            !seen.load(std::sync::atomic::Ordering::SeqCst),
+            "the release came before the stream dropped"
+        );
+        assert!(shared.released.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A replacement of a connection that an ask closed as drained waits for the release of the
+    /// old one, whoever opens it (review T6-V2-02): with the old connection noted and not yet
+    /// released, an ask of another caller opens no connection, and once the old stream is gone it
+    /// connects, is answered, and the note goes. Break: open at once, with no look at the note.
+    #[tokio::test]
+    async fn a_replacement_waits_for_the_release_of_the_drained_connection() {
+        let (peer, upstream) = answering().await;
+        let dot = dot(peer.roots.clone());
+        let address = upstream.addresses()[0].clone();
+        let old = Arc::new(Shared::default());
+        dot.releasing
+            .lock()
+            .unwrap()
+            .insert(key(&address), Arc::clone(&old));
+        let asking = {
+            let (dot, address) = (dot.clone(), address.clone());
+            tokio::spawn(async move {
+                let query = query(1);
+                let answer = dot
+                    .ask(&address, &query, soon(), LIMIT, &PLENTY, sent())
+                    .await;
+                (query, answer)
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            peer.accepted.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a connection opened before the old one was released"
+        );
+        old.released
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        old.gone.notify_waiters();
+        let (_, answer) = within(asking).await.unwrap();
+        assert!(answer.is_ok(), "the replacement was answered: {answer:?}");
+        assert_eq!(peer.accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(dot.releasing.lock().unwrap().is_empty(), "the note went");
+    }
+
+    /// A piped connection that notes itself in `releasing` under `key` as it closes.
+    fn piped_noted(
+        buffer: usize,
+        releasing: &Releasing,
+        key: &Key,
+    ) -> (DotConnection, DuplexStream) {
+        let (client, server) = tokio::io::duplex(buffer);
+        let note = Some((Arc::clone(releasing), key.clone()));
+        (DotConnection::start(client, note), server)
+    }
+
+    /// A connection notes itself as it closes, under the lock of its table, so a caller that finds
+    /// it closed finds the note already, and the note goes when its stream dropped (reviews
+    /// T6-V3-01, T6-V3-02). The ask that finds the drain due is refused, and the note is there as
+    /// it returns; a second caller then finds the connection closed, with the note still there;
+    /// once the stream dropped, the release is published and the note is gone. A drain that the
+    /// last query to leave makes notes the connection too. Breaks: note in `Dot::ask` after the
+    /// refusal in place of in `close` (the note is missing as the ask returns, and `close` notes
+    /// nothing); keep the note after the release.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_notes_itself_as_it_closes() {
+        let releasing: Releasing = Arc::default();
+        let key = Key {
+            protocol: UpstreamProtocol::Tls,
+            socket: SocketAddr::from(([127, 0, 0, 1], 853)),
+            name: None,
+            path: None,
+        };
+        let noted = || releasing.lock().unwrap().contains_key(&key);
+
+        let (connection, mut peer) = piped_noted(64 * 1024, &releasing, &key);
+        for n in 0..u8::try_from(DRAIN_AT).unwrap() {
+            drop(send_settled(
+                &connection,
+                query(n),
+                Duration::from_secs(1),
+                Duration::from_millis(10),
+            ));
+            within(read_frame(&mut peer)).await.unwrap();
+        }
+        until(&connection, |waiting| {
+            left_behind(waiting) == (DRAIN_AT, DRAIN_AT)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!noted());
+        assert!(refused(&connection, query(90)).await, "the drain was due");
+        assert!(noted(), "the note is there as the refusal returns");
+        assert!(
+            refused(&connection, query(91)).await,
+            "another caller finds it closed"
+        );
+        assert!(noted());
+        drop(peer);
+        within(connection.inner.shared.released()).await;
+        until(&connection, |_| {
+            !releasing.lock().unwrap().contains_key(&key)
+        })
+        .await;
+
+        // Every close goes through `Shared::close`, a drain that the last query to leave makes, a
+        // failed write and a stream that ended included, and it notes the connection there.
+        releasing.lock().unwrap().clear();
+        let shared = Arc::new(Shared {
+            note: Some((Arc::clone(&releasing), key.clone())),
+            ..Shared::default()
+        });
+        shared.close(&mut shared.lock());
+        let held = releasing.lock().unwrap().get(&key).cloned();
+        assert!(held.is_some_and(|held| Arc::ptr_eq(&held, &shared)));
     }
 }

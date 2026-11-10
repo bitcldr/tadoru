@@ -1847,9 +1847,9 @@ fn sample_sets(sources: &[config::blocking::Source], sets: &blocklist::Sources) 
 ///
 /// The wait and the retries are those of a forwarder, `forwarder_timeout_ms` and
 /// `forwarder_retries`, which fall back to `upstream_timeout_ms` and `max_retries` where the file
-/// names none. The pipeline gives this `Resolution` to the ordinary list and to each `[[forward]]`.
-/// The walk keeps `upstream_timeout_ms`, through [`outbound_client`]
-/// (`11-console-parity/05-resolver-and-forwarders.md`).
+/// names none. The pipeline gives this `Resolution` to the ordinary list and to each `[[forward]]`,
+/// and `forwarder_concurrency` to both alike. The walk keeps `upstream_timeout_ms`, through
+/// [`outbound_client`] (`11-console-parity/05-resolver-and-forwarders.md`).
 fn build_forwarding(
     settings: &config::Server,
     node: &config::Node,
@@ -1896,6 +1896,12 @@ fn build_forwarding(
         upstreams,
         resolution: Resolution::new(client, policy),
         latency_alpha: settings.latency_alpha(),
+        // Two at once for a question that a client waits for, where the file asks for it. The
+        // pipeline keeps background work at one (`11-console-parity/05-resolver-and-forwarders.md`).
+        concurrency: match settings.forwarder_concurrency() {
+            config::server::Concurrency::One => pipeline::Concurrency::One,
+            config::server::Concurrency::Two => pipeline::Concurrency::Two,
+        },
     }
 }
 
@@ -4652,6 +4658,182 @@ mod tests {
         assert_eq!(
             asked_of("max_retries = 10\nforwarder_retries = 0\n", 3).await,
             [1, 1, 1]
+        );
+    }
+
+    /// `forwarder_concurrency` reaches the forwarding: one at a time where the file names none or
+    /// says 1, and two where it says 2. Break: build every forwarding with `Concurrency::One`.
+    #[test]
+    fn the_forwarding_takes_its_concurrency_from_the_file() {
+        for (text, concurrency) in [
+            ("", pipeline::Concurrency::One),
+            ("forwarder_concurrency = 1\n", pipeline::Concurrency::One),
+            ("forwarder_concurrency = 2\n", pipeline::Concurrency::Two),
+        ] {
+            let (forwarding, _) = forwarding_and_walk(text);
+            assert_eq!(forwarding.concurrency, concurrency, "{text:?}");
+        }
+    }
+
+    /// Revision `revision` of the file `text` of `server.toml`, with a `node.toml` that lets the
+    /// loopback ask for recursion and an empty `blocking.toml`.
+    fn snapshot_of(text: &str, revision: u64) -> config::Snapshot {
+        let raw: config::raw::Server = toml::from_str(text).unwrap();
+        let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let blocking = config::Blocking::from_text("", std::path::Path::new("blocking.toml"))
+            .expect("a checked file");
+        let node: config::raw::Node =
+            toml::from_str("allow_recursion = [\"127.0.0.0/8\"]").unwrap();
+        let node = config::Node::validate(node, std::path::Path::new("node.toml")).unwrap();
+        config::Snapshot::new(
+            revision,
+            node,
+            server,
+            blocking,
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        )
+    }
+
+    /// Ask `service` for the address of `name`, with recursion desired, from the loopback, and
+    /// check that it answers NOERROR.
+    async fn ask_recursively(service: &DnsService, name: &str) {
+        let question = dns_proto::Question {
+            name: dns_proto::Name::from_text(name).unwrap(),
+            qtype: dns_proto::RecordType::A,
+            qclass: dns_proto::Class::IN,
+        };
+        let mut query = dns_proto::Message::query(0x1234, dns_proto::Opcode::QUERY, question);
+        query.flags = query.flags.with_recursion_desired(true);
+        let mut bytes = Vec::new();
+        query.write(&mut bytes).unwrap();
+        let context = pipeline::QueryContext {
+            client: pipeline::PeerAddress::new(SocketAddr::from((
+                std::net::Ipv4Addr::LOCALHOST,
+                5353,
+            )))
+            .expect("not mapped"),
+            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            transport: pipeline::Transport::Udp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: pipeline::Relays::Ip {
+                proxy_header: false,
+                http: None,
+            },
+            gate: None,
+        };
+        let mut out = Vec::new();
+        service.handle(&bytes, context, &mut out).await;
+        let answer = dns_proto::Message::parse(&out).unwrap();
+        assert_eq!(answer.rcode(), dns_proto::Rcode::NOERROR, "{name}");
+    }
+
+    /// The questions that a service gets for `names` of the file `text`, where `{a}` and `{b}` are
+    /// two forwarders on loopback that answer every question with no data. Answers how many
+    /// queries each forwarder heard, from the fewest up.
+    async fn heard_by_two(text: &str, names: &[&str]) -> Vec<usize> {
+        let (one, two) = (Offered::bind(false).await, Offered::bind(false).await);
+        let text = text
+            .replace("{a}", &one.socket.to_string())
+            .replace("{b}", &two.socket.to_string());
+        let service = DnsService::new();
+        service.reload(
+            1,
+            build_settings(&snapshot_of(&text, 1), &Walking::default()),
+        );
+        for name in names {
+            ask_recursively(&service, name).await;
+        }
+        // A loser of a race is dropped once the winner is in, and its datagram is out by then.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut heard = vec![one.seen().len(), two.seen().len()];
+        heard.sort_unstable();
+        heard
+    }
+
+    /// A reload that turns `forwarder_concurrency` from 1 to 2 over the same list reaches the
+    /// forwarder in force (review R8-02). The list, the alpha, the timeout and the deadline stay,
+    /// so the reload keeps the samples that revision 1 measured one at a time, and the forwarder of
+    /// revision 2 races: the next question asks both forwarders. Break: keep the concurrency of
+    /// the old forwarder where the reload keeps its health.
+    #[tokio::test]
+    async fn a_reload_to_two_at_once_reaches_the_forwarder_in_force() {
+        let (one, two) = (Offered::bind(false).await, Offered::bind(false).await);
+        let text = |concurrency: u8| {
+            format!(
+                "forwarders = [\"{}\", \"{}\"]\nforwarder_concurrency = {concurrency}\n\
+                 dnssec_validation = false\n",
+                one.socket, two.socket
+            )
+        };
+        let service = DnsService::new();
+        service.reload(
+            1,
+            build_settings(&snapshot_of(&text(1), 1), &Walking::default()),
+        );
+        for name in ["a.forwarded.net", "b.forwarded.net", "c.forwarded.net"] {
+            ask_recursively(&service, name).await;
+        }
+        let before = (one.seen().len(), two.seen().len());
+        assert_eq!(before.0 + before.1, 3, "one at a time: {before:?}");
+        assert!(
+            before.0 > 0 && before.1 > 0,
+            "each has a sample: {before:?}"
+        );
+        service.reload(
+            2,
+            build_settings(&snapshot_of(&text(2), 2), &Walking::default()),
+        );
+        ask_recursively(&service, "d.forwarded.net").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            (one.seen().len(), two.seen().len()),
+            (before.0 + 1, before.1 + 1),
+            "both heard the question after the reload"
+        );
+    }
+
+    /// With `forwarder_concurrency = 2`, a question that a client waits for asks two forwarders
+    /// of the list at once, once each has a sample: three names make four queries, two to each,
+    /// because the first two turns go alone, to sample each forwarder. A `[[forward]]` races
+    /// inside its `to` the same way. Control: with 1, three names make three queries. Break:
+    /// build every forwarding with `Concurrency::One` (three queries).
+    #[tokio::test]
+    async fn two_at_once_asks_two_forwarders_of_a_list() {
+        let off = "dnssec_validation = false\n";
+        let names = ["a.forwarded.net", "b.forwarded.net", "c.forwarded.net"];
+        assert_eq!(
+            heard_by_two(
+                &format!("forwarders = [\"{{a}}\", \"{{b}}\"]\nforwarder_concurrency = 2\n{off}"),
+                &names
+            )
+            .await,
+            [2, 2]
+        );
+        let one = heard_by_two(
+            &format!("forwarders = [\"{{a}}\", \"{{b}}\"]\nforwarder_concurrency = 1\n{off}"),
+            &names,
+        )
+        .await;
+        assert_eq!(one.iter().sum::<usize>(), 3, "{one:?}");
+        let corp = [
+            "a.corp.forwarded.net",
+            "b.corp.forwarded.net",
+            "c.corp.forwarded.net",
+        ];
+        assert_eq!(
+            heard_by_two(
+                &format!(
+                    "forwarder_concurrency = 2\n{off}\n[[forward]]\nsuffix = \"corp.forwarded.net\"\n\
+                     to = [\"{{a}}\", \"{{b}}\"]\ndnssec = \"insecure\"\n"
+                ),
+                &corp
+            )
+            .await,
+            [2, 2]
         );
     }
 

@@ -97,6 +97,15 @@ impl Outcome {
         }
     }
 
+    /// Whether a server replied: an answer, a referral, a denial, or a code. The outcomes that
+    /// [`Path::answered`] reads.
+    const fn is_reply(self) -> bool {
+        matches!(
+            self,
+            Self::Answer | Self::Referral | Self::NoData | Self::NxDomain | Self::Code(_)
+        )
+    }
+
     /// A stable label for the query log: lower case, and the name of the code for
     /// [`Outcome::Code`], such as `SERVFAIL`.
     pub fn label(self) -> Cow<'static, str> {
@@ -219,6 +228,39 @@ impl Path {
         }
     }
 
+    /// [`Path::absorb`], keeping `spare` places of the room free, so a step that must be kept comes
+    /// after. A step that would take one of them goes to `left_out`. A race joins the paths of
+    /// its losers so, and keeps a place for the step of the reply that went out
+    /// (`11-console-parity/05-resolver-and-forwarders.md`, "The path of a race").
+    pub(crate) fn absorb_leaving(&mut self, child: Self, purpose: Purpose, spare: usize) {
+        if !self.on {
+            return;
+        }
+        self.left_out = self.left_out.saturating_add(child.left_out);
+        for mut step in child.steps {
+            if self.steps.len().saturating_add(spare) < self.room {
+                if step.purpose == Purpose::Answer {
+                    step.purpose = purpose;
+                }
+                self.steps.push(step);
+            } else {
+                self.left_out = self.left_out.saturating_add(1);
+            }
+        }
+    }
+
+    /// Mark each step that [`Path::answered`] could read as [`Outcome::Lost`]: a step with the
+    /// purpose `Answer` that a server replied to. A race marks so the step of a candidate whose
+    /// reply did not go out. A timeout, a failure of a connection and a step of another purpose
+    /// keep their outcome.
+    pub(crate) fn lose_replies(&mut self) {
+        for step in &mut self.steps {
+            if step.purpose == Purpose::Answer && step.outcome.is_reply() {
+                step.outcome = Outcome::Lost;
+            }
+        }
+    }
+
     /// The steps kept, in the order they started.
     pub fn steps(&self) -> &[Step] {
         &self.steps
@@ -233,17 +275,10 @@ impl Path {
     /// that a server replied to, a failure code included. A later timeout does not hide it, and a
     /// lookup, a chain question or a probe is never it. `None` where no such step was kept.
     pub fn answered(&self) -> Option<&Step> {
-        self.steps.iter().rev().find(|step| {
-            step.purpose == Purpose::Answer
-                && matches!(
-                    step.outcome,
-                    Outcome::Answer
-                        | Outcome::Referral
-                        | Outcome::NoData
-                        | Outcome::NxDomain
-                        | Outcome::Code(_)
-                )
-        })
+        self.steps
+            .iter()
+            .rev()
+            .find(|step| step.purpose == Purpose::Answer && step.outcome.is_reply())
     }
 }
 
@@ -266,6 +301,58 @@ mod tests {
             elapsed: Duration::from_millis(5),
             purpose,
         }
+    }
+
+    /// `absorb_leaving` keeps `spare` places of the room free and counts each step past them in
+    /// `left_out`, the `left_out` of the child included. A path that is off keeps nothing.
+    /// `lose_replies` marks a reply to the question lost, and leaves a timeout and a chain question
+    /// as they are. Breaks: ignore `spare` (the parent keeps 64); mark every step lost.
+    #[test]
+    fn a_join_keeps_its_spare_places_and_loses_only_replies() {
+        let mut child = Path::new();
+        for last in 0..70 {
+            child.record(|| step(last, Outcome::Answer, Purpose::Answer));
+        }
+        assert_eq!(child.left_out(), 6);
+        let mut parent = Path::new();
+        parent.absorb_leaving(child.clone(), Purpose::Answer, 2);
+        assert_eq!(parent.steps().len(), MAX_STEPS - 2);
+        assert_eq!(parent.left_out(), 6 + 2);
+        let mut off = Path::off();
+        off.absorb_leaving(child, Purpose::Answer, 0);
+        assert_eq!((off.steps().len(), off.left_out()), (0, 0));
+
+        let mut path = Path::new();
+        path.record(|| step(1, Outcome::Code(Rcode::SERVFAIL), Purpose::Answer));
+        path.record(|| step(2, Outcome::Timeout, Purpose::Answer));
+        path.record(|| step(3, Outcome::Answer, Purpose::Chain));
+        path.record(|| step(4, Outcome::NxDomain, Purpose::Answer));
+        path.lose_replies();
+        let outcomes: Vec<Outcome> = path.steps().iter().map(|step| step.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [
+                Outcome::Lost,
+                Outcome::Timeout,
+                Outcome::Answer,
+                Outcome::Lost
+            ]
+        );
+    }
+
+    /// `absorb_leaving` gives the purpose of the call to each step of the child with the purpose
+    /// `Answer`, and leaves the others as they are, as `absorb` does: a judgement joined as `Chain`
+    /// keeps a lookup a lookup, and its answer step is a chain question (review R5C-01). Break:
+    /// delete the re-tag in `absorb_leaving`, and the answer step stays `Answer`.
+    #[test]
+    fn a_join_gives_its_purpose_to_the_answer_steps_alone() {
+        let mut child = Path::new();
+        child.record(|| step(1, Outcome::Answer, Purpose::Answer));
+        child.record(|| step(2, Outcome::Answer, Purpose::Lookup));
+        let mut parent = Path::new();
+        parent.absorb_leaving(child, Purpose::Chain, 0);
+        assert_eq!(kept(&parent), [(1, Purpose::Chain), (2, Purpose::Lookup)]);
+        assert_eq!(parent.answered(), None);
     }
 
     /// The last byte of the address of each step, and its purpose, in order.

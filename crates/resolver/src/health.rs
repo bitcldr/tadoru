@@ -96,6 +96,42 @@ pub struct Order {
     /// The probe this resolution claimed, a question of the server's own that goes out before the
     /// client's.
     pub probe: Option<Probe>,
+    /// Whether the first of `upstreams` was chosen to take a sample: a turn of exploration, or an
+    /// upstream with no sample yet. A race sends it alone, so no other upstream wins and drops it
+    /// before its sample (`11-console-parity/05-resolver-and-forwarders.md`, "The pair, and fresh
+    /// samples"). Read from the [`Choice`] of the call that chose, never worked out again after it.
+    pub sampling: bool,
+}
+
+/// Why [`UpstreamHealth::choose_among`] chose its upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// One open upstream, which has a sample, or none open at all. Nothing was compared and no
+    /// counter moved.
+    Only,
+    /// The first open upstream with no sample, chosen before any comparison, even where it is the
+    /// only one open. No counter moved.
+    Unknown,
+    /// The fastest, at its share of the turns. `choices` moved by one.
+    Fastest,
+    /// Another upstream, at a turn of exploration. `choices` and `explores` moved by one each.
+    Explore,
+}
+
+impl Reason {
+    /// Whether the upstream was chosen to take a sample.
+    const fn samples(self) -> bool {
+        matches!(self, Self::Unknown | Self::Explore)
+    }
+}
+
+/// The upstream that [`UpstreamHealth::choose_among`] chose, and why. One call answers both, after
+/// it moved its counters once, so another question that chooses at the same moment cannot change
+/// the reason of this one (review RACE-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice {
+    pub(crate) index: usize,
+    pub(crate) reason: Reason,
 }
 
 impl UpstreamHealth {
@@ -133,6 +169,13 @@ impl UpstreamHealth {
     /// The route the log lines and the counter of a rest name.
     pub fn route(&self) -> &str {
         &self.route
+    }
+
+    /// Set the counter of turns to `turn`, so a test of a race picks a turn of the fastest or of
+    /// exploration.
+    #[cfg(test)]
+    pub(crate) fn set_turn(&self, turn: u64) {
+        self.choices.store(turn, Ordering::Relaxed);
     }
 
     /// Put `rest` in the word of `upstream`, so a test starts from a rest that is over without
@@ -179,26 +222,47 @@ impl UpstreamHealth {
         if upstreams.len() <= 1 || upstreams.len() != self.len() {
             return 0;
         }
-        self.choose_among(&vec![true; self.len()])
+        self.choose_among(&vec![true; self.len()]).index
     }
 
-    /// [`Self::choose`] over the upstreams `open` holds true for, which are at least one.
-    fn choose_among(&self, open: &[bool]) -> usize {
+    /// [`Self::choose`] over the upstreams `open` holds true for, which are at least one, with the
+    /// reason of the choice.
+    fn choose_among(&self, open: &[bool]) -> Choice {
         let open_at = |index: usize| open.get(index).copied().unwrap_or(false);
         let candidates = (0..self.len()).filter(|index| open_at(*index)).count();
         let first_open = (0..self.len()).find(|index| open_at(*index)).unwrap_or(0);
-        if candidates <= 1 {
-            return first_open;
+        let only = Choice {
+            index: first_open,
+            reason: Reason::Only,
+        };
+        // No upstream is open: the caller asked about none, and the first is the answer that
+        // cannot be wrong, with no turn spent.
+        if candidates == 0 {
+            return only;
         }
 
+        // An upstream with no sample comes before any comparison, a lone open one included, so a
+        // race sends it alone and it gets its sample (review ATH-5B-01). No counter moves.
         if let Some(unknown) =
             (0..self.len()).find(|index| open_at(*index) && self.smoothed(*index).is_none())
         {
-            return unknown;
+            return Choice {
+                index: unknown,
+                reason: Reason::Unknown,
+            };
         }
 
+        if candidates == 1 {
+            return only;
+        }
+
+        // Every open upstream has a sample by now, so a fastest exists.
         let Some(fastest) = self.fastest_among(open) else {
-            return first_open;
+            return only;
+        };
+        let fastest_choice = Choice {
+            index: fastest,
+            reason: Reason::Fastest,
         };
 
         // A counter and not a random draw. The share is what matters, and a
@@ -208,7 +272,7 @@ impl UpstreamHealth {
         #[allow(clippy::cast_possible_truncation)]
         let percent = (turn % 100) as u32;
         if percent < FASTEST_PERCENT {
-            return fastest;
+            return fastest_choice;
         }
 
         // The rest, spread evenly over the upstreams that are not the fastest. An upstream at
@@ -223,7 +287,10 @@ impl UpstreamHealth {
         (0..self.len())
             .filter(|index| *index != fastest && open_at(*index))
             .nth(nth)
-            .unwrap_or(fastest)
+            .map_or(fastest_choice, |index| Choice {
+                index,
+                reason: Reason::Explore,
+            })
     }
 
     /// The order of the attempts of one resolution over `upstreams` at `now`, and the probe it
@@ -267,6 +334,9 @@ impl UpstreamHealth {
             return Some(Order {
                 upstreams: rotation(self.choose(upstreams)).collect(),
                 probe: None,
+                // A list of another length is a caller's mistake, and its first upstream is the
+                // order the operator gave, not a sample.
+                sampling: false,
             });
         }
         let at = self.seconds(now);
@@ -282,12 +352,14 @@ impl UpstreamHealth {
                     due.into_iter()
                         .find_map(|index| self.claim(index, now, lease))
                 });
-                let first = self.choose_among(&open);
+                let choice = self.choose_among(&open);
+                let first = choice.index;
                 let mut order: Vec<usize> = rotation(first).filter(|index| open[*index]).collect();
                 order.extend(rotation(first).filter(|index| !open[*index]));
                 return Some(Order {
                     upstreams: order,
                     probe,
+                    sampling: choice.reason.samples(),
                 });
             }
 
@@ -303,6 +375,7 @@ impl UpstreamHealth {
                 return Some(Order {
                     upstreams: Vec::new(),
                     probe: Some(probe.with_route(held)),
+                    sampling: false,
                 });
             }
             // Nothing was left to claim: the rests moved since they were read. The lease of the
@@ -422,7 +495,7 @@ impl UpstreamHealth {
     }
 
     /// One attempt against one upstream, answered or not.
-    fn count(&self, socket: SocketAddr, protocol: &'static str) {
+    pub(crate) fn count(&self, socket: SocketAddr, protocol: &'static str) {
         counter!(
             telemetry::UPSTREAM_CHOSEN,
             "upstream" => socket.to_string(),
@@ -1326,5 +1399,248 @@ mod tests {
         assert_eq!(health.choose(&list), 0);
         health.record(0, 0, address(0), "udp", Duration::from_secs(5));
         assert_eq!(health.choose(&list), 0, "there is nowhere else to go");
+    }
+
+    /// Each choice carries the branch that made it (review RACE-07). Two upstreams with samples,
+    /// the second the fastest: over 100 turns from a counter at 0, the first 90 are `Fastest` on
+    /// it and the last 10 are `Explore` on the other. One upstream open is `Only`, and an open
+    /// upstream with no sample is `Unknown`, ahead of any comparison. Break: read the counter again
+    /// after the choice to name the reason, and turn 89 reads 90 and says `Explore` of the fastest.
+    #[test]
+    fn each_choice_carries_the_branch_that_made_it() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(30));
+        health.record(1, 0, address(1), "udp", Duration::from_millis(10));
+        let both = [true, true, false];
+        let choices: Vec<Choice> = (0..100).map(|_| health.choose_among(&both)).collect();
+        let fastest = Choice {
+            index: 1,
+            reason: Reason::Fastest,
+        };
+        let explore = Choice {
+            index: 0,
+            reason: Reason::Explore,
+        };
+        assert_eq!(choices[..90], [fastest; 90]);
+        assert_eq!(choices[90..], [explore; 10]);
+        assert_eq!(
+            health.choose_among(&[false, true, false]),
+            Choice {
+                index: 1,
+                reason: Reason::Only
+            }
+        );
+        assert_eq!(
+            health.choose_among(&[true, true, true]),
+            Choice {
+                index: 2,
+                reason: Reason::Unknown
+            }
+        );
+    }
+
+    /// Choices made at once on several threads each name their own branch: a `Fastest` choice is
+    /// the fastest upstream, an `Explore` one is not, and the counter gives the shares exactly,
+    /// 900 and 100 of 1000. Break: name the reason from a second read of the counter, and a
+    /// choice of the fastest is named `Explore` where another thread moved the counter between.
+    #[test]
+    fn choices_at_once_each_name_their_own_branch() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        for (n, millis) in [(0u8, 10), (1, 20), (2, 30)] {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(millis),
+            );
+        }
+        let open = [true; 3];
+        let choices: Vec<Choice> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..250)
+                            .map(|_| health.choose_among(&open))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        let mut shares = [0usize; 2];
+        for choice in choices {
+            match choice.reason {
+                Reason::Fastest => {
+                    assert_eq!(choice.index, 0, "{choice:?}");
+                    shares[0] += 1;
+                }
+                Reason::Explore => {
+                    assert_ne!(choice.index, 0, "{choice:?}");
+                    shares[1] += 1;
+                }
+                other => panic!("no such branch here: {other:?}"),
+            }
+        }
+        assert_eq!(shares, [900, 100]);
+    }
+
+    /// An order says it samples where its first upstream was chosen to take a sample, and each
+    /// order says it of its own choice: the one that claims a probe, and the one read again after
+    /// the probe, as `Schedule::start` reads it. Upstream 0 rests and is due its probe, 1 is the
+    /// fastest of the other two. At the turn of the counter 89, the order claims the probe of 0
+    /// and leads with 1, no sample. The order read after it is turn 90, a turn of exploration,
+    /// and leads with 2, a sample. A route with an upstream with no sample samples too, and the
+    /// same route with every sample does not at turn 0. Break: set `sampling` to false in
+    /// `order_seen`.
+    #[test]
+    fn an_order_samples_where_its_own_choice_did() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        for (n, millis) in [(1u8, 10), (2, 30)] {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(millis),
+            );
+        }
+        rested(&health, 0, 0);
+        health.choices.store(89, Ordering::Relaxed);
+        let claimed = health.order(&list, at(&health, 61), LEASE).unwrap();
+        assert_eq!(claimed.probe.map(|probe| probe.upstream), Some(0));
+        assert_eq!((claimed.upstreams[0], claimed.sampling), (1, false));
+        let after = health.order(&list, at(&health, 61), None).unwrap();
+        assert_eq!(after.probe, None);
+        assert_eq!((after.upstreams[0], after.sampling), (2, true));
+
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        health.record(0, 0, address(0), "udp", Duration::from_millis(10));
+        let unknown = health.order(&list, at(&health, 1), None).unwrap();
+        assert_eq!((unknown.upstreams[0], unknown.sampling), (1, true));
+        health.record(1, 0, address(1), "udp", Duration::from_millis(30));
+        let known = health.order(&list, at(&health, 1), None).unwrap();
+        assert_eq!((known.upstreams[0], known.sampling), (0, false));
+    }
+
+    /// A lone open upstream with no sample is `Unknown`, not `Only`, so its order samples and a
+    /// race sends it alone (review ATH-5B-01). No counter moves. Break: return `Only` for one open
+    /// upstream before the check of a sample, as the first version did.
+    #[test]
+    fn a_lone_open_upstream_with_no_sample_is_a_sample() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        assert_eq!(
+            health.choose_among(&[true, false, false]),
+            Choice {
+                index: 0,
+                reason: Reason::Unknown
+            }
+        );
+        rested(&health, 1, 0);
+        rested(&health, 2, 0);
+        let order = health.order(&list, at(&health, 1), None).unwrap();
+        assert_eq!((order.upstreams, order.sampling), (vec![0, 1, 2], true));
+        assert_eq!(health.choices.load(Ordering::Relaxed), 0);
+    }
+
+    /// The order and its `sampling` for every pattern of rests over three upstreams, at the turns
+    /// 0, 89, 90, 99 and 100 of the counter, and how far each order moves the two counters, all
+    /// against literals (review ATH-5B-02). The averages are 10, 20 and 30 ms, so the first open
+    /// upstream by speed is the fastest. A turn of exploration takes the first open upstream that
+    /// is not the fastest, because `explores` starts at 0. Where one upstream is open, nothing is
+    /// compared and no counter moves. Where all three rest, no order may be asked. The last rows
+    /// give upstream 2 no sample: it leads the order, alone open or not, and no counter moves.
+    /// Break: move the `fetch_add` of `choices` above the check of a sample, and the counters of
+    /// the rows of one open upstream and of no sample move.
+    #[test]
+    fn every_pattern_of_rests_gives_its_order_and_moves_its_counters() {
+        // The order, whether it samples, and the moves of `choices` and `explores`.
+        type Expected = Option<(Vec<usize>, bool, (u64, u64))>;
+        let fastest = |order: Vec<usize>| Some((order, false, (1, 0)));
+        let explore = |order: Vec<usize>| Some((order, true, (1, 1)));
+        let only = |order: Vec<usize>| Some((order, false, (0, 0)));
+        let unknown = |order: Vec<usize>| Some((order, true, (0, 0)));
+        // Each row: the upstreams at rest, whether 2 has a sample, and the order at a turn of the
+        // fastest (0, 89, 100) and at a turn of exploration (90, 99).
+        let rows: Vec<(Vec<usize>, bool, Expected, Expected)> = vec![
+            (vec![], true, fastest(vec![0, 1, 2]), explore(vec![1, 2, 0])),
+            (
+                vec![0],
+                true,
+                fastest(vec![1, 2, 0]),
+                explore(vec![2, 1, 0]),
+            ),
+            (
+                vec![1],
+                true,
+                fastest(vec![0, 2, 1]),
+                explore(vec![2, 0, 1]),
+            ),
+            (
+                vec![2],
+                true,
+                fastest(vec![0, 1, 2]),
+                explore(vec![1, 0, 2]),
+            ),
+            (vec![0, 1], true, only(vec![2, 0, 1]), only(vec![2, 0, 1])),
+            (vec![0, 2], true, only(vec![1, 2, 0]), only(vec![1, 2, 0])),
+            (vec![1, 2], true, only(vec![0, 1, 2]), only(vec![0, 1, 2])),
+            (vec![0, 1, 2], true, None, None),
+            (
+                vec![],
+                false,
+                unknown(vec![2, 0, 1]),
+                unknown(vec![2, 0, 1]),
+            ),
+            (
+                vec![0, 1],
+                false,
+                unknown(vec![2, 0, 1]),
+                unknown(vec![2, 0, 1]),
+            ),
+            (
+                vec![1],
+                false,
+                unknown(vec![2, 0, 1]),
+                unknown(vec![2, 0, 1]),
+            ),
+        ];
+        let list = upstreams(3);
+        for (resting, sampled, at_fastest, at_explore) in rows {
+            for turn in [0u64, 89, 90, 99, 100] {
+                let health = UpstreamHealth::new(&list);
+                health.record(0, 0, address(0), "udp", Duration::from_millis(10));
+                health.record(1, 0, address(1), "udp", Duration::from_millis(20));
+                if sampled {
+                    health.record(2, 0, address(2), "udp", Duration::from_millis(30));
+                }
+                for upstream in &resting {
+                    rested(&health, *upstream, 0);
+                }
+                health.choices.store(turn, Ordering::Relaxed);
+                let order = health.order(&list, at(&health, 1), None);
+                let moved = (
+                    health.choices.load(Ordering::Relaxed) - turn,
+                    health.explores.load(Ordering::Relaxed),
+                );
+                let got = order.map(|order| (order.upstreams, order.sampling, moved));
+                let expected = match turn % 100 {
+                    90.. => &at_explore,
+                    _ => &at_fastest,
+                };
+                assert_eq!(
+                    &got, expected,
+                    "rests {resting:?}, a sample of 2 {sampled}, turn {turn}"
+                );
+            }
+        }
     }
 }

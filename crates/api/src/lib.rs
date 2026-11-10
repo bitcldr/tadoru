@@ -31,6 +31,7 @@ pub mod dry_run;
 mod entity_tag;
 pub mod guard;
 pub mod info;
+pub mod list_upload;
 pub mod problem;
 pub mod reference;
 pub mod routes;
@@ -1698,6 +1699,28 @@ mod tests {
                 .expect("the file has properties")
                 .contains_key("zones")
         );
+    }
+
+    /// No two operations of the document share an `operationId`: the console generates one function
+    /// per id, so two equal ids make one route unreachable (found when `read` named both
+    /// `GET /api/info` and `GET /api/blocking/catalog`).
+    #[test]
+    fn every_operation_id_of_the_document_is_unique() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let mut seen = std::collections::BTreeMap::<String, String>::new();
+        for (path, item) in document["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                let Some(id) = operation["operationId"].as_str() else {
+                    continue;
+                };
+                let here = format!("{method} {path}");
+                if let Some(first) = seen.insert(id.to_owned(), here.clone()) {
+                    panic!("operationId {id:?} names {first} and {here}");
+                }
+            }
+        }
+        assert!(seen.len() > 50, "{}", seen.len());
     }
 
     /// The read of `server.toml` holds the rules of transfers, `zones.transfer.allow`, with the
