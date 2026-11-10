@@ -220,6 +220,20 @@ pub struct Sends {
     /// the attempt (`11-console-parity/05-resolver-and-forwarders.md`, "A loser on a shared
     /// connection").
     settled: AtomicBool,
+    /// The budget counted the first query of the exchange already, when a group of the walk took
+    /// it for each of its members ([`Budget::reserve`], [`Sends::holding`]). The first take that
+    /// the allowance lets through uses it, and a `Sends` dropped before that gives it back.
+    reserved: AtomicBool,
+}
+
+impl Drop for Sends {
+    fn drop(&mut self) {
+        if self.reserved.load(Ordering::Relaxed)
+            && let Some(budget) = &self.budget
+        {
+            budget.give_back();
+        }
+    }
 }
 
 impl Default for Sends {
@@ -243,6 +257,7 @@ impl Sends {
             lost_large: AtomicBool::new(false),
             uncut: false,
             settled: AtomicBool::new(false),
+            reserved: AtomicBool::new(false),
         }
     }
 
@@ -267,6 +282,21 @@ impl Sends {
     #[must_use]
     pub fn uncut(mut self, uncut: bool) -> Self {
         self.uncut = uncut;
+        self
+    }
+
+    /// The same, holding one query of `reserved` as its first query, where `reserved` has one
+    /// left. `reserved` is a reservation of the budget that [`Sends::spending`] gave this
+    /// `Sends`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
+    )]
+    #[must_use]
+    pub(crate) fn holding(self, reserved: &mut crate::allowance::Reserved) -> Self {
+        if reserved.take_one() {
+            self.reserved.store(true, Ordering::Relaxed);
+        }
         self
     }
 
@@ -302,6 +332,7 @@ impl Sends {
             return Err(Ceiling::Address);
         }
         if let Some(budget) = &self.budget
+            && !self.reserved.swap(false, Ordering::Relaxed)
             && !budget.take()
         {
             let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
@@ -4736,5 +4767,134 @@ mod tests {
             }
             assert!(changed > 20, "{changed}");
         }
+    }
+}
+
+/// The reservation of the first query of each member of a group of the walk (task 9d1 of
+/// `11-console-parity/05-resolver-and-forwarders.md`, review WG-07).
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod reservation {
+    use super::*;
+
+    /// A reservation takes what the bound has room for, up to what is wanted, at once, and its
+    /// drop gives back each query that nothing took. Breaks: take `wanted` whatever is left (the
+    /// budget passes its bound). Take none where fewer than `wanted` are left. Give nothing back
+    /// at the drop.
+    #[test]
+    fn a_reservation_takes_what_the_budget_holds() {
+        let budget = Budget::new(5);
+        budget.add(2);
+        let all = budget.reserve(5);
+        assert_eq!(all.count(), 3);
+        assert_eq!(budget.left(), 0);
+        let none = budget.reserve(1);
+        assert_eq!(none.count(), 0);
+        drop(none);
+        assert_eq!(budget.left(), 0);
+        drop(all);
+        assert_eq!(budget.left(), 3);
+    }
+
+    /// A guard of three, of which one `Sends` holds one: the drop of the guard gives back two,
+    /// and the drop of the `Sends` with its query unused the third (review 9D1-02). Breaks: give
+    /// back the whole count at the drop of the guard. Take no query from the guard for the
+    /// `Sends`.
+    #[test]
+    fn a_guard_gives_back_what_no_sends_took() {
+        let budget = Budget::new(10);
+        let mut reserved = budget.reserve(3);
+        let held = Sends::within(Allowance::FULL)
+            .spending(&budget)
+            .holding(&mut reserved);
+        assert_eq!(reserved.count(), 2);
+        assert_eq!(budget.left(), 7);
+        drop(reserved);
+        assert_eq!(budget.left(), 9);
+        drop(held);
+        assert_eq!(budget.left(), 10);
+    }
+
+    /// The first query of a `Sends` that holds a reserved query takes no more of the budget. A
+    /// `Sends` with no reservation is refused where the reservation took the last room. A `Sends`
+    /// dropped with its reserved query unused gives it back, and a reserved query taken and
+    /// cancelled before it left goes back too. A later query takes from the budget as before.
+    /// Breaks: take from the budget for the first query whatever it holds (it is refused). Give
+    /// nothing back at the drop of a `Sends` (the budget stays spent).
+    #[test]
+    fn a_reserved_query_is_the_first_query_and_goes_back_unused() {
+        let budget = Budget::new(3);
+        let mut reserved = budget.reserve(2);
+        let used = Sends::within(Allowance::FULL)
+            .spending(&budget)
+            .holding(&mut reserved);
+        let unused = Sends::within(Allowance::FULL)
+            .spending(&budget)
+            .holding(&mut reserved);
+        drop(reserved);
+        let mut first = used
+            .take(UpstreamProtocol::Udp, BoundStep::Initial)
+            .unwrap();
+        first.mark_sent();
+        first.done();
+        assert_eq!(budget.left(), 1);
+        // The query after the first takes the last room, and the next one is refused.
+        let second = used.take(UpstreamProtocol::Tcp, BoundStep::Stream).unwrap();
+        let plain = Sends::within(Allowance::FULL).spending(&budget);
+        assert!(matches!(
+            plain.take(UpstreamProtocol::Udp, BoundStep::Initial),
+            Err(Ceiling::Resolution)
+        ));
+        drop(second);
+        assert_eq!(budget.left(), 1, "a stream taken and not sent goes back");
+        drop(unused);
+        assert_eq!(
+            budget.left(),
+            2,
+            "a reservation that nothing used goes back"
+        );
+        let mut reserved = budget.reserve(1);
+        let cancelled = Sends::within(Allowance::FULL)
+            .spending(&budget)
+            .holding(&mut reserved);
+        let permit = cancelled
+            .take(UpstreamProtocol::Udp, BoundStep::Initial)
+            .unwrap();
+        assert_eq!(budget.left(), 1);
+        drop(permit);
+        drop(cancelled);
+        drop(reserved);
+        assert_eq!(
+            budget.left(),
+            2,
+            "a reserved query cancelled before it left goes back once"
+        );
+    }
+
+    /// A `Sends` that holds a reserved query, whose first take the allowance refuses, keeps its
+    /// reserved query: the budget does not move at the refusal, and the drop gives back exactly
+    /// one (review 9D1-01). Break: use the reserved query before the check of the allowance (it is
+    /// lost, and the drop gives back nothing).
+    #[test]
+    fn a_refused_first_take_keeps_its_reserved_query() {
+        let budget = Budget::new(5);
+        let mut reserved = budget.reserve(1);
+        // An address with no datagram left for the question.
+        let mut spent = Allowance::FULL;
+        while spent.left(UpstreamProtocol::Udp) > 0 {
+            spent = spent.after(Used::one(UpstreamProtocol::Udp));
+        }
+        let refused = Sends::within(spent)
+            .spending(&budget)
+            .holding(&mut reserved);
+        drop(reserved);
+        assert_eq!(budget.left(), 4);
+        assert!(matches!(
+            refused.take(UpstreamProtocol::Udp, BoundStep::Initial),
+            Err(Ceiling::Address)
+        ));
+        assert_eq!(budget.left(), 4);
+        drop(refused);
+        assert_eq!(budget.left(), 5);
     }
 }
