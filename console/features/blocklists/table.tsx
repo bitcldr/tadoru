@@ -1,9 +1,10 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { type ReactNode, useId, useMemo } from "react"
+import { createContext, type ReactNode, use, useEffect, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PhoneLabel } from "@/components/tables/phone-label"
+import { useApi } from "@/contexts/api"
 import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -12,9 +13,12 @@ import {
   countParts,
   fetchedPhrase,
   lastReadTime,
+  nextReadOf,
+  nextReadWait,
   rowLabels,
   type RowLine,
   rowLines,
+  showsNextRead,
   stateInfoKey,
   stateOf,
   type StateWord,
@@ -28,17 +32,19 @@ const STATE_CLASS: Readonly<Record<StateWord["color"], string>> = {
   ochre: "text-ochre",
 }
 
-type ColumnId = "list" | "state" | "rules" | "size" | "lastRead"
+type ColumnId = "list" | "state" | "rules" | "size" | "lastRead" | "nextRead"
 
 // The class of the header and of the cells of each column. On a phone, the
 // header goes, the list takes the first line, and the other parts share the
-// second line.
+// second line. "Next read" is a line of its own under them, and a row with
+// no report has no such line.
 const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> = {
   list: { head: "", cell: "w-full min-w-0 max-md:basis-full" },
   state: { head: "", cell: "whitespace-nowrap" },
   rules: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
   size: { head: "text-right", cell: "text-right whitespace-nowrap tabular-nums max-md:text-left" },
   lastRead: { head: "", cell: "whitespace-nowrap" },
+  nextRead: { head: "", cell: "whitespace-nowrap tabular-nums max-md:basis-full max-md:empty:hidden" },
 }
 
 const features = tableFeatures({})
@@ -52,32 +58,46 @@ const MARK_CLASS: Readonly<Record<Mark, string>> = {
   removed: "border-l-muted-foreground",
 }
 
+// When the answer of the reports came, for each cell of "Next read". It goes
+// through a context, not through the columns, so a new read does not make
+// the columns again: TanStack Table would mount each cell again, and an open
+// tip of any cell would close.
+const ReceivedAt = createContext(0)
+
 // The sources of blocking.toml, in the order of the draft, each with the
 // report of its id. Each source is one row with the lines that apply under
 // it, and "Details" with the counts of its body. A row with no report says
 // "Not read yet", or "State unknown" where the read of the state failed
 // (`stateKnown`). A changed row has a mark at its left edge with its word. On
-// a phone, the header goes and each row stacks its parts. `actions` gives the
+// a phone, the header goes and each row stacks its parts. The column "Next
+// read" shows where the server gives `next_at` (showsNextRead), and
+// `receivedAt` is when the answer of the reports came. `actions` gives the
 // buttons of a row, for an operator and an admin only. The row of `busy`
 // waits for its pass. The row that `refusal` names shows the words of the
 // server under it, and takes the error mark (ADR-040.6).
-export function BlocklistTable({
-  rows,
-  stateKnown,
-  refusal = null,
-  actions,
-  busy = null,
-}: {
+export function BlocklistTable({ receivedAt, ...rest }: TableProps & { receivedAt: number }) {
+  return (
+    <ReceivedAt value={receivedAt}>
+      <Table {...rest} />
+    </ReceivedAt>
+  )
+}
+
+type TableProps = {
   rows: JoinedRow[]
   stateKnown: boolean
   refusal?: SourceRefusal | null
   actions?: (row: JoinedRow) => ReactNode
   busy?: string | null
-}) {
+}
+
+function Table({ rows, stateKnown, refusal = null, actions, busy = null }: TableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   // The id of the name of each source, which its "Details" points to.
   const nameId = useId()
+  const api = useApi()
+  const nextRead = api.kind === "ready" && showsNextRead(api.spec)
   const columns = useMemo(
     () =>
       helper.columns([
@@ -180,8 +200,17 @@ export function BlocklistTable({
             )
           },
         }),
+        ...(nextRead
+          ? [
+              helper.display({
+                id: "nextRead" satisfies ColumnId,
+                header: () => <CodeTip info={t("blocklists.nextReadInfo")}>{t("blocklists.nextRead")}</CodeTip>,
+                cell: ({ row }) => <NextRead source={row.original.report} />,
+              }),
+            ]
+          : []),
       ]),
-    [t, lang, nameId, stateKnown],
+    [t, lang, nameId, stateKnown, nextRead],
   )
   // The key of the console names each row, also a new one (ADR-040.3).
   const table = useTable({ features, columns, data: rows, getRowId: (row) => row.key })
@@ -251,6 +280,30 @@ export function BlocklistTable({
         })}
       </table>
     </div>
+  )
+}
+
+// The time of the next read of a row, or "Soon". A time that passes while
+// the page is open turns to "Soon": the cell sets one timer to the time of
+// the read (nextReadWait), and none once the time has passed. A new report
+// clears the timer and sets its own.
+function NextRead({ source }: { source: SourceReport | null }) {
+  const { t } = useTranslation()
+  const receivedAt = use(ReceivedAt)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const wait = nextReadWait(source, now, receivedAt, Date.now())
+    if (wait === null) return
+    const timer = setTimeout(() => setNow(Date.now()), wait)
+    return () => clearTimeout(timer)
+  }, [source, now, receivedAt])
+  const next = nextReadOf(source, now, receivedAt)
+  if (next === null) return null
+  return (
+    <>
+      <PhoneLabel text={t("blocklists.nextRead")} info={t("blocklists.nextReadInfo")} />
+      {typeof next === "string" ? next : t(next.key, next.values)}
+    </>
   )
 }
 

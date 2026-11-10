@@ -4,7 +4,8 @@
 > page, so the page and this text can change.
 
 The blocklists page shows each blocklist that the server reads, in the order of `blocking.toml`.
-For each list, it shows the state of the list, its rules, its size and its last read. Did the
+For each list, it shows the state of the list, its rules, its size, its last read and its next
+read. Did the
 overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the
 cause. To open the page, click "Blocklists" in the sidebar.
 
@@ -72,6 +73,25 @@ The table has one row for each list:
   - "Unreachable": the server did not reach the address of the list.
   - "Failed": the read failed for another reason.
   - "Not read yet": the server did not read the list yet.
+- "Next read": the date and time when the server reads the list next by its interval, as month-day
+  and hour. The title opens a short description: tap it, click it, or press Enter on it.
+  - The time is an estimate. The server can read the list up to a tenth of the interval later, so
+    that many servers do not ask the publisher at the same moment. After a read that did not reach
+    the address of the list, the time is half a minute later.
+  - A refresh that you ask for, with "Refresh" or "Refresh all", does not move the time of the next
+    read.
+  - "Soon": the server reads the list at its next chance. The page shows it just after a start of
+    the server, while the server reads the list on its own schedule, and just after a change of the
+    list: where it is, what it does, how the server reads it, or its checks. A change of how often
+    the server reads the list keeps the time. The page also shows "Soon" when the time passes while
+    the page is open, because the page does not read again by itself. Click "Read again" to get the
+    new time.
+  - A list that the server did not report has no next read, because "Not read yet" or "State
+    unknown" says why. On a phone, its row then has no line for it.
+  - The time comes from the clock of the server. If the clock of your computer is ahead of it, a
+    time can already be behind your clock when the page reads it. The page then shows the time,
+    not "Soon".
+  - An older server does not give the time, so the page shows no "Next read" column.
 
 ## The lines under a row
 
@@ -109,7 +129,8 @@ but no button that changes them.
 
 - "Refresh" is under each row. Click it to make the server read that list now. The row is gray
   while the server reads the list. When the read is done, the row shows the new state at once.
-  Then the page reads the lists again, and the buttons wait for that read.
+  Then the page reads the lists again, and the buttons wait for that read. A refresh that you ask
+  for, with "Refresh" or "Refresh all", does not move the time of the next read.
   A message then says what the list serves, for example "ours serves 12 rules". If the list
   serves nothing, the message says "far-away serves no rules", with the words of the server. If
   the server refused the new copy, or did not reach its address, the list keeps its old copy. The
@@ -225,7 +246,8 @@ cannot apply twice.
 ## On a phone
 
 On a narrow screen, the page shows no column titles. Each row shows the name and the address of
-the list first. Under them are the state, the rules, the size and the last read. The lines and
+the list first. Under them are the state, the rules, the size and the last read, and then the next
+read on a line of its own. The lines and
 "Details" come after that, and the buttons are at the bottom of the row.
 
 ## When there is nothing to show
