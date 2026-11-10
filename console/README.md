@@ -1,8 +1,8 @@
 # Tadoru Console
 
-The web console of [Tadoru](https://github.com/Tadoru-DNS/tadoru), a DNS (Domain Name System) server
+The web console of [Tadoru](../README.md), a DNS (Domain Name System) server
 for a home network. You use it in a browser to see what the server answers and to change its
-settings.
+settings. The console lives in the `console/` directory of the Tadoru repository, beside the server.
 
 ## Overview
 
@@ -13,13 +13,14 @@ management API. So the console has no database and no server process of its own.
 
 You log in with an account of the server. The role of the account decides what you can do:
 
-- A `viewer` reads every page.
+- A `viewer` reads every page but the accounts.
 - An `operator` also changes the settings and the blocking.
 - An `admin` also manages the accounts.
 
-The console is early, and so is the server. The server does not serve the console yet, because its
-API has no network listener with TLS. Until then, you run the console from its source against a
-local server. [Running the Console from Its Source](manual/local-development.md) has the steps.
+The console is early, and so is the server. A server that you build with the feature `console`
+serves the console on the addresses of `console_listen`, over TLS. [Console and remote API](../manual/console.md)
+says how to turn it on. To work on the console, you run it from its source against a local server.
+[Running the Console from Its Source](manual/local-development.md) has the steps.
 
 ## Features
 
@@ -28,8 +29,9 @@ local server. [Running the Console from Its Source](manual/local-development.md)
 - The query log, with filters by time and by device.
 - The cache of one name and the names below it.
 - A switch that turns the blocking on and off for the whole server.
-- The blocklists and the devices with their groups, as read-only pages.
-- The local zones of the server, as a read-only list.
+- The blocklists and the devices with their groups. An operator or an admin adds and changes them.
+- The local zones of the server. An operator or an admin adds and removes a zone, and changes the records of a zone
+  that the server lets you edit.
 - Forms for the DNS settings and the settings of this node. A save shows the changes first. If
   another person changed the same file, the form keeps your changes on top of theirs.
 - The history of every revision of the settings, with a rollback to an earlier one.
@@ -41,12 +43,16 @@ local server. [Running the Console from Its Source](manual/local-development.md)
 
 The console comes with the Tadoru server, so you do not install it on its own. A release of the
 console is a zip of the build with its SHA-256 sum, for a build of the server to embed.
+[Build and test from source](../manual/building.md#build-with-the-web-console) says how to build
+a server with the console. The published releases are in the old console repository, and the
+server build still reads them from there. The workflow that made them does not run in this
+repository yet, so a tag does not publish a release for now.
 
 ## Build Instructions
 
 The console builds with Node and pnpm, in the versions that `mise.toml` pins.
 [Building and Testing the Console from Its Source](manual/building.md) has the tools, the checks,
-the build and the release. [Running the Console from Its Source](manual/local-development.md) runs
+the build and the release. Run its commands in this folder, `console/`. [Running the Console from Its Source](manual/local-development.md) runs
 the console against a local server while you change it.
 
 ## Documentation
@@ -71,10 +77,8 @@ the console against a local server while you change it.
 | [Running the Console from Its Source](manual/local-development.md)     | Run the console on your computer against a local server             |
 | [Building and Testing the Console from Its Source](manual/building.md) | The tools, the checks, the build and the release                    |
 
-The manual of the server is in
-[the Tadoru repository](https://github.com/Tadoru-DNS/tadoru/blob/main/manual/README.md). Its
-[API Reference](https://github.com/Tadoru-DNS/tadoru/blob/main/manual/api.md) lists every route that
-the console calls.
+The manual of the server is [The Tadoru Manual](../manual/README.md). Its
+[API Reference](../manual/api.md) lists every route that the console calls.
 
 ## Contributing
 

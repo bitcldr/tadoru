@@ -15,11 +15,14 @@ runtime, TLS, QUIC and HTTP.
 
 - Configuration is TOML text that you can edit over SSH. Every change is a revision with an audit trail, and a bad edit
   never takes DNS down.
-- A management API runs on a local socket, with an OpenAPI schema, API tokens and three roles.
+- A management API runs on a local socket, and over TLS on the addresses of `api_listen`, with an OpenAPI schema, API
+  tokens and three roles.
 - A Prometheus metrics endpoint is built in.
 - DHCP (Dynamic Host Configuration Protocol) is planned.
 
 Tadoru is early. There is no release binary and no package yet. You build it from source.
+
+The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
 
 The web site is at [tadorudns.com](https://tadorudns.com). Its source is in
 [tadoru-site](https://github.com/Tadoru-DNS/tadoru-site).
@@ -44,8 +47,7 @@ The web site is at [tadorudns.com](https://tadorudns.com). Its source is in
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: secondary zones, incremental zone transfers, TSIG, DHCP, and a management API on a network
-address.
+Not built yet: secondary zones, incremental zone transfers, TSIG and DHCP.
 
 ## Supported RFCs
 
@@ -61,7 +63,9 @@ example compose file.
 ## Build Instructions
 
 Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](manual/building.md) has the toolchain,
-the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says what each crate holds.
+the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says what each crate holds. The console has
+its own build in `console/`. [Building and Testing the Console from Its Source](console/manual/building.md) has its
+steps.
 
 ## Documentation
 
@@ -74,6 +78,7 @@ the tests, the lints and the fuzz targets. [The crates](manual/crates.md) says w
 | [The command line](manual/cli.md)                      | Every command and flag                                          |
 | [Accounts](manual/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
 | [Console and remote API](manual/console.md)            | The API over TLS for a script on another host, and a proxy      |
+| [Tadoru Console](console/README.md)                    | The web console: what it shows, and how to build it             |
 | [API Reference](manual/api.md)                         | Every route, with a call you can run                            |
 | [Blocking](manual/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
 | [Clients](manual/clients.md)                           | Name a client, and which entry wins                             |

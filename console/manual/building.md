@@ -6,12 +6,16 @@ console against a server while you change it, read
 
 ## What you need
 
-- `mise`, which installs the versions of Node and pnpm that `mise.toml` names.
-- A clone of the console repository.
+- `mise`, which installs the versions of Node and pnpm that `console/mise.toml` names.
+- A clone of the Tadoru repository. The console is its `console/` directory.
+
+Run every command on this page in `console/`, not at the root of the repository. To build the
+server with this console, read
+[Build and test from source](../../manual/building.md#build-with-a-console-you-built-yourself).
 
 ## Install the tools and the packages
 
-Run these commands once, in the folder of the console:
+Run these commands once, in `console/`:
 
 ```bash
 mise install
@@ -20,7 +24,8 @@ pnpm install --frozen-lockfile
 
 ## Run the checks
 
-All five checks must pass before each commit:
+All five checks must pass before each commit. CI does not run them yet, because GitHub runs only
+the workflows in `.github/workflows/` at the root of the repository. For now, run them yourself.
 
 ```bash
 pnpm type-check
@@ -64,13 +69,15 @@ pnpm build
 pnpm release
 ```
 
-`pnpm release` writes the zip of `out/` and its SHA-256 sum to `dist/`. A build of the server pins
-that sum.
+`pnpm release` writes the zip of `out/` and its SHA-256 sum to `dist/`, both in `console/`. A build
+of the server pins that sum.
 
-A tag such as `v0.1.0` on GitHub starts the release workflow. The tag must be the version in
-`package.json`. The workflow runs the checks and builds two times. If the two sums differ, it stops.
-Otherwise, it publishes the zip and its sum. A tag with a suffix, such as `v0.1.0-alpha.1`, makes
-a pre-release.
+The release workflow sits in `console/.github/workflows/release.yml`. GitHub does not run it there,
+so a tag does not publish a console release now. Until the workflow moves to the root, make a
+release with `pnpm release` on your machine. The tags of the console in this repository have the
+prefix `console-`, such as `console-v0.1.0-alpha.2`. The workflow expects a tag such as `v0.1.0`
+that equals the version in `package.json`. It checks and builds two times. If the two sums agree,
+it publishes the zip and its sum.
 
 ## Read the API types again
 

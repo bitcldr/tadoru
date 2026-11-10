@@ -34,6 +34,8 @@ neither one pretends to be the other.
 
 Start at [Install and run](install.md). It ends where [Configuration](configuration.md) begins.
 
+The web console has its own manual, in [Tadoru Console](../console/README.md). It covers each page of the console.
+
 ## What is generated
 
 Some pages are rendered from the code rather than written beside it. `api.md` is one. It comes from the schema document
