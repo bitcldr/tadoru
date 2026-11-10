@@ -2946,7 +2946,7 @@ async fn run(
     // (`02-atomic-list-compilation.md`).
     let refresher = Arc::new(blocklist_sources::Refresher::new(
         Arc::clone(live),
-        manager.roots().clone(),
+        Arc::clone(manager),
         fetcher,
         Arc::clone(compiled),
         Arc::clone(&records),

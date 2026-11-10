@@ -8,6 +8,7 @@
 
 pub mod atomic;
 pub mod blocking;
+pub mod catalog;
 pub mod certificate;
 pub mod changes;
 pub mod check;

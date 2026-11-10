@@ -3104,6 +3104,49 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ## Blocking
 
+### GET /api/blocking/catalog
+
+The known blocklists, in the order that the console shows them.
+
+Role: any role, as the other reads of the blocklists. The table is fixed by the release, and
+`source` is the only field that reads the running revision. The socket proves nobody here.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | array of [`CatalogEntry`](#schema-catalogentry) as `application/json` | Every known list, in the order of the table. `source` names the first source of the running revision with the same address, and is absent where none has it. The scheme and the host count without case, the rest of the address byte for byte. `names` is an estimate of the date `as_of` |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/catalog
+```
+
+```json
+[
+  {
+    "action": "block",
+    "as_of": "2026-09-15",
+    "format": "auto",
+    "homepage": "https://github.com/hagezi/dns-blocklists",
+    "id": "hagezi-pro",
+    "license": "GPL-3.0-only",
+    "names": 224572,
+    "publisher": "HaGeZi",
+    "source": "hagezi-pro",
+    "subtree": true,
+    "title": "HaGeZi's Multi PRO - extended protection (recommended)",
+    "topic": "ads",
+    "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+  }
+]
+```
+
 ### POST /api/blocking/refresh
 
 Read every source now, one after the other, whatever their intervals say.
@@ -3159,6 +3202,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
           "stored": true,
           "succeeded_at": 1789137416
         },
+        "next_at": 1789166216,
         "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
         "state": "ok"
       }
@@ -3235,6 +3279,7 @@ curl -s --unix-socket $S -H "$A" \
       "state": "read",
       "succeeded_at": 1789137416
     },
+    "next_at": 1789166216,
     "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
     "serving": {
       "bytes": 5187248,
@@ -3784,6 +3829,44 @@ What the cache holds at one name, and which labels below it hold something.
 | `stub` | string | no | The apex of the stub zone whose part of the cache holds the name, where a stub routes it. The entries, the denial above and the cut are then those that the walk of the stub stored, which a query of the name reads. Absent for the shared part, and where `store_names` is off, because it is a name the caller did not send. |
 | `tailored` | array of [`TailoredEntry`](#schema-tailoredentry) | yes |  |
 | `totals` | [`CacheTotals`](#schema-cachetotals) | yes |  |
+
+<a id="schema-catalogentry"></a>
+
+### CatalogEntry
+
+One known list.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`SourceAction`](#schema-sourceaction) | yes | Whether the source blocks the names of the list or gives them back. |
+| `as_of` | string | yes | The date of the estimate `names`, `YYYY-MM-DD`. |
+| `format` | [`CatalogFormat`](#schema-catalogformat) | yes | The dialect that the source reads the list as. |
+| `homepage` | string | yes | The page of the project, `https`. |
+| `id` | string | yes | The source id that the console proposes. The operator can change it. |
+| `license` | string | yes | The license of the list: an SPDX identifier where it has one, or its name. |
+| `names` | integer | yes | An estimate of how many names the list held on `as_of`. It is not the size of the list today. |
+| `publisher` | string | yes | Who keeps the list. |
+| `source` | string | no | The id of the first source of the running revision that reads this `url`. The scheme and the host count without case, and the rest of the address byte for byte. Absent where none does. |
+| `subtree` | boolean | yes | Whether a plain name of the list covers the names under it. |
+| `title` | string | yes | The name of the list, as its publisher writes it. |
+| `topic` | [`CatalogTopic`](#schema-catalogtopic) | yes | What the list is for. |
+| `url` | string | yes | The address of the list, `https`. |
+
+<a id="schema-catalogformat"></a>
+
+### CatalogFormat
+
+The dialect that a source reads the list as, the key `format` of a `[[source]]`.
+
+One of `auto`, `abp`.
+
+<a id="schema-catalogtopic"></a>
+
+### CatalogTopic
+
+What a known list is for.
+
+One of `ads`, `privacy`, `security`, `adult`, `gambling`, `social`, `fixes`.
 
 <a id="schema-certificatehealth"></a>
 
@@ -5512,8 +5595,9 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | --- | --- | --- | --- |
 | `action` | [`SourceAction`](#schema-sourceaction) | yes | What its rules do: `block` blocks their names, and `allow` answers them normally whatever a block rule says. `serving.rules` counts the rules of this action. |
 | `id` | string | yes | The id the configuration gave it, which is the `block_list` column of a blocked query's row. |
-| `interval_minutes` | integer | no | How often this source is read, in minutes. The interval the last pass decided on, which is the source's own number, or the file's shortened by what the publisher declares. Not the time left before the next read, and not the half minute a source that did not answer is tried again on. |
+| `interval_minutes` | integer | no | How often this source is read, in minutes. The interval the last pass decided on, which is the source's own number, or the file's shortened by what the publisher declares. Not the time left before the next read, which `next_at` gives, and not the half minute a source that did not answer is tried again on. |
 | `last_attempt` | [`LastAttempt`](#schema-lastattempt) | no | What the last pass over it did, where one has run under the settings it names now. Absent for a source somebody just added and for one whose settings just changed: the pass this server remembers was about the list as it used to be read. |
+| `next_at` | integer | no | When the timer reads this source next, in seconds since the epoch. An estimate. The interval, a tenth longer at most by the jitter, or the half minute after a host that did not answer. Absent until the timer first reads the source after a start, while the source is due now, and at once after a change of its address, its list file, its compile settings or the limits of its gate. A change of `refresh_hours` or `min_refresh_minutes` leaves it, and the new interval counts from the read after it. A refresh that somebody asks for does not move it. It is the clock of this server when the answer is made, plus the time left before the read, so it follows a step of the clock and is never in the past while the read is ahead. |
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
 | `serving` | [`Serving`](#schema-serving) | no | What is answering queries for this source, where anything is. |
 | `state` | [`SourceReportState`](#schema-sourcereportstate) | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |

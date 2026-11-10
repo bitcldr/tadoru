@@ -215,15 +215,22 @@ running, and the log line says which source and why:
 | The log says                            | What happened                                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `leaves this network or it ends`        | The publisher redirected the fetch to an address in your house. A URL you write can name one, and a redirect cannot |
-| `is a symbolic link`                    | A step of a `path` source is a link. Every step is opened one at a time, and a link stops the read                  |
-| `is not a regular file`                 | A `path` source names a directory, a pipe or a device                                                               |
+| `holds no file at`                      | The running revision has no file at the `path` of the source. Add the file, and the watcher takes it as a revision  |
+| `of revision ... does not read`         | The list file in the generation of the running revision is not what the revision recorded. Roll back to a revision that verifies, or restore from a backup |
 | `passed the ... bytes one source holds` | The body passed the limit while it was read, so the read stopped                                                    |
-| `bytes decoded, and one source holds`   | A body already on disk, or a file, that is bigger than this source may be                                           |
+| `bytes decoded, and one source holds`   | A body already on disk, or a list file of the revision, that is bigger than this source may be. The whole body was read |
 | `the fewest this source is allowed`     | The body holds too few rules of its action, block rules or allow rules, to be the list it claims                    |
 | `percent short`                         | The body reads as fewer rules than its own header declares, so something cut it short                               |
 | `the least this source may keep`        | The body lost too many of the rules this source had before                                                          |
 | `and one set is allowed`                | The body compiles to more than one set may hold                                                                     |
 | `did not accept a connection`           | The publisher's server, this machine's own network, or a resolver that is not answering yet                         |
+
+A pass reads the list file of a `path` source from the running revision, so a link or a pipe in the
+config root is a hand edit that the watcher refuses, and the pass keeps the file of the revision.
+Where the server prunes the generation that a long pass read from, the pass keeps nothing for that
+source and reads it again under the revision that runs. With the server stopped and no revision
+yet, `tadoru blocklist refresh` of a source with a `path` says `no revision runs yet`. Start the
+server once: the first start takes the files of the config root as a revision, and reads the list.
 
 A source that is refused keeps whatever it held, and the server keeps answering. That includes
 what it held before a restart, because a compiled list is written to disk when it passes. So a

@@ -51,38 +51,140 @@ pub struct Flushed {
 /// its answer arrives after. So each resolution takes a [`Seen`] at its start, and each write it
 /// makes is dropped where the count moved since.
 ///
-/// A flush moves the count twice. Once before it removes anything, so a write the test lets
-/// through lands before the removal and goes with it. And once after, so a resolution that started
-/// while the removal ran, and read a cut the removal had not reached yet, is dropped too. A
-/// resolution that starts after the flush reads only what the flush left.
+/// A flush runs from [`Flushes::begin`] to the drop of what it returns, and moves the count at both
+/// ends. The first move comes before it removes anything, so a write the test lets through lands
+/// before the removal and goes with it. The second comes after, so a resolution that read the count
+/// while the removal ran is dropped too. A resolution that starts after the flush reads only what
+/// the flush left.
+///
+/// A count read while a flush runs holds nothing (11.05 task 4h). A resolution that starts then can
+/// read a store that the flush has not reached yet, such as a cut of the walk, and write into one
+/// that the flush already passed, such as a chain store, before the second move. That write would
+/// outlive the flush. So a flush also marks itself running, and a read that sees a mark holds
+/// nothing. The count of the flushes that run tells such a read, where the count itself cannot: two
+/// flushes at once leave it even. The chain stores of `resolver` keep the same two counts.
+///
+/// The two looks of a read are two loads, not one snapshot. A read that saw the count of a flush
+/// that runs sees its mark at the later look, or that flush ended in between, and its end moved the
+/// count past what the read saw, which [`Flushes::since`] refuses. The test of every order of the
+/// steps proves this under the `SeqCst` of every load and store here, and under no weaker order.
 ///
 /// Most stores make the test before the write takes their lock. A flush that moves the count and
 /// then passes that store in the moment between the two lets one answer through. The window is one
 /// lock acquisition, and a second flush removes what it let through. The chain store of `resolver`
-/// makes it under the lock of its write, so no flush lets a link through that way. What no store
-/// can tell is a count read while a flush runs: a resolution that starts then can read a store that
-/// the flush has not reached yet, and write into one that it already passed.
+/// makes it under the lock of its write, so no flush lets a link through that way.
 #[derive(Debug, Default)]
-pub struct Flushes(AtomicU64);
+pub struct Flushes {
+    /// How many flushes began or ended.
+    count: AtomicU64,
+    /// How many flushes run now.
+    running: AtomicU64,
+}
 
-/// The count of [`Flushes`] one resolution started under.
+/// The count of [`Flushes`] one resolution started under, and whether a flush ran as it was read.
+/// Two are equal where they read one count in one state, as before task 4h.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Seen(u64);
+pub struct Seen {
+    at: u64,
+    during: bool,
+}
+
+/// One flush of the server, from [`Flushes::begin`] to its drop. The drop moves the count again and
+/// ends the mark, so a removal that unwinds still ends the flush, and the server does not stay
+/// flushing for good.
+#[derive(Debug)]
+#[must_use = "the flush ends where this drops"]
+pub struct Running<'a>(&'a Flushes);
+
+/// One step of the counts of a flush. The orders below are the whole protocol, and the test of
+/// every order runs them step by step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// A flush marks itself running.
+    Mark,
+    /// A flush moves the count.
+    Move,
+    /// A flush ends its mark.
+    Unmark,
+}
+
+/// One step of the read of a [`Seen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Count,
+    Running,
+}
 
 impl Flushes {
+    /// The start of a flush: the mark comes before the move. A read whose look at the count comes
+    /// after the move looks at the mark after it too, and sees it, unless the flush ended between
+    /// the two looks; then the end moved the count again, and `since` refuses the read.
+    const START: &[Part] = &[Part::Mark, Part::Move];
+
+    /// The end of a flush: the move comes before the end of the mark. A read that sees no mark at
+    /// its later look, after this end, either looked at the count after this move, or saw a count
+    /// that this move left behind, which `since` refuses.
+    const END: &[Part] = &[Part::Move, Part::Unmark];
+
+    /// The read: the count, then whether a flush runs, in the opposite order of the start.
+    const READ: [Look; 2] = [Look::Count, Look::Running];
+
     /// The count now, for a resolution that starts.
+    ///
+    /// It runs the looks of `READ` and nothing else, in their order. The test of every order
+    /// drives the same looks, so a read made another way is not the read that the test proves.
     pub fn seen(&self) -> Seen {
-        Seen(self.0.load(Ordering::Acquire))
+        let mut seen = Seen {
+            at: 0,
+            during: false,
+        };
+        for look in Self::READ {
+            self.look(look, &mut seen);
+        }
+        seen
     }
 
-    /// Move the count. A flush calls it before it removes anything and again after.
-    pub fn moved(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
+    /// Begin a flush, before it removes anything. It ends where the value drops, after the last
+    /// removal.
+    ///
+    /// It runs the parts of `START` and nothing else, as the drop runs those of `END`, for the
+    /// reason that [`Flushes::seen`] gives.
+    pub fn begin(&self) -> Running<'_> {
+        for part in Self::START {
+            self.step(*part);
+        }
+        Running(self)
     }
 
-    /// Whether a flush ran since `seen`, so a write of that resolution is dropped.
+    /// Whether a flush ran since `seen`, or ran while it was read, so a write of that resolution is
+    /// dropped.
     pub fn since(&self, seen: Seen) -> bool {
-        self.0.load(Ordering::Acquire) != seen.0
+        seen.during || self.count.load(Ordering::SeqCst) != seen.at
+    }
+
+    fn step(&self, part: Part) {
+        match part {
+            Part::Mark => self.running.fetch_add(1, Ordering::SeqCst),
+            Part::Move => self.count.fetch_add(1, Ordering::SeqCst),
+            Part::Unmark => self.running.fetch_sub(1, Ordering::SeqCst),
+        };
+    }
+
+    fn look(&self, look: Look, seen: &mut Seen) {
+        match look {
+            Look::Count => seen.at = self.count.load(Ordering::SeqCst),
+            Look::Running => seen.during = self.running.load(Ordering::SeqCst) != 0,
+        }
+    }
+}
+
+/// It runs the parts of `Flushes::END` and nothing else, in their order, as the test of every
+/// order drives them.
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        for part in Flushes::END {
+            self.0.step(*part);
+        }
     }
 }
 
@@ -450,27 +552,147 @@ mod tests {
         assert!(last.is_none());
     }
 
-    /// A seen count holds until a flush moves it, and stays moved.
+    /// A seen count holds until a flush begins, and stays moved.
     #[test]
     fn a_flush_moves_what_a_resolution_saw() {
         let flushes = Flushes::default();
         let seen = flushes.seen();
         assert!(!flushes.since(seen));
-        flushes.moved();
+        let running = flushes.begin();
+        assert!(flushes.since(seen), "moved at the begin");
+        drop(running);
         assert!(flushes.since(seen));
         assert!(!flushes.since(flushes.seen()));
     }
 
-    /// A resolution that starts while a flush removes reads the count of the first move, so the
-    /// second move drops it as well, and one that starts after the flush stores.
+    /// A count read between the two moves of a flush does not hold, before the second move too, so
+    /// a write that rests on it is dropped while the flush runs. One read after the flush holds.
+    /// 11.05 task 4h.
     #[test]
-    fn a_resolution_that_starts_during_a_flush_is_dropped() {
+    fn a_read_during_a_flush_does_not_hold() {
         let flushes = Flushes::default();
-        flushes.moved();
+        let running = flushes.begin();
         let during = flushes.seen();
-        flushes.moved();
-        assert!(flushes.since(during));
+        assert!(flushes.since(during), "before the second move");
+        drop(running);
+        assert!(flushes.since(during), "after the flush");
         assert!(!flushes.since(flushes.seen()));
+    }
+
+    /// Two flushes at once: a read after the first ends and before the second ends does not hold,
+    /// though the count is even then, and a read after both holds.
+    #[test]
+    fn a_read_while_two_flushes_run_does_not_hold() {
+        let flushes = Flushes::default();
+        let first = flushes.begin();
+        let second = flushes.begin();
+        drop(first);
+        let between = flushes.seen();
+        assert!(flushes.since(between));
+        drop(second);
+        assert!(flushes.since(between));
+        assert!(!flushes.since(flushes.seen()));
+    }
+
+    /// A removal that unwinds still ends its flush, so the server does not stay flushing.
+    #[test]
+    fn a_flush_that_unwinds_ends() {
+        let flushes = Flushes::default();
+        let unwound = std::panic::catch_unwind(|| {
+            let _running = flushes.begin();
+            panic!("the removal");
+        });
+        assert!(unwound.is_err());
+        assert!(!flushes.since(flushes.seen()));
+    }
+
+    /// Every order of the steps of two flushes and of the read of a count, with a check of the
+    /// count after each step from the read on. The steps of a flush are the two parts of its begin
+    /// (`Flushes::START`), its removal, and the two parts of its end (`Flushes::END`). The read has
+    /// its two looks (`Flushes::READ`). 12! / (5! 5! 2!) orders, 16632, with the protocol as it is.
+    ///
+    /// A count that holds at a check after the removal of a flush was read after that removal, so
+    /// it never saw what the flush removed. And a count read after both flushes end holds.
+    ///
+    /// The steps run on one thread, one after another, so the test holds for the orders that
+    /// `SeqCst` allows, and it would not see a weaker order of the atomics (review FC-C-002).
+    #[test]
+    fn every_order_of_two_flushes_and_a_read() {
+        #[derive(Clone, Copy)]
+        enum Step {
+            Flush(usize),
+            Read,
+        }
+        fn orders(left: [usize; 3], order: &mut Vec<Step>, out: &mut Vec<Vec<Step>>) {
+            if left == [0; 3] {
+                out.push(order.clone());
+                return;
+            }
+            for (at, step) in [(0, Step::Flush(0)), (1, Step::Flush(1)), (2, Step::Read)] {
+                if left[at] > 0 {
+                    let mut fewer = left;
+                    fewer[at] -= 1;
+                    order.push(step);
+                    orders(fewer, order, out);
+                    order.pop();
+                }
+            }
+        }
+        let (start, end) = (Flushes::START.len(), Flushes::END.len());
+        let steps = start + 1 + end;
+        let mut all = Vec::new();
+        orders(
+            [steps, steps, Flushes::READ.len()],
+            &mut Vec::new(),
+            &mut all,
+        );
+        for order in all {
+            let flushes = Flushes::default();
+            let mut seen = Seen {
+                at: 0,
+                during: false,
+            };
+            let mut done = [0_usize; 2];
+            let mut looks = 0;
+            // The index of the first look of the read, and of the removal of each flush.
+            let mut read_at = None;
+            let mut removed_at = [None; 2];
+            for (index, step) in order.iter().enumerate() {
+                match *step {
+                    Step::Flush(flush) => {
+                        let at = done[flush];
+                        match at.checked_sub(start) {
+                            None => flushes.step(Flushes::START[at]),
+                            Some(0) => removed_at[flush] = Some(index),
+                            Some(past) => flushes.step(Flushes::END[past - 1]),
+                        }
+                        done[flush] += 1;
+                    }
+                    Step::Read => {
+                        read_at.get_or_insert(index);
+                        flushes.look(Flushes::READ[looks], &mut seen);
+                        looks += 1;
+                    }
+                }
+                if looks < Flushes::READ.len() || flushes.since(seen) {
+                    continue;
+                }
+                for removed in removed_at.iter().flatten() {
+                    assert!(
+                        read_at.is_some_and(|read| read > *removed),
+                        "a count that holds after a removal was read before it"
+                    );
+                }
+            }
+            let ended = |flush: usize| {
+                order
+                    .iter()
+                    .rposition(|step| matches!(step, Step::Flush(at) if *at == flush))
+            };
+            if read_at > ended(0).max(ended(1)) {
+                assert!(!flushes.since(seen), "a read after both flushes holds");
+            }
+        }
     }
 
     /// A page lists 1 to 1000 labels, and a limit outside that is no page.

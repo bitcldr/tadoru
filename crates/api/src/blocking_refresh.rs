@@ -69,7 +69,7 @@ pub enum SourceRunOutcome {
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, body = RefreshAll, description = "The run went over every source, and this is what each pass did", example = json!({"sources": [{"id": "hagezi-pro", "outcome": "ran", "attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480, "stored": true}, "report": {"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480, "stored": true}}}, {"id": "old-list", "outcome": "removed"}]})),
+        (status = 200, body = RefreshAll, description = "The run went over every source, and this is what each pass did", example = json!({"sources": [{"id": "hagezi-pro", "outcome": "ran", "attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480, "stored": true}, "report": {"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "next_at": 1789166216, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480, "stored": true}}}, {"id": "old-list", "outcome": "removed"}]})),
         (status = 202, body = Problem, content_type = "application/problem+json", description = "The run is taking longer than this request waits (`pass-running`). This request started it, and it carries on"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A pass is already running, so this request started nothing (`pass-running`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did"),
@@ -146,6 +146,7 @@ pub(crate) async fn refresh_all(
         &snapshot.blocking,
         &blocking.held.load(),
         &blocking.records.load(),
+        &blocking.next_reads(),
     );
     drop(snapshot);
     // No entity tag, as for the list of the sources (ADR-099).
@@ -155,19 +156,21 @@ pub(crate) async fn refresh_all(
 /// The answer of a run, with each row read from one snapshot after it.
 ///
 /// `attempt` comes from the run itself and never from a store, so it is this run's record whatever
-/// a later pass wrote. `report` is the row now.
+/// a later pass wrote. `report` is the row now, with the next read of the timer, which the run did
+/// not move.
 fn answered(
     sources: Vec<SourceRefresh>,
     blocking: &config::blocking::Blocking,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
+    next: &blocklist_sources::NextReads,
 ) -> RefreshAll {
     let row = |id: &blocklist::SourceId| {
         blocking
             .sources()
             .iter()
             .find(|source| source.id() == id)
-            .map(|source| report_of(source, held, records))
+            .map(|source| report_of(source, held, records, next.next_at(source, blocking)))
     };
     let sources = sources
         .into_iter()
@@ -211,28 +214,31 @@ mod tests {
     const FILE: &str = "[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n\n\
                         [[source]]\nid = \"b\"\npath = \"blocklists/b.txt\"\n";
 
-    /// A revision whose `blocking.toml` is `text`, with the list of `a` written after it, because
-    /// the change writes the config root out again.
+    /// A revision whose `blocking.toml` is `text`, which holds the list of `a` too, as
+    /// `blocklists/a.txt` and `blocklists/a2.txt`. A pass reads a list file from the revision.
     fn lists(manager: &config::ConfigManager, id: &str, text: &str) {
-        let payload = config::Payload::ReplaceFile {
+        let running = manager.generations().current().unwrap().unwrap();
+        let names: String = (0..200).map(|at| format!("a{at}.example.com\n")).collect();
+        let mut payloads = vec![config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("blocking.toml"),
             content: String::from(text),
-        };
+        }];
+        for file in ["blocklists/a.txt", "blocklists/a2.txt"] {
+            let path = std::path::PathBuf::from(file);
+            if manager.file_of(running, &path).unwrap().is_none() {
+                let content = names.clone();
+                payloads.push(config::Payload::CreateFile { path, content });
+            }
+        }
         let id = config::CommandId::new(id).unwrap();
         let origin = tadoru_core::ChangeOrigin::Filesystem;
         let command = config::Command {
             id,
             origin,
             revision: None,
-            payload,
+            payload: config::Payload::Batch(payloads),
         };
         manager.submit(command, 200).unwrap();
-        let lists = manager.roots().config.path.join("blocklists");
-        std::fs::create_dir_all(&lists).unwrap();
-        let names: String = (0..200).map(|at| format!("a{at}.example.com\n")).collect();
-        for file in ["a.txt", "a2.txt"] {
-            std::fs::write(lists.join(file), &names).unwrap();
-        }
     }
 
     /// The state of a running server whose blocklists a real `Refresher` keeps, with the guard of
@@ -241,7 +247,17 @@ mod tests {
         state: &mut ApiState,
         manager: &config::ConfigManager,
     ) -> Arc<blocklist_sources::Passing> {
-        lists(manager, "lists", FILE);
+        refreshing_with(state, manager, FILE, None)
+    }
+
+    /// The same, with `text` as `blocking.toml` and `fetcher` for the sources with a URL.
+    fn refreshing_with(
+        state: &mut ApiState,
+        manager: &config::ConfigManager,
+        text: &str,
+        fetcher: Option<blocklist_sources::Fetcher>,
+    ) -> Arc<blocklist_sources::Passing> {
+        lists(manager, "lists", text);
         let passing = Arc::new(blocklist_sources::Passing::new());
         let held = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
         let records = Arc::new(arc_swap::ArcSwap::from_pointee(
@@ -249,8 +265,8 @@ mod tests {
         ));
         let refresher = blocklist_sources::Refresher::new(
             Arc::clone(&state.live),
-            manager.roots().clone(),
-            None,
+            Arc::clone(&state.config),
+            fetcher,
             Arc::clone(&held),
             Arc::clone(&records),
             Arc::clone(&passing),
@@ -574,5 +590,98 @@ mod tests {
         assert!(runs[0].get("report").is_none(), "{body}");
         assert!(runs[0].get("attempt").is_none(), "{body}");
         assert_eq!(runs[1]["outcome"], "ran", "{body}");
+    }
+
+    /// `next_at` in the rows. None before the first sweep. While the sweep is held before `down`,
+    /// `a` gives its interval within the jitter. Then `down`, whose host refuses the connection,
+    /// gives the half minute of the retry. The `report` of a refresh of every source, the answer
+    /// of a refresh of one source and the list after both give the same numbers within a second,
+    /// because they move no deadline. Break: publish no deadline as the sweep sets it, give no
+    /// `next_at` in `report_of` from one of the three routes, or move a deadline in a refresh
+    /// somebody asks for.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn the_rows_give_the_next_read_of_the_timer() {
+        let (_dir, mut state, manager, _token) = crate::testing::served();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let text = format!(
+            "[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n\n\
+             [[source]]\nid = \"down\"\nurl = \"https://localhost:{port}/list.txt\"\n"
+        );
+        // A fetcher with the store of this machine, where it has one. Without it the pass over
+        // `down` is unreachable too, with another reason.
+        let fetcher = blocklist_sources::Fetcher::new("test").ok();
+        let passing = refreshing_with(&mut state, &manager, &text, fetcher);
+        let blocking = state.blocking.clone().unwrap();
+        let refresher = blocking.refresher.clone().unwrap();
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        refresher.sweep_waits_at(id("down"), Arc::clone(&entered), Arc::clone(&gate));
+        let router = crate::testing::router(state, crate::Door::Api);
+
+        let (_, _, before) = ask(&router, "GET", "/api/blocking/sources").await;
+        assert!(before[0].get("next_at").is_none(), "{before}");
+        assert!(before[1].get("next_at").is_none(), "{before}");
+
+        let started = now_seconds();
+        let timer = tokio::spawn(blocklist_sources::keep_current(
+            refresher,
+            std::collections::BTreeMap::new(),
+        ));
+        within(entered.acquire()).await.unwrap().forget();
+        let parked = now_seconds();
+        let (_, _, list) = ask(&router, "GET", "/api/blocking/sources").await;
+        let every = list[0]["interval_minutes"].as_i64().unwrap() * 60;
+        let at = list[0]["next_at"]
+            .as_i64()
+            .expect("a next read while the sweep is parked");
+        assert!(
+            at >= started + every && at <= parked + every + every / 10 + 1,
+            "{list}"
+        );
+        assert!(list[1].get("next_at").is_none(), "{list}");
+
+        gate.add_permits(1);
+        let released = now_seconds();
+        // The end of the sweep, which frees the pass for the refreshes below.
+        within(async {
+            while blocking.records.load().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        drop(within(passing.hold()).await);
+        let swept = now_seconds();
+        let (_, _, list) = ask(&router, "GET", "/api/blocking/sources").await;
+        assert_eq!(list[1]["last_attempt"]["state"], "unreachable", "{list}");
+        let retry = list[1]["next_at"].as_i64().unwrap();
+        assert!(retry >= released + 30 && retry <= swept + 33 + 1, "{list}");
+
+        // Within a second: each answer reads the deadline against the clock of its own read.
+        let near = |shown: &serde_json::Value, wanted: i64| {
+            shown
+                .as_i64()
+                .is_some_and(|shown| shown.abs_diff(wanted) <= 1)
+        };
+        let (status, _, body) = ask(&router, "POST", "/api/blocking/refresh").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(near(&body["sources"][0]["report"]["next_at"], at), "{body}");
+        assert!(
+            near(&body["sources"][1]["report"]["next_at"], retry),
+            "{body}"
+        );
+        let (status, _, row) = ask(&router, "POST", "/api/blocking/sources/a/refresh").await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert!(near(&row["next_at"], at), "{row}");
+        let (_, _, after) = ask(&router, "GET", "/api/blocking/sources").await;
+        assert!(near(&after[0]["next_at"], at), "{after}");
+        assert!(near(&after[1]["next_at"], retry), "{after}");
+        timer.abort();
     }
 }

@@ -97,6 +97,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
+        .route("/blocking/catalog", get(crate::catalog::read))
         .route("/blocking/sources", get(blocking_sources))
         .route(
             "/blocking/sources/{id}/refresh",
@@ -184,6 +185,7 @@ pub const PATHS: &[&str] = &[
     "/api/stats/top",
     "/api/stats/top-blocked",
     "/api/stats/latency",
+    "/api/blocking/catalog",
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
@@ -1090,10 +1092,22 @@ pub struct SourceReport {
     /// How often this source is read, in minutes.
     ///
     /// The interval the last pass decided on, which is the source's own number, or the file's
-    /// shortened by what the publisher declares. Not the time left before the next read, and not the
-    /// half minute a source that did not answer is tried again on.
+    /// shortened by what the publisher declares. Not the time left before the next read, which
+    /// `next_at` gives, and not the half minute a source that did not answer is tried again on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval_minutes: Option<u32>,
+    /// When the timer reads this source next, in seconds since the epoch. An estimate.
+    ///
+    /// The interval, a tenth longer at most by the jitter, or the half minute after a host that did
+    /// not answer. Absent until the timer first reads the source after a start, while the source is
+    /// due now, and at once after a change of its address, its list file, its compile settings or
+    /// the limits of its gate. A change of `refresh_hours` or `min_refresh_minutes` leaves it, and
+    /// the new interval counts from the read after it. A refresh that somebody asks for does not
+    /// move it. It is the clock of this server when the answer is made, plus the time left before
+    /// the read, so it follows a step of the clock and is never in the past while the read is
+    /// ahead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
 }
 
 /// The set of one source that is answering queries.
@@ -1226,7 +1240,7 @@ pub struct UnreadCounts {
     path = "/api/blocking/sources",
     tag = "blocking",
     responses(
-        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
+        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "next_at": 1789166216, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
         (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
         (status = 503, body = Problem, description = "Nothing keeps the lists current, so there is nothing to report"),
     ),
@@ -1261,11 +1275,15 @@ async fn blocking_sources(
     let snapshot = state.live.snapshot();
     let held = running.held.load();
     let records = running.records.load();
+    let next = running.next_reads();
     let reports: Vec<SourceReport> = snapshot
         .blocking
         .sources()
         .iter()
-        .map(|source| report_of(source, &held, &records))
+        .map(|source| {
+            let next_at = next.next_at(source, &snapshot.blocking);
+            report_of(source, &held, &records, next_at)
+        })
         .collect();
     drop(records);
     drop(held);
@@ -1276,7 +1294,8 @@ async fn blocking_sources(
     Json(reports).into_response()
 }
 
-/// One source's row, from what is serving and what the last pass did.
+/// One source's row, from what is serving, what the last pass did, and `next_at`, the next read
+/// that the caller took from `NextReads::next_at` under the same snapshot as `source`.
 ///
 /// Every route that answers a row uses this, so a refresh and the list cannot drift about what a
 /// field means.
@@ -1284,6 +1303,7 @@ pub(crate) fn report_of(
     source: &config::blocking::Source,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
+    next_at: Option<i64>,
 ) -> SourceReport {
     let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
     let serving = held.get(&key);
@@ -1335,6 +1355,7 @@ pub(crate) fn report_of(
         }),
         last_attempt: last.map(last_attempt_of),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
+        next_at,
     }
 }
 
@@ -1651,7 +1672,13 @@ async fn pass_over_one(
         ))
         .into_response();
     };
-    let report = report_of(source, &blocking.held.load(), &blocking.records.load());
+    let next_at = blocking.next_reads().next_at(source, &snapshot.blocking);
+    let report = report_of(
+        source,
+        &blocking.held.load(),
+        &blocking.records.load(),
+        next_at,
+    );
     drop(snapshot);
     // No entity tag, as for the list of the sources (ADR-099).
     Json(report).into_response()
@@ -7520,6 +7547,7 @@ pub(crate) fn now_seconds() -> i64 {
 #[openapi(
     paths(
         health,
+        crate::catalog::read,
         blocking_sources,
         refresh_blocklist_source,
         crate::blocking_refresh::refresh_all,
@@ -7637,6 +7665,9 @@ pub(crate) fn now_seconds() -> i64 {
         QueryStepProtocol,
         QueryStepPurpose,
         crate::info::Info,
+        crate::catalog::CatalogEntry,
+        crate::catalog::CatalogTopic,
+        crate::catalog::CatalogFormat,
         crate::search::Search,
         crate::search::SearchRule,
         crate::search::SearchMatch,
@@ -8571,7 +8602,7 @@ mod tests {
         }));
         let records = blocklist::record::Records::new();
 
-        let row = report_of(source, &held, &records);
+        let row = report_of(source, &held, &records, None);
         assert_eq!(row.action, SourceAction::Allow);
         assert_eq!(row.state, SourceReportState::Ok);
         assert_eq!(row.serving.as_ref().map(|serving| serving.rules), Some(2));
@@ -8630,11 +8661,11 @@ mod tests {
             ));
         let records = blocklist::record::Records::new();
 
-        let mixed = report_of(&sources[0], &held, &records);
+        let mixed = report_of(&sources[0], &held, &records, None);
         assert_eq!(mixed.action, SourceAction::Block);
         assert_eq!(mixed.state, SourceReportState::Ok);
         assert_eq!(mixed.serving.as_ref().map(|serving| serving.rules), Some(2));
-        let exceptions = report_of(&sources[1], &held, &records);
+        let exceptions = report_of(&sources[1], &held, &records, None);
         assert_eq!(exceptions.action, SourceAction::Block);
         assert_eq!(
             exceptions.serving.as_ref().map(|serving| serving.rules),

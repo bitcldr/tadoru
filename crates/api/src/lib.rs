@@ -23,6 +23,7 @@
 pub mod auth;
 pub mod blocking_refresh;
 pub mod cache;
+pub mod catalog;
 #[cfg(any(feature = "console", test))]
 pub mod console;
 pub mod difference;
@@ -237,6 +238,15 @@ impl Blocking {
     #[must_use]
     pub fn refreshing(&self) -> bool {
         self.refreshing.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// When the timer reads each source next, as the refresh task last set it. Empty where no
+    /// refresher is wired, so no row gives a time that nothing keeps.
+    #[must_use]
+    pub fn next_reads(&self) -> Arc<blocklist_sources::NextReads> {
+        self.refresher
+            .as_ref()
+            .map_or_else(Arc::default, |refresher| refresher.next_reads())
     }
 }
 

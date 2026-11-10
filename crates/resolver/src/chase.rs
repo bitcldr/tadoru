@@ -2497,15 +2497,11 @@ mod tests {
                     let Some(counted) = flushed.filter(|_| *asked == barrier) else {
                         return;
                     };
-                    if counted {
-                        flushes.moved();
-                    }
+                    let running = counted.then(|| flushes.begin());
                     world
                         .chain
                         .flush(&tadoru_core::cached::Flush::Below(name("example")));
-                    if counted {
-                        flushes.moved();
-                    }
+                    drop(running);
                     put(secure);
                     crossed = true;
                 },
@@ -3079,7 +3075,7 @@ mod tests {
         let world = World::new();
         let flushes = tadoru_core::Flushes::default();
         let seen = flushes.seen();
-        flushes.moved();
+        drop(flushes.begin());
         let reply = www(&world);
         let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
         let lookup = |_: &Name<'_>| &world.chain;

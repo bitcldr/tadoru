@@ -31,10 +31,11 @@ use crate::dot::Dot;
 use crate::edns_marks::EdnsMarks;
 use crate::error::UpstreamError;
 use crate::offer::Offer;
+use crate::payload_marks::PayloadMarks;
 use crate::ports::{PortSet, TRIES};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
-    CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, PAYLOAD_FALLBACKS, TCP_FALLBACKS,
+    CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, PAYLOAD_FALLBACKS, PAYLOAD_MARKS, TCP_FALLBACKS,
     UNRANDOMISED_RETRIES, UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES,
     UPSTREAM_QUERIES,
 };
@@ -208,6 +209,12 @@ pub struct Sends {
     /// A datagram of the exchange with an OPT record that offered more than 1232 got no reply,
     /// which [`Exchange::lost_large`] reports.
     lost_large: AtomicBool,
+    /// The deadline of the exchange is a whole timeout of the client from its send, so a datagram
+    /// that waits until it heard nothing for that long. Only such a loss marks its server in the
+    /// [`PayloadMarks`] of the client: a wait that the deadline of the question cut short says
+    /// nothing about the path (decision 433). False unless the caller that chose the deadline says
+    /// so.
+    uncut: bool,
 }
 
 impl Default for Sends {
@@ -229,6 +236,7 @@ impl Sends {
             heard: AtomicBool::new(false),
             offer: Offer::default(),
             lost_large: AtomicBool::new(false),
+            uncut: false,
         }
     }
 
@@ -245,6 +253,14 @@ impl Sends {
     #[must_use]
     pub fn offering(mut self, offer: &Offer) -> Self {
         self.offer = offer.clone();
+        self
+    }
+
+    /// The same, where `uncut` says that the deadline the caller gives the exchange is a whole
+    /// timeout of the client from now, which no deadline of the question cut short.
+    #[must_use]
+    pub fn uncut(mut self, uncut: bool) -> Self {
+        self.uncut = uncut;
         self
     }
 
@@ -523,6 +539,10 @@ pub struct UpstreamClient {
     /// client keeps no such memory. The pipeline gives the forwarding clients one table for the
     /// life of its service. The walk's client has none.
     edns_marks: Option<std::sync::Arc<EdnsMarks>>,
+    /// The servers that lost a large datagram, by address and port, or `None` where this client
+    /// keeps no such memory. The pipeline gives the forwarding clients and the walk's client one
+    /// table for the life of its service (`11-console-parity/06-transport-settings.md`, task 9f).
+    payload_marks: Option<std::sync::Arc<PayloadMarks>>,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -567,6 +587,7 @@ impl UpstreamClient {
             sources: std::sync::Arc::from([]),
             encrypted: None,
             edns_marks: None,
+            payload_marks: None,
         }
     }
 
@@ -575,6 +596,15 @@ impl UpstreamClient {
     #[must_use]
     pub fn with_edns_marks(mut self, marks: std::sync::Arc<EdnsMarks>) -> Self {
         self.edns_marks = Some(marks);
+        self
+    }
+
+    /// Offer at most 1232 bytes to a server that lost a datagram that offered more, for a minute
+    /// after the loss, reading and writing `marks` (`11-console-parity/06-transport-settings.md`,
+    /// task 9f). Only a datagram of plain DNS reads or writes them.
+    #[must_use]
+    pub fn with_payload_marks(mut self, marks: std::sync::Arc<PayloadMarks>) -> Self {
+        self.payload_marks = Some(marks);
         self
     }
 
@@ -743,8 +773,8 @@ impl UpstreamClient {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) const fn payload_size_for_test(&self) -> u16 {
+    /// What this client offers in the OPT record of each query, before any fallback.
+    pub const fn payload_size(&self) -> u16 {
         self.payload_size
     }
 
@@ -1281,17 +1311,44 @@ impl UpstreamClient {
                     Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
                 // The datagram offers what the question offers now: 1232 at most, once a datagram
-                // of it that offered more was lost (RFC 6891 section 6.2.5). The stream after a
-                // truncated reply keeps the size of the client, because a stream is not fragmented.
-                let marked = self.marked(sending, request, protocol, address.socket());
+                // of it that offered more was lost (RFC 6891 section 6.2.5), and 1232 at most to a
+                // server that lost one in the last minute (task 9f). The stream after a truncated
+                // reply keeps the size of the client, because a stream is not fragmented.
+                let target = address.socket();
+                let marked = self.marked(sending, request, protocol, target);
+                let size = match &self.payload_marks {
+                    Some(marks)
+                        if marked.edns && marks.smaller(target, std::time::Instant::now()) =>
+                    {
+                        marked.payload_size.min(Offer::FALLBACK)
+                    }
+                    Some(_) | None => marked.payload_size,
+                };
                 let datagram = Sending {
-                    payload_size: sends.offer.size_for(marked.payload_size),
+                    payload_size: sends.offer.size_for(size),
                     ..marked
                 };
                 let reply = self
                     .query_udp(request, address, deadline, datagram, randomise, &mut permit)
                     .await;
                 permit.done();
+                // A reply longer than one packet of 1500 bytes carries came through the path in
+                // fragments, so its server loses its mark: what arrived counts, not what its OPT
+                // record says (decision 436).
+                let reply = reply.map(|(answer, length)| {
+                    if PayloadMarks::proves_fragments(target, length)
+                        && let Some(marks) = &self.payload_marks
+                        && marks.forget(target)
+                    {
+                        tracing::debug!(
+                            server = %target,
+                            length,
+                            "a server that lost a large datagram sent one in fragments, so it is \
+                             offered the setting again"
+                        );
+                    }
+                    answer
+                });
                 sends.hear(&reply);
                 match reply {
                     Err(error) => {
@@ -1309,10 +1366,26 @@ impl UpstreamClient {
                         if lost && sends.offer.lost(datagram.payload_size) {
                             counter!(PAYLOAD_FALLBACKS).increment(1);
                             tracing::debug!(
-                                server = %address.socket(),
+                                server = %target,
                                 offered = datagram.payload_size,
                                 "a query that offered more than 1232 bytes got no reply, so the \
                                  next queries of its question offer 1232"
+                            );
+                        }
+                        // Each server whose own datagram was lost is marked, not only the one
+                        // whose loss started the fallback of the question. Only where the wait ran
+                        // the whole timeout that the caller chose (decision 433).
+                        if lost
+                            && sends.uncut
+                            && let Some(marks) = &self.payload_marks
+                            && marks.mark(target, std::time::Instant::now(), self.payload_size)
+                        {
+                            counter!(PAYLOAD_MARKS).increment(1);
+                            tracing::debug!(
+                                server = %target,
+                                offered = datagram.payload_size,
+                                "a server lost a query that offered more than 1232 bytes, so it \
+                                 is offered 1232 for a minute"
                             );
                         }
                         carrying(Exchange::of(Err(error)), datagram)
@@ -1434,7 +1507,7 @@ impl UpstreamClient {
         sending: Sending,
         randomise: bool,
         permit: &mut SendPermit<'_>,
-    ) -> Result<Message<'static>, UpstreamError> {
+    ) -> Result<(Message<'static>, usize), UpstreamError> {
         let target = address.socket();
         let _place = self.sockets.acquire()?;
         let socket = bind_ephemeral(target, self.local()).await?;
@@ -1479,7 +1552,7 @@ impl UpstreamClient {
                 read = socket.recv(&mut buffer) => {
                     let len = read.map_err(|source| socket_error(target, source))?;
                     match read_reply(&mut buffer[..len], id, &request.question, &outbound, randomise) {
-                        Read::Reply(reply) => return Ok(reply),
+                        Read::Reply(reply) => return Ok((reply, len)),
                         // Every attribute but the case, which ends this attempt rather than the
                         // wait for another datagram: the server is what has to change.
                         Read::CaseMismatch => {
@@ -2014,6 +2087,10 @@ pub(crate) fn socket_error(address: SocketAddr, source: std::io::Error) -> Upstr
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod fallback;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod memory;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -3617,7 +3694,7 @@ mod tests {
         let ceiling = u16::try_from(MAX_DATAGRAM).unwrap();
         for asked in [0u16, 128, 512, 1232, 4096, 8192, u16::MAX] {
             let client = UpstreamClient::new().with_payload_size(asked);
-            let advertised = client.payload_size_for_test();
+            let advertised = client.payload_size();
             assert!(
                 advertised <= ceiling,
                 "advertised {advertised} but only read {ceiling}"
@@ -3629,9 +3706,7 @@ mod tests {
         }
         // And an ordinary value is left alone.
         assert_eq!(
-            UpstreamClient::new()
-                .with_payload_size(1232)
-                .payload_size_for_test(),
+            UpstreamClient::new().with_payload_size(1232).payload_size(),
             1232
         );
     }

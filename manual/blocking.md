@@ -43,7 +43,11 @@ answers with `location:` pointing at an address in your house gets the fetch sto
 log says which address. That request would be one this server makes for somebody else, with
 the reply going nowhere they can read it.
 
-A `path` is opened one directory at a time, and a symbolic link at any step stops the read.
+A pass reads the list file of a `path` from the running revision, not from the config root. So a
+pass serves the bytes that the revision recorded, and a hand edit of the file serves only once the
+watcher takes it as a revision. An edit that the watcher refuses is not served, and the list keeps
+the file of the revision. A revision that changes the file makes the source due at once, so the pass
+that the revision starts reads the new file. The old list serves until the new one is compiled.
 Write the path in the case of the file: where the file is `blocklists/home.txt`, the path
 `blocklists/Home.txt` is refused. A list can hold bytes that are not UTF-8, such as a list in
 Latin-1, and each line with such a byte counts as an invalid line.
@@ -430,7 +434,7 @@ reads the file of the revision. Three cases put such a source in `empty` after a
 
 - The server stopped after a revision changed the file, and before a pass read it.
 - A rollback took an older file back.
-- A pass read a hand edit of the file, and no revision took that edit.
+- An older build of the server read a hand edit of the file, and no revision took that edit.
 
 The first pass reads the file again at once, with no request to the network.
 
@@ -455,8 +459,16 @@ Each row has three parts. `serving` is the set answering queries now: its rules,
 hold, when the body it came from arrived, and the six counts of that body. `last_attempt` is what the
 last pass did: what it ended as, when, when the source itself last answered, the numbers a gate
 refused it with, and the checksum of the refused body. `interval_minutes` is how often the list is
-read. `state` is `ok` while it is serving, `refused` where a gate refused the body it read, and
-`empty` for every other way of serving nothing. [API Reference](api.md) has every field.
+read, and `next_at` is when the server reads it next on its own schedule, in seconds since 1970.
+`next_at` holds the jitter, and it is half a minute away after a host that did not answer. It is
+absent until the schedule first reads the list after a start, while the list is due now, and as soon
+as you change the list's address, its file, its compile settings or the limits of its gate, because
+the old time was for the list as it was. A change of `refresh_hours` or `min_refresh_minutes` leaves
+it as it was, and the new interval counts from the read after it. A refresh that you ask for leaves
+it as it was too. It is an estimate, worked out from the clock of the machine when you ask, so it
+follows the clock if the clock jumps, and it is never in the past while the read is still ahead. `state` is `ok` while it is serving, `refused` where a gate refused
+the body it read, and `empty` for every other way of serving nothing. [API Reference](api.md) has
+every field.
 
 The file itself, as the server runs it:
 
@@ -562,6 +574,26 @@ in a moment.
 
 A viewer can read the file, and only an operator or an admin can change or check it. On the machine,
 the server's own user and root do both with no token.
+
+## The lists that the server knows
+
+The server carries a short table of published lists, so you do not have to look up an address.
+It is built into the server and changes with a release. Asking for it fetches nothing. `$API` is the address of the API and `$TOKEN` is a token of any role (see [Accounts](accounts.md)):
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$API/api/blocking/catalog" | jq '.[] | {id, title, topic, source}'
+```
+
+Each entry gives the `id` that the console proposes for the source, the `title` and the
+`publisher`, the `url` of the list and the `homepage` of the project, its `license`, a one-word
+`topic` (`ads`, `privacy`, `security`, `adult`, `gambling`, `social` or `fixes`), and the `action`,
+`format` and `subtree` that the source takes. `names` is an estimate of how many names the list held
+on the day `as_of`. It is not the size of the list today. An entry that the running revision already
+reads has a `source`: the id of the first source with the same address, which may not be the `id`
+that the entry proposes. An entry that no source reads has no `source`. Any role can read it. The match of the address ignores the case of the scheme and the host, and takes
+the rest byte for byte. The route is on the socket too, but the word of the socket does not count
+here: a token or a session is needed.
 
 ## Reading a list now, and taking one this server refused
 

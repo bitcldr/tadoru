@@ -793,16 +793,32 @@ When a UDP query that offered more than 1232 bytes gets no answer within its tim
 UDP query of the same client question offers at most 1232 bytes, to that server and to the next,
 and to the servers that the check of its DNSSEC chain asks. A larger answer then comes back cut, and this server asks again over TCP. So the question costs
 one timeout, 2 seconds of its 3, and it still resolves where the rest of the time holds a query
-and a TCP exchange. Where a server is down and is the only address of its zone, the walk asks it
-once more at 1232, the deadline cuts that wait, and the zone is not marked as failing, so each
-question to that zone waits the whole deadline. At 1232 or less, the zone is marked as failing
-after one timeout, and later questions to it fail at once for about a minute. A path that loses even 1232 bytes gets no answer that way: the server does not
-try 512. Queries over TCP and the encrypted transports keep the setting, because a stream is not
-fragmented, and a setting below 1232 stays as it is. The next question starts again at the
-setting. These start at the setting too: the check of a DNS-01 challenge, the refresh of a stub
-that learns its servers, which ask one query at a time, and the part of an alias chain that
-crosses to another route. `dns_upstream_payload_fallbacks_total` counts each start of the
-fallback, and says nothing of whether a later query was sent or answered. Raise the value only
+and a TCP exchange. Where that query waited its whole timeout, and the deadline of the question
+did not cut it short, this server also remembers the server it asked, by its address and port,
+for one minute. Every question in that minute, of every client, offers that server at most 1232
+bytes over UDP from its first query, so it does not wait the timeout again. The memory ends after
+its minute, at a change of this setting, and at a restart. A UDP answer from that server that one
+packet of 1500 bytes cannot carry, more than 1472 bytes from an IPv4 server or more than 1452 from
+an IPv6 one, ends it at once. A reload of other settings keeps it. A chance loss costs up to a minute of queries at 1232 to that
+server: a large answer then needs TCP, and where TCP does not finish inside the deadline, the
+question fails. The memory is about the server, not the path, so a node with several outgoing
+addresses shares it. Where a server is down and is the only address of its zone, with the default waits of 2 seconds
+for one upstream and 3 for a question, the first question waits at the setting, then asks once
+more at 1232, the deadline cuts that wait, and the zone is not marked as failing. With a wait for
+one upstream well under the deadline, the retry runs a whole wait and marks the zone. A second question within the minute asks it at 1232 at once, and
+where that wait runs its whole timeout, the zone is marked as failing, and later questions to it
+fail at once for about a minute. A wait that the deadline cuts never marks a zone. At 1232 or
+less, the zone is marked as failing after one timeout. A path that loses even 1232 bytes gets no
+answer that way: the server does not try 512. Queries over TCP and the encrypted transports keep
+the setting, because a stream is not fragmented, and a setting below 1232 stays as it is. The
+refresh of a stub that learns its servers asks each of its questions up to three
+times, and a try after a lost one offers 1232. Where validation follows an alias that leaves
+for another route from a route that forwards, the part on that route offers 1232 too. A chain out
+of a stub zone or out of a zone of this server starts at the setting on the next route.
+The check of a DNS-01 challenge, which asks one query at a time, starts at the setting.
+`dns_upstream_payload_fallbacks_total` counts each start of the
+fallback, once per question, and `dns_upstream_payload_marks_total` counts each server it
+remembers, once each time. Neither says whether a later query was sent or answered. Raise the value only
 where you know that the path to the upstream carries it.
 
 A server that does not take EDNS answers FORMERR or NOTIMP with no OPT record. It is asked once more

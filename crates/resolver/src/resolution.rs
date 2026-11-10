@@ -274,6 +274,14 @@ impl Resolution {
         self
     }
 
+    /// The same, offering 1232 at most for a minute to a server that lost a larger datagram,
+    /// reading and writing `marks` ([`UpstreamClient::with_payload_marks`]).
+    #[must_use]
+    pub fn with_payload_marks(mut self, marks: std::sync::Arc<crate::PayloadMarks>) -> Self {
+        self.client = self.client.with_payload_marks(marks);
+        self
+    }
+
     /// The same, setting DO and CD on every query where `on` says this server validates
     /// ([`UpstreamClient::with_dnssec`]).
     #[must_use]
@@ -478,7 +486,8 @@ impl Resolution {
             Some(budget) => Sends::within(Allowance::FULL).spending(budget),
             None => Sends::within(Allowance::FULL),
         }
-        .offering(offer);
+        .offering(offer)
+        .uncut(full);
         let probe_started = std::time::Instant::now();
         let outcome = self
             .client
@@ -3312,6 +3321,50 @@ pub(crate) mod tests {
         assert_eq!(resting.offers(Over::Udp), [Some(4096)]);
         assert_eq!(other.offers(Over::Udp), [Some(1232)]);
         assert_eq!(other.offers(Over::Tcp), [Some(4096)]);
+    }
+
+    /// The probe of an upstream at rest marks it as losing large datagrams only where its wait was
+    /// a whole timeout (decision 433, review EM-A-003). Under a bound of 150 ms from the caller, the
+    /// probe at 4096 of an upstream whose answer the path drops is cut, and nothing is marked.
+    /// With no bound, it waits its whole 300 ms and marks the upstream. Break: give the probe
+    /// `uncut` whatever is left, and the cut probe marks it.
+    #[tokio::test]
+    async fn the_probe_of_an_upstream_at_rest_marks_only_after_a_whole_wait() {
+        use crate::lossy::{Lossy, Over};
+
+        let resting = Lossy::answering(1232, 120).await;
+        let upstreams = [Upstream::udp([resting.address])];
+        let marks = std::sync::Arc::new(crate::PayloadMarks::default());
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_payload_size(4096)
+                .with_timeout(Duration::from_millis(300)),
+            RetryPolicy {
+                deadline: Duration::from_millis(700),
+                max_retries: 0,
+                backoff: Duration::from_millis(10),
+            },
+        )
+        .with_payload_marks(std::sync::Arc::clone(&marks));
+        let request = Request::new(question());
+        let due = rest_over(&upstreams, 0);
+        let until = Instant::now() + Duration::from_millis(150);
+        let cut = resolution
+            .resolve_before(&request, &upstreams, &due, until, &mut Path::off())
+            .await;
+        assert!(cut.is_err());
+        assert_eq!(
+            resting.offers(Over::Udp),
+            [Some(4096)],
+            "the probe went out"
+        );
+        assert!(!marks.smaller(resting.address, std::time::Instant::now()));
+
+        let due = rest_over(&upstreams, 0);
+        let whole = resolution.resolve(&request, &upstreams, &due).await;
+        assert!(whole.is_err());
+        assert_eq!(resting.offers(Over::Udp), [Some(4096), Some(4096)]);
+        assert!(marks.smaller(resting.address, std::time::Instant::now()));
     }
 
     /// The server's own probe of an upstream whose rest is over is a step with the purpose
