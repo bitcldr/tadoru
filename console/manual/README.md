@@ -36,4 +36,4 @@ a user sees ships with its manual page in the same commit.
 
 ## License
 
-MIT, as `package.json` states.
+Apache License 2.0, as `LICENSE` and `package.json` state.
