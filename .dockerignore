@@ -9,6 +9,9 @@
 .github/
 .remember/
 bench/
+# The web console. The image builds the server without the feature `console`, so it needs none of
+# it, and its node_modules, out/ and dist/ would make the context large.
+console/
 data/
 docs/
 manual/
