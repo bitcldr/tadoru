@@ -44,83 +44,67 @@ To run the binary, read [Install and run](install.md).
 
 ## Build with the web console
 
-A plain build holds no web console. The feature `console` puts the pages of one console release into the binary, so
-`console_listen` can serve them. The file `crates/console-files/console.toml` names that release and the SHA-256 of each
-of its files. It now names the console release `0.1.0-alpha.2`. Fetch that release, then build with the feature:
+A plain build holds no web console. The feature `console` puts the pages of the console in `console/` into the binary,
+so `console_listen` can serve them. Build the console first, then the server with the feature:
 
 ```bash
-LANG=C.UTF-8 scripts/fetch-console.sh
+just all
+```
+
+`just all` runs `just console`, which installs the packages of the console and builds it into `console/out/`, and then
+`cargo build --release -p tadoru --features console`. The console needs Node and pnpm, at the versions of `mise.toml` at
+the root of the repository. Run `mise install` there first. You can run the two steps yourself:
+
+```bash
+just console
 cargo build --release -p tadoru --features console
 ```
 
-The script needs `curl`, `unzip`, and `sha256sum` or `shasum`. It also needs a UTF-8 locale, because the names of the
-console files are UTF-8. It downloads the release that `console.toml` names, checks it, and unpacks it into
-`crates/console-files/unpacked/`. The build then checks every unpacked file against `console.toml` again, and fails
-on a file that differs.
+`cargo build` never builds the console, and a build without the feature never reads it. A build with the feature
+embeds what `console/out/` holds at that moment. After a `git pull`, run `just console` again, or `just all`, or the
+server embeds the console of the old checkout.
 
-The script reads the release from the releases of the old console repository, `TadoruDNS/tadoru-console`. Its published releases
-stay there, and this repository publishes no console release yet. That repository is private for now. So the
-script needs a GitHub token with read access to it. Log in with
-`gh auth login`, or set `GH_TOKEN` (or `GITHUB_TOKEN`) to such a token. The script then reads the release through the
-GitHub API, and makes the same checks. It sends the token only to `https://api.github.com`. It never prints the token,
-it writes it to no file, and it takes it out of the environment of every program that it starts. Without a token, the
-download fails with 404, and the message names the token that it needs.
+The build prints one line for the console it embeds: the directory, the count and the size of its files, the first
+digits of a digest of the set, and the size of the `Content-Security-Policy` header. Two builds of the same files print
+the same digest. Past 4 KiB, a second line warns that a reverse proxy with a small buffer refuses such a header.
+[Console and remote API](console.md) says what to set.
 
-To use a console that is unpacked somewhere else, name its directory in `TADORU_CONSOLE_DIR`. A relative directory
-counts from `crates/console-files/`, so name an absolute one:
+To embed a console that was built somewhere else, name its directory in `TADORU_CONSOLE_DIR`. The path must be
+absolute:
 
 ```bash
-TADORU_CONSOLE_DIR=/srv/tadoru-console cargo build --release -p tadoru --features console
+TADORU_CONSOLE_DIR=/srv/tadoru-console/out cargo build --release -p tadoru --features console
 ```
 
-A build with the feature and no unpacked console fails, and the message names the script. The build prints the size of
-the `Content-Security-Policy` header of the console. Past 4 KiB, it warns, because a reverse proxy with a small buffer
-refuses such a header. [Console and remote API](console.md) says what to set.
+The build checks each file before it embeds it, and it stops with one line that names the cause. Each line but the
+first and the third starts with `the console in "<directory>":`, so it says which console it is about:
 
-`cargo test -p tadoru --features console` adds the test that holds the policy to the pages. Each script inside a page
-must have its hash in the policy.
+| The build says                                                         | What to do                                                                            |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `"…/console/out" holds no console`                                     | Run `just console`, or name a built console in `TADORU_CONSOLE_DIR`                   |
+| `the console lacks "csp-hashes.json", which each console build writes` | The build of the console stopped half way. Run `just console` again                   |
+| `TADORU_CONSOLE_DIR is "out", and it takes an absolute directory`      | Name the directory with its full path                                                 |
+| `"…" is a link, and the build follows no link`                         | Name the real directory, or remove the link inside it                                 |
+| `"…" changed while the build read it`                                  | A build of the console ran at the same time. Wait for it, then build again            |
+| `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `just console` again |
+| `csp-hashes.json: "script-src" is not empty, …`                        | A page holds an inline script, which the policy of the server refuses                 |
 
-### Build with a console you built yourself
-
-To try the server with a console from source, run `scripts/pin-local-console.sh` at the root of the repository, and
-name the `console/` directory. You need no other clone. The script needs `node` and `pnpm` at the versions of
-`console/mise.toml`. Run `mise install` in `console/` first. The script uses `mise exec` where mise is on `PATH`. It
-also needs what `fetch-console.sh` needs: `curl`, `unzip`, a UTF-8 locale, and `sha256sum` or `shasum`. It downloads
-nothing in this mode.
-
-The repository holds the pin of a release, so the first run must replace it, with `--force`. Later runs replace their
-own local pin without it.
-
-```bash
-LANG=C.UTF-8 scripts/pin-local-console.sh --force console
-cargo build -p tadoru --features console
-```
-
-The script builds the console in `console/`, creates or rewrites `crates/console-files/console.toml` for that build, and
-unpacks the pages into `crates/console-files/unpacked/`.
-
-**Warning.** `console.toml` belongs to a release. The pin the script writes is for your machine, and its first line is
-`# A LOCAL PIN`. Its url names the release of the version of your checkout. Your build is not that release, even where a
-release of that version exists. Never commit it. Put the old file back with
-`git checkout crates/console-files/console.toml`. The script replaces a pin with that first line. It refuses to replace
-any other `console.toml`, and `--force` replaces that too.
+`cargo test -p tadoru --features console` adds the tests that need the console: each style inside a page must have its
+hash in the policy, and the binary must hold the files of the console.
 
 ## With just
 
 The file `justfile` at the root of the repository holds the commands of the server and of the console. Install
-[just](https://just.systems) with `mise install` at the root, then run `just` for the list:
+[just](https://just.systems), Node and pnpm with `mise install` at the root, then run `just` for the list:
 
 | Recipe               | What it does                                                                     |
 | -------------------- | -------------------------------------------------------------------------------- |
 | `just console`       | Installs the packages of the console and builds it into `console/out/`           |
 | `just server`        | `cargo build --release`: the server, with no console in it                       |
-| `just all`           | Builds the console, then the server with it. Not ready yet: it stops and says so |
+| `just all`           | Builds the console, then the server with it                                      |
 | `just check-server`  | The three checks of the server, as below                                         |
 | `just check-console` | The five checks of the console                                                   |
 | `just check`         | Both                                                                             |
-
-Today a server with the console embeds the release that `console.toml` pins, as the section above says. `just all`
-will embed `console/out/` once the server builds the console from source. Until then it stops with that message.
 
 ## Test
 

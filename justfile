@@ -1,9 +1,12 @@
 # The commands of the repository: the server is the Rust workspace at the root, and the web
 # console is in console/. Run `just` for the list. manual/building.md says what each one needs.
+#
+# `cargo build` never builds the console. `--features console` embeds what console/out/ holds at
+# that moment, so after a pull `just all` is the way to a server with the console of the checkout.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# The tools of the console come from console/mise.toml, through mise.
+# Node and pnpm come from mise.toml at the root, through mise.
 pnpm := "mise exec -- pnpm"
 
 # List the recipes.
@@ -21,8 +24,7 @@ server:
 
 # Build the console, then the server that embeds it.
 all: console
-    @echo "just all: the server cannot embed console/out/ yet. Today a build with the feature 'console' embeds the release that crates/console-files/console.toml pins (manual/building.md). The build from source comes with a later change." >&2
-    @exit 1
+    cargo build --release -p tadoru --features console
 
 # The checks of the console: types, lint, format, tests and the build.
 check-console:

@@ -618,3 +618,44 @@ fn the_unit_and_the_installer_name_the_roots_the_code_compiles_in() {
         "the image passes --data-dir /data, which is the one-volume shorthand"
     );
 }
+
+/// The value of `name = "..."` in the `[tools]` of `mise.toml` at the root.
+fn tool(name: &str) -> String {
+    let path = root().join("mise.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    live(&text)
+        .iter()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == name).then(|| value.trim().trim_matches('"').to_owned())
+        })
+        .unwrap_or_else(|| panic!("mise.toml names no {name}"))
+}
+
+/// One `mise.toml` at the root names the tools of the console, and its pnpm is the one that
+/// `packageManager` of `console/package.json` names. corepack reads that field in the image build,
+/// and mise reads the root file on a machine, so the two builds use one pnpm.
+#[test]
+fn the_console_tools_have_one_pnpm() {
+    let console = root().join("console");
+    assert!(
+        !console.join("mise.toml").exists(),
+        "console/mise.toml is back, and the root mise.toml holds the tools of the console"
+    );
+    let manifest = std::fs::read_to_string(console.join("package.json")).expect("package.json");
+    let named = manifest
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("\"packageManager\": \"pnpm@")?
+                .split_once('"')
+                .map(|(version, _)| version.to_owned())
+        })
+        .expect("package.json names pnpm in packageManager");
+    assert_eq!(
+        named,
+        tool("pnpm"),
+        "packageManager and mise.toml name two pnpm"
+    );
+}

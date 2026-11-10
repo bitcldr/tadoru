@@ -6,9 +6,8 @@ settings. The console lives in the `console/` directory of the Tadoru repository
 
 ## Overview
 
-The console is a single-page app: one page and the code that draws each screen in the browser. The
-Tadoru server holds a copy of a pinned build and serves
-it. The server owns every rule, every write and every store, and the console only calls its
+The console is a single-page app: one page and the code that draws each screen in the browser. A
+build of the Tadoru server with the console holds the build of this folder and serves it. The server owns every rule, every write and every store, and the console only calls its
 management API. So the console has no database and no server process of its own.
 
 You log in with an account of the server. The role of the account decides what you can do:
@@ -41,16 +40,15 @@ says how to turn it on. To work on the console, you run it from its source again
 
 ## Installation
 
-The console comes with the Tadoru server, so you do not install it on its own. A release of the
-console is a zip of the build with its SHA-256 sum, for a build of the server to embed.
-[Build and test from source](../manual/building.md#build-with-the-web-console) says how to build
-a server with the console. The published releases are in the old console repository, and the
-server build still reads them from there. The workflow that made them does not run in this
-repository yet, so a tag does not publish a release for now.
+The console comes with the Tadoru server, so you do not install it on its own. `just all` at the
+root of the repository builds this folder, then a server that embeds `out/`. A build of the server
+alone never builds this folder: it embeds what `out/` holds.
+[Build and test from source](../manual/building.md#build-with-the-web-console) says how.
 
 ## Build Instructions
 
-The console builds with Node and pnpm, in the versions that `mise.toml` pins.
+The console builds with Node and pnpm, in the versions that `mise.toml` at the root of the
+repository pins.
 [Building and Testing the Console from Its Source](manual/building.md) has the tools, the checks,
 the build and the release. Run its commands in this folder, `console/`. [Running the Console from Its Source](manual/local-development.md) runs
 the console against a local server while you change it.

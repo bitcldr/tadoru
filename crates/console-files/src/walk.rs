@@ -1,5 +1,5 @@
-//! The parts of the build that touch the disk: the walk of the unpacked console and the writer of
-//! `files.rs` (`docs/10-web-console/01-console-listener.md`). `build.rs` takes this file with
+//! The parts of the build that touch the disk: the walk of the console that `just console` built
+//! and the writer of `files.rs` (`docs/10-web-console/01-console-listener.md`). `build.rs` takes this file with
 //! `#[path]`, as it takes `check.rs`, and the library compiles it only for its tests.
 //!
 //! The walk lists every entry before it reads a body. It holds the bounds of `check` on that list:
@@ -23,10 +23,6 @@ use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::check::{Checked, MAX_BYTES, MAX_FILES, MAX_NAME, Refusal};
-
-/// The longest pin. `scripts/fetch-console.sh` writes 1120 bytes for a file at most: 18 before
-/// the path, 512 bytes of `"` escaped to 1024, and 78 for the digest. 4096 of them are 4.4 MiB.
-const MAX_PIN: u64 = 8 * 1024 * 1024;
 
 /// One directory of the listing: the names from the root down to it, and its path under the root.
 struct Directory {
@@ -93,12 +89,29 @@ fn take(
     Ok(taken)
 }
 
-/// The directory that `TADORU_CONSOLE_DIR` names, or `unpacked/` where it is unset or empty. A
-/// relative directory is read from the directory of the crate, where cargo runs the build script.
-pub fn console_dir(manifest: &Path, named: Option<OsString>) -> PathBuf {
+/// The directory that `TADORU_CONSOLE_DIR` names, or `console/out/` of the repository where it is
+/// unset or empty. The repository is the directory two levels above the crate, `manifest`. It is
+/// found by its parents, not by `../..`, because `list` refuses a root with a `..` segment. A
+/// relative `TADORU_CONSOLE_DIR` is refused, because cargo runs the build script in the directory
+/// of the crate, where nobody expects it to count from.
+pub fn console_dir(manifest: &Path, named: Option<OsString>) -> Result<PathBuf, Refusal> {
     match named {
-        Some(dir) if !dir.is_empty() => manifest.join(dir),
-        _ => manifest.join("unpacked"),
+        Some(dir) if !dir.is_empty() => {
+            let dir = PathBuf::from(dir);
+            match dir.is_absolute() {
+                true => Ok(dir),
+                false => Err(Refusal::Relative {
+                    named: dir.to_string_lossy().into_owned(),
+                }),
+            }
+        }
+        _ => match manifest.parent().and_then(Path::parent) {
+            Some(repository) => Ok(repository.join("console").join("out")),
+            None => Err(Refusal::Read {
+                path: manifest.to_string_lossy().into_owned(),
+                error: "CARGO_MANIFEST_DIR has no directory two levels above it".to_owned(),
+            }),
+        },
     }
 }
 
@@ -155,6 +168,13 @@ pub fn list(root: &Path) -> Result<Listing, Refusal> {
         let mut names =
             os::names(handle, MAX_FILES - entries).map_err(|e| listing.refuse(at, None, e))?;
         entries += names.len();
+        // Vite writes no empty directory. An empty one is a directory that was removed while the
+        // walk read it, as macOS lists it, or one that was emptied by hand.
+        if at > 0 && names.is_empty() {
+            return Err(Refusal::Empty {
+                path: String::from_utf8_lossy(&listing.directories[at].path).into_owned(),
+            });
+        }
         names.sort();
         for name in names {
             let directory = &listing.directories[at];
@@ -247,7 +267,9 @@ impl Listing {
 pub type Bodies = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Reads the body of each file, no more bytes than its metadata gave. A file that is no longer the
-/// one the listing saw, or whose size changed, fails.
+/// one the listing saw, whose size changed, or whose times of change moved during the read, fails.
+/// So a rewrite of the same length fails too, where the clock of the file system tells the two
+/// times apart. A file system with coarse times can miss a rewrite within one tick.
 pub fn read(listing: Listing) -> Result<Bodies, Refusal> {
     let mut bodies = Vec::with_capacity(listing.files.len());
     let mut held: Option<(usize, Option<os::Handle>)> = None;
@@ -259,19 +281,25 @@ pub fn read(listing: Listing) -> Result<Bodies, Refusal> {
             Some((_, Some(handle))) => handle,
             _ => &listing.root,
         };
-        let shown = String::from_utf8_lossy(&found.path).into_owned();
         let file = os::open_file(handle, &found.name, &found.id)
             .map_err(|fail| listing.refuse(found.directory, Some(&found.name), fail))?;
-        let mut body = Vec::with_capacity(usize::try_from(found.len).unwrap_or(0));
-        file.take(found.len.saturating_add(1))
-            .read_to_end(&mut body)
-            .map_err(|e| read_error(&shown, &e))?;
-        if body.len() as u64 != found.len {
-            return Err(Refusal::Unstable { path: shown });
-        }
-        bodies.push((found.path.clone(), body));
+        bodies.push((found.path.clone(), read_open(&file, found)?));
     }
     Ok(bodies)
+}
+
+/// Reads the body of one open file. It compares the file with the listing again after the read,
+/// so a write between the open and the end of the read fails too.
+fn read_open(file: &fs::File, found: &Found) -> Result<Vec<u8>, Refusal> {
+    let shown = || String::from_utf8_lossy(&found.path).into_owned();
+    let mut body = Vec::with_capacity(usize::try_from(found.len).unwrap_or(0));
+    file.take(found.len.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| read_error(&shown(), &e))?;
+    if body.len() as u64 != found.len || !os::unchanged(file, &found.id) {
+        return Err(Refusal::Unstable { path: shown() });
+    }
+    Ok(body)
 }
 
 #[cfg(unix)]
@@ -287,8 +315,9 @@ mod os {
     use super::{Fail, Kind};
 
     pub type Handle = OwnedFd;
-    /// The device and the inode, which name one file.
-    pub type Id = (rustix::fs::Dev, u64);
+    /// The device and the inode, which name one file, and its times of change: the seconds and
+    /// the nanoseconds of the last write, and of the last change of its inode.
+    pub type Id = (rustix::fs::Dev, u64, [i64; 4]);
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -304,10 +333,16 @@ mod os {
         }
     }
 
-    // The type of `st_ino` differs between the backends of rustix.
+    // The types of `st_ino` and of the times differ between the backends of rustix.
     #[allow(clippy::unnecessary_cast)]
     fn id(stat: &rustix::fs::Stat) -> Id {
-        (stat.st_dev, stat.st_ino as u64)
+        let times = [
+            stat.st_mtime as i64,
+            stat.st_mtime_nsec as i64,
+            stat.st_ctime as i64,
+            stat.st_ctime_nsec as i64,
+        ];
+        (stat.st_dev, stat.st_ino as u64, times)
     }
 
     /// A directory that did not open as one. With `O_DIRECTORY`, macOS answers `ENOTDIR` for a
@@ -338,7 +373,8 @@ mod os {
 
     /// The names of a directory, at most `room` of them: one more fails at once, so a huge
     /// directory is never read whole. On macOS, a directory removed after it was opened can list
-    /// as empty where Linux fails. `check` then refuses the pinned files that are missing.
+    /// as empty where Linux fails. `list` refuses an empty directory under the root, so such a
+    /// directory fails the build rather than drop its files without a word.
     pub fn names(directory: &Handle, room: usize) -> Result<Vec<OsString>, Fail> {
         let entries = rustix::fs::Dir::read_from(directory).map_err(fail)?;
         let names = entries.filter_map(|entry| match entry {
@@ -373,6 +409,11 @@ mod os {
             true => Ok(std::fs::File::from(fd)),
             false => Err(Fail::Missing),
         }
+    }
+
+    /// Whether the open file is still the one the listing saw, with the same times of change.
+    pub fn unchanged(file: &std::fs::File, listed: &Id) -> bool {
+        rustix::fs::fstat(file).is_ok_and(|stat| id(&stat) == *listed)
     }
 }
 
@@ -442,26 +483,20 @@ mod os {
             false => Err(Fail::Missing),
         }
     }
+
+    pub fn unchanged(_file: &std::fs::File, _listed: &Id) -> bool {
+        true
+    }
 }
 
-/// Reads the text of `console.toml`, at most 8 MiB. A missing pin names the script that writes one.
-pub fn read_pin(path: &Path) -> Result<String, Refusal> {
-    let shown = path.to_string_lossy().into_owned();
-    let file = fs::File::open(path).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => Refusal::NoPin {
-            path: shown.clone(),
-            error: e.to_string(),
-        },
-        _ => read_error(&shown, &e),
-    })?;
-    let mut bytes = Vec::new();
-    file.take(MAX_PIN + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| read_error(&shown, &e))?;
-    if bytes.len() as u64 > MAX_PIN {
-        return Err(Refusal::PinTooLarge { path: shown });
+/// The line that `build.rs` prints for a refusal of the console at `root`. A refusal that names a
+/// path under the root gets the root in front, so the line says which console it is about. The
+/// two that name the root or the variable already say it.
+pub fn in_root(root: &Path, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::NoDirectory { .. } | Refusal::Relative { .. } => refusal.to_string(),
+        _ => format!("the console in {:?}: {refusal}", root.to_string_lossy()),
     }
-    String::from_utf8(bytes).map_err(|_| Refusal::PinSyntax("it is not UTF-8".to_owned()))
 }
 
 fn read_error(path: &str, error: &std::io::Error) -> Refusal {
@@ -479,7 +514,7 @@ fn write_error(path: &Path, error: &std::io::Error) -> Refusal {
 }
 
 /// Writes each checked body to `<out>/console/<index>` and `files.rs` beside it. `files.rs`
-/// embeds the copies, not the files of the unpacked directory, so a file that changes after the
+/// embeds the copies, not the files of the console directory, so a file that changes after the
 /// check cannot reach the binary.
 pub fn write(checked: &Checked<'_>, out: &Path) -> Result<(), Refusal> {
     let copies = out.join("console");
@@ -502,8 +537,8 @@ pub fn write(checked: &Checked<'_>, out: &Path) -> Result<(), Refusal> {
     fs::write(&files, table(checked, text)).map_err(|e| write_error(&files, &e))
 }
 
-/// The text of `files.rs`: the policy, and one `File` per file in the order of `checked`, which
-/// is by path, as `Files::new` needs it. A row is the path, the body, the type and the tag. The
+/// The text of `files.rs`: the policy, the digest of the set, and one `File` per file in the order
+/// of `checked`, which is by path, as `Files::new` needs it. A row is the path, the body, the type and the tag. The
 /// tag is the first 16 hex digits of the SHA-256, in double quotes, as the value of `ETag`. The
 /// debug format of a `str` is a valid string literal of Rust, so each value goes in with `{:?}`.
 pub fn table(checked: &Checked<'_>, copies: &str) -> String {
@@ -512,23 +547,28 @@ pub fn table(checked: &Checked<'_>, copies: &str) -> String {
         "pub(crate) const POLICY: &str = {:?};\n",
         checked.policy.as_str()
     ));
+    text.push_str(&format!(
+        "pub(crate) const DIGEST: &str = {:?};\n",
+        hex(&checked.digest)
+    ));
     text.push_str("pub(crate) const FILES: &[crate::File] = &[\n");
     for (index, file) in checked.files.iter().enumerate() {
-        let hex: String = file.sha256[..8]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         text.push_str(&format!(
             "    crate::File {{ path: {:?}, body: include_bytes!({:?}), content_type: {:?}, \
              etag: {:?} }},\n",
             file.path,
             format!("{copies}/{index}"),
             file.content_type,
-            format!("\"{hex}\""),
+            format!("\"{}\"", hex(&file.sha256[..8])),
         ));
     }
     text.push_str("];\n");
     text
+}
+
+/// Lower case hexadecimal digits, two for each byte.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -536,18 +576,16 @@ pub fn table(checked: &Checked<'_>, copies: &str) -> String {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use sha2::{Digest, Sha256};
-
     use super::*;
-    use crate::check::{Pin, check};
+    use crate::check::check;
 
     /// Whether the tests run as root, which reads a file of mode 000. The test is then skipped, or
-    /// fails under `TADORU_REQUIRE_FETCH_TESTS=1`, as the tests of `fetch.rs` do.
+    /// fails under `TADORU_REQUIRE_WALK_TESTS=1`, as CI sets it.
     fn skipped_as_root() -> bool {
         if !rustix::process::geteuid().is_root() {
             return false;
         }
-        let required = std::env::var("TADORU_REQUIRE_FETCH_TESTS").is_ok_and(|v| v == "1");
+        let required = std::env::var("TADORU_REQUIRE_WALK_TESTS").is_ok_and(|v| v == "1");
         assert!(
             !required,
             "the test cannot make a file that root cannot read"
@@ -580,29 +618,7 @@ mod tests {
             (b"csp-hashes.json", hashes),
             (b"a\"b'.js", b"js"),
         ];
-        let pin = pin(&files);
-        check(&pin, &files).expect("the files pass")
-    }
-
-    /// The pin that lists these files with their digests.
-    fn pin(files: &[(&[u8], &[u8])]) -> Pin {
-        let mut pin = String::from(
-            "version = \"0.1.0\"\nsha256 = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\
-             url = \"https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip\"\n",
-        );
-        for (path, body) in files {
-            let hex: String = Sha256::digest(body)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            let path = std::str::from_utf8(path)
-                .expect("UTF-8")
-                .replace('"', "\\\"");
-            pin.push_str(&format!(
-                "[[file]]\npath = \"{path}\"\nsha256 = \"{hex}\"\n"
-            ));
-        }
-        Pin::read(&pin).expect("the pin reads")
+        check(&files).expect("the files pass")
     }
 
     #[test]
@@ -622,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_or_a_socket_fails_and_a_missing_root_names_the_script() {
+    fn a_link_or_a_socket_fails_and_a_missing_root_names_the_command() {
         let root = tempfile::tempdir().expect("a directory");
         put(root.path(), "a/index.html", b"home");
         std::os::unix::fs::symlink("index.html", root.path().join("a/link.html")).expect("a link");
@@ -651,9 +667,13 @@ mod tests {
                 path: missing.to_string_lossy().into_owned()
             }
         );
-        let message = error.to_string();
-        assert!(
-            message.contains("scripts/fetch-console.sh") && message.contains("TADORU_CONSOLE_DIR")
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{:?} holds no console. Build it with `just console`, or name a built console in \
+                 TADORU_CONSOLE_DIR",
+                missing.to_string_lossy()
+            )
         );
     }
 
@@ -864,13 +884,8 @@ mod tests {
             .iter()
             .map(|(path, body)| (path.as_slice(), body.as_slice()))
             .collect();
-        let pin = pin(&[
-            (b"index.html", b""),
-            (b"404.html", b""),
-            (b"csp-hashes.json", b""),
-        ]);
         assert_eq!(
-            check(&pin, &files).map(|_| ()),
+            check(&files).map(|_| ()),
             Err(Refusal::Name {
                 path: "\u{FFFD}.js".to_owned(),
                 rule: "is not UTF-8"
@@ -879,37 +894,234 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_console_dir_is_unset() {
-        let manifest = Path::new("/m");
+    fn the_console_is_console_out_of_the_repository() {
+        let manifest = Path::new("/r/crates/console-files");
         let dir = |named: Option<&str>| console_dir(manifest, named.map(OsString::from));
-        assert_eq!(dir(None), Path::new("/m/unpacked"));
-        assert_eq!(dir(Some("")), Path::new("/m/unpacked"));
-        assert_eq!(dir(Some("console")), Path::new("/m/console"));
-        assert_eq!(dir(Some("/c")), Path::new("/c"));
+        assert_eq!(dir(None), Ok(PathBuf::from("/r/console/out")));
+        assert_eq!(dir(Some("")), Ok(PathBuf::from("/r/console/out")));
+        assert_eq!(dir(Some("/c/out")), Ok(PathBuf::from("/c/out")));
+        for relative in ["out", "console/out", "./out", "../out"] {
+            assert_eq!(
+                dir(Some(relative)),
+                Err(Refusal::Relative {
+                    named: relative.to_owned()
+                }),
+                "{relative}"
+            );
+        }
+        assert_eq!(
+            Refusal::Relative {
+                named: "out".to_owned()
+            }
+            .to_string(),
+            r#"TADORU_CONSOLE_DIR is "out", and it takes an absolute directory"#
+        );
+        // The root of the repository has no parent, and the crate two levels below it has one.
+        for short in ["/", "/r"] {
+            assert!(
+                matches!(
+                    console_dir(Path::new(short), None),
+                    Err(Refusal::Read { path, .. }) if path == short
+                ),
+                "{short}"
+            );
+        }
+        assert_eq!(
+            console_dir(Path::new("/r/c"), None),
+            Ok(PathBuf::from("/console/out"))
+        );
+        // The default root holds no `..`, so the walk takes it.
+        let repository = tempfile::tempdir().expect("a directory");
+        put(repository.path(), "crates/console-files/Cargo.toml", b"");
+        put(repository.path(), "console/out/index.html", b"home");
+        let root = console_dir(&repository.path().join("crates/console-files"), None)
+            .expect("the default root");
+        assert_eq!(
+            walk(&root),
+            Ok(vec![("index.html".to_owned(), b"home".to_vec())])
+        );
     }
 
+    /// A file rewritten with bytes of the same length, after the listing, keeps its inode and its
+    /// size. Only its times of change tell. The test sets the time of the last write into the past
+    /// first, so the rewrite moves it on any clock of a file system.
     #[test]
-    fn a_pin_past_8_mib_is_refused_before_it_is_parsed() {
+    fn a_rewrite_of_the_same_length_fails() {
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
         let root = tempfile::tempdir().expect("a directory");
-        let pin = root.path().join("console.toml");
-        // The longest pin that `scripts/fetch-console.sh` writes: 4096 names of 512 bytes, nearly
-        // all `"`, each escaped to `\"` as the script does.
-        let mut longest = String::from("version = \"0.1.0\"\n");
-        for n in 0..4096 {
-            let path = format!("{}{n:04}.js", "\"".repeat(505)).replace('"', "\\\"");
-            let digest = "0".repeat(64);
-            longest.push_str(&format!(
-                "\n[[file]]\npath = \"{path}\"\nsha256 = \"{digest}\"\n"
-            ));
+        put(root.path(), "a.js", b"one");
+        let aged = || {
+            fs::File::options()
+                .write(true)
+                .open(root.path().join("a.js"))
+                .and_then(|file| file.set_modified(past))
+                .expect("an old time");
+        };
+        aged();
+        let found = list(root.path()).expect("the listing");
+        assert_eq!(read(found), Ok(vec![(b"a.js".to_vec(), b"one".to_vec())]));
+
+        aged();
+        let found = list(root.path()).expect("the listing");
+        fs::write(root.path().join("a.js"), b"two").expect("the same length");
+        assert_eq!(
+            read(found).map(|_| ()),
+            Err(Refusal::Unstable {
+                path: "a.js".to_owned()
+            })
+        );
+    }
+
+    /// The real read of an open file, with a write between the open and the read: the open passed,
+    /// so only the compare after the read can tell. The time of the last write is set into the past
+    /// first, so the rewrite moves it on any clock of a file system.
+    #[test]
+    fn a_rewrite_after_the_open_fails_the_read() {
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+        let root = tempfile::tempdir().expect("a directory");
+        put(root.path(), "a.js", b"one");
+        let path = root.path().join("a.js");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(past))
+            .expect("an old time");
+        let listing = list(root.path()).expect("the listing");
+        let found = &listing.files[0];
+        let open = |listing: &Listing| {
+            os::open_file(&listing.root, &found.name, &found.id).unwrap_or_else(|_| panic!("open"))
+        };
+        assert_eq!(read_open(&open(&listing), found), Ok(b"one".to_vec()));
+
+        let file = open(&listing);
+        fs::write(&path, b"two").expect("a second handle writes the same length");
+        assert_eq!(
+            read_open(&file, found),
+            Err(Refusal::Unstable {
+                path: "a.js".to_owned()
+            })
+        );
+    }
+
+    /// An empty directory under the root fails, at any depth. An empty root is no case here: it
+    /// lacks the files that every console has, which `check` refuses.
+    #[test]
+    fn an_empty_directory_under_the_root_fails() {
+        let root = tempfile::tempdir().expect("a directory");
+        put(root.path(), "index.html", b"home");
+        fs::create_dir(root.path().join("assets")).expect("a directory");
+        assert_eq!(
+            walk(root.path()),
+            Err(Refusal::Empty {
+                path: "assets".to_owned()
+            })
+        );
+        put(root.path(), "assets/a.js", b"a");
+        fs::create_dir_all(root.path().join("assets/b/c")).expect("directories");
+        assert_eq!(
+            walk(root.path()),
+            Err(Refusal::Empty {
+                path: "assets/b/c".to_owned()
+            })
+        );
+        put(root.path(), "assets/b/c/d.js", b"d");
+        assert!(walk(root.path()).is_ok_and(|files| files.len() == 3));
+        let empty = tempfile::tempdir().expect("a directory");
+        assert_eq!(walk(empty.path()), Ok(Vec::new()));
+        assert_eq!(
+            Refusal::Empty {
+                path: "assets".to_owned()
+            }
+            .to_string(),
+            r#""assets" is an empty directory, and no console build writes one"#
+        );
+    }
+
+    /// A refusal under the root names the root. The two that name the root or the variable do not
+    /// repeat it.
+    #[test]
+    fn a_refusal_of_the_build_names_its_console() {
+        let root = Path::new("/r/console/out");
+        let lacks = Refusal::Required {
+            path: "csp-hashes.json".to_owned(),
+        };
+        assert_eq!(
+            in_root(root, &lacks),
+            format!("the console in \"/r/console/out\": {lacks}")
+        );
+        for alone in [
+            Refusal::NoDirectory {
+                path: "/r/console/out".to_owned(),
+            },
+            Refusal::Relative {
+                named: "out".to_owned(),
+            },
+        ] {
+            assert_eq!(in_root(root, &alone), alone.to_string());
         }
-        assert!(longest.len() > 4 * 1024 * 1024);
-        fs::write(&pin, &longest).expect("a pin");
-        assert_eq!(read_pin(&pin), Ok(longest));
-        fs::write(&pin, "#".repeat(8 * 1024 * 1024)).expect("a pin");
-        assert!(read_pin(&pin).is_ok_and(|text| text.len() == 8 * 1024 * 1024));
-        fs::write(&pin, "#".repeat(8 * 1024 * 1024 + 1)).expect("a pin");
-        let path = pin.to_string_lossy().into_owned();
-        assert_eq!(read_pin(&pin), Err(Refusal::PinTooLarge { path }));
+    }
+
+    /// The compare after the read: a write to the open file moves its times, so the file is no
+    /// longer the one of the listing. The read itself is too quick for a test to write during it,
+    /// so this asks `unchanged` alone.
+    #[test]
+    fn a_write_to_the_open_file_is_seen() {
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+        let root = tempfile::tempdir().expect("a directory");
+        put(root.path(), "a.js", b"one");
+        let path = root.path().join("a.js");
+        let open = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("the file");
+        open.set_modified(past).expect("an old time");
+        let Ok(handle) = os::open_root(root.path()) else {
+            panic!("the root opens");
+        };
+        let Ok(Kind::File(_, id)) = os::kind(&handle, std::ffi::OsStr::new("a.js")) else {
+            panic!("a file");
+        };
+        assert!(os::unchanged(&open, &id));
+        fs::write(&path, b"two").expect("the same length");
+        assert!(!os::unchanged(&open, &id));
+    }
+
+    /// The build script prints the lines of a feature it lacks, so a plain build depends on no
+    /// console path and no variable (ADR-351). Cargo keeps what the script printed in `output`,
+    /// beside `OUT_DIR`. That is a layout of cargo: if cargo moves the file, this test fails and
+    /// says where it looked.
+    #[cfg(not(feature = "embed"))]
+    #[test]
+    fn a_build_without_embed_names_no_console() {
+        let out = Path::new(env!("OUT_DIR"));
+        let output = out.parent().expect("a parent of OUT_DIR").join("output");
+        let printed = fs::read_to_string(&output).unwrap_or_else(|error| {
+            panic!(
+                "{}: {error}. The test reads what the build script printed there",
+                output.display()
+            )
+        });
+        assert_eq!(printed, "cargo:rerun-if-changed=build.rs\n");
+        let written: Vec<_> = fs::read_dir(out)
+            .expect("OUT_DIR reads")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert!(written.is_empty(), "{written:?}");
+    }
+
+    /// `build.rs` starts no program: no pnpm, no node, no shell (decision 462). A tripwire on the
+    /// text of the code that the build runs, before the tests of each file.
+    #[test]
+    fn the_build_starts_no_program() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for file in ["build.rs", "src/check.rs", "src/walk.rs"] {
+            let text = fs::read_to_string(crate_dir.join(file)).expect("the source");
+            let code = text.split("\n#[cfg(test)]").next().unwrap_or(&text);
+            for word in ["Command", "spawn", "exec", "pnpm", "node_modules"] {
+                assert!(!code.contains(word), "{file} names {word}");
+            }
+        }
     }
 
     #[test]
@@ -927,21 +1139,6 @@ mod tests {
         assert!(
             matches!(write(&checked, out.path()), Err(Refusal::Write { path, .. }) if path == table)
         );
-    }
-
-    #[test]
-    fn a_missing_pin_names_the_script_that_writes_one() {
-        let root = tempfile::tempdir().expect("a directory");
-        let pin = root.path().join("console.toml");
-        let error = read_pin(&pin).expect_err("no pin");
-        assert!(matches!(&error, Refusal::NoPin { path, .. } if *path == pin.to_string_lossy()));
-        assert!(
-            error
-                .to_string()
-                .contains("`scripts/fetch-console.sh --pin VERSION`")
-        );
-        fs::write(&pin, "version = 1").expect("a pin");
-        assert_eq!(read_pin(&pin), Ok("version = 1".to_owned()));
     }
 
     #[test]
@@ -968,6 +1165,7 @@ mod tests {
         // `printf '%s' home | shasum -a 256`, and the same for each body.
         let expected = r#"// Written by build.rs from the checked console files.
 pub(crate) const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+pub(crate) const DIGEST: &str = "26768b9b598678aedbfd61fa7d52e56c11818da3aedb76554bb559e3f3eeeaeb";
 pub(crate) const FILES: &[crate::File] = &[
     crate::File { path: "404.html", body: include_bytes!("/o\"u\\t/0"), content_type: "text/html; charset=utf-8", etag: "\"76f75e6129fe3013\"" },
     crate::File { path: "a\"b'.js", body: include_bytes!("/o\"u\\t/1"), content_type: "text/javascript; charset=utf-8", etag: "\"16cedf80ade01c62\"" },

@@ -215,7 +215,7 @@ fn the_policy_holds_the_hash_of_each_inline_script_and_style() {
         "the policy lets a script run that it does not name: {}",
         files.policy()
     );
-    // Each page of the console loads its code from a `<script>` element. The pinned release loads
+    // Each page of the console loads its code from a `<script>` element. The console build loads
     // every script from a file and carries no inline one, so the count of inline scripts can be
     // zero. A page with no `<script>` at all is a check that read nothing, and a `<script src>`
     // that the check took as inline is a check that reads the markup wrong.

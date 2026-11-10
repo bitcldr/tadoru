@@ -40,7 +40,8 @@ the console.
 
    Git ignores `.env.local`, so the file stays on your computer.
 
-4. Install the tools and the packages once, in `console/`:
+4. Install the tools and the packages once, in `console/`. mise reads `mise.toml` at the root of
+   the repository, so `mise install` works there too:
 
    ```bash
    mise install
