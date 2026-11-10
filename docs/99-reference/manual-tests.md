@@ -38,8 +38,9 @@ built on SSDs are in `benchmarks.md`, and they stand for the SSD part (decision 
 ## The console release 0.1.0-alpha.2 in a browser
 
 From `10-web-console/`. A read of the code of the release found the routes in use. This check
-holds them in a browser. It needs a build with the `console` feature and the pin `0.1.0-alpha.2`,
-and Firefox and Chrome.
+holds them in a browser. It needs a build with the `console` feature, and Firefox and Chrome. The
+pin `0.1.0-alpha.2` went with ADR-351, so a build from `just all` serves the console of its
+checkout.
 
 - [ ] Each page of the page map loads with no violation of the policy in the developer console.
 - [ ] A reload of a page keeps the session. Before a login, the network panel shows no call that

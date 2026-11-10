@@ -6,12 +6,13 @@ console against a server while you change it, read
 
 ## What you need
 
-- `mise`, which installs the versions of Node and pnpm that `console/mise.toml` names.
+- `mise`, which installs the versions of Node and pnpm that `mise.toml` at the root of the
+  repository names.
 - A clone of the Tadoru repository. The console is its `console/` directory.
 
 Run every command on this page in `console/`, not at the root of the repository. To build the
 server with this console, read
-[Build and test from source](../../manual/building.md#build-with-a-console-you-built-yourself).
+[Build and test from source](../../manual/building.md#build-with-the-web-console).
 
 ## Install the tools and the packages
 
@@ -69,8 +70,8 @@ pnpm build
 pnpm release
 ```
 
-`pnpm release` writes the zip of `out/` and its SHA-256 sum to `dist/`, both in `console/`. A build
-of the server pins that sum.
+`pnpm release` writes the zip of `out/` and its SHA-256 sum to `dist/`, both in `console/`. The
+server does not read the zip: a build of the server embeds `out/` itself.
 
 The release workflow sits in `console/.github/workflows/release.yml`. GitHub does not run it there,
 so a tag does not publish a console release now. Until the workflow moves to the root, make a

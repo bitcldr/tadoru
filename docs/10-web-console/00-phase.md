@@ -27,14 +27,15 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
 - [x] Routes read and write `blocking.toml` and `clients.toml`, and they create a file that the
       generation does not hold yet.
 - [ ] Each request of features 02 to 07 is a route or a field of the OpenAPI document, and the
-      pinned console uses it. Three requests are outside this phase: the zone routes (#349), the
+      embedded console uses it. Three requests are outside this phase: the zone routes (#349), the
       routes between nodes (#342) and the DHCP routes (#351).
 
 ## Features
 
 1. `01-console-listener.md` - `console_listen` and `api_listen` with TLS, the console files in the
-   binary behind a Cargo feature, the pinned build, and the hashes of the console in the content
-   security policy. A request over TCP gets none of the trust of the socket. Issues #324 and #328.
+   binary behind a Cargo feature, the build of `console/` (ADR-351), and the hashes of the console
+   in the content security policy. A request over TCP gets none of the trust of the socket. Issues
+   #324 and #328.
 2. `02-session-and-node.md` - `GET /api/session` after a reload, an open answer that says whether
    setup is still needed, and the version, the build, the start time and the name of the node.
    Issues #325, #326 and #327.
@@ -54,11 +55,12 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
    by response code, by transport and by source, each per hour, with the current hour included.
    Issues #344, #345, #346, #347, #348 and #350.
 
-The phase ends with the second pin of the console, the last task of `01-console-listener.md`: it
-pins a console release that uses the routes and fields of features 02 to 07, after the last task of
-the phase that changes a type, and it moves `info.version` of the OpenAPI document once for the
-phase. Seven feature files and ADR-088 to ADR-093 were written on 2026-10-19, and each went through
-a review by Codex and by Nemesis and a short check.
+The phase ends with the last task of `01-console-listener.md`: the console of the same tree uses
+the routes and fields of features 02 to 07, after the last task of the phase that changes a type,
+and `info.version` of the OpenAPI document moves once for the phase. Since ADR-351 the server
+embeds the build of `console/`, so this is no second pin. Seven feature files and ADR-088 to
+ADR-093 were written on 2026-10-19, and each went through a review by Codex and by Nemesis and a
+short check.
 
 Three requests of the console wait for the engine of another phase, so they stay with it (ADR-086):
 
@@ -74,8 +76,9 @@ Three requests of the console wait for the engine of another phase, so they stay
   the browser calls the API on its own origin, with no CORS (cross-origin resource sharing).
   Tadoru does the same with `console_listen`. `api_listen` serves the API alone, for scripts.
 - **The build is pinned, not "latest".** At build time, RustFS takes the newest console release.
-  Tadoru keeps the version and the SHA-256 of one console release in a file of this repository. A
-  new console is a commit here. The build refuses a file whose digest differs.
+  Tadoru kept the version and the SHA-256 of one console release in a file of this repository.
+  Since ADR-351 the console is in `console/`, and `just all` builds it, then the server that embeds
+  it.
 - **No prefix and no rewrite.** RustFS rewrites the bytes of each asset in memory to move the
   console under a prefix. The console of Tadoru takes `/` with absolute paths (console ADR-002).
   So the server serves each file as it is. A path under `/api` answers as `api_listen` does, and an
@@ -83,9 +86,9 @@ Three requests of the console wait for the engine of another phase, so they stay
   extension and no file answers 404, and every other unknown path answers `index.html`.
 - **A strict content security policy.** The server sends no policy today, because it serves no
   page. The console files get `default-src 'self'` with `frame-ancestors 'none'`, the policy that
-  the console tests against. The console build writes the SHA-256 of each inline script and style
-  to `csp-hashes.json` (console ADR-017). The server adds those hashes to `script-src` and
-  `style-src`, and never adds `'unsafe-inline'`.
+  the console tests against. The console build writes the SHA-256 of each inline style to
+  `csp-hashes.json` (console ADR-017), and it has no inline script. The server adds those hashes to
+  `style-src`, refuses a hash in `script-src` (ADR-351), and never adds `'unsafe-inline'`.
 - **TLS, then the network.** ADR-018 holds: a listener on the network carries TLS. The listener
   takes its certificate from the same place as DNS over TLS, from files or from ACME. The session
   cookie gets `Secure` on it. DNS over HTTPS can want the same port, 443, and its certificate names

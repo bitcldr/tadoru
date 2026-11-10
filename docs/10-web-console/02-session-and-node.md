@@ -292,9 +292,10 @@ variable counts as no variable, because an image build without the argument can 
 shell never reaches the binary past the check. `tadoru --version` prints `tadoru 0.1.0 (c1847881)`,
 or `tadoru 0.1.0` with no commit.
 
-Feature 01 embeds a pinned console (`01-console-listener.md`). Once that feature is on `main`,
-`Info` gains `console`, the version of the embedded console, absent in a build without the
-`console` feature. That field is a task of feature 01, not of this file.
+Feature 01 embeds the console that `console/` builds (`01-console-listener.md`, ADR-351). A later
+task can give `Info` a field `console`, the digest of the embedded console that the build prints,
+absent in a build without the `console` feature. The console has no version of its own in the
+build (decision 465), and that field is not a task of this file.
 
 ### `name` in `node.toml`
 

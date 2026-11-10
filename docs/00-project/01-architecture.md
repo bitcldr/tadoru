@@ -28,7 +28,7 @@ tadoru/
 │   ├── outbound/     # The connector of the requests of the server: direct, or through an HTTP or SOCKS5 proxy.
 │   ├── cluster/      # Replication: config generations, primary/secondary, gossip purge hints.
 │   ├── dhcpd/        # DHCP engine: scopes, leases. Emits DNS updates through a coordinator, not into zone directly.
-│   ├── console-files/ # The pinned web console: the pin, the checks of each file, the types, the policy, the lookup of a path. Pure.
+│   ├── console-files/ # The web console that console/ builds: the checks of each file, the types, the policy, the lookup of a path. Pure.
 │   └── api/          # HTTP API (axum). Maps DTOs to control-plane commands. Never writes files or databases directly.
 └── tadoru/           # Thin binary crate: read bootstrap.toml, wire crates together, CLI subcommands.
 ```
@@ -61,9 +61,10 @@ Dependency rules that prevent cycles (from external review):
 - `api` holds the listeners of the management API, their TLS and their handshake included, and never
   depends on `server` (ADR-088). `server` depends on `pipeline`, so the handshake of `server` would
   put the query path under the API.
-- `console-files` is pure and depends on nothing in the workspace (ADR-090). It holds the pin of one
-  console release, the checks that its build runs on each file, the table of types and the content
-  security policy. `api` depends on it only with its feature `console`, and in its tests, which
+- `console-files` is pure and depends on nothing in the workspace (ADR-090, ADR-351). It holds the
+  checks that its build runs on each file of the console that `console/` builds, the table of types
+  and the content security policy. Its build script reads the console only with its feature
+  `embed`, and never builds it. `api` depends on it only with its feature `console`, and in its tests, which
   build a table by hand without `embed` (`10-web-console/01-console-listener.md`).
 - `api` depends on `dns-proto`, the pure leaf, for the cache routes: a name read from a request and
   a record written as text (`06-advanced-cache/04-cache-api.md`). It still never depends on

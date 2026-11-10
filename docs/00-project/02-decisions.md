@@ -3346,6 +3346,10 @@ console ADR-004, which says that the server records it in an ADR of its own.
     workspace. `api` depends on it only with its feature `console`.
   - The image holds the console. A release binary holds it once a release workflow exists. A build
     from source holds it only where the builder asks for the feature.
+- **Superseded by ADR-351:** the pin, `scripts/fetch-console.sh`, the list of digests and point 11.
+  The server and the console are one repository now, and the build embeds the console that
+  `console/` builds. Points 3, 6, 8, 9 and 10 stay, and points 4, 5 and 7 stay in the form that
+  ADR-351 gives them.
 
 ## ADR-091: A session reads back its own forgery token
 
@@ -11173,3 +11177,60 @@ and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
 - **Consequences:** Four workflow files replace seven without removing their test steps.
   Runner assignments stay the same. The systemd installation test still uses a disposable hosted runner.
   Image publication and a combined console release pipeline remain outside this change.
+
+## ADR-351: The server embeds the console that `console/` builds, and the pin goes (supersedes ADR-090)
+
+Decided 2026-11-10 by the maintainer (decisions 461 to 467), with
+`10-web-console/01-console-listener.md`. The plan had one Codex pass (F58-P01 to F58-P11).
+
+- **Context:**
+  - The server and the console are one repository since decision 461. The console sits in
+    `console/`, and one commit can change a route and the page that calls it.
+  - ADR-090 pinned one release of the old console repository. A console change waited for a
+    release, a run of `scripts/fetch-console.sh --pin` and a commit of the pin. While that
+    repository is private, each build with the console needed a GitHub token. The two scripts had
+    584 lines and their tests 1484.
+  - Decision 462: the Cargo workspace stays at the root, and `just console` builds `console/out/`.
+    `build.rs` never runs pnpm. Decision 463: a plain `cargo build` never reads or builds the
+    console.
+- **Decision:**
+  1. `--features console` embeds the files of `console/out/`, which `just console` writes
+     (`pnpm install --frozen-lockfile`, then `pnpm build`). `build.rs` starts no program and reaches
+     no network.
+  2. Without the feature, `build.rs` prints only its own rerun line and reads nothing.
+  3. `TADORU_CONSOLE_DIR` can name another built console. It must be an absolute path.
+  4. The checks of ADR-090 that keep the build machine, the binary and the policy safe stay: the
+     walk that follows no link (ADR-030), the read that refuses a file that changes, the copies in
+     `OUT_DIR`, the bounds, the rules of a name, the table of types, `index.html`, `404.html` and
+     `csp-hashes.json`, the reader of the hashes and the bounds of the policy. The read also
+     compares the times of change of each file before and after it, and an empty directory under
+     the root fails.
+  5. `script-src` of `csp-hashes.json` must be empty, because the console runs no inline script
+     (console ADR-045). The policy then names style hashes alone.
+  6. The pin, its list of digests, the two scripts and the reading of a token go.
+  7. The build prints a digest of the set of files, and the code holds it as
+     `Files::embedded_digest`. No code of the server reads it yet, so the binary need not hold it.
+  8. The image builds the console in a Node stage, and its Rust stage builds with the feature.
+     `console/out/` of the checkout stays out of the context of the image.
+- **What the build trusts:** `console/out/` is input that runs in the browser. The checks keep a
+  bad directory from reaching a file outside it or from opening the policy. They do not prove that
+  the directory is the build of this tree, that it is one build and not two, or that each file
+  that a page loads is in it.
+- **Why not the other ways:**
+  - **Keep a pinned release, now from this repository.** Each console change then needs a
+    release in two steps, and a token while the repository is private.
+  - **Commit `console/out/`.** Each change then carries a diff of minified files.
+  - **`build.rs` runs pnpm.** Decision 462 refused it. Each build would need Node and the network, a
+    plain build would be slower, and a build script would run the install scripts of npm packages.
+  - **A pin that a script writes from the local build.** A list that the same machine writes checks
+    nothing.
+- **Consequences:**
+  - `cargo build`, `cargo test` and `cargo clippy` need no Node and no console. A build with the
+    feature needs `just console` first, or `just all`.
+  - After a pull, a build with the feature embeds the old `console/out/` until `just console` runs
+    again. The digest in the output of the build shows which build went in.
+  - The trust moves from a reviewed pin to the source tree and `pnpm-lock.yaml`.
+  - The release workflow of the console built two times and compared the sums. With the release
+    zip removed (decision 465), no gate shows that the console build is reproducible.
+  - The tests with the feature run where somebody runs them, until the CI job of the console
+    (decision 465).

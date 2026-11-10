@@ -15,8 +15,8 @@ The management API gets two network listeners. Each one carries TLS (Transport L
 - Both serve the one certificate of the node, from files or from ACME (Automatic Certificate
   Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)). Neither one
   shares an address with DNS over HTTPS.
-- The console files are inside the binary, behind the Cargo feature `console`. They come from one
-  pinned release of `tadoru-console`. The build checks the release by its SHA-256.
+- The console files are inside the binary, behind the Cargo feature `console`. They are the build
+  of `console/` in this repository, which `just console` writes to `console/out/` (ADR-351).
 - Each page has a strict content security policy (CSP). The policy carries the hashes that the
   console build writes to `csp-hashes.json`.
 - A request over TCP gets none of the trust of the socket. Every door checks the role of a route
@@ -203,9 +203,10 @@ through `#[schema(value_type = ...)]` on the raw field. The default port moves f
 
 The type of `api_listen` in `GET /api/node` changes from a string to a list. `info.version` moves
 once for the phase, at the last task of the phase that changes a type, and not in this task. That is
-the rule of the phase, and no release is cut between the two. Before `console_listen` serves a
-console, the pin names a console release that reads `api_listen` in both shapes (see Tasks). So no
-console that this server embeds meets a field that it cannot read.
+the rule of the phase, and no release is cut between the two. Before `console_listen` served a
+console, the pin named a console release that reads `api_listen` in both shapes (see Tasks). Since
+ADR-351, `just all` builds the console of the same checkout, then the server that embeds it. A
+build with the feature alone embeds what `console/out/` holds, which can be an older build.
 
 `config::Node` keeps `console_listen: Vec<SocketAddr>`, `api_listen: Vec<SocketAddr>`,
 `api_trust: Vec<dns_proto::IpNet>` and `api_client_header`. The accessors are `console_listen()`,
@@ -762,292 +763,137 @@ proxy, and the manual says so beside both settings.
 
 ### The console files in the binary
 
-The console is one release of `tadoru-console`, pinned in this repository. ADR-090 (the pinned
-console) records the decision. A new console is a commit here that changes the pin.
+The console is the build of `console/` in this repository. ADR-351 records the decision, and it
+supersedes the pinned release of ADR-090. A change of the console is a commit of `console/`. Cargo
+never builds the console: a build with the feature embeds what `console/out/` holds, and proves
+neither the revision of its source nor that it reads the fields of this server. `just all` builds
+the console of the checkout, then a server that embeds it.
 
-The work splits as RustFS splits it: a script fetches and unpacks the release, and the build
-embeds what the script unpacked. RustFS takes "latest" and embeds the folder with `rust-embed`.
-Here the pin names one release and every file of it, and the build checks each file before it
-embeds it.
+The work splits in two. `just console` runs `pnpm install --frozen-lockfile` and `pnpm build` in
+`console/`, which write `console/out/`. Then `cargo build -p tadoru --features console` embeds what
+`console/out/` holds. `just all` runs both. `build.rs` starts no program, reaches no network and
+never builds the console (decision 462). A build script that runs a package manager needs Node on
+every machine that builds the server, and runs the install scripts of npm packages.
 
-`crates/console-files/console.toml` is the pin. It names the release, the digest of its zip file,
-and each file that the zip holds with the digest of that file:
+**The build.** `build.rs` runs its checks only with the feature `embed`. Without it, it prints its
+own rerun line and nothing else, and reads no variable and no file. So a plain `cargo build`,
+`cargo test` or `cargo clippy` never depends on the console, and a missing `console/out/` never
+runs the script again. A test reads what the script printed, beside `OUT_DIR`, and holds that line.
 
-```toml
-# The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin
-# writes this file. A new console is a commit that changes it.
-version = "0.1.0"
-url = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip"
-sha256 = "<the 64 hexadecimal digits of the zip file>"
+With the feature, the root is the directory that `TADORU_CONSOLE_DIR` names, or `console/out/` of
+the repository. The repository is the directory two levels above the crate. The code finds it by
+its parents and not by `../..`, because the walk refuses a root with a `..` segment.
+`TADORU_CONSOLE_DIR` must be an absolute path. A relative one is refused, because cargo runs the script in the directory of
+the crate. An empty one counts as unset. The script prints `rerun-if-changed` for the root and
+`rerun-if-env-changed` for the variable. Cargo scans a directory whole, by the time of each entry.
+Vite empties `out/` before each build, so each build of the console is embedded again.
 
-[[file]]
-path = "index.html"
-sha256 = "<the 64 hexadecimal digits of the file>"
-
-[[file]]
-path = "assets/index-<hash>.js"
-sha256 = "<the 64 hexadecimal digits of the file>"
-```
-
-The pin is checked as it is read. The version starts with a digit and holds up to 64 ASCII
-letters, digits, `.` and `-`, with no `..`. The URL starts with `https://` and holds no `?` and no
-`#`. Its host is labels of ASCII letters, digits and `-`, joined by `.`, with an optional port of
-one to five digits. So it has no user information, and a host of IPv6 in brackets is refused. Its
-path is exactly `/<owner>/<repo>/releases/download/v<version>/tadoru-console-<version>.zip`, the
-shape of a release on GitHub. The owner and the repository are one segment each, of ASCII letters,
-digits, `.`, `_` and `-`, and neither is `.` or `..`. So the lines of the pin cannot name two
-releases. Each `path` follows the rules of a name below, and has a type in
-the table. No path comes twice, and no two paths or two directories differ by case alone, so a file
-system that ignores case, as macOS does by default, cannot merge two of them. No path is both a
-file and a directory, such as `a.js` beside `a.js/b.js`. Case is compared on a folded form: lower
-case, upper case, then lower case, so `ſ` meets `s` and `ς` meets `σ`. That approximates the
-folding of a file system that ignores case, without Unicode normalization (NFC). It can miss a
-pair that one file system merges, such as the Georgian `Ⴀ` and `ა` on HFS+, and it can refuse a
-pair that a file system keeps apart, such as `ß` and `ss`. A miss lets the build fail later with a
-message that names the wrong cause, because the walk of part one B compares every file with its
-digest, so no file reaches the binary unchecked. `index.html`, `404.html` and `csp-hashes.json`
-are there.
-
-**The script.** `scripts/fetch-console.sh` has two modes, and it needs `curl`, `unzip` and
-`sha256sum` (or `shasum -a 256` on macOS).
-
-- With no argument, it reads the pin. It downloads the zip with
-  `curl --fail --location --proto =https`, and it checks the SHA-256 of the zip against the pin.
-  A digest that differs stops the script, and nothing is unpacked. It then unpacks the zip with
-  `unzip -q` into a fresh directory beside the target, and it renames that directory onto
-  `crates/console-files/unpacked/`. An unpack cut short therefore never leaves half a console in
-  the place that the build reads. `.gitignore` gains that directory.
-- With `--pin <version>`, it downloads the release of that version and the `.sha256` file that
-  the console publishes beside it. It checks the zip against that file, unpacks it, and writes
-  `console.toml` with the digest of each file. That is how a new console comes in: run the script,
-  read the change of the pin, and commit it.
-
-The script is the one place that reads a zip. A file that `unzip` writes is checked by the build,
-whatever the zip held.
-
-What was built adds these details:
-
-- **The pin.** The script reads the pin with shell tools alone. It takes the lines `url = "..."`
-  and `sha256 = "..."` above the first `[[file]]`, and only in the shape that it writes itself. A
-  pin that lacks one, names one twice, or has a URL that is not the layout of a release stops it
-  with a message, before anything is downloaded. The URL check holds the port to 1 to 65535 and
-  refuses an owner or a repository of `.` or `..`.
-- **The locale.** The script needs a UTF-8 locale, such as `LANG=C.UTF-8`, and stops before it
-  downloads in any other. `unzip` writes each name in the characters of the locale, and the names
-  of the console are UTF-8, so another locale would write other names than the pin lists. It reads
-  the character set from `locale charmap`, or from `LC_ALL`, `LC_CTYPE` and `LANG` where `locale`
-  is missing.
-- **The download.** `-q` is the first argument of curl, so no `.curlrc` can turn a check off.
-  `--proto-redir =https` holds a redirect to HTTPS as well. `--connect-timeout 30` and
-  `--max-time 600` bound the time. `--max-filesize` stops a download whose length is known up
-  front, at 100 MiB. A curl before 8.4.0 ignores it for an answer without a length, so curl writes
-  to `head -c`, which stops at one byte past 100 MiB whatever the version of curl. A file past the
-  bound stops the script. The script does not refuse an old curl. The `.sha256` file must be one
-  line in the format of `sha256sum`: 64 lower case hexadecimal digits, then two spaces, or a space
-  and `*`, then `tadoru-console-<version>.zip`. That is what `scripts/release.ts` of the console
-  writes. A second line stops the script, a blank one too, and the download of that file stops at
-  4096 bytes.
-- **The unpack.** The script unsets `UNZIP`, `UNZIPOPT`, `ZIPINFO` and `ZIPINFOOPT`, because
-  `unzip` takes options from them, and `-:` would let a name with `../` write outside the crate. It
-  lists the zip with `unzip -Z1` first. `unzip` strips a leading `/` and a `..` segment and goes
-  on, and it keeps a `\` as a byte of the name, which another system reads as a separator. So a
-  name with any of the three stops the script. `unzip -n` keeps the first of two entries with one
-  name, and its input is empty, so it never waits for an answer.
-- **The rename.** The run works in a directory `crates/console-files/unpacked.work.<random>`,
-  which holds the zip and the fresh directory. A rename cannot land on a directory that holds
-  files, so the script renames the old directory into the work directory first, then the fresh
-  one onto the target. Between the two renames there is no target, which a build reports as
-  missing, and never half a console. `--pin` then renames the new pin onto `console.toml`.
-- **A run that stops.** One rule covers every stop. Before the first rename, the script notes
-  whether there is an old console and an old pin, and copies the old pin into the work directory
-  as `old.toml`. From then until the line that marks the run finished, any stop puts that state
-  back: an error, a rename that failed, a rename that renamed and then failed, or a signal at any
-  point. The cleanup moves whatever stands at the target into the work directory and the old
-  console back onto it, and copies `old.toml` over the pin. Where there was no old console or no
-  old pin, it leaves no new one. It then says what it did, and only then removes the work
-  directory. Where putting the state back fails, the work directory stays, and the message says
-  what is where in it. The cleanup ignores a second signal. A run that finds a work directory left
-  behind names it at the start.
-- **The pin that `--pin` writes.** Each digest is checked to be 64 lower case hexadecimal digits
-  before it is written, so a file it cannot read stops it. It refuses a link or a special file. It
-  also refuses what is cheap to refuse in a shell: a name with a control character, `%`, `?`, `#`
-  or `\`, a name of more than 512 bytes, an extension outside the table of types, a missing
-  `index.html`, `404.html` or `csp-hashes.json`, and more than 4096 files. A message quotes the
-  name with `printf %q`, so a name cannot print a line of its own. `unzip` drops a control
-  character from the name that it writes, and its listing shows it as `^` and a letter, so the
-  check of a control character never meets one through `unzip`. The tests use `#` in its place.
-  It writes the paths sorted by byte, with a `"`
-  escaped, and it writes `console.toml` last, after the rename. These checks are a first filter.
-  The reader of the build is the full check: case folding, format characters, valid UTF-8, and a
-  path that is both a file and a directory. A test in `check.rs` reads the committed
-  `console.toml` with that reader, once it exists, so every change of the pin meets it. A file
-  that is missing passes that test, and any other error of the read fails it.
-- **A private repository.** While `tadoru-console` is private, a plain download of its release
-  answers 404. The maintainer chose on 2026-11-02 to keep it private for now. So where `GH_TOKEN`,
-  `GITHUB_TOKEN` or `gh auth token` gives a token, and the release is on `github.com`, the script
-  reads the release through the GitHub API, `https://api.github.com`. It asks
-  `/repos/<owner>/<repo>/releases/tags/v<version>` for the list of the files of the release, finds
-  the asset of each name, and downloads it with `Accept: application/octet-stream`. The API answers
-  with a redirect to another host, and curl sends the token to no other host. The owner, the
-  repository and the version come from the URL of the release, after its check. The checks stay as
-  they are: the `.sha256` against the zip, and the zip against the pin. The token is letters, digits
-  and `_` alone, or the script stops. The script reads `GH_TOKEN`, `GITHUB_TOKEN` and
-  `TADORU_CONSOLE_TEST_TOKEN` into variables of its own as it starts, and unsets the three before
-  its first child process, so no child inherits a token. Its first command is `set +x`, before it
-  reads a token, so `bash -x`, an exported `SHELLOPTS` with `xtrace` or a `BASH_ENV` that turns the
-  trace on prints no token. It also takes `SHELLOPTS` out of the environment and unsets `BASH_ENV`
-  and `ENV`, so no shell that it starts traces. The token goes to curl on its standard input, as a
-  line of configuration, so it is in no argument that another user sees with `ps`, in no URL, in no
-  message, in no file and in no pin. The script reads the JSON of the API with shell tools: each
-  value of a key `url` that names an asset starts the object of that asset, and the key `name`
-  before the next `url` names it. A release with no file of that name, or with two, stops it.
-  Without a token, a 404 says that a private repository needs a token with read access. With one, a
-  404 says that the token has no read access, or that the release is not there.
-- **The variables of the tests.** None lets anything but HTTPS through. `TADORU_CONSOLE_RELEASES`
-  sets the releases that `--pin` reads, `https://github.com/TadoruDNS/tadoru-console` by default.
-  The URL it gives must still have the layout of a release. `TADORU_CONSOLE_API` names a stand-in
-  for the GitHub API. Where it is set, the script reads no real token: not `GH_TOKEN`, not
-  `GITHUB_TOKEN` and not `gh`. It sends the stand-in only the token of `TADORU_CONSOLE_TEST_TOKEN`,
-  which it reads nowhere else. So a variable cannot send a real token to another host. Review found
-  the first form, which sent a real token to the host of `TADORU_CONSOLE_API` and left it in the
-  environment of curl. `TADORU_CONSOLE_CA` names a file of certificates that curl trusts in place of
-  its own, with `--cacert`.
-- **The tests.** They sit in `crates/console-files/src/fetch.rs`, beside the reader of the pin,
-  because the module that reads it exists only in the tests. They copy the script into a temporary
-  tree, so they never touch the real pin or directory. They serve a release from a local HTTPS
-  server in `python3`, with a certificate that `rcgen` makes, and run the script in a UTF-8 locale,
-  in its own process group, which a deadline of two minutes kills. A shim first on the `PATH` stands
-  in for `unzip`, `mv` or `curl`. It shows that `unzip` never ran, makes a rename fail or stops the
-  run with a signal at each step, and records the URL that `curl` was given without touching the
-  network. The same server plays the GitHub API for one token, and makes a release private, so the
-  tests hold the way through the API: the token reaches the API alone, never the host of the
-  redirect, an argument, a message, a file or the pin, and every check of the zip still holds. A
-  shim of `gh` that knows no token stands first on the `PATH`, and the tests remove `GH_TOKEN`,
-  `GITHUB_TOKEN` and `TADORU_CONSOLE_TEST_TOKEN`, so no token of the machine reaches them. A
-  stand-in for curl writes its environment to a file, which holds none of the three. With a stand-in
-  API and a real token set, the stand-in sees no `Authorization` at all. With no stand-in, a
-  stand-in for curl shows that a token from each of the three sources goes to
-  `https://api.github.com` alone. A run with `bash -x`, with `SHELLOPTS=xtrace` and with a
-  `BASH_ENV` that turns on the trace leaves no six bytes of the token in a row in its errors or in a
-  file that it writes. The tests of `UNZIP` and of `.curlrc` first check that the tool reads them at
-  all. A test is skipped, with a message, where `bash`, `curl`, `unzip`, `python3`, a UTF-8 locale,
-  or both `sha256sum` and `shasum`, are missing, where it runs as root, which reads a file of mode
-  000, and where that check of `unzip` or `curl` does not hold. With `TADORU_REQUIRE_FETCH_TESTS=1`,
-  which CI sets, each of those skips fails the test instead.
-
-**The build.** `build.rs` runs its checks only with the feature `embed`. Without it, it does
-nothing. It fetches nothing and unpacks nothing. A build script that downloads breaks an offline
-build and a sandboxed one. It reads `console.toml` beside the manifest of the crate, then the
-directory that `TADORU_CONSOLE_DIR` names, or `crates/console-files/unpacked/`. A relative
-`TADORU_CONSOLE_DIR` is read from `crates/console-files/`, where cargo runs the script. An empty
-one counts as unset:
-
-- **No pin.** A build with the feature and no `console.toml` fails. The message names
-  `scripts/fetch-console.sh --pin VERSION`. A pin past 8 MiB fails before it is parsed. The
-  script writes at most 1120 bytes for a file, a name of 512 bytes of `"` escaped to 1024
-  included, so 4096 files take 4.4 MiB.
 - **No directory.** A build with the feature and no directory fails. The message names
-  `scripts/fetch-console.sh` and `TADORU_CONSOLE_DIR`.
+  `just console` and `TADORU_CONSOLE_DIR`. Each other refusal of the console starts with
+  `the console in "<root>":`, so the line says which console it is about.
 - **The walk.** It follows no link at any step (ADR-030). It opens the root with `O_NOFOLLOW`, after
   it drops a `.` after the first segment and each trailing `/`, so `link/` and `link/.` fail too. A
-  root with a `..` fails. A `..` makes the kernel resolve the segment before it, which `O_NOFOLLOW`
-  on the last segment does not cover. So name `TADORU_CONSOLE_DIR` without a `..`. An empty root
-  fails as no directory. It opens each directory and each file relative to the directory above it,
+  root with a `..` fails. It opens each directory and each file relative to the directory above it,
   with `O_NOFOLLOW`, through `rustix`. It looks at each entry with `statat` without following it. A
   link, or anything that is not a regular file or a directory, fails the build, and the message
-  names the path. The walk keeps its own list of directories still to read, rather than calling
-  itself, so a deep tree cannot overflow the stack. It opens each directory again from the root when
-  it reads it, one name at a time. So besides the root it holds at most three directories open, and
-  a wide tree cannot use up the descriptors. It reads at most as many names of a directory as the
-  bound of 4096 entries has room for, so a huge directory fails before it is read whole. A path
-  under the root past 512 bytes fails at once, which bounds the depth. A path is the bytes of its
-  segments with `/` between them. So a name that is not UTF-8 reaches the rules of a name below, and
-  fails there. A root path that is not UTF-8 fails at once. A build for a platform other than Unix
-  checks each entry by its path and opens it by its path. A link swapped in between the two is then
-  followed, and the code says so. Three limits of ADR-030 stay. The path of the root is resolved
-  once, and `O_NOFOLLOW` covers only its last part, so a link above it points the walk elsewhere. A
-  hard link reads its target, because it is that file under a second name. A mount under the root
-  redirects the walk.
+  names the path. Without that rule, a link in `out/` puts any file of the build machine into the
+  binary. The walk keeps its own list of directories still to read, so a deep tree cannot overflow
+  the stack. It opens each directory again from the root when it reads it, so besides the root it
+  holds at most three directories open. It reads at most as many names of a directory as the bound
+  of 4096 entries has room for. A path under the root past 512 bytes fails at once. An empty
+  directory under the root fails: Vite writes none, and macOS lists a directory that was removed
+  during the walk as empty, where Linux fails. A path is the
+  bytes of its segments with `/` between them, so a name that is not UTF-8 reaches the rules of a
+  name below. A build for a platform other than Unix checks each entry by its path and opens it by
+  its path, and the code says so. Three limits of ADR-030 stay. A link above the root points the
+  walk elsewhere. A hard link reads its target. A mount under the root redirects the walk.
 - **The bounds of the walk.** `check` takes bodies already read, so the walk first lists every
-  entry and its metadata, and reads no body until the list is done. A listing past 4096 entries,
-  files and directories counted together, fails the build. So does a sum of the sizes in the
-  metadata past 64 MiB. One count for both kinds keeps the rule simple: a console holds a few
-  hundred files, far from the bound.
+  entry and its metadata, and reads no body until the list is done. More than 4096 entries, files
+  and directories counted together, fails the build, and so does a sum of the sizes past 64 MiB.
 - **The read.** It opens each file with `O_NONBLOCK` as well, so a pipe swapped in never makes it
-  wait. It compares the metadata of the open file with the listing: the same device and inode, and
-  still a regular file. It reads at most one byte more than the size that the listing gave. A file
-  that was replaced, or whose size changed, fails the build.
-- **The list decides.** It computes the SHA-256 of each file with `sha2`. A file that the list
-  of the pin lacks fails the build, and so does a listed file that is missing or whose digest
-  differs. Each message names the path. So the build embeds the files of the pinned release and
-  nothing else, whatever else stands in the directory.
+  wait. The open file must have the device, the inode and the times of change of the listing. It
+  must still have them after the read. It reads at most one byte more than the size of
+  the listing. A file that was replaced, whose size changed, or whose time of the last write or of
+  the last change moved, fails the build. The compare runs at the open and again after the read,
+  so a rewrite of the same length fails too, before the open or during the read. A file system
+  with coarse times can miss a rewrite within one tick of its clock.
+- **The files of a console.** `index.html`, `404.html` and `csp-hashes.json` must be there. The
+  message of a missing one names `just console`. Vite empties `out/` first, and `csp-hashes.ts`
+  writes the hashes last, so a console build that stopped half way lacks `csp-hashes.json`. A
+  path that comes twice fails, because `Files::new` refuses such a table as the crate compiles.
 - **The names.** A path is UTF-8 with no control character, no format character, no `\`, no `%`,
   no `?` and no `#`. A control character is one of the Unicode category Cc: C0, DEL and C1. A format
   character is one of the category Cf, such as U+200B, U+202E and U+FEFF, which hide what a name
   says. It has no empty segment, no `.` or `..` segment, no leading `/`, and at most 512 bytes.
   Parentheses are allowed: the route groups of an older console, such as `(dashboard)`, appeared
-  in the names of the chunks that it wrote. More than 4096 files, or more than 64 MiB in all, fails
-  the build.
+  in the names of the chunks that it wrote.
 - **The type of each file.** A table maps each extension to its `Content-Type`: `html`, `js`,
   `mjs`, `css`, `json`, `txt`, `svg`, `ico`, `png`, `webp`, `woff2`, `woff` and `webmanifest`.
   Text types carry `charset=utf-8`. A file with another extension fails the build, and the message
   names the file and the table. With `nosniff`, a wrong type stops a script in the browser. So a
   new kind of file is a decision here, not a guess.
 - **The hashes.** `csp-hashes.json` must be one JSON object with exactly the keys `script-src`
-  and `style-src`. Each value is a list of strings. Each string must be `'sha256-`, then 43
-  characters of base64, then `='`. The 43 characters are the canonical encoding of 32 bytes, so the
-  last one has its two padding bits zero. Anything else fails the build. So no release of the
-  console can put `'unsafe-inline'`, a host or another keyword into the policy of this server.
-- **The policy.** Each build with the feature prints one `cargo:warning` line with the length of
-  the policy in bytes. Past 4 KiB, the line adds that a proxy with a 4 KiB buffer for the headers
-  of an answer refuses it, as nginx does with its default `proxy_buffer_size`. Past 16 KiB, the
-  checks fail the build.
-- **The output.** `build.rs` writes each checked body to `OUT_DIR/console/<index>`, and
-  `files.rs` into `OUT_DIR`. It copies the bodies because a file of the unpacked directory can
-  change between the check and the moment `rustc` reads it. The copy holds the bytes that the
-  checks passed. `files.rs` holds `POLICY`, the policy as one constant, and `FILES`, a table sorted
-  by path. Each row is the path, `include_bytes!` of the absolute path of the copy, the type and
-  the tag. The tag is the first 16 hexadecimal digits of the SHA-256 of the file, in double quotes,
-  as the value of `ETag`. Each string goes in with the debug format of Rust, which writes a valid
-  string literal. `cargo:rerun-if-changed` names the pin and the directory, and
-  `cargo:rerun-if-env-changed` names `TADORU_CONSOLE_DIR`. A write that fails names the file it
-  writes. A refusal prints its one line and exits nonzero, with no panic.
+  and `style-src`. `script-src` must be an empty list, because the console runs no inline script
+  (console ADR-045). Each value of `style-src` must be `'sha256-`, then 43 characters of base64,
+  then `='`. The 43 characters are the canonical encoding of 32 bytes, so the last one has its two
+  padding bits zero. Anything else fails the build. So no file of `out/` can put a script hash,
+  `'unsafe-inline'`, a host or another keyword into the policy of this server. An edited page with
+  an inline script and the hash of that script fails the build too.
+- **The policy.** Each build with the feature prints one `cargo:warning` line with the root, the
+  count and the bytes of the files, the first 16 digits of the digest below, and the length of the
+  policy. Past 4 KiB, a second line says that a proxy with a buffer of 4 KiB for the headers
+  refuses it. nginx does so with its default `proxy_buffer_size`. Past 16 KiB, the checks
+  fail the build.
+- **The digest.** `check` computes the SHA-256 of the set: for each file in the order of its path,
+  the bytes of the path, one `0x00` and the 32 bytes of the SHA-256 of its body. A path holds no
+  control character, so the bytes have one reading. The digest names the bytes of the files, and
+  not where they came from. `files.rs` holds it as `DIGEST`, and `Files::embedded_digest` returns
+  it. No code of the server reads it yet, so the binary need not hold it. The output of the build
+  names it (decision 467).
+- **The output.** `build.rs` writes each checked body to `OUT_DIR/console/<index>`, and `files.rs`
+  into `OUT_DIR`. It copies the bodies because a file of `out/` can change between the check and
+  the moment `rustc` reads it. `files.rs` holds `POLICY`, `DIGEST`, and `FILES`, a table sorted by
+  path. Each row is the path, `include_bytes!` of the absolute path of the copy, the type and the
+  tag. The tag is the first 16 hexadecimal digits of the SHA-256 of the file, in double quotes, as
+  the value of `ETag`. Each string goes in with the debug format of Rust, which writes a valid
+  string literal. A write that fails names the file it writes. A refusal prints its one line and
+  exits nonzero, with no panic.
 
-The checks of the build are pure functions in `crates/console-files/src/check.rs`: they take the
-text of the pin and a list of paths with their bytes. The walk, the read of the pin and the writer
-of `files.rs` are in `crates/console-files/src/walk.rs`. `build.rs` takes both files with
-`#[path]`, so the tests of the crate test the code that the build runs. `build.rs` itself only
-joins them.
+**What the build trusts.** `console/out/` is input that runs in the browser. The checks keep a bad
+directory from reaching a file outside it, and from opening the policy. They do not prove that the
+directory is the build of this tree. They do not prove that it is one build: two builds that write
+into one `out/` at once, or a file copied in by hand, can give pages, scripts and hashes of two
+builds. `just all` and the image run the two steps one after the other. They do not prove that each
+file that a page loads is there: a missing file breaks a page, and it opens no hole in the policy.
+After a pull, a build with the feature embeds the old `out/` until `just console` runs again. The
+digest in the output of the build shows which build went in.
 
-The library compiles `check.rs` and `walk.rs` only for its tests, so it opens no file. With the
-feature `embed`, it includes `files.rs` in a private module. `files.rs` holds one `File` per row,
-and `Files::embedded` reads it.
-The crates of the checks and the walk, `sha2`, `toml`, `serde`, `serde_json`, `thiserror` and
-`rustix`, are build-dependencies and dev-dependencies both. Part one A holds the reader of the pin,
-the rules of a name and the table of types. Part one B adds the match of the files with the list,
-the bounds of the directory, the reader of `csp-hashes.json` and the policy. `serde` derives the
-reader of `csp-hashes.json`, so a key that comes twice is refused, and `thiserror` derives the one
-error enum of the crate, `Refusal`. A refusal prints each value from the download with the debug
-format of Rust, so a message is one line with its control characters escaped. A pin key that this
-page does not name is refused. A digest is 64 lower case hexadecimal digits, as `sha256sum` writes
-them. The folded form of case has no NFC because the standard library has none, and no crate of the
-workspace brings one. The rules of a name are for a build on Linux or macOS. A build on Windows
-would also need to refuse, among others, a drive prefix, the characters `:`, `"`, `<`, `>`, `|` and
-`*`, a segment that ends in `.` or a space, and the reserved names of devices. The text types of the
-table are the `text/` types: `html`, `js`, `mjs`, `css` and `txt`. `json` is `application/json` and
-`webmanifest` is `application/manifest+json`, with no charset, as RFC 8259 defines no charset
-parameter. `ico` is `image/x-icon`.
+The checks of the build are pure functions in `crates/console-files/src/check.rs`: they take a list
+of paths with their bytes. The walk and the writer of `files.rs` are in
+`crates/console-files/src/walk.rs`. `build.rs` takes both files with `#[path]`, so the tests of the
+crate test the code that the build runs. `build.rs` itself only joins them. The library compiles
+`check.rs` and `walk.rs` only for its tests, so it opens no file. With the feature `embed`, it
+includes `files.rs` in a private module. The crates of the checks and the walk, `sha2`, `serde`,
+`serde_json`, `thiserror` and `rustix`, are build-dependencies and dev-dependencies both. `serde`
+derives the reader of `csp-hashes.json`, so a key that comes twice is refused. `thiserror` derives
+the one error enum of the crate, `Refusal`. A refusal prints each value from the directory
+with the debug format of Rust, so a message is one line with its control characters escaped. The
+rules of a name are for a build on Linux or macOS. A build on Windows would also need to refuse,
+among others, a drive prefix, the characters `:`, `"`, `<`, `>`, `|` and `*`, a segment that ends in
+`.` or a space, and the reserved names of devices. The text types of the table are the `text/`
+types: `html`, `js`, `mjs`, `css` and `txt`. `json` is `application/json` and `webmanifest` is
+`application/manifest+json`, with no charset, as RFC 8259 defines no charset parameter. `ico` is
+`image/x-icon`.
 
-**`include_bytes!`, not `rust-embed`.** RustFS embeds its folder with the `rust-embed` crate. Here
-the table that `build.rs` writes embeds the files with `include_bytes!`, for three reasons:
+**`include_bytes!`, not `rust-embed`.** The table that `build.rs` writes embeds the files with
+`include_bytes!`, for three reasons:
 
 - The rows of the table are the files that the checks passed, and no others. `rust-embed` walks
   the folder again by its own rules, apart from the checks. A file that the checks never saw can
   then enter the binary.
 - The type and the tag of each file come from the same checks. `rust-embed` brings its own guess
   of a type, through `mime_guess`, which disagrees with the closed table above.
-- It needs no new dependency. `include_bytes!` is the language, and `build.rs` needs only `sha2`,
-  `toml`, `serde`, `serde_json` and `thiserror`, which the workspace already holds.
+- It needs no new dependency. `include_bytes!` is the language.
 
 The crate answers two questions:
 
@@ -1078,8 +924,10 @@ impl Files {
     /// A table sorted by path, with no path twice, that holds `index.html` and `404.html`.
     /// Any other table is `None`.
     pub const fn new(files: &'static [File], policy: &'static str) -> Option<Files>;
-    /// Every file of the pinned build. Only with the feature `embed`.
+    /// Every file of the embedded console. Only with the feature `embed`.
     pub fn embedded() -> &'static Files;
+    /// The digest of the embedded set. Only with the feature `embed`.
+    pub fn embedded_digest() -> &'static str;
     pub fn lookup(&self, path: &str) -> Lookup<'_>;
     /// The value of `Content-Security-Policy` for a console file.
     pub fn policy(&self) -> &'static str;
@@ -1087,7 +935,7 @@ impl Files {
 ```
 
 `Files` is a table that a test can also build by hand. So the rules of `lookup` have tests with no
-unpacked console and no feature. `lookup` searches the table by halves, so `Files::new` refuses a
+built console and no feature. `lookup` searches the table by halves, so `Files::new` refuses a
 table that is out of order rather than sorting it, and one that lacks a fallback file, because
 `Missing` and `Page` need both. `new` is `const`. `Files::embedded` is a `static` built by it, so
 the check runs as the crate compiles. A `files.rs` that it refuses fails the build, and a call
@@ -1097,39 +945,14 @@ the `static` allows that lint. 4096 names that share 64 bytes stay under it.
 
 `api` gains the feature `console`, which turns on `dep:console-files` and `console-files/embed`.
 The binary gains the feature `console`, which turns on `api/console`. The feature is off by
-default, so `cargo build` and `cargo test` need no download. The image build turns it on. Without
-it, the crate is not in the build at all, so the binary holds no console file. The preflight of
-the binary then refuses a revision with a non-empty `console_listen`: "console_listen names
-192.168.1.2:5343, and this build holds no console. Build with the console feature, or use
+default, so `cargo build` and `cargo test` need no console. The image build turns it on. Without
+it, the crate is not in the build of the binary at all, so the binary holds no console file. The
+preflight of the binary then refuses a revision with a non-empty `console_listen`: "console_listen
+names 192.168.1.2:5343, and this build holds no console. Build with the console feature, or use
 api_listen".
 
-Rejected: the files in this repository. Each console release then adds megabytes of generated
-JavaScript to the history. Rejected: "latest" at build time, which RustFS does. Two builds of one
-commit then hold two consoles. Rejected: a zip reader in Rust, our own or the `zip` crate. The
-script and `unzip` do that work outside the build, and the list of digests checks what they wrote.
-ADR-090 records the choice.
-
-### A console built from source
-
-`scripts/pin-local-console.sh <console checkout>` serves a developer who wants to try the server
-with a console that is not a release. It runs `pnpm install --frozen-lockfile`, `pnpm build` and
-`pnpm release` in the checkout, through `mise exec -C <checkout>` where mise is on `PATH`. It then
-gives the zip of `pnpm release` to `scripts/fetch-console.sh --local <version> <zip>`, and the
-version comes from the `package.json` of the checkout. It has no pin writer of its own: the
-`--local` mode of the fetch script skips the download and then runs the code of `--pin`. That is
-the screen of the names in the zip, the table of types, the three required files, the bounds, the
-`url_ok` shape, and the swap with its rollback. So the pin is made from the zip, and the files
-that the build checks are the files of that zip.
-
-The pin it writes is not a release, and the first line of `console.toml` says so: `# A LOCAL PIN`.
-The script creates or rewrites that file. It replaces a pin with that line without a question,
-so a second run needs no `--force`. It refuses to replace a pin without it, which may be the real
-one, unless it gets `--force`. A test in `crates/console-files` fails when git tracks a
-`console.toml` that carries the line. The `url` names the release that the version would have,
-but the build is not that release, even where a release of that version exists. The build of
-the console runs first, so a failed build changes nothing here. The script does not set
-`TADORU_CONSOLE_DIR`, because a directory named there is checked against the pin too. The tests
-of `fetch.rs` run it with a `pnpm` and a `mise` of their own.
+ADR-351 records the rejected ways. They are a pinned release, the files of `out/` in the
+repository, a `build.rs` that runs pnpm, and a pin of the local build.
 
 ### Serving a console file
 
@@ -1168,7 +991,7 @@ The console is a single-page app that Vite builds (console ADR-045). It has one 
 and no directory of pages, so every path of a page gets `index.html` through the fallback, and the
 router of the console reads the path. The rows for `<path>/index.html` and the 308 serve a console
 that writes a directory per page, as the first plan of the console did with `trailingSlash`. The
-pinned release writes none, so they meet no file of it. The 308 sends a path written by hand, such
+console build writes none, so they meet no file of it. The 308 sends a path written by hand, such
 as `/settings/dns`, to the page that such an export made for it. The `Location` is a path, so it
 repeats no `Host` header that a client sent. The rule for a file extension and the rule for
 `index.html` are the rules of console ADR-002.
@@ -1195,8 +1018,8 @@ What `api::console` decides beyond the table:
 - **`Cache-Control`** is `immutable` only for a file of `/assets/` that the path names. Vite writes
   each file that it names by its digest there, the scripts, the styles and the fonts. The folder
   `/_next/static/` of a Next.js export was the immutable one until the first pin, and it went with
-  it: no release holds it, and a file there with no digest in its name would stay a year in a
-  cache. The
+  it: no build of the console writes it, and a file there with no digest in its name would stay a
+  year in a cache. The
   404, the page fallback, the 308, the 400 and the 405 are `no-cache`, because none of them is
   a file with a digest in its name.
 - **The 308** builds its `Location` from the path of the request as it was sent, so each valid
@@ -1217,12 +1040,13 @@ What `api::console` decides beyond the table:
 Every console file goes out with one policy, which the build writes as a constant:
 
 ```text
-default-src 'self'; script-src 'self' <each script hash>; style-src 'self' <each style hash>;
+default-src 'self'; script-src 'self'; style-src 'self' <each style hash>;
 object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 ```
 
 The value is one line. It has `default-src 'self'` and `frame-ancestors 'none'`, which console
-ADR-017 tests against, and the two lists of `csp-hashes.json`, in the order of the file. It never
+ADR-017 tests against, and the list `style-src` of `csp-hashes.json`, in the order of the file.
+`script-src` names no hash, because the build refuses one (ADR-351). It never
 has `'unsafe-inline'`, `'unsafe-eval'` or `'unsafe-hashes'`. The reader of the hashes cannot
 produce one of them.
 
@@ -1230,19 +1054,16 @@ Three directives are new to the console: `object-src 'none'`, `base-uri 'none'` 
 `form-action 'self'`. `default-src` does not cover the last two. The console has no plugin and no
 `<base>` element. No form of it posts to another origin. So none of the three changes what a page
 does. The console's own `scripts/serve-csp.ts` must send the same value, so a test of the
-console sees what the server sends. That change goes into the console release that the pin names.
+console sees what the server sends.
 
-The list of script hashes covers every inline script of every page, because `csp-hashes.json` is one
-list for the whole export. The pinned release carries no inline script: its one page loads
-`/theme.js` and its module from files, so `script-src` holds no hash, and `style-src` holds the
-hashes of its inline styles. A console that puts inline scripts in its pages makes the header grow
-to some kilobytes. A proxy with a small buffer for the headers of an answer refuses it. nginx keeps
+The console carries no inline script: its one page loads `/theme.js` and its module from files. So
+`script-src` holds no hash, and the build refuses a `csp-hashes.json` that names one (ADR-351).
+`style-src` holds the hashes of the inline styles, one list for the whole build. A long list makes
+the header grow. A proxy with a small buffer for the headers of an answer refuses it. nginx keeps
 one memory page by default, through `proxy_buffer_size`, which is 4 KiB on most machines. So
 `build.rs` measures the policy. It prints its size in a `cargo:warning` on each build. Past 4 KiB
 the warning names the buffer of the proxy, and past 16 KiB the build fails. The manual names the
-nginx setting to raise. A map of hashes per page needs a change of `csp-hashes.json` in the console,
-and this file asks the console for it now. Until it arrives, the server sends the one list that the
-console tests.
+nginx setting to raise.
 
 ### Where the code lives
 
@@ -1255,10 +1076,10 @@ console tests.
 | The accept loop, the caps, the timeouts               | `crates/api/src/tcp.rs`       |
 | The metric names                                      | `crates/api/src/telemetry.rs` |
 | The answer of a console path                          | `crates/api/src/console.rs`   |
-| The pin, the checks, the table, the policy            | `crates/console-files/`       |
+| The checks, the table, the policy, the digest         | `crates/console-files/`       |
 | The bind, the certificate slot, the trust             | `tadoru/src/listeners.rs`     |
 | The refusal of `console_listen` with no console       | `tadoru/src/main.rs`          |
-| The download, the check and the unpack of the release | `scripts/fetch-console.sh`    |
+| The build of the console, then of the server with it  | `justfile`                    |
 
 The raw form of the four settings is in `crates/config/src/raw.rs`, beside `node.rs`.
 
@@ -1579,16 +1400,19 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       unknown key, an entry that is not a table, a file with no type, a path that comes twice, two
       paths or two directories that differ by case once folded, a path that is both a file and a
       directory, and more than 4096 files. No cut of a pin panics. Exit criteria 1 and 2 need it.
+      The reader of the pin, its URL and its case folding, with their tests, went with ADR-351.
 - [x] `console-files`, part one B: `check.rs` matches the files with the list and holds the
       bounds of the directory, 4096 files and 64 MiB. It reads `csp-hashes.json` and writes the
       policy, with its warning and its bound. The tests give the checks lists of paths and bytes.
       They refuse a file that the pin lacks, a listed file that is missing and a digest that
-      differs, and a hash string with `'unsafe-inline'`. Exit criteria 1 and 2 need it.
+      differs, and a hash string with `'unsafe-inline'`. Exit criteria 1 and 2 need it. The match
+      with the list and its tests went with ADR-351.
 - [x] `scripts/fetch-console.sh`, its two modes, and the lines of `.gitignore`. A run with no
       argument fetches the pinned release, checks it and unpacks it, and a second run replaces the
       directory whole. A run against a zip whose digest differs unpacks nothing and leaves the old
       directory as it was. A run of `--pin` writes a pin that the reader of part one takes. The
-      tests run the script against a local HTTPS server. Exit criteria 1 and 2 need it.
+      tests run the script against a local HTTPS server. Exit criteria 1 and 2 need it. The script
+      and its tests went with ADR-351.
 - [x] `console-files`, part two: `build.rs` behind `embed`. It walks the directory, refuses a link,
       runs the checks of part one and writes `files.rs` with `include_bytes!`. The walk stops at
       4097 entries, and at 64 MiB by the sizes of the metadata, before it reads a body, because
@@ -1610,14 +1434,14 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       feature keeps the message of the first task, which says that the release does not serve the
       console yet, until the task that serves it. Exit criteria 1 and 2 need it.
 - [x] `scripts/pin-local-console.sh <console checkout>`, so a developer can build the server with a
-      console built from source. See "A console built from source" under "The console files in the
-      binary". `manual/building.md` says how to use it.
+      console built from source. `manual/building.md` said how to use it. The script went with
+      ADR-351, which makes the build from source the only way.
 - [x] The first pin of a compatible console, the first `console.toml`, which
       `scripts/fetch-console.sh --pin` writes (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
       policy of this file. Its contract check takes the number that the server sends at that time.
       The pin names that release before `console_listen` serves any console. Exit criterion 1 needs
-      it.
+      it. The pin went with ADR-351.
 - [x] The binary serves `console_listen`, and `node_refusals` refuses it in a build without the
       feature. A test of a build with the feature reads each inline script of each embedded page.
       It holds that the hash of each one is in the policy. That test checks the file of the
@@ -1630,12 +1454,20 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       that no other web service shares, because a cookie is not isolated by port.
       `manual/building.md` says how to build with the feature. Exit criteria 1 and 2 need it.
       (#324, #328)
-- [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
-      Dockerfile, `packaging.yml` (needs the first pin, because the
-      script and a build with the feature stop without it). A CI job runs the script and the tests
-      that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
-      the pin and names no digest of its own. `manual/install.md` says that the image holds the
-      console. The release binary with the feature waits (needs the release workflow).
+- [x] The build from source (ADR-351, which supersedes ADR-090). `build.rs` embeds `console/out/`,
+      which `just console` builds, and reads nothing without the feature. The pin, the two scripts
+      and their tests go. The checks of the walk, the names, the types, the bounds, the hashes and
+      the policy stay. `script-src` must be empty, the read refuses a file whose times of change
+      move, and the build prints a digest of the set. `just all` builds the console, then the
+      server with it. One `mise.toml` at the root names Node and pnpm (decision 466). A test holds
+      that a plain build prints only its own rerun line, and `doors_off` finds the console by its
+      marks, with no pin.
+- [ ] The image builds the console in a Node stage and the server with the feature (ADR-351). The
+      Dockerfile, `.dockerignore` and the paths of `packaging.yml` change. A test of `packaging/`
+      holds the stage, the feature and the rules of the context. `manual/install.md` says that the
+      image holds the console. The CI job that runs the tests with the feature comes with the CI
+      job of the console (decision 465). The release binary with the feature waits (needs the
+      release workflow).
 - [x] The live check, a manual test of the maintainer (needs the first pin): a build with the
       feature serves the pinned console on `console_listen` with a certificate. Each page of the
       page map loads in Firefox and in Chrome with no violation of the policy in the developer
@@ -1648,7 +1480,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] A test starts the server with empty `console_listen` and `api_listen` lists and holds that
       no port of the console or the API is bound, and a test holds that a build without the
       `console` feature carries no console file. Exit criterion 2 needs them (the control with the
-      feature needs the CI job of the image-build task, 01-console-listener.md:1617).
+      feature needs the CI job of the console, decision 465).
       - Done: `tadoru/tests/doors_off.rs` (Linux only) reads the listening TCP sockets of the
         child from `/proc`. With both lists empty, only the DNS port is bound. A control with an
         `api_listen` address binds that port too. A second test searches the binary for each
@@ -1658,10 +1490,11 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
         `0.1.0-alpha.1` from `scripts/fetch-console.sh`: `cargo test -p tadoru --features console
         --test doors_off` passed both tests at 7e736656. The CI job of the image-build task makes
         it run on each push.
-      - Open: the arms for a build with the feature (the control of the second test, and the
-        `console_listen` address in the first) are written and were not run, because the pinned
-        release cannot be fetched on this machine. They need
-        `cargo test -p tadoru --features console --test doors_off` where the console is unpacked.
+      - Since ADR-351, the second test searches the binary for the start of the console policy and
+        three lines of `console/public/theme.js`. The control with the feature also finds the tag
+        of each embedded file, each hashed asset name and the policy.
+        `cargo test -p tadoru --features console --test doors_off` passed both tests on
+        2026-11-10, after `just console`, in debug and in release.
 - [x] `console_listen` takes port 5343 by default, not 8443 (ADR-169). The tests, the
       `node.toml` template, `manual/configuration.md`, `manual/console.md` and
       `manual/troubleshooting.md` change, and `manual/api.md` is generated again.
@@ -1688,10 +1521,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       run, so a retry after a lost answer joins the first rollback and makes no second one.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
-final task of the phase: the second pin. It names the console release that takes the
-`info.version` of the phase. That release uses the routes of features 02 to 07 (needs a release of
-`tadoru-console`). It lands in the same commit as the move of `info.version`, or right after it.
-Exit criterion 7 needs the pinned console to use the final routes.
+final task of the phase: the console of the same tree uses the final routes. Since ADR-351 there is
+no second pin: the console in `console/` takes the `info.version` of the phase and uses the routes
+of features 02 to 07, in the commit of the move of `info.version` or right after it. Exit
+criterion 7 needs the embedded console to use the final routes.
 
 `docs/00-project/03-rfc-index.md` changes in the tasks whose code each row describes. RFC 9110,
 RFC 6265, RFC 8246, CSP Level 3 and draft-ietf-httpbis-rfc6265bis gain rows at `partial`. RFC
@@ -1732,9 +1565,10 @@ that uses each.
 - An empty `console_listen` and an empty `api_listen` bind nothing: the listener set holds no
   door. A revision that adds an address binds it, and one that drops it stops it.
 - Each row of the table of "Serving a console file", and an escaped path.
-- The checks of the build refuse a file that the pin lacks, a listed file that is missing, a
-  digest that differs, a link, and each bad name. They take a UTF-8 name and a name with
-  `(dashboard)`.
+- The checks of the build refuse a missing `index.html`, `404.html` or `csp-hashes.json`, a link,
+  an empty directory, a file that changes before or during the read, a script hash, and each bad
+  name. They take a UTF-8 name and
+  a name with `(dashboard)`. A plain build prints only its own rerun line.
 - Every inline script of every embedded page has its hash in the policy, and the policy holds no
   `'unsafe-` keyword (with the feature).
 
@@ -1771,7 +1605,8 @@ curl --cacert ca.pem -s https://dns.example.net:5343/api/health
 - [RFC 7239](https://datatracker.ietf.org/doc/html/rfc7239) - `Forwarded`, which this file does
   not read.
 - RustFS, `build-rustfs.sh` (`download_console_assets`) and `rustfs/src/admin/console.rs` - the
-  split of a script that fetches and a build that embeds, which this file follows with a pin.
+  split of a script that fetches and a build that embeds, which this file followed with a pin until
+  ADR-351.
 - ADR-008, ADR-018, ADR-020, ADR-025, ADR-033, ADR-059, ADR-086 and ADR-087 in
   `00-project/02-decisions.md`, and the three drafts of this feature.
 - Console ADR-001, ADR-002, ADR-003, ADR-004 and ADR-017 in the decision log of `tadoru-console`,

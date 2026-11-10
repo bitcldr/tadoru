@@ -81,7 +81,8 @@ impl Files {
         }
     }
 
-    /// Every file of the pinned build. A table that `Files::new` refuses fails the build.
+    /// Every file of the console that the build embedded. A table that `Files::new` refuses fails
+    /// the build.
     #[cfg(feature = "embed")]
     pub fn embedded() -> &'static Files {
         // The check runs as the crate compiles. At the bounds of the build, 4096 names of 512
@@ -93,6 +94,14 @@ impl Files {
             None => panic!("files.rs is out of order, or lacks index.html or 404.html"),
         };
         &EMBEDDED
+    }
+
+    /// The digest of the embedded set, in 64 lower case hexadecimal digits
+    /// (`check::Checked::digest`). The build prints its first 16. No code of the server reads it
+    /// yet, so a binary need not hold it (ADR-351).
+    #[cfg(feature = "embed")]
+    pub fn embedded_digest() -> &'static str {
+        crate::embedded::DIGEST
     }
 
     /// Every file of the table, sorted by path.
@@ -268,7 +277,7 @@ mod tests {
     }
 
     /// A name of the length of `404.html` or `index.html` that sorts after it is neither fallback.
-    /// The pinned console holds `theme.js`, which once took the place of `404.html`.
+    /// The console holds `theme.js`, which once took the place of `404.html`.
     #[test]
     fn only_the_two_names_are_the_fallbacks() {
         static LATER: [File; 4] = [
@@ -515,7 +524,18 @@ mod tests {
         assert!(
             files
                 .policy()
-                .starts_with("default-src 'self'; script-src 'self'")
+                .starts_with("default-src 'self'; script-src 'self'; style-src 'self'")
         );
+        // The digest of the set, computed again from the embedded table: for each file in the
+        // order of its path, the path, one `0x00` and the SHA-256 of the body.
+        use sha2::{Digest, Sha256};
+        let mut all = Sha256::new();
+        for file in files.files() {
+            all.update(file.path.as_bytes());
+            all.update([0]);
+            all.update(Sha256::digest(file.body));
+        }
+        let hex: String = all.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(Files::embedded_digest(), hex);
     }
 }

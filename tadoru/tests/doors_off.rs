@@ -4,8 +4,8 @@
 //!
 //! The first test (Linux only, it reads `/proc`) starts the binary with empty `console_listen` and `api_listen` and reads the
 //! listening TCP sockets of the process from `/proc`: only the DNS port is among them. Its control
-//! gives `api_listen` an address and finds that port. The second pair of tests looks for the names
-//! of the pinned files in the binary itself.
+//! gives `api_listen` an address and finds that port. The second pair of tests looks for the marks
+//! of the embedded console in the binary itself.
 
 #![allow(clippy::expect_used)]
 
@@ -191,60 +191,61 @@ mod doors {
     }
 }
 
-/// The names and tags in the pin that a binary with the console holds and one without it does
-/// not: each hashed asset name, and the tag (`ETag`) of each file, which is the first 16 hex digits
-/// of its digest. The tags cover all files, including those with a plain name.
-fn pinned_marks() -> Vec<String> {
-    let pin = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/console-files/console.toml"),
+/// The marks of a console that a test knows without a built console: the start of the policy of
+/// the console, which only the table of `build.rs` writes (the API's own policy is
+/// `default-src 'none'`), and three lines of `console/public/theme.js`, which Vite copies into
+/// `console/out/` byte for byte. The test reads that one source file. It never reads
+/// `console/out/`, and a plain build reads nothing of the console (ADR-351).
+fn plain_marks() -> Vec<String> {
+    let theme = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../console/public/theme.js"),
     )
-    .expect("the pin is readable");
-    let files = pin.split_once("[[file]]").expect("the pin lists files").1;
-    let mut marks = Vec::new();
-    let mut tags = 0;
-    for line in files.lines() {
-        if let Some(name) = line
-            .strip_prefix("path = \"assets/")
-            .and_then(|rest| rest.strip_suffix('"'))
-        {
-            marks.push(name.to_owned());
-        }
-        if let Some(digest) = line
-            .strip_prefix("sha256 = \"")
-            .and_then(|rest| rest.strip_suffix('"'))
-        {
-            marks.push(digest[..16].to_owned());
-            tags += 1;
-        }
-    }
-    assert!(tags >= 10 && marks.len() > tags, "the pin gave {marks:?}");
-    marks.sort();
-    marks.dedup();
-    marks
+    .expect("the theme script of the console is readable");
+    let lines: Vec<&str> = theme.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.contains("localStorage.getItem(\"theme\")"))
+        .expect("the theme script reads the stored theme");
+    let block = lines[at.saturating_sub(1)..=at + 1].join("\n");
+    vec![
+        "default-src 'self'; script-src 'self'; style-src 'self'".to_owned(),
+        block,
+    ]
 }
 
 fn holds(binary: &[u8], mark: &str) -> bool {
     String::from_utf8_lossy(binary).contains(mark)
 }
 
-/// A build without the feature `console` holds no hashed asset name and no tag of a file of the
-/// pinned console. They are in the binary only through the embedded table.
+/// A build without the feature `console` holds no mark of a console. They are in the binary only
+/// through the embedded table.
 #[cfg(not(feature = "console"))]
 #[test]
 fn a_build_without_the_console_carries_no_console_file() {
     let binary = std::fs::read(BINARY).expect("the binary is readable");
-    for mark in pinned_marks() {
+    for mark in plain_marks() {
         assert!(!holds(&binary, &mark), "the binary holds {mark}");
     }
 }
 
-/// Control of the test above: a build with the feature holds the marks, so the search can find
-/// them.
+/// Control of the test above: a build with the feature holds the same marks, so the search finds
+/// them. It also holds each hashed asset name and the tag (`ETag`) of each embedded file. The
+/// digest of the set is no mark, because no code of the server reads it yet.
 #[cfg(feature = "console")]
 #[test]
 fn a_build_with_the_console_carries_its_files() {
     let binary = std::fs::read(BINARY).expect("the binary is readable");
-    for mark in pinned_marks() {
+    let files = api::console::Files::embedded();
+    let mut marks = plain_marks();
+    marks.push(files.policy().to_owned());
+    for file in files.files() {
+        marks.push(file.etag.trim_matches('"').to_owned());
+        if let Some(name) = file.path.strip_prefix("assets/") {
+            marks.push(name.to_owned());
+        }
+    }
+    assert!(marks.len() > files.files().len() + 3, "{marks:?}");
+    for mark in marks {
         assert!(holds(&binary, &mark), "the binary lacks {mark}");
     }
 }

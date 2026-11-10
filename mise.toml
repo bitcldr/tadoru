@@ -1,4 +1,7 @@
-# The tools of the whole repository. Rust comes from rust-toolchain.toml, and the tools of the
-# console from console/mise.toml.
+# The tools of the whole repository, the server and the console in console/ alike. Rust comes
+# from rust-toolchain.toml. `pnpm` must stay the version of `packageManager` in
+# console/package.json, which the image build reads through corepack (tadoru/tests/packaging.rs).
 [tools]
 just = "1.59.0"
+node = "24"
+pnpm = "12.14.0"
