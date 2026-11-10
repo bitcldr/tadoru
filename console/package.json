@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "The web console of Tadoru, a DNS and DHCP server. A single-page app that the server embeds and serves.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=24"
   },

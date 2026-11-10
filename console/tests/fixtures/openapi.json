@@ -4,8 +4,8 @@
     "title": "Tadoru",
     "description": "The management API. Every change is a command and every read is what the server is running.",
     "license": {
-      "name": "MIT",
-      "identifier": "MIT"
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
     },
     "version": "3"
   },
