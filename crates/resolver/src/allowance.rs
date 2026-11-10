@@ -212,6 +212,31 @@ impl Budget {
             .is_ok()
     }
 
+    /// Take up to `wanted` queries at once, where the bound has room for them. The group of the
+    /// walk takes the first query of each of its members this way, before any member runs. So no
+    /// member spends the room of another on a retry (review WG-07). The guard it answers gives
+    /// back, at its drop, each query that no `Sends` took from it
+    /// ([`crate::client::Sends::holding`]).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
+    )]
+    pub(crate) fn reserve(&self, wanted: u32) -> Reserved {
+        let limit = self.0.limit;
+        let mut taken = 0;
+        let _ = self
+            .0
+            .spent
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                taken = wanted.min(limit.saturating_sub(spent));
+                (taken > 0).then_some(spent + taken)
+            });
+        Reserved {
+            budget: self.clone(),
+            count: taken,
+        }
+    }
+
     /// Give back one query counted that never left.
     pub(crate) fn give_back(&self) {
         let _ = self
@@ -219,6 +244,52 @@ impl Budget {
             .spent
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
                 spent.checked_sub(1)
+            });
+    }
+}
+
+/// Queries that a [`Budget`] counted already, for the first queries of the members of a group of
+/// the walk ([`Budget::reserve`]). Each `Sends` of a member takes one
+/// ([`crate::client::Sends::holding`]). The drop gives back each one that no `Sends` took, so no
+/// caller counts them back by hand (review 9D1-02).
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct Reserved {
+    budget: Budget,
+    count: u32,
+}
+
+impl Reserved {
+    /// How many queries it holds now.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
+    )]
+    pub(crate) const fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Take one of its queries, where one is left.
+    pub(crate) fn take_one(&mut self) -> bool {
+        match self.count.checked_sub(1) {
+            Some(left) => {
+                self.count = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let count = std::mem::take(&mut self.count);
+        let _ = self
+            .budget
+            .0
+            .spent
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                Some(spent.saturating_sub(count))
             });
     }
 }

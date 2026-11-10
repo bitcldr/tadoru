@@ -1184,7 +1184,18 @@ top. The estimate of each is in brackets.
 - [x] 9c. `resolver`: a wait that the deadline of the walk cut is no silence of its server (review
       WG-13). Tests: three cut losses do not rest an address and three uncut ones do, and a timeout
       after TC is no silence, cut or uncut. [about 30]
-- [ ] 9d. `resolver`: the group of the walk, with no setting: `Parallel` and
+- [x] 9d1. `resolver`: the reservation of the first query of each member of a group, with no
+      caller yet. `Budget::reserve` takes up to the queries wanted at once, where the bound has
+      room. It answers a guard, `Reserved`, whose drop gives back what no `Sends` took. A `Sends`
+      built with `holding` takes one query of the guard for its first query. It gives the query
+      back where it drops unused (reviews WG-07, 9D1-02, 9D1-03). The plan of 9d split it off, because 9d passed 400
+      lines. Tests: a reservation takes what the budget holds and no more. The first query of a
+      reserved `Sends` takes nothing more. A `Sends` with no reservation is refused where the
+      reservation took the last room. A reserved query unused or cancelled goes back once. A guard
+      gives back what no `Sends` took. A first take that the allowance refuses keeps its reserved
+      query (review 9D1-01).
+      [about 60]
+- [ ] 9d2. `resolver`: the group of the walk, with no setting: `Parallel` and
       `Iteration::with_parallel`, its members, its admission with a reservation of the first
       queries, and their states. `Iteration::lose` books each loser. An exploration turn goes alone.
       A member with no sample, and the probe, get the grace. A local refusal lets the walk go on. A
