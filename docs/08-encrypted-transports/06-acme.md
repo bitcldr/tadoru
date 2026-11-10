@@ -715,11 +715,9 @@ The RFC index marks these `partial` or `done`, and this section is what each mar
   `revokeCert`, the deactivation of an account or of an authorization, alternate chains in `Link`
   fields, and pre-authorization through `newAuthz`. One deviation: a `Retry-After` of more
   than 60 seconds inside one order counts as 60, so a slow authority cannot hold an order past its
-  10 minutes. A second deviation, from RFC 9110 section 5.6.7: a `Retry-After` date reads in the
-  IMF-fixdate form alone. The RFC 850 and asctime forms are not read, and a value in one falls back
-  to the wait that the client takes with no `Retry-After`. The seconds are ASCII digits alone, so
-  `+120` is ignored too. The reader is `tadoru_core::retry`, which the update check shares
-  (`11-console-parity/09-update-check.md`).
+  10 minutes. A `Retry-After` date reads in the IMF-fixdate form and in the two obsolete forms of
+  RFC 9110 section 5.6.7. The seconds are ASCII digits alone, so `+120` is ignored too. The reader
+  is `tadoru_core::retry`, which the update check shares (`11-console-parity/09-update-check.md`).
 - RFC 8737, `done` for the client: the challenge certificate with the critical `acmeIdentifier`
   extension, served with `acme-tls/1` alone on the TLS listeners of TCP.
 - RFC 9773, `partial`. Built: the certificate ID, the `renewalInfo` request, a moment in the

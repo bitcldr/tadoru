@@ -276,11 +276,11 @@ it, and the tests of it need no runtime.
 - **A wait that GitHub names** is read once, at the answer, by `retry_after` and `http_date`, which
   move from `acme/src/client.rs` to `tadoru-core`, with the calendar helper `days_from_civil` of
   `acme/src/der.rs`. Both clients then use one reader, and `tadoru-core` gains no edge to `acme`. It
-  reads the IMF-fixdate form alone, as `acme` reads it today. It does not read the RFC 850 and
-  asctime forms, a deviation from RFC 9110 section 5.6.7. A value in one of them falls back to the
-  wait with no named wait (task 9). A valid date reads as it does today. A
-  malformed one is refused (review UC-C-002). Today an hour, a minute or a second below 0 passes,
-  because the reader checks the upper bound alone, and `hour * 3600` can then overflow. The moved
+  reads the IMF-fixdate form and the two obsolete forms of RFC 9110 section 5.6.7: the RFC 850
+  form, whose two-digit year is the latest year that is not more than 50 years after the present,
+  and the asctime form, whose day of one digit has a space before it (task 9). A valid IMF-fixdate
+  reads as it did in `acme`. A malformed one is refused (review UC-C-002). Today an hour, a
+  minute or a second below 0 passes, because the reader checks the upper bound alone, and `hour * 3600` can then overflow. The moved
   reader refuses a field with a sign or out of its range, and a day past the end of its month. It
   computes with checked arithmetic. The seconds are ASCII digits alone, so a sign is refused, and
   `acme` now ignores `+120`, which it read as 120 seconds before. A number past `u64::MAX` reads as
@@ -486,11 +486,12 @@ brackets.
       `Tadoru-DNS/tadoru`, and the template of `docs/00-project/04-doc-style.md` name
       `TadoruDNS/tadoru`. The old links work by redirect until then (review A347-A-004). The
       "Tracking on GitHub" part of `AGENTS.md` is for Zeus and the maintainer. [about 100]
-- [ ] 9. `tadoru-core`: `http_date` reads the two obsolete forms of RFC 9110 section 5.6.7 too.
+- [x] 9. `tadoru-core`: `http_date` reads the two obsolete forms of RFC 9110 section 5.6.7 too.
       The RFC 850 form needs the rule for a two-digit year more than 50 years ahead. The asctime
       form pads its day with a space. Both need refusal tests as the IMF-fixdate form has, and
       the deviation lines of this file and of `06-acme.md` go. Review RT-C-004, decision 390.
-      [about 150]
+      `http_date` takes the present as a second argument, in seconds since 1970, for the
+      two-digit year. [about 150]
 
 Notes for Zeus:
 

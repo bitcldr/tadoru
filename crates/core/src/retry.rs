@@ -26,55 +26,127 @@ pub fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
         return Some(Duration::from_secs(seconds));
     }
-    let at = http_date(value)?;
     let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    let at = http_date(value, now)?;
     Some(Duration::from_secs(at.saturating_sub(now)))
 }
 
-/// An IMF-fixdate, such as `Sun, 06 Nov 1994 08:49:37 GMT`, in seconds since 1970 (RFC 9110
-/// section 5.6.7), from 1970 to the end of 9999. The two obsolete forms are not read.
+/// A date of HTTP in seconds since 1970 (RFC 9110 section 5.6.7), from 1970 to the end of 9999.
+/// `now` is the present, in seconds since 1970, which the obsolete form with a two-digit year needs.
 ///
-/// Each field is of its grammar: a day name and its comma, two digits of the day, the name of the
-/// month, four digits of the year, and two digits each of the hour, the minute and the second. So
-/// a field with a sign, or of another width, is refused. A field out of its range is refused too,
-/// and so is a day past the end of its month. A second of 60, a leap second, reads as the first
-/// second of the next minute. The day name is not held to the date.
+/// Three forms read. The preferred one is the IMF-fixdate, such as `Sun, 06 Nov 1994 08:49:37 GMT`.
+/// The two obsolete ones, which a recipient must read too, are the RFC 850 form, such as
+/// `Sunday, 06-Nov-94 08:49:37 GMT`, and the asctime form, such as `Sun Nov  6 08:49:37 1994`,
+/// whose day of one digit has a space before it.
+///
+/// A two-digit year is the latest year that is not more than 50 years after `now`, as RFC 9110
+/// says. Exactly 50 years ahead is not more.
+///
+/// Each field is of its grammar: a day name, the day, the name of the month, the year, and two
+/// digits each of the hour, the minute and the second. So a field with a sign, or of another
+/// width, is refused. A field out of its range is refused too, and so is a day past the end of its
+/// month. A second of 60, a leap second, reads as the first second of the next minute. The day
+/// name is of its form, and is not held to the date.
 #[must_use]
-pub fn http_date(value: &str) -> Option<u64> {
+pub fn http_date(value: &str, now: u64) -> Option<u64> {
     let parts: Vec<&str> = value.split(' ').collect();
-    let [name, day, month, year, clock, "GMT"] = parts.as_slice() else {
-        return None;
+    let (month, day, year, clock) = match parts.as_slice() {
+        [name, day, month, year, clock, "GMT"] => {
+            if !DAY_NAMES.contains(&name.strip_suffix(',')?) {
+                return None;
+            }
+            (*month, fixed(day, 2)?, Year::Full(fixed(year, 4)?), *clock)
+        }
+        [name, date, clock, "GMT"] => {
+            if !LONG_DAY_NAMES.contains(&name.strip_suffix(',')?) {
+                return None;
+            }
+            let mut date = date.split('-');
+            let (day, month, year) = (date.next()?, date.next()?, date.next()?);
+            if date.next().is_some() {
+                return None;
+            }
+            (month, fixed(day, 2)?, Year::Two(fixed(year, 2)?), *clock)
+        }
+        // The day of one digit has a space before it, so it splits as an empty part.
+        [name, month, "", day, clock, year] if DAY_NAMES.contains(name) => {
+            (*month, fixed(day, 1)?, Year::Full(fixed(year, 4)?), *clock)
+        }
+        [name, month, day, clock, year] if DAY_NAMES.contains(name) => {
+            (*month, fixed(day, 2)?, Year::Full(fixed(year, 4)?), *clock)
+        }
+        _ => return None,
     };
-    let name = name.strip_suffix(',')?;
-    if !DAY_NAMES.contains(&name) {
-        return None;
-    }
-    let month = MONTHS.iter().position(|known| known == month)?;
+    let month = MONTHS.iter().position(|known| *known == month)?;
     let month = i64::try_from(month).ok()?.checked_add(1)?;
-    let day = fixed(day, 2)?;
-    let year = fixed(year, 4)?;
     let mut clock = clock.split(':');
     let (hour, minute, second) = (
         fixed(clock.next()?, 2)?,
         fixed(clock.next()?, 2)?,
         fixed(clock.next()?, 2)?,
     );
-    if clock.next().is_some()
-        || !(1970..=9999).contains(&year)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
+    if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let of_day = hour
         .checked_mul(3600)?
         .checked_add(minute.checked_mul(60)?)?
         .checked_add(second)?;
+    let year = match year {
+        Year::Full(year) => year,
+        Year::Two(year) => century_of(year, (month, day, of_day), now)?,
+    };
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
     let seconds = days_from_civil(year, month, day)?
         .checked_mul(86_400)?
         .checked_add(of_day)?;
     u64::try_from(seconds).ok()
+}
+
+/// The year of a date, as its form writes it.
+enum Year {
+    Full(i64),
+    /// The last two digits, which `century_of` completes.
+    Two(i64),
+}
+
+/// The year that the last two digits `year` mean for a date at `(month, day, of_day)`: the latest
+/// one that is not more than 50 years after `now` (RFC 9110 section 5.6.7).
+fn century_of(year: i64, date: (i64, i64, i64), now: u64) -> Option<i64> {
+    let now = i64::try_from(now).ok()?;
+    let (now_year, now_month, now_day) = civil_from_days(now / 86_400);
+    let limit_year = now_year.checked_add(50)?;
+    let limit = (limit_year, now_month, now_day, now % 86_400);
+    // The latest year up to the year of the limit with these two digits.
+    let latest = limit_year.checked_sub((limit_year - year).rem_euclid(100))?;
+    if (latest, date.0, date.1, date.2) > limit {
+        latest.checked_sub(100)
+    } else {
+        Some(latest)
+    }
+}
+
+/// The date of a count of days since 1970-01-01, by the algorithm of Howard Hinnant's
+/// `civil_from_days`, as the year, the month from 1 and the day from 1. The inverse of
+/// [`days_from_civil`], for a count where the steps cannot overflow an `i64`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, by the algorithm of Howard
@@ -101,6 +173,16 @@ pub fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 }
 
 const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const LONG_DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
