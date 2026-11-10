@@ -1,0 +1,507 @@
+//! The read of the ring: its filters, its cursors and their range, and its bounds (task 7b). Each
+//! test names the break that it catches.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::super::{Bounds, NewLine, Point, Pushed, Writer};
+use super::*;
+
+const EPOCH: Epoch = Epoch::new(7);
+
+/// A ring of `lines` lines, with room enough for every line of these tests.
+fn ring(lines: usize) -> (Writer, Reader) {
+    Ring::with_bounds(
+        EPOCH,
+        Bounds {
+            lines,
+            bytes: 64 << 20,
+            headroom: 256 << 10,
+            backlog: 256,
+            cut: 64 << 10,
+        },
+    )
+}
+
+/// A line of `len` octets, with no spare capacity and no target.
+fn line(len: usize, level: Level, at_ms: u64) -> NewLine {
+    let mut octets = Vec::with_capacity(len);
+    octets.resize(len, b'x');
+    NewLine {
+        at_ms,
+        level,
+        target: "".into(),
+        line: Arc::new(octets),
+    }
+}
+
+fn query(anchor: Anchor) -> Query {
+    Query {
+        level: Level::Trace,
+        since_ms: None,
+        until_ms: None,
+        anchor,
+        limit: Limit::new(Limit::MAX).unwrap(),
+    }
+}
+
+fn after(seq: u64) -> Anchor {
+    Anchor::After(Cursor::new(EPOCH, Seq::new(seq)))
+}
+
+fn before(seq: u64) -> Anchor {
+    Anchor::Before(Cursor::new(EPOCH, Seq::new(seq)))
+}
+
+fn seqs(snapshot: &Snapshot) -> Vec<u64> {
+    snapshot
+        .lines()
+        .iter()
+        .map(|entry| entry.seq().value())
+        .collect()
+}
+
+/// Cursors at the edges read with no overflow and no special case (review LR-P-003): seq 0 and
+/// `u64::MAX`, a cursor past the newest, and an empty ring. Break: `c.seq + 1` before the check of
+/// the range, and `After(u64::MAX)` panics in a debug build.
+#[test]
+fn cursors_at_the_edges_read_without_overflow() {
+    let (_writer, reader) = ring(5);
+    for anchor in [after(0), after(u64::MAX), before(0), before(u64::MAX)] {
+        let read = reader.read(&query(anchor));
+        assert_eq!(
+            (seqs(&read), read.gap(), read.more(), read.newest()),
+            (vec![], 0, false, None),
+            "{anchor:?} on an empty ring"
+        );
+    }
+
+    let (mut writer, reader) = ring(5);
+    for _ in 0..9 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let cases: [(Anchor, &[u64], u64); 12] = [
+        (after(0), &[5, 6, 7, 8, 9], 4),
+        (after(3), &[5, 6, 7, 8, 9], 1),
+        (after(4), &[5, 6, 7, 8, 9], 0),
+        (after(7), &[8, 9], 0),
+        (after(9), &[], 0),
+        (after(12), &[], 0),
+        (after(u64::MAX), &[], 0),
+        (before(0), &[], 0),
+        (before(5), &[], 0),
+        (before(7), &[6, 5], 0),
+        (before(12), &[9, 8, 7, 6, 5], 0),
+        (before(u64::MAX), &[9, 8, 7, 6, 5], 0),
+    ];
+    for (anchor, expected, gap) in cases {
+        let read = reader.read(&query(anchor));
+        assert_eq!(
+            (seqs(&read).as_slice(), read.gap()),
+            (expected, gap),
+            "{anchor:?}"
+        );
+        assert_eq!(read.newest(), Some(Seq::new(9)));
+        assert_eq!(read.oldest(), Some((Seq::new(5), 1)));
+    }
+}
+
+/// A read copies lines while it holds fewer than 1 MiB of octets, so the line that crosses the
+/// bound is the last: 17 lines of 65,000 (16 of them are 1,040,000 octets), and 16 of 65,536 (16 of
+/// them are 1,048,576). Break: a read that stops before a line would cross the bound, and gives 16
+/// and 15.
+#[test]
+fn a_read_stops_at_one_mib_and_one_line_more() {
+    for (len, copied) in [(65_000, 17), (65_536, 16)] {
+        let (mut writer, reader) = ring(100);
+        for _ in 0..20 {
+            writer.push(line(len, Level::Info, 1));
+        }
+        let read = reader.read(&query(Anchor::Newest));
+        assert_eq!(read.lines().len(), copied, "{len}");
+        assert!(read.more(), "{len}");
+        assert_eq!(read.lines()[0].seq(), Seq::new(20));
+    }
+}
+
+/// A cursor of another run reads as the newest lines, and says so. Break: the epoch ignored, and
+/// the seq of the cursor is read as one of this run.
+#[test]
+fn a_cursor_of_another_epoch_reads_the_newest() {
+    let (mut writer, reader) = ring(100);
+    for _ in 0..10 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let other = Epoch::new(8);
+    for anchor in [
+        Anchor::After(Cursor::new(other, Seq::new(4))),
+        Anchor::Before(Cursor::new(other, Seq::new(4))),
+    ] {
+        let read = reader.read(&query(anchor));
+        assert!(read.reset(), "{anchor:?}");
+        assert_eq!(
+            seqs(&read),
+            (1..=10).rev().collect::<Vec<_>>(),
+            "{anchor:?}"
+        );
+    }
+    let read = reader.read(&query(after(4)));
+    assert!(!read.reset());
+    assert_eq!(seqs(&read), [5, 6, 7, 8, 9, 10]);
+}
+
+/// A poll whose cursor left the ring counts the lines that left: of 12,000 lines the ring holds
+/// 2,001 to 12,000, so after seq 100 the gap is 1,900, and the poll starts at 2,001. Break: a gap
+/// of `oldest - seq`, which is 1,901.
+#[test]
+fn a_cursor_that_left_the_ring_counts_its_gap() {
+    let (mut writer, reader) = ring(10_000);
+    for _ in 0..12_000 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let read = reader.read(&Query {
+        limit: Limit::new(5).unwrap(),
+        ..query(after(100))
+    });
+    assert_eq!(read.gap(), 1_900);
+    assert_eq!(seqs(&read), [2_001, 2_002, 2_003, 2_004, 2_005]);
+    assert!(read.more());
+}
+
+/// A poll filtered by its level names the newest line that it looked at, so the next poll starts
+/// past the lines that it did not take (review LG-A-002). Break: `newest` as the last line that
+/// matched, which is 5.
+#[test]
+fn a_filtered_poll_names_the_newest_it_looked_at() {
+    let (mut writer, reader) = ring(100);
+    for seq in 1..=20 {
+        let level = if seq == 5 { Level::Warn } else { Level::Info };
+        writer.push(line(2, level, 1));
+    }
+    let read = reader.read(&Query {
+        level: Level::Warn,
+        ..query(after(5))
+    });
+    assert_eq!(seqs(&read), Vec::<u64>::new());
+    assert!(!read.more());
+    assert_eq!(read.newest(), Some(Seq::new(20)));
+    let read = reader.read(&Query {
+        level: Level::Warn,
+        ..query(after(4))
+    });
+    assert_eq!(seqs(&read), [5]);
+}
+
+/// A case of the filters: the level, `since_ms`, `until_ms`, and the seqs of the read.
+type Case = (Level, Option<u64>, Option<u64>, &'static [u64]);
+
+/// The filters read the time and the level of each entry by hand-written cases (review
+/// LR-7B-005): lines at 10, 20, 20 and 30 ms, at `Error`, `Warn`, `Info` and `Debug`. Breaks: R1,
+/// `until` taken as inclusive, and the line at 30 comes; R9, the level filter turned around.
+#[test]
+fn the_filters_take_the_time_and_the_level_of_each_line() {
+    let (mut writer, reader) = ring(100);
+    for (level, at_ms) in [
+        (Level::Error, 10),
+        (Level::Warn, 20),
+        (Level::Info, 20),
+        (Level::Debug, 30),
+    ] {
+        writer.push(line(2, level, at_ms));
+    }
+    let cases: [Case; 4] = [
+        (Level::Trace, Some(20), Some(30), &[3, 2]),
+        (Level::Warn, None, None, &[2, 1]),
+        (Level::Trace, None, Some(20), &[1]),
+        (Level::Trace, Some(31), None, &[]),
+    ];
+    for (level, since_ms, until_ms, expected) in cases {
+        let read = reader.read(&Query {
+            level,
+            since_ms,
+            until_ms,
+            ..query(Anchor::Newest)
+        });
+        assert_eq!(seqs(&read), expected, "{level:?} {since_ms:?} {until_ms:?}");
+    }
+}
+
+/// The cursor for the next poll moves past each line that a read looked at (review LR-7B-002),
+/// on a ring of seqs 1 to 10. Breaks: `newer` as the last line of each page, and a poll after the
+/// newest line moves back.
+#[test]
+fn newer_names_the_cursor_of_the_next_poll() {
+    let (_writer, reader) = ring(100);
+    assert_eq!(reader.read(&query(Anchor::Newest)).newer(), None);
+    assert_eq!(reader.read(&query(after(4))).newer(), Some(Seq::new(4)));
+    let (mut writer, reader) = ring(100);
+    for _ in 0..10 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let three = Limit::new(3).unwrap();
+    let cases = [
+        (after(0), three, Some(3)),
+        (after(8), three, Some(10)),
+        (after(12), three, Some(12)),
+        (Anchor::Newest, three, Some(10)),
+        (before(8), Limit::new(2).unwrap(), Some(7)),
+        (before(1), three, None),
+    ];
+    for (anchor, limit, expected) in cases {
+        let read = reader.read(&Query {
+            limit,
+            ..query(anchor)
+        });
+        assert_eq!(read.newer().map(Seq::value), expected, "{anchor:?}");
+    }
+}
+
+/// A snapshot gives the epoch, the lines lost and whether the writer stopped, as they are (review
+/// LR-7B-003). With a reader holding the ring, 256 lines wait and 44 are lost, and the writer ends
+/// in a panic with its backlog: 300 lost, stopped, epoch 7. The control: 3 lines, none lost, not
+/// stopped. Break: `stopped` read as false, or `lost` as 0.
+#[test]
+fn a_snapshot_says_what_the_ring_lost_and_whether_it_stopped() {
+    let (mut writer, reader) = ring(100);
+    for _ in 0..3 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let read = reader.read(&query(Anchor::Newest));
+    assert_eq!(
+        (
+            read.lost(),
+            read.stopped(),
+            read.epoch().value(),
+            read.lines().len()
+        ),
+        (0, false, 7, 3)
+    );
+
+    let (mut writer, reader) = ring(100);
+    let hold = reader.hold();
+    let ended = std::thread::spawn(move || {
+        let busy = (0..300)
+            .filter(|_| writer.push(line(2, Level::Info, 1)) == Pushed::Busy)
+            .count();
+        assert_eq!(busy, 44);
+        panic!("a test writer panics with a backlog");
+    })
+    .join();
+    assert!(ended.is_err());
+    drop(hold);
+    let read = reader.read(&query(Anchor::Newest));
+    assert_eq!(
+        (
+            read.lost(),
+            read.stopped(),
+            read.epoch().value(),
+            read.lines().len()
+        ),
+        (300, true, 7, 0)
+    );
+}
+
+/// A read takes a lock that a panic of the writer poisoned (review LR-7B-004). The writer of a
+/// ring of 3 lines panics while it evicts seq 1 for a fourth line, and a reader holds the ring
+/// while the writer closes, so the poison stays. The read gives seqs 3 and 2, and says that the
+/// writer stopped. Break R11: a read that gives an empty snapshot on a poisoned lock.
+#[test]
+fn a_read_takes_a_poisoned_ring() {
+    /// The writer of the thread, which waits for the test before it closes.
+    struct Late {
+        writer: Option<Writer>,
+        ready: std::sync::mpsc::Sender<()>,
+        go: std::sync::mpsc::Receiver<()>,
+    }
+    impl Drop for Late {
+        fn drop(&mut self) {
+            let _ = self.ready.send(());
+            let _ = self.go.recv();
+            drop(self.writer.take());
+        }
+    }
+    let (mut writer, reader) = ring(3);
+    for _ in 0..3 {
+        writer.push(line(2, Level::Info, 1));
+    }
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut late = Late {
+            writer: Some(writer),
+            ready,
+            go: gone,
+        };
+        let writer = late.writer.as_mut().unwrap();
+        writer.fail_at = Some(Point::Evicted);
+        writer.push(line(2, Level::Info, 1));
+    });
+    waiting.recv().unwrap();
+    let hold = reader.hold();
+    go.send(()).unwrap();
+    assert!(thread.join().is_err());
+    drop(hold);
+    assert!(reader.ring.lines.is_poisoned());
+    let read = reader.read(&query(Anchor::Newest));
+    assert_eq!(seqs(&read), [3, 2]);
+    assert!(read.stopped());
+}
+
+/// The limits that a read takes.
+#[test]
+fn a_limit_is_from_one_to_one_thousand() {
+    assert_eq!(Limit::new(0), None);
+    assert_eq!(Limit::new(1).map(Limit::value), Some(1));
+    assert_eq!(Limit::new(1000).map(Limit::value), Some(1000));
+    assert_eq!(Limit::new(1001), None);
+}
+
+/// A small generator of the property test, seeded so a failure repeats: xorshift64*, as the
+/// property tests of the cursors use.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    /// A seq near the lines of the ring, or at an edge.
+    fn seq(&mut self, newest: u64) -> u64 {
+        match self.below(6) {
+            0 => [0, 1, u64::MAX, u64::MAX - 1][usize::try_from(self.below(4)).unwrap()],
+            _ => self.below(newest + 4),
+        }
+    }
+
+    fn time(&mut self) -> Option<u64> {
+        (self.below(3) == 0).then(|| self.below(40))
+    }
+}
+
+const LEVELS: [Level; 5] = [
+    Level::Error,
+    Level::Warn,
+    Level::Info,
+    Level::Debug,
+    Level::Trace,
+];
+
+/// One line of the model: its seq, its time, its level and its cost.
+type Line = (u64, u64, Level, usize);
+
+/// What the read of `query` gives, written apart from the code: the lines that match, selected by
+/// comparing each seq with the cursor, in the order of the read, taken while fewer than the
+/// limit and fewer than `bound` octets are taken.
+fn model(held: &[Line], query: &Query, bound: usize) -> (Vec<u64>, bool, u64, bool) {
+    let (anchor, reset) = match query.anchor {
+        Anchor::After(cursor) | Anchor::Before(cursor) if cursor.epoch() != EPOCH => {
+            (Anchor::Newest, true)
+        }
+        anchor => (anchor, false),
+    };
+    let matches = |&&(_, at, level, _): &&Line| {
+        level <= query.level
+            && query.since_ms.is_none_or(|since| at >= since)
+            && query.until_ms.is_none_or(|until| at < until)
+    };
+    let found: Vec<&Line> = match anchor {
+        Anchor::Newest => held.iter().rev().filter(matches).collect(),
+        Anchor::Before(cursor) => held
+            .iter()
+            .rev()
+            .filter(|line| line.0 < cursor.seq().value())
+            .filter(matches)
+            .collect(),
+        Anchor::After(cursor) => held
+            .iter()
+            .filter(|line| line.0 > cursor.seq().value())
+            .filter(matches)
+            .collect(),
+    };
+    let gap = match (anchor, held.first()) {
+        (Anchor::After(cursor), Some(oldest)) => {
+            let missing = u128::from(oldest.0) - 1;
+            u64::try_from(missing.saturating_sub(u128::from(cursor.seq().value()))).unwrap()
+        }
+        _ => 0,
+    };
+    let mut taken = Vec::new();
+    let mut octets = 0;
+    for line in &found {
+        if taken.len() == usize::from(query.limit.value()) || octets >= bound {
+            break;
+        }
+        octets += line.3;
+        taken.push(line.0);
+    }
+    let more = found.len() > taken.len();
+    (taken, more, gap, reset)
+}
+
+/// Reads follow the model through random rings and queries: levels, times that repeat and step
+/// back, every anchor, cursors of another run, below the oldest and past the newest, limits from 1
+/// to 20, and a bound of 2048 octets. Breaks: `until` taken as inclusive; `After` from the line of
+/// the cursor; `Before` that gives the line of the cursor; `more` as a full limit; the level filter
+/// turned around.
+#[test]
+fn reads_follow_the_model() {
+    for seed in 1..=1024_u64 {
+        let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (mut writer, reader) = ring(16);
+        let pushes = random.below(40);
+        for _ in 0..pushes {
+            let level = LEVELS[usize::try_from(random.below(5)).unwrap()];
+            let len = usize::try_from(1 + random.below(300)).unwrap();
+            writer.push(line(len, level, random.below(40)));
+        }
+        let held: Vec<Line> = reader
+            .ring
+            .lines
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| (entry.seq.value(), entry.at_ms, entry.level, entry.cost))
+            .collect();
+        for case in 0..50 {
+            let epoch = if random.below(8) == 0 {
+                Epoch::new(8)
+            } else {
+                EPOCH
+            };
+            let cursor = Cursor::new(epoch, Seq::new(random.seq(pushes)));
+            let anchor = match random.below(3) {
+                0 => Anchor::Newest,
+                1 => Anchor::Before(cursor),
+                _ => Anchor::After(cursor),
+            };
+            let query = Query {
+                level: LEVELS[usize::try_from(random.below(5)).unwrap()],
+                since_ms: random.time(),
+                until_ms: random.time(),
+                anchor,
+                limit: Limit::new(u16::try_from(1 + random.below(20)).unwrap()).unwrap(),
+            };
+            let read = reader.read_within(&query, 2048);
+            let (expected, more, gap, reset) = model(&held, &query, 2048);
+            assert_eq!(
+                (seqs(&read), read.more(), read.gap(), read.reset()),
+                (expected, more, gap, reset),
+                "seed {seed} case {case}: {query:?}"
+            );
+            assert_eq!(
+                read.newest().map(Seq::value),
+                held.last().map(|line| line.0)
+            );
+            assert_eq!(
+                read.oldest(),
+                held.first().map(|line| (Seq::new(line.0), line.1))
+            );
+        }
+    }
+}

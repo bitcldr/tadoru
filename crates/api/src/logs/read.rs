@@ -1,0 +1,341 @@
+//! The read of the ring: the lines that match a level, a span of time and a cursor, newest first
+//! or oldest first, within a bound of lines and of octets (`11-console-parity/04-logs-and-stats.md`,
+//! "The ring", task 7b).
+//!
+//! A read holds the lock of the ring while it scans the entries and copies the handles of those
+//! that match, and lets go before the caller writes any JSON. It allocates nothing under the lock.
+//! A cursor is checked against the seqs that the ring holds before any arithmetic on it, so a
+//! cursor that a client made up, such as seq 0 or `u64::MAX`, reads as any other (review
+//! LR-P-003).
+
+use std::sync::{Arc, PoisonError};
+
+use super::{Entry, Epoch, Level, Reader, Ring, Seq};
+
+/// A place in the log of one run: the epoch of the run and the seq of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Cursor {
+    epoch: Epoch,
+    seq: Seq,
+}
+
+impl Cursor {
+    #[must_use]
+    pub const fn new(epoch: Epoch, seq: Seq) -> Self {
+        Self { epoch, seq }
+    }
+
+    #[must_use]
+    pub const fn epoch(self) -> Epoch {
+        self.epoch
+    }
+
+    #[must_use]
+    pub const fn seq(self) -> Seq {
+        self.seq
+    }
+}
+
+/// Where a read starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The newest lines, newest first.
+    Newest,
+    /// The lines older than the cursor, newest first: a page of the past.
+    Before(Cursor),
+    /// The lines newer than the cursor, oldest first: a poll.
+    After(Cursor),
+}
+
+/// The most lines of one read, from 1 to [`Limit::MAX`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit(u16);
+
+impl Limit {
+    pub const MAX: u16 = 1000;
+
+    /// The limit of `lines`, where it is from 1 to [`Limit::MAX`].
+    #[must_use]
+    pub const fn new(lines: u16) -> Option<Self> {
+        match lines {
+            1..=Self::MAX => Some(Self(lines)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+}
+
+/// What a read asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Query {
+    /// The quietest level to give: `Warn` gives warnings and errors.
+    pub level: Level,
+    /// The oldest time to give, in milliseconds since 1970.
+    pub since_ms: Option<u64>,
+    /// The newest time to give, in milliseconds since 1970, and not that time itself.
+    pub until_ms: Option<u64>,
+    pub anchor: Anchor,
+    pub limit: Limit,
+}
+
+impl Query {
+    fn matches(&self, entry: &Entry) -> bool {
+        entry.level <= self.level
+            && self.since_ms.is_none_or(|since| entry.at_ms >= since)
+            && self.until_ms.is_none_or(|until| entry.at_ms < until)
+    }
+}
+
+/// What a read found. It holds the handles of its lines, so a line that the ring pushes out after
+/// the read stays alive until the snapshot drops, and counts in the bound of the read.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    lines: Vec<Arc<Entry>>,
+    more: bool,
+    newest: Option<Seq>,
+    oldest: Option<(Seq, u64)>,
+    reset: bool,
+    gap: u64,
+    lost: u64,
+    stopped: bool,
+    epoch: Epoch,
+    /// The anchor that the read used: `Newest` for a cursor of another epoch.
+    anchor: Anchor,
+}
+
+impl Snapshot {
+    /// The lines, in the order of the read: newest first for [`Anchor::Newest`] and
+    /// [`Anchor::Before`], oldest first for [`Anchor::After`].
+    #[must_use]
+    pub fn lines(&self) -> &[Arc<Entry>] {
+        &self.lines
+    }
+
+    /// Whether more lines match past the last one, in the direction of the read.
+    #[must_use]
+    pub const fn more(&self) -> bool {
+        self.more
+    }
+
+    /// The newest seq that the ring held at the read. A read of [`Anchor::Newest`], and one of
+    /// [`Anchor::After`] that found no more lines, looked at each line up to it, matched or not. A
+    /// read of [`Anchor::Before`] did not.
+    #[must_use]
+    pub const fn newest(&self) -> Option<Seq> {
+        self.newest
+    }
+
+    /// The seq to send in `after` at the next poll, so that the poll starts past each line that
+    /// this read looked at, matched or not (review LG-A-002). After a cursor: the newest line of
+    /// the page where more lines match, else the newest line of the ring, and never below the
+    /// cursor. The newest lines: the newest line of the ring. Before a cursor: the newest line of
+    /// the page. `None` where the ring and the page are empty. A page that task 8 cuts shorter
+    /// takes the newest line that it writes instead.
+    #[must_use]
+    pub fn newer(&self) -> Option<Seq> {
+        match self.anchor {
+            Anchor::After(_) if self.more => self.lines.last().map(|entry| entry.seq),
+            Anchor::After(cursor) => self.newest.max(Some(cursor.seq)),
+            Anchor::Newest => self.newest,
+            Anchor::Before(_) => self.lines.first().map(|entry| entry.seq),
+        }
+    }
+
+    /// The seq and the time of the oldest line that the ring held at the read.
+    #[must_use]
+    pub const fn oldest(&self) -> Option<(Seq, u64)> {
+        self.oldest
+    }
+
+    /// Whether the cursor was of another run, so the read gave the newest lines.
+    #[must_use]
+    pub const fn reset(&self) -> bool {
+        self.reset
+    }
+
+    /// For [`Anchor::After`]: the lines that left the ring between the cursor and the oldest line
+    /// that it still holds.
+    #[must_use]
+    pub const fn gap(&self) -> u64 {
+        self.gap
+    }
+
+    /// The lines that never reached the ring since the start.
+    #[must_use]
+    pub const fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// Whether the writer ended in a panic. The read takes it before the lock, and the writer sets
+    /// it after its last change under the lock, so a read that says so holds each line that the
+    /// ring will ever hold (review LR-7B-001).
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+}
+
+impl Ring {
+    /// The octets of the lines of one read, by their cost. The line that crosses the bound is the
+    /// last one copied, so a read holds less than this and one line more.
+    pub const SNAPSHOT_BYTES: usize = 1024 * 1024;
+}
+
+/// The entries of a read, by their index in the ring, and their direction.
+struct Range {
+    start: usize,
+    end: usize,
+    upward: bool,
+    gap: u64,
+}
+
+impl Range {
+    /// The entries that `anchor` names, of a ring of `len` entries with the seqs `oldest` to
+    /// `newest`. Each cursor is compared with the two before any arithmetic, and each difference
+    /// that the arithmetic takes is then below `len`.
+    fn of(anchor: Anchor, len: usize, held: Option<(u64, u64)>) -> Self {
+        let none = Self {
+            start: 0,
+            end: 0,
+            upward: true,
+            gap: 0,
+        };
+        let Some((oldest, newest)) = held else {
+            return none;
+        };
+        debug_assert_eq!(
+            usize::try_from(newest - oldest + 1).ok(),
+            Some(len),
+            "the seqs of the ring have a hole"
+        );
+        let index = |seq: u64| usize::try_from(seq - oldest).unwrap_or(len).min(len);
+        match anchor {
+            Anchor::Newest => Self {
+                end: len,
+                upward: false,
+                ..none
+            },
+            Anchor::After(cursor) => {
+                let seq = cursor.seq.value();
+                if seq >= newest {
+                    none
+                } else if seq < oldest {
+                    Self {
+                        end: len,
+                        gap: oldest - 1 - seq,
+                        ..none
+                    }
+                } else {
+                    Self {
+                        start: index(seq).saturating_add(1).min(len),
+                        end: len,
+                        ..none
+                    }
+                }
+            }
+            Anchor::Before(cursor) => {
+                let seq = cursor.seq.value();
+                if seq <= oldest {
+                    none
+                } else if seq > newest {
+                    Self {
+                        end: len,
+                        upward: false,
+                        ..none
+                    }
+                } else {
+                    Self {
+                        end: index(seq),
+                        upward: false,
+                        ..none
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Reader {
+    /// Read the lines that `query` asks for, within its limit and 1 MiB of octets and one line
+    /// more. It holds the lock of the ring only for the scan, and never writes JSON under it.
+    #[must_use]
+    pub fn read(&self, query: &Query) -> Snapshot {
+        self.read_within(query, Ring::SNAPSHOT_BYTES)
+    }
+
+    /// [`Reader::read`] with a bound of octets of its own, for a test.
+    pub(crate) fn read_within(&self, query: &Query, bound: usize) -> Snapshot {
+        let ring = &self.ring;
+        let (anchor, reset) = match query.anchor {
+            Anchor::Before(cursor) | Anchor::After(cursor) if cursor.epoch != ring.epoch => {
+                (Anchor::Newest, true)
+            }
+            anchor => (anchor, false),
+        };
+        let limit = usize::from(query.limit.value());
+        // Made before the lock, so the read allocates nothing under it.
+        let mut lines = Vec::with_capacity(limit);
+        // Before the lock: the writer sets it after its last change under the lock.
+        let stopped = ring.stopped.load(std::sync::atomic::Ordering::Acquire);
+        let held = ring.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = &held.entries;
+        let newest = entries.back().map(|entry| entry.seq);
+        let oldest = entries.front().map(|entry| (entry.seq, entry.at_ms));
+        let range = Range::of(
+            anchor,
+            entries.len(),
+            oldest.zip(newest).map(|((old, _), new)| (old.0, new.0)),
+        );
+        let span = entries
+            .range(range.start..range.end.max(range.start))
+            .filter(|entry| query.matches(entry));
+        let more = match range.upward {
+            true => copied(span, limit, bound, &mut lines),
+            false => copied(span.rev(), limit, bound, &mut lines),
+        };
+        drop(held);
+        Snapshot {
+            lines,
+            more,
+            newest,
+            oldest,
+            reset,
+            gap: range.gap,
+            lost: ring.lost.load(std::sync::atomic::Ordering::Relaxed),
+            stopped,
+            epoch: ring.epoch,
+            anchor,
+        }
+    }
+}
+
+/// Copy the handles of `found` into `lines` while they hold fewer than `limit` lines and fewer
+/// than `bound` octets, and say whether one more line was found past them.
+fn copied<'a>(
+    found: impl Iterator<Item = &'a Arc<Entry>>,
+    limit: usize,
+    bound: usize,
+    lines: &mut Vec<Arc<Entry>>,
+) -> bool {
+    let mut octets = 0_usize;
+    for entry in found {
+        if lines.len() >= limit || octets >= bound {
+            return true;
+        }
+        octets = octets.saturating_add(entry.cost);
+        lines.push(Arc::clone(entry));
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;

@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 mod hooks;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{Hold, Seen};
+mod read;
+pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
 
 /// The end of a line that the ring cut, after its first octets.
 const MARK: &[u8] = b" [cut at 64 KiB]\n";

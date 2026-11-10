@@ -319,6 +319,26 @@ As built in task 7a (`api/src/logs.rs`, decision 459, review LR-P):
   probe, the record is taken with `try_lock`, it keeps 4096 steps at most, and the close records
   nothing (review LR-7A-003).
 
+As built in task 7b (`api/src/logs/read.rs`, review LR-P-003):
+
+- `Reader::read` takes a `Query`: the quietest level, `since_ms` and `until_ms` (the end not
+  included), an `Anchor` (`Newest`, `Before` or `After` a `Cursor`) and a `Limit` of 1 to 1000.
+  Task 8 turns the seconds of the route into milliseconds.
+- A cursor is compared with the oldest and the newest seq of the ring before any arithmetic on it.
+  So a cursor of seq 0 or `u64::MAX`, or one past the newest line, reads as any other.
+- A cursor of another epoch reads as `Newest`, with `reset`.
+- The `Snapshot` holds the handles of the lines in the order of the read, `more` (one more match
+  past the last line, in the direction of the read), the newest and the oldest seq of the ring, the
+  time of the oldest line, `gap`, `lost`, `stopped` and the epoch. Task 8 builds `LogPage` and its
+  cursors on it.
+- `Snapshot::newer` is the seq for `after` at the next poll: after a cursor, the newest line of the
+  page where more lines match, else the newest line of the ring and never below the cursor; for
+  the newest lines, the newest line of the ring; before a cursor, the newest line of the page
+  (review LR-7B-002).
+- A read takes `stopped` before the lock. The writer sets it after its last change under the lock,
+  so a read that says `stopped` holds each line that the ring will ever hold (review LR-7B-001). A
+  read takes a lock that a panic poisoned, and reads the ring as it is.
+
 ### `GET /api/logs`
 
 The route reads the ring alone (decision 3).
@@ -1010,7 +1030,7 @@ top. The estimate of each is in brackets.
       - a reader that panics under the lock: the ring goes on. A writer that panics at each step
         of a change: the ring stays whole (review LR-P-005) [about 900, a size exception of decision
         460]
-- [ ] 7b. `api`: the read: `Reader::read`, the filters by level and by time, the cursors and their
+- [x] 7b. `api`: the read: `Reader::read`, the filters by level and by time, the cursors and their
       range, the bound of a snapshot, `reset` and `gap`. A property test holds the reads to the
       model. Tests: the cursors 0 and `u64::MAX`, an empty ring and a cursor past the newest (review
       LR-P-003), a read of 1 MiB and one line more, a cursor of another epoch, a cursor that left
