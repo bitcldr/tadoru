@@ -407,7 +407,10 @@ mod tests {
             retry_after("Sun, 06 Nov 1994 08:48:37 GMT", now),
             Some(Duration::ZERO)
         );
-        assert_eq!(retry_after("Sunday, 06-Nov-94 08:49:37 GMT", now), None);
+        // The two obsolete forms of RFC 9110 section 5.6.7 read too.
+        for text in ["Sunday, 06-Nov-94 08:50:37 GMT", "Sun Nov  6 08:50:37 1994"] {
+            assert_eq!(retry_after(text, now), Some(Duration::from_secs(60)));
+        }
         assert_eq!(retry_after("soon", now), None);
     }
 
