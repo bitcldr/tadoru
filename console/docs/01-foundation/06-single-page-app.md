@@ -503,16 +503,28 @@ numbers in parentheses are the estimated changed lines, tests included.
       files to the typed `Link` and `useNavigate`, and remove the wrapper. Update
       `05-page-map.md`, `06-serve/01-zones.md` (lines 224, 459 and 714), the addresses of
       `06-serve/02-zone-files-and-stubs.md`, and `manual/zones.md`. (about 420)
-- [ ] Name the sources of Tailwind, so the CSS of a build reads the code of the console alone:
+- [x] Name the sources of Tailwind, so the CSS of a build reads the code of the console alone:
       `@import "tailwindcss" source(none);` in `app/globals.css`, and one `@source` for each
       directory that the image copies (`app`, `components`, `contexts`, `features`, `hooks`, `i18n`
       and `lib`). Today Tailwind scans each file that git does not ignore, `tests/`, `docs/` and
-      `manual/` too, which the image leaves out. A local build and a build of the image then give
-      two CSS files and two digests of `out/` (found on 2026-11-10: `13db1dac331bbb3c` and
-      `b1689b427c1b086c`). Classes that only a test holds, such as `font-[500]` of
-      `tests/components/font-weight.test.ts` and `hover:opacity-[0.8]` of
-      `tests/app/contrast.test.ts`, are the likely cause. A test holds that a build with
-      `tests/`, `docs/` and `manual/` moved aside gives the same `out/`.
+      `manual/` too, which the image leaves out. A local build and a build with those three folders
+      moved aside then give two CSS files and two digests of `out/` (found on 2026-11-10:
+      `13db1dac331bbb3c` and `b1689b427c1b086c`). Classes that only a test holds, such as
+      `font-[500]` of `tests/components/font-weight.test.ts` and `hover:opacity-[0.8]` of
+      `tests/app/contrast.test.ts`, are the likely cause.
+      As built: `index.html` is a source too. The other entries of the image, such as `public/`,
+      `scripts/` and `vite.config.ts`, hold no class, so they are no source.
+      `tests/app/tailwind-sources.test.ts` holds the `@source` list to the `!console/` entries of
+      the root `.dockerignore`, and gives the reason for each entry that is no source. A build of
+      both ways needs `node_modules/` and two full builds, so it is no unit test.
+      `pnpm check:same-build` (`scripts/same-build.ts`) runs by hand. It builds a copy of the
+      checkout and a copy of the files of the image, with the Node of the machine. Then it
+      compares the two `out/` folders and digests. CI is to run it in a later console job (decision 471). The
+      checkout gave `13db1dac331bbb3c` before the change. The files of the image gave
+      `9873d49b8678a342` before and after it, and the checkout now gives the same. So the CSS of the
+      image does not change. The CSS of the checkout loses 15 rules, such as `font-bold`, `shadow`,
+      `transform` and `max-w-5xl`. Each one came from a test, a doc or a comment alone. No code uses
+      it as a class.
 
 ## Testing
 

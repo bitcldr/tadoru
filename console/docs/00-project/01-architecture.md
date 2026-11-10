@@ -42,9 +42,12 @@ which forwards `/api` to `TADORU_API_URL` of `.env.local`. So the browser still 
 
 The server builds the console from this folder and embeds `out/` (server ADR-351, ADR-071). Vite
 names each file of `out/assets/` with a hash of its content. Two local builds of one tree gave one
-digest of `out/` on 2026-11-10, but no gate holds it. The CSS of the image can differ, because
-Tailwind scans each file that git does not ignore, and the image leaves `tests/`, `docs/` and
-`manual/` out (a task of `06-single-page-app.md`).
+digest of `out/` on 2026-11-10, but no gate holds it. Tailwind reads only the sources that
+`app/globals.css` names with `@source`: `index.html` and the folders of code that the image
+copies. So the image and a checkout read the same classes, although the image leaves `tests/`,
+`docs/` and `manual/` out. `tests/app/tailwind-sources.test.ts` holds the list to the root
+`.dockerignore`. `pnpm check:same-build` runs by hand. It builds a copy of the checkout and a copy
+of the files of the image, with the Node of the machine. Then it compares the two `out/` folders.
 
 ## The content security policy
 
