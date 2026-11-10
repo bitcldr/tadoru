@@ -220,7 +220,19 @@ input.** Any target asserting only a round trip has this hole.
 
 The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
 
+## Workflow entry points
+
+`ci.yml` runs the Rust checks and short fuzz runs on pushes and pull requests.
+`packaging.yml` runs the image and systemd tests, with an optional ARM64 build on manual runs.
+`nightly-fuzz.yml` keeps the long fuzz runs separate and runs by hand.
+
+`extended-checks.yml` accepts the manual suites `bench`, `differential`, `blocklists` and `all`.
+The daily run at 04:00 UTC selects only blocklists. Benchmarks and the comparison against a
+reference server run only by hand. The commands and assertions stay the same as in their former workflows.
+
 ## Tasks
+
+- [x] Consolidate the workflow entry points into CI, packaging, extended checks and long fuzzing (ADR-350).
 
 - [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz
       installed.

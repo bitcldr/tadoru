@@ -1,32 +1,30 @@
-name: Benchmark harness
+name: Extended checks
 
-# Runs the harness, and measures nothing.
-#
-# `tadoru/tests/bench.rs` reads the scripts as text, and that catches a fixture that drifted from
-# the configuration reader. What it cannot catch is a `dnsperf` flag that does not exist, or an `awk`
-# that pulls the wrong field out of a summary. Those are only found by running the thing, and the
-# machine the harness was written on had no `dnsperf` at all.
-#
-# So this job installs it and does a tiny run: a few hundred queries over three seconds. Then it
-# asserts the record block came out with a rate in it rather than an empty cell. No number from here
-# goes anywhere. A shared runner's rate says more about the runner than about this server, which is
-# why `bench/README.md` calls a one-machine run something that is not the target.
-
+# Manual runs select one suite or all three. The daily schedule reads the published
+# blocklists alone, so a publisher change does not fail a push or a pull request.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    paths:
-      - "bench/**"
-      - ".github/workflows/bench.yml"
-      - "tadoru/tests/bench.rs"
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - bench
+          - differential
+          - blocklists
+  schedule:
+    - cron: "0 4 * * *"
 
 concurrency:
-  group: bench-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: extended-checks-${{ github.ref }}-${{ github.event_name }}-${{ inputs.suite }}
+  cancel-in-progress: false
 
 jobs:
   harness:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'bench') }}
     name: the harness runs
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -139,3 +137,82 @@ jobs:
       - name: Show the server log
         if: always()
         run: tail -40 "${RUNNER_TEMP}/bench/under-test.log" || true
+
+  differential:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'differential') }}
+    name: the answers agree with BIND
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dig
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsutils
+
+      - name: Build the binary
+        run: cargo build --release --bin tadoru
+
+      - name: Ask both servers
+        run: ./differential/run.sh
+
+      - name: Ask both servers, with BIND on the exports of this server
+        run: ./differential/run.sh --exports
+
+      - name: Ask both servers, with BIND a secondary over AXFR and NOTIFY
+        run: ./differential/run.sh --secondary
+
+      - name: Check that a zone with no transfer rule does not load in BIND
+        run: ./differential/run.sh --control
+
+      - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
+        run: ./differential/run.sh --notify-control
+
+  real-lists:
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.suite == 'all' || inputs.suite == 'blocklists')) }}
+    name: read the published lists
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The four files the design names (`docs/04-blocking-and-first-deploy/01-blocklist-engine.md`).
+      # `--fail` so a 404 or a 503 stops the job here rather than making the test say the list
+      # is empty.
+      - name: Fetch the lists
+        run: |
+          set -euo pipefail
+          mkdir -p lists
+          hagezi=https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard
+          curl -sS --fail --retry 3 -o lists/hagezi-pro.txt "$hagezi/pro.txt"
+          curl -sS --fail --retry 3 -o lists/hagezi-pro-onlydomains.txt \
+            "$hagezi/pro-onlydomains.txt"
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild.txt https://small.oisd.nl/domainswild
+          curl -sS --fail --retry 3 -o lists/oisd-domainswild2.txt \
+            https://small.oisd.nl/domainswild2
+          # And the three Adblock lists, which `03-abp-syntax.md` reads. The AdGuard DNS filter
+          # is the one with the rare shapes in it: exceptions, `$badfilter`, regular expressions.
+          curl -sS --fail --retry 3 -o lists/oisd-abp.txt https://small.oisd.nl/
+          curl -sS --fail --retry 3 -o lists/hagezi-abp.txt \
+            https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt
+          curl -sS --fail --retry 3 -o lists/adguard-dns.txt \
+            https://filters.adtidy.org/extension/chromium/filters/15.txt
+          wc -l lists/*
+
+      # An absolute path, because `cargo test` runs a test from the directory of its crate. The
+      # relative `lists` named `crates/blocklist/lists`, and the job failed every night on a file
+      # that was not there.
+      - name: Read them
+        env:
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
+        run: cargo test -p blocklist --test real_lists -- --ignored --nocapture
+
+      - name: Read the Adblock lists
+        env:
+          TADORU_REAL_LISTS: ${{ github.workspace }}/lists
+        run: cargo test -p blocklist --test adblock_lists -- --ignored --nocapture

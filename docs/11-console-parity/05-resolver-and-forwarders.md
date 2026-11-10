@@ -658,7 +658,7 @@ table records the evidence of each profile in a comment above it:
 
 The review of that task reads each page. A test `catalog_forwarders_answer` in `tadoru`, kept out of
 `cargo test` by `#[ignore]`, asks each entry one question over its transport. The nightly job
-`nightly-blocklists.yml` runs it beside `catalog_lists_answer` of feature 02. That shows that an
+`extended-checks.yml` runs it beside `catalog_lists_answer` of feature 02. That shows that an
 entry answers, and nothing about its policy.
 
 #### The rules that a test holds
@@ -1051,7 +1051,7 @@ top. The estimate of each is in brackets.
       forwarders names a service whose name is a rival product today, and this task replaces it. The
       review reads the evidence. [about 350]
 - [ ] 20. `api`, `tadoru` and the nightly job: `GET /api/forwarders/catalog`, with `in_use`. The
-      ignored test `catalog_forwarders_answer` in `tadoru`, run by `nightly-blocklists.yml`.
+      ignored test `catalog_forwarders_answer` in `tadoru`, run by `extended-checks.yml`.
       `manual/api.md`. Tests:
       - every profile, and the response under 64 KiB
       - `in_use` of a list of entries in `forwarders`, of the `to` of a `[[forward]]`, and of a list

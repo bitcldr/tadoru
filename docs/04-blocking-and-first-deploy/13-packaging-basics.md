@@ -377,7 +377,6 @@ The files themselves live in the repository:
 | `packaging/compose.yaml`                 | An example with the capability and the volume  |
 | `tadoru/tests/packaging.rs`             | What the four files must be true of            |
 | `.github/workflows/packaging.yml`        | Running them, on a real systemd and a real Docker |
-| `.github/workflows/nightly-images.yml`   | Both architectures, by hand while paused       |
 
 They are tested rather than only written, and the testing splits in two, because the two halves
 cost different amounts.
@@ -407,10 +406,10 @@ through the socket under `ProtectSystem=strict`, kills the process, and asserts 
 `systemd-analyze verify` runs first, because an unknown directive name is a typo systemd only warns
 about.
 
-The arm64 image is the slow half. It builds under emulation, which compiles the whole workspace at
-emulated speed, so it goes in the nightly workflow. That follows what the fuzz and blocklist jobs
-already do: a job that takes an hour does not run on a push. Its schedule is paused for now,
-because the free minutes of GitHub Actions ran out, and it runs by hand from the Actions tab.
+The arm64 image builds under emulation, so it does not run on a push or a pull request.
+A manual run of `packaging.yml` with `multiarch` on builds amd64 and arm64, then runs the arm64
+binary to read its version. The normal amd64 image and systemd tests run on manual runs too.
+Nothing is published to a registry.
 
 ## Tasks
 
@@ -441,8 +440,8 @@ because the free minutes of GitHub Actions ran out, and it runs by hand from the
       which makes a wildcard answer correctly and lifts both refusals at once. Either one is a phase
       17 piece of work, because each changes what `listen` means rather than how the server is
       packaged.
-- [x] A multi-architecture build for amd64 and arm64, wired into `.github/workflows/`. It is nightly
-      rather than on a push, because the arm64 build compiles the workspace under emulation.
+- [x] A multi-architecture build for amd64 and arm64, wired into `packaging.yml`.
+      It runs by hand with `multiarch` on, because arm64 compiles the workspace under emulation.
 - [x] `packaging/compose.yaml` with the capability, the one volume and the ports. Host networking
       publishes no port, so the two ports are a commented block with the reason beside them.
 - [x] `packaging/install.sh` as a draft: the user, the two roots and their modes, the unit, and the

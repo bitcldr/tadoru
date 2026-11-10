@@ -536,7 +536,7 @@ included. It was 4 MiB before, which refused 100,000 such PTR records by the bou
       list of questions, and the sections compared without their order. `named.conf` sets
       `recursion no;` and `minimal-responses no-auth;`, the policy of this server: no NS set beside a
       positive answer, and the additional section kept. It runs in a container, by
-      hand and from a workflow that runs by hand. `differential/` holds it, and `differential.yml`
+      hand and from a workflow that runs by hand. `differential/` holds it, and `extended-checks.yml`
       is the workflow. All 60 questions agree with BIND 9.20, apart from two choices of this server
       that `differential/README.md` names. In a referral, this server adds the addresses of a
       server outside the cut, as RFC 1034 section 4.3.2 step 3b asks, and BIND leaves them out.
