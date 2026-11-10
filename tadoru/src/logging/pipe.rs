@@ -25,6 +25,13 @@
 //! `std::io::Stdout`. The buffer of `Stdout` then stays empty, so its flush at the exit of the
 //! process has nothing to write and cannot wait on a full standard output.
 //!
+//! The thread `log` also puts each event into the ring of recent lines, `api::logs::Ring`, which
+//! `GET /api/logs` reads. It only tries the lock of the ring. Where a reader holds it, the line waits
+//! in the backlog of the ring, and `log` tries again before each item that it takes and at least
+//! every [`RETRY`], so the line reaches the ring on a quiet log too. A line past the backlog is lost
+//! for the ring alone, as `ring_busy`. The ring counts apart each event that never reached it, which
+//! the route gives as `lost` (ADR-339 points 2 and 4).
+//!
 //! A stop drains the queues through a barrier, which passes each queue after the items before it
 //! and which each sink answers once it wrote them. Each queue keeps a few slots for barriers beside
 //! its lines, so a queue full of lines still takes one. The stop waits for the answers until one
@@ -39,6 +46,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use api::logs;
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -62,6 +70,10 @@ const CONTROL: usize = 4;
 /// How long a stop gives the queue to reach standard output.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
+/// How long a line waits in the backlog of the ring at most, on a quiet log, before the thread
+/// `log` tries the ring again (review LG-A-007).
+const RETRY: Duration = Duration::from_millis(100);
+
 /// How long a second signal gives the queue before the process ends.
 pub(crate) const DRAIN_AGAIN: Duration = Duration::from_millis(500);
 
@@ -84,23 +96,28 @@ pub(crate) enum Loss {
     /// Standard output refused the write, or took part of it.
     WriteFailed,
     /// The thread `log` or the thread `log-out` ended, after a panic: the lines that it held,
-    /// those in its queue then, and those sent after.
+    /// those in its queue then, and those sent after. The lines that waited in the backlog of the
+    /// ring when `log` ended count here too, for the ring.
     WriterGone,
     /// The queue of `log-out` had no room, its lines or its bytes, because standard output took
     /// the lines slower than the log made them.
     StdoutFull,
+    /// A read of the ring held its lock, and the backlog of the ring had no room, so the line is
+    /// lost for the ring alone. Standard output still gets it, so no warning there names it.
+    RingBusy,
 }
 
 /// The number of reasons of a loss.
 const LOSSES: usize = Loss::ALL.len();
 
 impl Loss {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::QueueFull,
         Self::TooLarge,
         Self::WriteFailed,
         Self::WriterGone,
         Self::StdoutFull,
+        Self::RingBusy,
     ];
 
     /// The word of the label `reason`.
@@ -111,6 +128,7 @@ impl Loss {
             Self::WriteFailed => "write_failed",
             Self::WriterGone => "writer_gone",
             Self::StdoutFull => "stdout_full",
+            Self::RingBusy => "ring_busy",
         }
     }
 
@@ -214,10 +232,6 @@ pub(super) struct Meta {
 
 /// A line of the log and the metadata of its event.
 struct Event {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the ring of task 7 reads the metadata")
-    )]
     meta: Meta,
     line: Held,
 }
@@ -420,6 +434,15 @@ pub(super) struct Shared {
     total: [AtomicU64; LOSSES],
     /// The barriers alive now, never past [`CONTROL`].
     control: AtomicUsize,
+    /// Where an event that never reached the ring is counted, for the field `lost` of the route.
+    ring_lost: logs::Lost,
+    /// How long a line waits in the backlog of the ring at most, in milliseconds, which a test
+    /// sets.
+    #[cfg(test)]
+    pub(super) retry_ms: AtomicU64,
+    /// The times that the thread `log` tried the ring because the wait for an item ended.
+    #[cfg(test)]
+    pub(super) retried: AtomicUsize,
     /// The subscriber of a test, which runs no global one.
     #[cfg(test)]
     pub(super) dispatch: std::sync::OnceLock<tracing::dispatcher::WeakDispatch>,
@@ -451,13 +474,18 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    fn new(pipe: Bounds, out: Bounds) -> Self {
+    fn new(pipe: Bounds, out: Bounds, ring_lost: logs::Lost) -> Self {
         Self {
             pipe: Budget::new(pipe),
             out: Budget::new(out),
             pending: Default::default(),
             total: Default::default(),
             control: AtomicUsize::new(0),
+            ring_lost,
+            #[cfg(test)]
+            retry_ms: AtomicU64::new(u64::try_from(RETRY.as_millis()).unwrap_or(u64::MAX)),
+            #[cfg(test)]
+            retried: AtomicUsize::new(0),
             #[cfg(test)]
             dispatch: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -516,8 +544,9 @@ impl Shared {
     /// Count one line lost for `loss`.
     fn lose(&self, loss: Loss) {
         self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
-        // No thread is left to write the warning of a gone writer.
-        if loss != Loss::WriterGone {
+        // No thread is left to write the warning of a gone writer, and a line lost for the ring
+        // reached standard output, where the warning goes (decision 459).
+        if !matches!(loss, Loss::WriterGone | Loss::RingBusy) {
             self.pending[loss.index()].fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -546,6 +575,9 @@ struct Held {
     /// Whether the line was handed over or counted as lost. A line that drops unsettled was in the
     /// pipe when the thread `log` ended in a panic.
     settled: bool,
+    /// Whether the line is an event that the ring was not offered yet. A loss of such a line also
+    /// counts in the `lost` of the ring.
+    ring: bool,
     /// The count of the line in the pipe, from its send until its receipt.
     permit: Option<Permit>,
     shared: Arc<Shared>,
@@ -558,6 +590,7 @@ impl Held {
             reserved: 0,
             target: 0,
             settled: false,
+            ring: false,
             permit: None,
             shared: Arc::clone(shared),
         }
@@ -575,12 +608,13 @@ impl Held {
             end -= 1;
         }
         let target = target.get(..end).unwrap_or_default();
-        shared
-            .pipe
-            .reserve(target.len(), 0)
-            .inspect_err(|&loss| shared.lose(loss))?;
+        shared.pipe.reserve(target.len(), 0).inspect_err(|&loss| {
+            shared.lose(loss);
+            shared.ring_lost.count();
+        })?;
         let mut held = Self::new(shared);
         held.target = target.len();
+        held.ring = true;
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| {
@@ -626,6 +660,9 @@ impl Held {
     fn settle(mut self, loss: Option<Loss>) {
         if let Some(loss) = loss {
             self.shared.lose(loss);
+            if self.ring {
+                self.shared.ring_lost.count();
+            }
         }
         self.settled = true;
     }
@@ -638,6 +675,9 @@ impl Drop for Held {
         drop(std::mem::take(&mut self.bytes));
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
+            if self.ring {
+                self.shared.ring_lost.count();
+            }
         }
         self.shared.pipe.release(self.reserved + self.target);
         #[cfg(test)]
@@ -731,6 +771,8 @@ pub(super) fn with_log_target<T>(target: Option<String>, format: impl FnOnce() -
 pub(crate) struct Pipe {
     shared: Arc<Shared>,
     sender: SyncSender<Piece>,
+    /// The end of the ring of recent lines that the route reads.
+    logs: logs::Reader,
 }
 
 impl Pipe {
@@ -760,23 +802,47 @@ impl Pipe {
         out: Bounds,
         sink: W,
     ) -> io::Result<Self> {
-        let (this, receiver) = Self::unstarted(pipe, out);
-        this.spawn(receiver, sink)?;
+        let (this, receiver, ring) = Self::unstarted(pipe, out);
+        this.spawn(receiver, ring, sink)?;
         Ok(this)
     }
 
-    /// The pipe with no thread to take its items yet, and the end that [`Pipe::spawn`] reads.
-    fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>) {
-        let shared = Arc::new(Shared::new(pipe, out));
+    /// The pipe with no thread to take its items yet, the end that [`Pipe::spawn`] reads, and the
+    /// writer of the ring, which the thread `log` holds.
+    fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>, logs::Writer) {
+        let (ring, logs) = logs::Ring::open(epoch());
+        let shared = Arc::new(Shared::new(pipe, out, ring.lost()));
         let (sender, receiver) = mpsc::sync_channel(shared.pipe.capacity());
-        (Self { shared, sender }, receiver)
+        (
+            Self {
+                shared,
+                sender,
+                logs,
+            },
+            receiver,
+            ring,
+        )
     }
 
-    /// Start `log-out`, which writes `sink`, then `log`, which takes the items of `receiver`. Where
-    /// `log` cannot start, the end of the queue of `log-out` drops with it, and `log-out` ends.
+    /// The end of the ring of recent lines that `GET /api/logs` reads.
+    #[cfg_attr(
+        not(all(test, debug_assertions)),
+        expect(
+            dead_code,
+            reason = "task 8 serves it, and the tests of a debug build read it"
+        )
+    )]
+    pub(crate) fn logs(&self) -> logs::Reader {
+        self.logs.clone()
+    }
+
+    /// Start `log-out`, which writes `sink`, then `log`, which takes the items of `receiver` and
+    /// writes `ring`. Where `log` cannot start, the end of the queue of `log-out` drops with it,
+    /// and `log-out` ends.
     fn spawn<W: Write + Send + 'static>(
         &self,
         receiver: Receiver<Piece>,
+        ring: logs::Writer,
         sink: W,
     ) -> io::Result<()> {
         let (handing, taking) = mpsc::sync_channel(self.shared.out.capacity());
@@ -785,9 +851,13 @@ impl Pipe {
             .name("log-out".to_string())
             .spawn(move || write_out(&taking, &writing, sink))?;
         let distributing = Arc::clone(&self.shared);
+        let ring = RingSink {
+            writer: Some(ring),
+            shared: Arc::clone(&self.shared),
+        };
         std::thread::Builder::new()
             .name("log".to_string())
-            .spawn(move || distribute(&receiver, &distributing, &handing))?;
+            .spawn(move || distribute(&receiver, &distributing, &handing, ring))?;
         Ok(())
     }
 
@@ -1169,11 +1239,118 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The epoch of this run of the ring: a random number of the system. Where the system gives none,
+/// the nanoseconds of the clock mixed with the process id. Two runs with the same process id at
+/// the same nanosecond, such as a restored snapshot of a machine, then share the epoch, and a
+/// cursor of the old run reads as one of this run (review LR-P-011).
+fn epoch() -> logs::Epoch {
+    use ring::rand::SecureRandom as _;
+    let mut octets = [0_u8; 8];
+    if ring::rand::SystemRandom::new().fill(&mut octets).is_ok() {
+        return logs::Epoch::new(u64::from_be_bytes(octets));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let low = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0);
+    logs::Epoch::new(low ^ (u64::from(std::process::id()) << 32))
+}
+
+/// When the thread `log` last tried the ring. While the backlog of the ring holds lines, the next
+/// try comes one interval after this at most, whatever items come in between (review LR-P-002).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Retry {
+    pub(super) last: Instant,
+}
+
+impl Retry {
+    /// How long the thread `log` waits for the next item at `now`.
+    pub(super) fn wait(self, now: Instant, interval: Duration) -> Duration {
+        self.last
+            .checked_add(interval)
+            .map_or(interval, |at| at.saturating_duration_since(now))
+    }
+}
+
+/// The writer of the ring, as the thread `log` holds it. Its drop closes the writer, and counts
+/// each line of the backlog that never reached the ring as `writer_gone`, as the ring counts it
+/// in its `lost` (review LR-P-004).
+struct RingSink {
+    writer: Option<logs::Writer>,
+    shared: Arc<Shared>,
+}
+
+impl RingSink {
+    fn writer(&mut self) -> Option<&mut logs::Writer> {
+        self.writer.as_mut()
+    }
+
+    fn backlog(&self) -> usize {
+        self.writer.as_ref().map_or(0, logs::Writer::backlog)
+    }
+
+    /// Move the backlog into the ring, where no reader holds it.
+    fn retry(&mut self) {
+        if let Some(writer) = self.writer.as_mut() {
+            writer.retry();
+        }
+    }
+}
+
+impl Drop for RingSink {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            let closed = writer.close();
+            for _ in 0..closed.discarded {
+                self.shared.lose(Loss::WriterGone);
+            }
+        }
+    }
+}
+
 /// The thread `log`: hand each item of the pipe to its sinks, in the order of the pipe, until
 /// every handle is gone. It never waits on a sink: a sink queue that is full drops the line for
-/// that sink alone, and it takes a barrier in a slot of its own (ADR-339 points 2 and 3).
-fn distribute(receiver: &Receiver<Piece>, shared: &Arc<Shared>, out: &SyncSender<SinkItem>) {
-    while let Ok(piece) = receiver.recv() {
+/// that sink alone, and it takes a barrier in a slot of its own (ADR-339 points 2 and 3). It only
+/// tries the lock of the ring, before each item while the backlog of the ring holds lines, and at
+/// the end of each wait of one interval.
+fn distribute(
+    receiver: &Receiver<Piece>,
+    shared: &Arc<Shared>,
+    out: &SyncSender<SinkItem>,
+    mut ring: RingSink,
+) {
+    let mut retry = Retry {
+        last: Instant::now(),
+    };
+    loop {
+        #[cfg(test)]
+        let interval = Duration::from_millis(shared.retry_ms.load(Ordering::Relaxed));
+        #[cfg(not(test))]
+        let interval = RETRY;
+        let piece = if ring.backlog() > 0 {
+            match receiver.recv_timeout(retry.wait(Instant::now(), interval)) {
+                Ok(piece) => piece,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    ring.retry();
+                    retry.last = Instant::now();
+                    #[cfg(test)]
+                    shared.retried.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match receiver.recv() {
+                Ok(piece) => piece,
+                Err(_) => break,
+            }
+        };
+        // Each item tries the ring first, so a backlog waits one interval at most, also where only
+        // plain text or barriers come.
+        if ring.backlog() > 0 {
+            ring.retry();
+            retry.last = Instant::now();
+        }
         #[cfg(test)]
         assert!(
             !shared.crash.load(Ordering::Relaxed),
@@ -1182,13 +1359,20 @@ fn distribute(receiver: &Receiver<Piece>, shared: &Arc<Shared>, out: &SyncSender
         match piece {
             Piece::Event(event) => {
                 #[cfg(test)]
-                lock(&shared.seen).push(Seen::Event(event.meta));
-                hand(shared, out, event.line);
+                lock(&shared.seen).push(Seen::Event(event.meta.clone()));
+                let meta = event.meta;
+                hand(
+                    shared,
+                    out,
+                    event.line,
+                    ring.writer().map(|writer| (writer, meta)),
+                );
+                retry.last = Instant::now();
             }
             Piece::Plain(held) => {
                 #[cfg(test)]
                 lock(&shared.seen).push(Seen::Plain);
-                hand(shared, out, held);
+                hand(shared, out, held, None);
             }
             Piece::Barrier(barrier) => {
                 // The queue of `log-out` keeps a slot for each barrier that is alive, so it takes
@@ -1205,11 +1389,17 @@ fn distribute(receiver: &Receiver<Piece>, shared: &Arc<Shared>, out: &SyncSender
     }
 }
 
-/// Hand the line of `held` to the queue of `log-out`, then give back its reservation in the pipe.
-/// The bytes move into a shared buffer, with no copy, and are reserved in the budget of that queue
-/// first. Where the queue has no line or no bytes free, the line is lost for standard output, as
-/// `stdout_full`.
-fn hand(shared: &Arc<Shared>, out: &SyncSender<SinkItem>, mut held: Held) {
+/// Hand the line of `held` to the ring, where it is an event and `ring` has its writer, and to the
+/// queue of `log-out`, then give back its reservation in the pipe. The bytes move into a shared
+/// buffer, with no copy, and are reserved in the budget of that queue first. Where the queue has no
+/// line or no bytes free, the line is lost for standard output, as `stdout_full`. Where the ring
+/// and its backlog have no room, it is lost for the ring, as `ring_busy`.
+fn hand(
+    shared: &Arc<Shared>,
+    out: &SyncSender<SinkItem>,
+    mut held: Held,
+    ring: Option<(&mut logs::Writer, Meta)>,
+) {
     // The line leaves the count of the pipe at its receipt.
     drop(held.permit.take());
     let bytes = std::mem::take(&mut held.bytes);
@@ -1219,6 +1409,18 @@ fn hand(shared: &Arc<Shared>, out: &SyncSender<SinkItem>, mut held: Held) {
     {
         shared.track(&line, size);
         shared.cover(size);
+    }
+    if let Some((writer, meta)) = ring {
+        let pushed = writer.push(logs::NewLine {
+            at_ms: meta.time,
+            level: meta.level.into(),
+            target: meta.target,
+            line: Arc::clone(&line),
+        });
+        if pushed == logs::Pushed::Busy {
+            shared.lose(Loss::RingBusy);
+        }
+        held.ring = false;
     }
     match Permit::admit(shared, Side::Out) {
         Some(permit) if shared.out.reserve(size, 0).is_ok() => {

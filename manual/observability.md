@@ -23,8 +23,11 @@ of the first start goes to a terminal alone, and never to the journal or to `doc
 Each line is best effort, at every level, at the start, at the stop and for errors. A line first
 waits in a queue of 16 384 lines and 8 MiB, the pipe. One thread, `log`, takes each line from the
 pipe and hands it to a second queue of 16 384 lines and 8 MiB, which a second thread, `log-out`,
-writes to standard output. The two queues take up to about 19 MiB of memory: 16 MiB of lines, and
-about 3 MiB of slots and headers. A reader that stops reading, such as a paused terminal or a stuck
+writes to standard output. The thread `log` also keeps the recent lines of the log in memory, in a
+ring of 10,000 lines or 4 MiB, whichever comes first, and a restart empties it. A line longer than
+64 KiB is kept there as its first 64 KiB, with the mark `[cut at 64 KiB]` at its end. The two queues and the ring
+take up to about 24 MiB of memory: 20 MiB of lines, and about 4 MiB of slots, entries and headers.
+A reader that stops reading, such as a paused terminal or a stuck
 log collector, holds `log-out` alone. The thread `log` and the pipe go on, the server goes on
 answering, and a stop still ends. Where the queue of standard output is full, a new line is dropped
 whole for standard output, and is not written later. When that queue has room again, the log says
@@ -390,6 +393,7 @@ These alerts catch what goes wrong most often:
 | `increase(dns_log_dropped_total{reason="too_large"}[15m]) > 0`    | A line was larger than 8 MiB, and the log dropped it whole |
 | `increase(dns_log_dropped_total{reason="write_failed"}[15m]) > 0` | Standard output refused a write, such as a pipe whose reader closed it |
 | `increase(dns_log_dropped_total{reason="writer_gone"}[15m]) > 0`  | A thread of the log ended in a panic, and its lines are lost until a restart. The panic message is on standard error |
+| `increase(dns_log_dropped_total{reason="ring_busy"}[15m]) > 0`    | A read of the recent lines held the ring while the lines that wait for it ran out of their room: 256 lines, or what remains of the 4 MiB of the ring, which is about 4 lines of 64 KiB when the ring is full. The ring lost those lines. Standard output gets each of them on its own try, which can fail too, as `stdout_full` or `write_failed`. No warning line says so |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned the switch off and did not turn it back on     |
 | `dns_blocking_setting_disabled == 1`                               | The setting `enabled` of `blocking.toml` turns blocking off for every client. Alert on it beside the switch, because either one turns blocking off |
@@ -726,7 +730,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
 | `dns_querylog_scrub_pending`   | gauge   |        | 1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended |
 | `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
-| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, and `writer_gone` for the lines of a thread of the log, `log` or `log-out`, that ended in a panic. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
+| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, `writer_gone` for the lines of a thread of the log, `log` or `log-out`, that ended in a panic, and `ring_busy` for a line that the ring of recent lines had no room for while a read held it. A line lost in the pipe counts once. A line that the thread `log` took, and that both standard output and the ring then lost, counts once for each. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 | `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
 | `dns_auth_reads_late_total`    | counter | `stage` | Reads of `auth.sqlite` that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |
