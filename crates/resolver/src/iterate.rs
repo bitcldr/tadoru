@@ -47,6 +47,10 @@ use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 use crate::wall::Wall;
 
+mod group;
+
+use group::{Dropped, Fate, Group, Member};
+
 /// The port a name server listens on (RFC 1035 section 4.2).
 const DNS_PORT: u16 = 53;
 
@@ -111,6 +115,10 @@ pub struct Iteration {
     /// the query to a server of its own instead.
     #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
     routes: Vec<(IpAddr, SocketAddr)>,
+    /// One permit for each member of a hedge whose exchange ended, for tests alone, so a test waits
+    /// until the walk saw an end before it lets the next reply go.
+    #[cfg(test)]
+    member_ends: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// Why a resolution ended without an answer.
@@ -450,6 +458,8 @@ impl Iteration {
             fence: None,
             #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
             routes: Vec::new(),
+            #[cfg(test)]
+            member_ends: None,
         }
     }
 
@@ -1056,6 +1066,7 @@ impl Iteration {
                 Query::Whole,
                 address,
                 socket,
+                std::time::Instant::now(),
             )
             .ok()??;
         Some((walk, step))
@@ -1868,23 +1879,17 @@ impl Iteration {
             let mut tried = false;
             for address in addresses {
                 let socket = self.socket(address);
-                // The losing half of a hedge was asked already. It is booked here as the loop
-                // books any address it asks, so the zone's silence, the refused-reply bound and
-                // the case escalation read it. Asking it again sent a shortened query twice.
-                // Found by review.
                 // The retry at 1232 is the one exchange past the rule of one whole question per
                 // address below, and it can go to the half of a hedge that lost.
                 let retry = again == Some(address);
+                // The losing half of a hedge was asked already, and the hedge booked its reply, its
+                // refusal and its case when it settled (review WG-01). So the loop passes it here.
+                // Asking it again sent a shortened query twice. Found by review.
                 if let Some(gone) = lost.iter().find(|gone| gone.address == address && !retry) {
                     tried = true;
                     if !gone.heard {
                         continue;
                     }
-                    silence.heard();
-                    if gone.mismatched && !lone && escalate.is_none() {
-                        escalate = Some((address, socket));
-                    }
-                    walk.refuse().map_err(IterationError::Spent)?;
                     break;
                 }
                 // A shortened query and a whole one can carry the same name and type and still be
@@ -1915,9 +1920,12 @@ impl Iteration {
                 // the room for two. Found by review.
                 // Each member of a hedge is a step: the one the walk reads here, and each other as
                 // `lose` found it, in member order, which is the order they started.
-                let mut losers: Vec<(usize, Exchanged, Outcome)> = Vec::new();
-                let mut read_at = 0;
+                let mut losers: Vec<(Member, Exchanged, Outcome)> = Vec::new();
+                let mut read_at = Member::LEAD;
                 let mut no_sockets = None;
+                // Where a hedge ran: when its reply read arrived, and its place in the order the
+                // members ended, which the booking of the members that lost reads.
+                let mut hedged: Option<(std::time::Instant, Option<usize>)> = None;
                 let (address, socket, exchange, took) = match hedge.take() {
                     Some(plan) if plan.lead == address && walk.permits(2).is_ok() => {
                         let sent = Outgoing {
@@ -1939,6 +1947,7 @@ impl Iteration {
                             .collect();
                         no_sockets = raced.no_sockets;
                         read_at = raced.read_at;
+                        hedged = Some((raced.arrived, raced.read_arrival));
                         lost = raced.lost.into_iter().map(|(_, lost)| lost).collect();
                         (raced.address, raced.socket, raced.exchange, raced.took)
                     }
@@ -2043,6 +2052,46 @@ impl Iteration {
                     step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
                     return Err(IterationError::Spent(Bound::Queries));
                 }
+                // The members of a hedge that lost are booked once, here, in the order they
+                // ended: a reply says the zone is not silent, a reply the rules refuse counts
+                // against the bound, and the first reply in another case is the one to escalate.
+                // The reply read is booked by the rest of this loop, once. One that lost and ended
+                // in the grace still says the zone is not silent, and nothing more: it is no
+                // refusal and no server to escalate (review 9B-05). Before, the loop booked a member that
+                // lost only where it met its address, so a walk that returned first never booked
+                // it (reviews WG-01, WG2-01).
+                if let Some((_, read_arrival)) = hedged {
+                    let mut ended: Vec<(usize, Option<&Lost>)> = lost
+                        .iter()
+                        .filter_map(|gone| gone.arrival.map(|at| (at, Some(gone))))
+                        .collect();
+                    ended.extend(read_arrival.map(|at| (at, None)));
+                    ended.sort_by_key(|(at, _)| *at);
+                    for (_, gone) in ended {
+                        let Some(gone) = gone else {
+                            if matches!(exchange.reply, Err(UpstreamError::CaseMismatch { .. }))
+                                && !lone
+                                && escalate.is_none()
+                            {
+                                escalate = Some((address, socket));
+                            }
+                            continue;
+                        };
+                        if gone.heard {
+                            silence.heard();
+                        }
+                        if gone.mismatched && !gone.in_grace && !lone && escalate.is_none() {
+                            escalate = Some((gone.address, self.socket(gone.address)));
+                        }
+                        if gone.rejected
+                            && !gone.in_grace
+                            && let Err(bound) = walk.refuse()
+                        {
+                            step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
+                            return Err(IterationError::Spent(bound));
+                        }
+                    }
+                }
                 tried = true;
                 // A second attempt inside one exchange follows a reply: a truncated datagram, or a
                 // server that refused the OPT record. So such a server replied, whatever the second
@@ -2117,7 +2166,9 @@ impl Iteration {
                         continue;
                     }
                 };
-                let arrived = std::time::Instant::now();
+                // The end of the exchange of the reply, and not the end of a grace after it
+                // (review WG-04).
+                let arrived = hedged.map_or_else(std::time::Instant::now, |(arrived, _)| arrived);
                 silence.heard();
                 let judged = match unwalkable_reply(&reply, asked, socket) {
                     true => {
@@ -2126,8 +2177,9 @@ impl Iteration {
                         None
                     }
                     false => {
-                        let judged =
-                            self.judge(walk, &reply, asked, zone, asking, query, address, socket);
+                        let judged = self.judge(
+                            walk, &reply, asked, zone, asking, query, address, socket, arrived,
+                        );
                         // A reply that ends the walk, such as one past the bound of aliases, is
                         // a reply the walk could not use.
                         let outcome = match &judged {
@@ -2259,8 +2311,9 @@ impl Iteration {
                             None
                         }
                         false => {
-                            let judged = self
-                                .judge(walk, &reply, asked, zone, asking, query, address, socket);
+                            let judged = self.judge(
+                                walk, &reply, asked, zone, asking, query, address, socket, arrived,
+                            );
                             let outcome = match &judged {
                                 Ok(judged) => read_outcome(&reply, judged.as_ref()),
                                 Err(_) => Outcome::Unusable,
@@ -2506,10 +2559,19 @@ impl Iteration {
     ///
     /// The first useful reply wins, in the sense of RFC 9520 section 2, so a SERVFAIL from one
     /// does not beat an answer from the other. Where neither is useful, the lead's reply is the
-    /// one read. The other is the loser. A reply it sent is read for its sample alone, and never
-    /// for its data. A loser still waiting is dropped, and it is charged the queries it sent. A lead
-    /// dropped that way gets the time it waited as its sample, because its reply is at least that
-    /// late. A second address dropped that way gets none, because it was only just asked.
+    /// one read. Any end of the lead before the second starts is the read, and the second then
+    /// never starts. The other is the loser. A reply it sent is read for its sample alone, and
+    /// never for its data. A loser still waiting is dropped, and it is charged the queries it sent.
+    /// A lead dropped that way gets the time it waited as its sample, because its reply is at least
+    /// that late. A second address dropped that way gets none, because it was only just asked.
+    ///
+    /// The race of two families measures its loser, which is the point of it: the next query needs
+    /// a number for each family. So that loser gets three times the winner's time to answer, and
+    /// where it does not, that wait is its sample, which sinks a family that does not work
+    /// (`09-outbound-network.md`).
+    ///
+    /// The two halves run in one [`Group`], whose futures end inside this call. So a drop of the
+    /// walk drops them, with every query they took and did not send.
     async fn race(
         &self,
         walk: &mut Walk,
@@ -2518,139 +2580,133 @@ impl Iteration {
         plan: Hedge,
         until: Instant,
     ) -> Result<Raced, IterationError> {
-        let started = Instant::now();
-        let lead_address = UpstreamAddress::plain(lead_socket);
-        // The caller cut `until` to the deadline of the walk where that came sooner than a whole
-        // timeout, so a wait to an earlier `until` is a whole one, and only its loss marks the
-        // server (decision 433).
-        let lead_sends = Sends::within(walk.allowance(lead_socket, &sent.asking.question))
-            .spending(walk.budget())
-            .uncut(until < sent.deadline);
-        let first = self.client.exchange_counted(
-            sent.asking,
-            UpstreamProtocol::Udp,
-            &lead_address,
-            until,
-            Recursion::Clear,
-            sent.on_mismatch,
-            &lead_sends,
-        );
-        tokio::pin!(first);
-        let wait = tokio::time::sleep_until(started + plan.after);
-        tokio::pin!(wait);
-        let alone = |exchange: Exchange| Raced {
-            address: lead,
-            socket: lead_socket,
-            exchange,
-            took: started.elapsed(),
-            read_at: LEAD,
-            lost: Vec::new(),
-            no_sockets: None,
-        };
-        // The race of two families starts both at once. A timer of zero fires on the next tick of
-        // the clock, and a reply that came sooner ended the race before the second query left.
-        if !plan.after.is_zero() {
-            tokio::select! {
-                exchange = &mut first => return Ok(alone(exchange)),
-                () = &mut wait => {}
-            }
-        }
-        if Instant::now() >= until {
-            let exchange = first.await;
-            return Ok(alone(exchange));
-        }
-        counter!(HEDGED).increment(1);
         let second_socket = self.socket(plan.second);
-        let second_started = Instant::now();
-        let second_until = sent.deadline.min(second_started + self.client.timeout());
-        let second_address = UpstreamAddress::plain(second_socket);
-        let second_sends = Sends::within(walk.allowance(second_socket, &sent.asking.question))
-            .spending(walk.budget())
-            .uncut(second_started + self.client.timeout() <= sent.deadline);
-        let second = self.client.exchange_counted(
-            sent.asking,
-            UpstreamProtocol::Udp,
-            &second_address,
-            second_until,
-            Recursion::Clear,
-            sent.on_mismatch,
-            &second_sends,
-        );
-        tokio::pin!(second);
-        let mut lead_done: Option<(Exchange, Duration)> = None;
-        let mut second_done: Option<(Exchange, Duration)> = None;
-        loop {
-            tokio::select! {
-                exchange = &mut first, if lead_done.is_none() => {
-                    lead_done = Some((exchange, started.elapsed()));
+        let question = &sent.asking.question;
+        let allowances = [
+            walk.allowance(lead_socket, question),
+            walk.allowance(second_socket, question),
+        ];
+        let budget = walk.budget().clone();
+        let timeout = self.client.timeout();
+        let second_dropped = match plan.after.is_zero() {
+            true => Dropped::Grace,
+            false => Dropped::Unmeasured,
+        };
+        let members = [
+            (Duration::ZERO, Dropped::Waited),
+            (plan.after, second_dropped),
+        ];
+        let group = Group::new(members[0].1, &members[1..], until, |member: Member| {
+            let (socket, allowance, member_until, uncut) = match member == Member::LEAD {
+                // The caller cut `until` to the deadline of the walk where that came sooner than
+                // a whole timeout, so a wait to an earlier `until` is a whole one, and only its
+                // loss marks the server (decision 433).
+                true => (lead_socket, allowances[0], until, until < sent.deadline),
+                false => {
+                    counter!(HEDGED).increment(1);
+                    let now = Instant::now();
+                    (
+                        second_socket,
+                        allowances[1],
+                        sent.deadline.min(now + timeout),
+                        now + timeout <= sent.deadline,
+                    )
                 }
-                exchange = &mut second, if second_done.is_none() => {
-                    second_done = Some((exchange, second_started.elapsed()));
+            };
+            let sends = Arc::new(Sends::within(allowance).spending(&budget).uncut(uncut));
+            let counted = Arc::clone(&sends);
+            let client = &self.client;
+            #[cfg(test)]
+            let ends = self.member_ends.clone();
+            let exchange = async move {
+                let exchange = client
+                    .exchange_counted(
+                        sent.asking,
+                        UpstreamProtocol::Udp,
+                        &UpstreamAddress::plain(socket),
+                        member_until,
+                        Recursion::Clear,
+                        sent.on_mismatch,
+                        &counted,
+                    )
+                    .await;
+                #[cfg(test)]
+                if let Some(ends) = ends {
+                    ends.add_permits(1);
                 }
+                exchange
+            };
+            (exchange, sends)
+        });
+        let mut group = group
+            .read(|exchange: &Exchange| useful(&exchange.reply, sent))
+            .await;
+        group.settle().await;
+        let read = group.member;
+        let arrivals = group.arrivals().to_vec();
+        let read_useful = useful(&group.ended.exchange.reply, sent);
+        let mut lost = Vec::with_capacity(1);
+        for (place, (_, dropped)) in members.iter().enumerate() {
+            let member = Member::at(place);
+            if member == read {
+                continue;
             }
-            let lead_useful = lead_done
-                .as_ref()
-                .is_some_and(|(exchange, _)| useful(&exchange.reply, sent));
-            let second_useful = second_done
-                .as_ref()
-                .is_some_and(|(exchange, _)| useful(&exchange.reply, sent));
-            // The lead is read where it is useful, and where both finished and neither is.
-            let lead_read = lead_useful || (second_done.is_some() && !second_useful);
-            if lead_read && let Some((exchange, took)) = lead_done {
-                // The race of two families measures its loser, which is the point of it: the next
-                // query needs a number for each family. So the loser gets three times the winner's
-                // time to answer, and where it does not, that wait is its sample, which sinks a
-                // family that does not work (`09-outbound-network.md`).
-                let mut waited = None;
-                if plan.after.is_zero() && second_done.is_none() {
-                    let grace = took.saturating_mul(3).max(Duration::from_millis(10));
-                    match tokio::time::timeout(grace, &mut second).await {
-                        Ok(exchange) => second_done = Some((exchange, second_started.elapsed())),
-                        Err(_) => waited = Some(second_started.elapsed()),
-                    }
+            let (address, socket) = match member == Member::LEAD {
+                true => (lead, lead_socket),
+                false => (plan.second, second_socket),
+            };
+            let (fate, sends) = group.take(member);
+            let Some(sends) = sends else {
+                continue;
+            };
+            let (done, waited, elapsed, in_grace) = match fate {
+                Fate::Ended(ended) => (
+                    Some((ended.exchange, ended.took)),
+                    None,
+                    ended.took,
+                    ended.in_grace,
+                ),
+                Fate::Dropped { elapsed } => {
+                    let waited = (*dropped != Dropped::Unmeasured).then_some(elapsed);
+                    (None, waited, elapsed, false)
                 }
-                let loser = Loser {
-                    address: plan.second,
-                    socket: second_socket,
-                    sends: &second_sends,
-                    elapsed: second_started.elapsed(),
-                };
-                let lost = self.lose(walk, sent, loser, second_done, waited);
-                // A loser that could not get a socket is this server's own limit, and the lead
-                // said nothing useful either. Reading it as the zone's failure caches a failure
-                // the network did not cause. Found by review. `ask` ends the walk with it, once it
-                // has recorded the steps of both halves.
-                let no_sockets = lost.no_sockets.filter(|_| !lead_useful);
-                return Ok(Raced {
-                    address: lead,
-                    socket: lead_socket,
-                    exchange,
-                    took,
-                    read_at: LEAD,
-                    lost: vec![(SECOND, lost)],
-                    no_sockets,
-                });
-            }
-            if second_useful && let Some((exchange, took)) = second_done {
-                let waited = started.elapsed();
-                let loser = Loser {
-                    address: lead,
-                    socket: lead_socket,
-                    sends: &lead_sends,
-                    elapsed: waited,
-                };
-                let lost = self.lose(walk, sent, loser, lead_done, Some(waited));
-                return Ok(Raced {
-                    address: plan.second,
-                    socket: second_socket,
-                    exchange,
-                    took,
-                    read_at: SECOND,
-                    lost: vec![(LEAD, lost)],
-                    no_sockets: None,
-                });
-            }
+                Fate::Unstarted => continue,
+            };
+            let loser = Loser {
+                address,
+                socket,
+                sends: &sends,
+                elapsed,
+            };
+            let mut gone = self.lose(walk, sent, loser, done, waited);
+            gone.in_grace = in_grace;
+            gone.arrival = arrivals.iter().position(|arrived| *arrived == member);
+            lost.push((member, gone));
         }
+        // A loser that could not get a socket is this server's own limit, and the read said
+        // nothing useful either. Reading it as the zone's failure caches a failure the network did
+        // not cause. Found by review. `ask` ends the walk with it, once it has recorded the steps
+        // of both halves.
+        let no_sockets = match read_useful {
+            true => None,
+            false => lost.iter().find_map(|(_, gone)| gone.no_sockets),
+        };
+        let (address, socket) = match read == Member::LEAD {
+            true => (lead, lead_socket),
+            false => (plan.second, second_socket),
+        };
+        let ended = group.ended;
+        Ok(Raced {
+            address,
+            socket,
+            exchange: ended.exchange,
+            took: ended.took,
+            arrived: ended.arrived,
+            read_at: read,
+            read_arrival: arrivals.iter().position(|arrived| *arrived == read),
+            lost,
+            no_sockets,
+        })
     }
 
     /// Charge and measure the loser of a hedge, and answer what the loop needs to know about it.
@@ -2682,8 +2738,12 @@ impl Iteration {
         let used = done
             .as_ref()
             .map_or_else(|| sends.left(), |(exchange, _)| exchange.used);
+        // A half that sent nothing was not asked, so the walk does not hold its address to the
+        // question. A half that sent a datagram and then found no socket for its stream did ask
+        // (review WG2-02).
         match sent.query {
-            Query::Whole => walk.charge(socket, &sent.asking.question, used),
+            Query::Whole if used.total() > 0 => walk.charge(socket, &sent.asking.question, used),
+            Query::Whole => {}
             Query::Shortened => walk.spend_on(socket, &sent.asking.question, used),
         }
         // The step of this half (`10-web-console/06-query-log.md`, "The path of an answer"). One
@@ -2712,6 +2772,9 @@ impl Iteration {
         let mut lost = Lost {
             address,
             heard: false,
+            rejected: false,
+            in_grace: false,
+            arrival: None,
             mismatched: false,
             no_sockets: None,
             lost_large: done
@@ -2733,14 +2796,30 @@ impl Iteration {
                 match useful(&exchange.reply, sent) {
                     true => self.sample(address, took),
                     // A useless reply is worth what silence is worth.
-                    false => self.sample(address, self.client.timeout()),
+                    false => {
+                        lost.rejected = true;
+                        self.sample(address, self.client.timeout());
+                    }
                 }
             }
-            Err(UpstreamError::NoSocketsLeft { limit }) => lost.no_sockets = Some(limit),
+            // A datagram with TC and then no socket for the stream is a reply all the same, but
+            // no reply the rules refused (review WG2-02).
+            Err(UpstreamError::NoSocketsLeft { limit }) => {
+                lost.no_sockets = Some(limit);
+                lost.heard = replied;
+            }
             Err(error) => {
                 lost.mismatched = matches!(error, UpstreamError::CaseMismatch { .. });
                 let told = told(&error, false);
                 lost.heard = replied || matches!(told, Told::UselessReply);
+                // The replies that the read path refuses too, and no more: a datagram with TC whose
+                // stream then failed replied, but the rules refused nothing (review 9B-01).
+                lost.rejected = matches!(
+                    error,
+                    UpstreamError::CaseMismatch { .. }
+                        | UpstreamError::SubnetMismatch { .. }
+                        | UpstreamError::EdnsRefused { .. }
+                );
                 match (told, replied) {
                     (Told::Silence, false) => self.silent(address),
                     (Told::Silence | Told::UselessReply, _) => {
@@ -2788,8 +2867,8 @@ impl Iteration {
         query: Query,
         address: IpAddr,
         socket: SocketAddr,
+        arrived: std::time::Instant,
     ) -> Result<Option<Step>, IterationError> {
-        let arrived = std::time::Instant::now();
         let Reading { step, followed } = Step::read(reply, asked, arrived);
         // A zone that answered can name its own servers beside the answer. That set outranks the
         // parent's referral, so the next name in the zone goes to the servers the zone chose.
@@ -3473,9 +3552,8 @@ struct Heard {
 /// the members, which is the order they started. An exchange outside a hedge is member 0 alone.
 #[derive(Debug, Clone)]
 struct Pending {
-    read: (usize, Option<Exchanged>),
-    /// In member order.
-    lost: Vec<(usize, Exchanged, Outcome)>,
+    read: (Member, Option<Exchanged>),
+    lost: Vec<(Member, Exchanged, Outcome)>,
 }
 
 impl Pending {
@@ -3484,7 +3562,9 @@ impl Pending {
     fn record(self, walk: &mut Walk, zone: &Name<'_>, asking: &Request<'_>, outcome: Outcome) {
         let (read_at, read) = self.read;
         let mut read = read.map(|step| (step, outcome));
-        for (member, step, lost) in self.lost {
+        let mut losers = self.lost;
+        losers.sort_by_key(|(member, ..)| *member);
+        for (member, step, lost) in losers {
             if member > read_at
                 && let Some((step, outcome)) = read.take()
             {
@@ -3591,23 +3671,33 @@ struct Raced {
     socket: SocketAddr,
     exchange: Exchange,
     took: Duration,
-    /// The place of the member read among the members: [`LEAD`] or [`SECOND`].
-    read_at: usize,
-    /// The members whose replies the walk does not read, each with its place among the members,
-    /// in member order.
-    lost: Vec<(usize, Lost)>,
+    /// When the reply read arrived: the end of its exchange, stamped before any grace.
+    arrived: std::time::Instant,
+    /// The member read.
+    read_at: Member,
+    /// The place of the member read in the order the members ended.
+    read_arrival: Option<usize>,
+    /// The members whose replies the walk does not read, in member order.
+    lost: Vec<(Member, Lost)>,
     /// The socket budget, where the half that lost found it full and the half read said nothing
     /// useful: the walk ends with this server's own limit, after it records both halves.
     no_sockets: Option<usize>,
 }
 
-/// The half of a hedge whose reply the walk does not read. The loop meets its address later in
-/// the order, and books it there as asked rather than asking it again.
+/// The half of a hedge whose reply the walk does not read. `ask` books it once, when the hedge
+/// settles. The loop meets its address later in the order, and passes it as asked rather than
+/// asking it again.
 struct Lost {
     address: IpAddr,
-    /// Whether it replied, uselessly, which counts against the refused-reply bound and says the
-    /// zone is not silent.
+    /// Whether it replied, which says the zone is not silent.
     heard: bool,
+    /// Whether that reply is one the rules refuse, which counts against the refused-reply bound.
+    /// A useful reply that lost is none.
+    rejected: bool,
+    /// Whether it ended in the grace, after the read, where it is measured and nothing more.
+    in_grace: bool,
+    /// Its place in the order the members ended, where it ended.
+    arrival: Option<usize>,
     /// Whether its reply came back in another case, which makes it the server to escalate.
     mismatched: bool,
     /// The socket budget, where it was full for this half.
@@ -3659,12 +3749,6 @@ fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '
         _ => true,
     }
 }
-
-/// The place of the lead among the members of a hedge, which starts first.
-const LEAD: usize = 0;
-
-/// The place of the second member of a hedge, which starts after the lead.
-const SECOND: usize = 1;
 
 /// Whether the address at `socket` can be a member of the first exchange of `question` with a zone
 /// in `walk`: a whole question goes once to each address, and the address needs a datagram left
@@ -3938,6 +4022,7 @@ fn chase_of_sets(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     mod fallback;
+    mod members;
     mod memory;
     mod sharing;
 
@@ -3952,9 +4037,10 @@ mod tests {
     }
 
     /// The steps of the members of one exchange go into the path in member order, which is the
-    /// order they started, wherever the member read sits among them, and a read that sent nothing
-    /// leaves no step. Breaks: record the read first. Record the members in reverse. Record the
-    /// read after every member that lost.
+    /// order they started, wherever the member read sits among them, and in whatever order the
+    /// members that lost are given. A read that sent nothing leaves no step. Breaks: record the
+    /// read first. Record the members in the order given. Record the read after every member that
+    /// lost. (Review 9A-S2.)
     #[test]
     fn the_steps_of_an_exchange_go_in_member_order() {
         let server = |last: u8| SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53));
@@ -3978,36 +4064,45 @@ mod tests {
                 .map(|step| (step.server, step.outcome))
                 .collect::<Vec<_>>()
         };
-        let members = [0, 1, 2];
-        for read_at in members {
-            let lost = members
-                .iter()
-                .filter(|member| **member != read_at)
-                .map(|member| (*member, exchanged(10 + *member as u8), Outcome::Lost))
-                .collect();
-            let steps = recorded(Pending {
-                read: (read_at, Some(exchanged(10 + read_at as u8))),
-                lost,
-            });
-            let outcome = |member: usize| match member == read_at {
-                true => Outcome::Answer,
-                false => Outcome::Lost,
-            };
-            assert_eq!(
-                steps,
-                vec![
-                    (server(10), outcome(0)),
-                    (server(11), outcome(1)),
-                    (server(12), outcome(2)),
-                ],
-                "read at {read_at}"
-            );
+        for read_at in 0..3_u8 {
+            for reversed in [false, true] {
+                let mut lost: Vec<_> = (0..3_u8)
+                    .filter(|member| *member != read_at)
+                    .map(|member| {
+                        let at = Member::at(usize::from(member));
+                        (at, exchanged(10 + member), Outcome::Lost)
+                    })
+                    .collect();
+                if reversed {
+                    lost.reverse();
+                }
+                let steps = recorded(Pending {
+                    read: (
+                        Member::at(usize::from(read_at)),
+                        Some(exchanged(10 + read_at)),
+                    ),
+                    lost,
+                });
+                let outcome = |member: u8| match member == read_at {
+                    true => Outcome::Answer,
+                    false => Outcome::Lost,
+                };
+                assert_eq!(
+                    steps,
+                    vec![
+                        (server(10), outcome(0)),
+                        (server(11), outcome(1)),
+                        (server(12), outcome(2)),
+                    ],
+                    "read at {read_at}, reversed {reversed}"
+                );
+            }
         }
         let steps = recorded(Pending {
-            read: (1, None),
+            read: (Member::at(1), None),
             lost: vec![
-                (0, exchanged(10), Outcome::Lost),
-                (2, exchanged(12), Outcome::Timeout),
+                (Member::at(2), exchanged(12), Outcome::Timeout),
+                (Member::LEAD, exchanged(10), Outcome::Lost),
             ],
         });
         assert_eq!(
@@ -4016,7 +4111,7 @@ mod tests {
         );
         // Outside a hedge the exchange is member 0 alone.
         let steps = recorded(Pending {
-            read: (0, Some(exchanged(10))),
+            read: (Member::LEAD, Some(exchanged(10))),
             lost: Vec::new(),
         });
         assert_eq!(steps, vec![(server(10), Outcome::Answer)]);

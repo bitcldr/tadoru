@@ -440,6 +440,41 @@ Each member is in one state: waiting, replied, failed or dropped.
 One resolution holds at most the larger of `recursion_parallel` and 2 sockets at once. The socket
 budget stays the hard bound, as above. Background work sends no group (decision 305).
 
+#### One engine for the hedge and the group (task 9b)
+
+Task 9b moves the hedge and the race of two families into the engine that the group uses,
+`iterate/group.rs`. It polls the members in the one task of the walk.
+
+- Each poll polls the members that are out, in member order, and stops at the first useful end.
+  So a member after it in that poll is not polled, and it sends no stream after TC and no retry
+  without OPT. A member polled before it can advance one step first.
+- At the end of its future, each member is stamped once. The age of the data of the reply read runs
+  from that stamp, not from the end of a grace.
+- Any end of the lead before the delayed second of a hedge starts is the read, and the second
+  never starts.
+- A member of the grace is polled through the grace, so it can still send its stream after TC. One
+  deadline of the grace holds for the group: three times the time of the read, and at least 10 ms,
+  from its end.
+- A drop of the walk drops every member. A query taken and not sent goes back to the budget, and
+  each socket goes back to the socket budget. The claim of a probe that `order_in` made stays, as
+  in the single path. The group is never polled in a `select!` that drops it and polls it again.
+
+Four corrections reach the walk with `recursion_parallel` 1 too (decision 456). Each has its own
+test:
+
+1. Where both halves of a hedge end in one poll, the lead is read. Before, `select!` picked one at
+   random.
+2. The arrival of the reply read is the end of its exchange, before any grace.
+3. At the settlement of the hedge, a member that lost and ended is booked. Its reply marks the
+   zone as heard. A reply that the rules refuse counts against the bound of refused replies, as the
+   read path counts it: a reply of no use, one in another case, one with no echo of the client
+   subnet, and a refusal of EDNS. A datagram with TC whose stream then failed is none (review
+   9B-01). The first reply in another case that ended before the read is the one to escalate
+   (review 9B-05). Before, the loop booked it only where it met its address again. The reply read
+   is booked by the loop, once (review WG2-01).
+4. A member that sent nothing is not held as asked. A datagram with TC and then no socket for the
+   stream did ask, and keeps the mark that it replied (review WG2-02).
+
 ### A bare denial (decision 300)
 
 `denial_without_soa_ttl` in `server.toml`, 0 to 300 seconds, 0 by default. With a value above 0, a
@@ -1123,18 +1158,23 @@ top. The estimate of each is in brackets.
       - the tests of the walk pass with no change, the hedge and the race of two families included
       - the steps of three members go in member order wherever the member read sits, a read that
         sent nothing leaves no step, and an exchange outside a hedge is member 0 alone [about 120]
-- [ ] 9b. `resolver`: one engine for the hedge and the race of two families, `Iteration::group`.
-      A tie goes to the lead. The arrival of a reply is the end of its exchange, through the grace.
-      At the settlement of the group, a loser that ended is booked. An address that sent nothing is not held
-      as asked. Each of the four is a correction with its own test (decision 456). Tests:
+- [x] 9b. `resolver`: one engine for the hedge and the race of two families, `Group` in
+      `iterate/group.rs`, which `Iteration::race` runs. A tie goes to the lead. The arrival of a
+      reply is the end of its exchange, through the grace. At the settlement of the group, a loser
+      that ended is booked. An address that sent nothing is not held as asked. Each of the four is
+      a correction with its own test (decision 456). Tests:
       - the end of the lead before the delay, useful or not, starts no second
       - a tie goes to the lead, and a ready member that is not polled does not advance
-      - the stamp of the arrival survives the grace, and the grace has one deadline
-      - a loser booked once, and a useful loser is no refusal
+      - the stamp of the arrival survives the grace, judge reads the zone cut of a referral with
+        it, and the grace has one deadline
+      - a loser booked once, a useful loser is no refusal, and a stream that failed after TC is no
+        refusal, as a loser or as the reply read (review 9B-01)
       - the sockets of a dropped member go back before the next exchange needs both
       - a drop of the walk with a reply that asks for more sends nothing, and a drop with a TCP
-        query not sent gives it back
-      - one case per row of the accounting of a member [about 250]
+        query not sent gives it back, at a gate of the client for tests (review WG2-07)
+      - a member of the grace still opens its stream after TC (review WG2-04)
+      - one case per row of the accounting of a member, a datagram with TC and then no socket
+        included (review WG2-02) [about 250]
 - [ ] 9c. `resolver`: a wait that the deadline of the walk cut is no silence of its server (review
       WG-13). Tests: three cut losses do not rest an address and three uncut ones do, and a timeout
       after TC is no silence, cut or uncut. [about 30]
