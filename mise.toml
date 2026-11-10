@@ -1,0 +1,4 @@
+# The tools of the whole repository. Rust comes from rust-toolchain.toml, and the tools of the
+# console from console/mise.toml.
+[tools]
+just = "1.59.0"

@@ -1,31 +1,37 @@
 # Running the Console from Its Source
 
 Use this page to run the console on your own computer, against a Tadoru server that runs on the
-same computer. The console then reloads as you change its code. A release of Tadoru serves the
-console itself, so you need these steps only to work on the console.
+same computer. The console then reloads as you change its code. A server built with the feature
+`console` serves the console itself on `console_listen`, so you need these steps only to work on
+the console.
 
 ## What you need
 
-- A Tadoru server that runs on this computer. Its API listens on a Unix socket, `api.sock`, in the
-  runtime folder of its data folder.
+- A Tadoru server that runs on this computer. Its API listens on a Unix socket, `api.sock`, in its
+  runtime folder. `--runtime-dir` names that folder ([The command line](../../manual/cli.md)).
 - `mise`, which installs the versions of Node and pnpm that the console needs.
 - `socat`, which connects a TCP port to the socket of the server. On a Mac, install it with
   Homebrew: `brew install socat`.
 
 ## Steps
 
-1. Start the Tadoru server.
+1. Start the Tadoru server, and name its runtime folder. For example, at the root of the repository:
+
+   ```bash
+   cargo run -p tadoru -- --data-dir ./data --runtime-dir ./data/run
+   ```
+
 2. In a terminal, connect the port 8080 to the socket of the server. Use the path of the socket on
    your computer:
 
    ```bash
-   socat TCP-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:tadoru-data/runtime/api.sock
+   socat TCP-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:./data/run/api.sock
    ```
 
-   The path in this example is relative to the folder that holds `tadoru-data`, so run the command
-   in that folder. Keep this terminal open while you work.
+   The path in this example is relative to the root of the repository, so run the command there. Keep this terminal open while you work.
 
-3. In the folder of the console, copy `.env.example` to `.env.local`. Make sure that it holds this
+3. In `console/`, the folder of the console in the Tadoru repository, copy `.env.example` to
+   `.env.local`. Make sure that it holds this
    line:
 
    ```bash
@@ -34,20 +40,20 @@ console itself, so you need these steps only to work on the console.
 
    Git ignores `.env.local`, so the file stays on your computer.
 
-4. Install the tools and the packages once:
+4. Install the tools and the packages once, in `console/`:
 
    ```bash
    mise install
    pnpm install --frozen-lockfile
    ```
 
-5. Start the console:
+5. Start the console, in `console/`:
 
    ```bash
    pnpm dev
    ```
 
-6. Open the address that `pnpm dev` prints, usually `http://localhost:3000/`.
+6. Open the address that `pnpm dev` prints, usually `http://localhost:5173/`.
 
 The dev server sends each request for `/api` to the address in `TADORU_API_URL`. `socat` passes it
 on to the socket, so the console and the server meet as they do in a release.

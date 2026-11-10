@@ -13,6 +13,10 @@ If your shell sets `RUSTUP_TOOLCHAIN`, that variable wins over the file. Unset i
 
 Fuzzing needs a nightly toolchain and the `cargo-fuzz` tool. Nothing else needs nightly.
 
+Run every command on this page at the root of the repository, unless the page says otherwise. The web console lives in
+the `console/` directory of the same repository. It has its own tools and its own build, which
+[Building and Testing the Console from Its Source](../console/manual/building.md) describes.
+
 ## Build
 
 ```bash
@@ -54,7 +58,9 @@ console files are UTF-8. It downloads the release that `console.toml` names, che
 `crates/console-files/unpacked/`. The build then checks every unpacked file against `console.toml` again, and fails
 on a file that differs.
 
-The console repository is private for now. So the script needs a GitHub token with read access to it. Log in with
+The script reads the release from the releases of the old console repository, `TadoruDNS/tadoru-console`. Its published releases
+stay there, and this repository publishes no console release yet. That repository is private for now. So the
+script needs a GitHub token with read access to it. Log in with
 `gh auth login`, or set `GH_TOKEN` (or `GITHUB_TOKEN`) to such a token. The script then reads the release through the
 GitHub API, and makes the same checks. It sends the token only to `https://api.github.com`. It never prints the token,
 it writes it to no file, and it takes it out of the environment of every program that it starts. Without a token, the
@@ -76,25 +82,45 @@ must have its hash in the policy.
 
 ### Build with a console you built yourself
 
-To try the server with a console from source, use `scripts/pin-local-console.sh` with a checkout of the console. It
-needs `node` and `pnpm` at the versions of `mise.toml` in the console repository (run `mise install` there; the
-script uses `mise exec` where mise is on `PATH`). It also needs what `fetch-console.sh` needs: `unzip`, a UTF-8
-locale, and `sha256sum` or `shasum`.
+To try the server with a console from source, run `scripts/pin-local-console.sh` at the root of the repository, and
+name the `console/` directory. You need no other clone. The script needs `node` and `pnpm` at the versions of
+`console/mise.toml`. Run `mise install` in `console/` first. The script uses `mise exec` where mise is on `PATH`. It
+also needs what `fetch-console.sh` needs: `curl`, `unzip`, a UTF-8 locale, and `sha256sum` or `shasum`. It downloads
+nothing in this mode.
+
+The repository holds the pin of a release, so the first run must replace it, with `--force`. Later runs replace their
+own local pin without it.
 
 ```bash
-git clone https://github.com/TadoruDNS/tadoru-console ../tadoru-console   # or name a checkout you have
-LANG=C.UTF-8 scripts/pin-local-console.sh ../tadoru-console
+LANG=C.UTF-8 scripts/pin-local-console.sh --force console
 cargo build -p tadoru --features console
 ```
 
-The script builds the console, creates or rewrites `crates/console-files/console.toml` for that build, and unpacks the
-pages into `crates/console-files/unpacked/`.
+The script builds the console in `console/`, creates or rewrites `crates/console-files/console.toml` for that build, and
+unpacks the pages into `crates/console-files/unpacked/`.
 
 **Warning.** `console.toml` belongs to a release. The pin the script writes is for your machine, and its first line is
-`# A LOCAL PIN`. Its url names the release that the version of your checkout would have, but your build is not that
-release, even where a release of that version exists. Never commit it. Put the old file back with
+`# A LOCAL PIN`. Its url names the release of the version of your checkout. Your build is not that release, even where a
+release of that version exists. Never commit it. Put the old file back with
 `git checkout crates/console-files/console.toml`. The script replaces a pin with that first line. It refuses to replace
 any other `console.toml`, and `--force` replaces that too.
+
+## With just
+
+The file `justfile` at the root of the repository holds the commands of the server and of the console. Install
+[just](https://just.systems) with `mise install` at the root, then run `just` for the list:
+
+| Recipe               | What it does                                                                     |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `just console`       | Installs the packages of the console and builds it into `console/out/`           |
+| `just server`        | `cargo build --release`: the server, with no console in it                       |
+| `just all`           | Builds the console, then the server with it. Not ready yet: it stops and says so |
+| `just check-server`  | The three checks of the server, as below                                         |
+| `just check-console` | The five checks of the console                                                   |
+| `just check`         | Both                                                                             |
+
+Today a server with the console embeds the release that `console.toml` pins, as the section above says. `just all`
+will embed `console/out/` once the server builds the console from source. Until then it stops with that message.
 
 ## Test
 
@@ -149,3 +175,6 @@ cannot come back without a failing test.
 CI runs the three commands above and a one-minute fuzz of each target on every pull request and on every push to
 `main`. One job runs nightly: it fetches seven published blocklists and holds the reader to them. Two more jobs run by
 hand from the Actions tab. One fuzzes each target for an hour. One builds the container image for amd64 and arm64.
+
+CI does not run the checks of the console yet. For now, run them yourself, as
+[Building and Testing the Console from Its Source](../console/manual/building.md) says.
