@@ -659,3 +659,257 @@ fn the_console_tools_have_one_pnpm() {
         "packageManager and mise.toml name two pnpm"
     );
 }
+
+/// The image builds the console from `console/` in a Node stage, and the server with the feature
+/// `console`, from the `console/out/` of that stage (ADR-351). The Node major is that of the root
+/// `mise.toml`, and pnpm comes from `packageManager` through corepack, so the Dockerfile names no
+/// pnpm of its own. The stage runs on the platform of the build, so a build for two platforms builds
+/// the console once.
+#[test]
+fn the_image_builds_the_console_and_embeds_it() {
+    let file = packaged("Dockerfile");
+    let lines = live(&file);
+    let at = |find: &dyn Fn(&str) -> bool, what: &str| {
+        lines
+            .iter()
+            .position(|line| find(line))
+            .unwrap_or_else(|| panic!("the Dockerfile has no line {what}"))
+    };
+    let node = at(
+        &|line| line.starts_with("FROM ") && line.contains(" node:"),
+        "FROM node",
+    );
+    let from = lines[node];
+    assert_eq!(
+        from.strip_prefix("FROM ")
+            .and_then(|rest| rest.split_whitespace().next()),
+        Some("--platform=$BUILDPLATFORM"),
+        "{from}: the console stage runs on the platform of the build"
+    );
+    let major = from
+        .split(" node:")
+        .nth(1)
+        .and_then(|rest| rest.split(['-', '.', ' ']).next())
+        .expect("a tag");
+    assert_eq!(
+        major,
+        tool("node"),
+        "the Node of the image is not that of mise.toml"
+    );
+    assert!(from.ends_with(" AS console"), "{from}");
+
+    let rust = at(&|line| line.starts_with("FROM rust:"), "FROM rust");
+    let stage = &lines[node..rust];
+    for step in [
+        "RUN corepack enable",
+        "RUN pnpm install --frozen-lockfile",
+        "RUN pnpm build",
+    ] {
+        assert!(stage.contains(&step), "the Node stage lacks {step}");
+    }
+    assert!(
+        !file.contains("pnpm@") && !lines.iter().any(|line| line.contains("RUN npm ")),
+        "the Dockerfile names a pnpm of its own"
+    );
+
+    let clear = at(
+        &|line| line == "RUN rm -rf console/out",
+        "RUN rm -rf console/out",
+    );
+    let copy = at(
+        &|line| line.starts_with("COPY --from=console "),
+        "COPY --from=console",
+    );
+    let build = at(
+        &|line| line.starts_with("RUN cargo build"),
+        "RUN cargo build",
+    );
+    assert_eq!(
+        lines[copy], "COPY --from=console /src/console/out console/out",
+        "the Rust stage takes the console of the Node stage"
+    );
+    assert!(
+        rust < clear && clear < copy && copy < build,
+        "the Rust stage clears console/out, takes the console, then builds"
+    );
+    for flag in ["--locked", "--features console", "-p tadoru"] {
+        assert!(lines[build].contains(flag), "{}: no {flag}", lines[build]);
+    }
+}
+
+/// The rules of `.dockerignore` for the console: `console/*` first, then one `!console/<name>` per
+/// entry that the build reads. A rule of any other form lets in more than one named entry, or
+/// nothing: `!console/` and `!console` let the whole console back in, with `out/`, the link of
+/// `node_modules` and `.env.local`. The names that it lets through, or a refusal.
+fn console_rules(ignore: &str) -> Result<Vec<String>, String> {
+    let rules = live(ignore);
+    let first = rules
+        .iter()
+        .position(|rule| *rule == "console/*")
+        .ok_or("the console is not kept out first, with console/*")?;
+    let mut through = Vec::new();
+    for (at, rule) in rules.iter().enumerate() {
+        let Some(rest) = rule.strip_prefix('!') else {
+            if rule.starts_with("console") && *rule != "console/*" {
+                return Err(format!("{rule}: a second rule that keeps the console out"));
+            }
+            continue;
+        };
+        let name = rest
+            .strip_prefix("console/")
+            .map(|name| name.strip_suffix('/').unwrap_or(name))
+            .ok_or_else(|| format!("!{rest}: an exception that is not !console/<name>"))?;
+        let plain = !name.is_empty()
+            && !name.contains(['*', '?', '[', '/', '\\'])
+            && !name.starts_with(".env")
+            && !matches!(name, "." | ".." | "out" | "node_modules" | "dist");
+        if !plain {
+            return Err(format!(
+                "!{rest}: not one plain entry of the console source"
+            ));
+        }
+        if at < first {
+            return Err(format!("!{rest} comes before console/*"));
+        }
+        through.push(name.to_owned());
+    }
+    Ok(through)
+}
+
+/// The top-level entries of `console/` that git tracks or would track, so a file that git ignores,
+/// such as `.DS_Store`, a `.env.local` or the `node_modules` link, is not one. Where git is not
+/// there, every entry of the directory but those of the build and the editors counts.
+fn console_entries() -> Vec<String> {
+    let listed = std::process::Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "console",
+        ])
+        .current_dir(root())
+        .output();
+    let mut names: Vec<String> = match listed {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|path| root().join(path).exists())
+            .filter_map(|path| path.strip_prefix("console/")?.split('/').next())
+            .map(str::to_owned)
+            .collect(),
+        _ => std::fs::read_dir(root().join("console"))
+            .expect("console/")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| {
+                !matches!(name.as_str(), "node_modules" | "out" | "dist" | ".DS_Store")
+                    && !name.starts_with(".env.")
+            })
+            .collect(),
+    };
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The context of the image holds the source of the console and not its output. Each top-level
+/// entry of `console/` is on one of two lists: what the Node stage reads, which `.dockerignore`
+/// lets through, or what stays out. A new entry fails here until somebody puts it on one.
+#[test]
+fn each_console_entry_is_in_or_out_of_the_image() {
+    let ignore = std::fs::read_to_string(root().join(".dockerignore")).expect(".dockerignore");
+    let through = console_rules(&ignore).unwrap_or_else(|refused| panic!("{refused}"));
+    let out = [
+        "AGENTS.md",
+        "LICENSE",
+        "README.md",
+        "SECURITY.md",
+        "components.json",
+        "docs",
+        "eslint.config.mjs",
+        "manual",
+        "openapi-ts.config.ts",
+        "tests",
+        ".editorconfig",
+        ".env.example",
+        ".github",
+        ".gitignore",
+        ".prettierignore",
+        ".prettierrc",
+    ];
+    let entries = console_entries();
+    assert!(entries.len() > through.len(), "{entries:?}");
+    for name in &entries {
+        assert!(
+            through.contains(name) || out.contains(&name.as_str()),
+            "console/{name} is new: let it through in .dockerignore, or name it in this test"
+        );
+    }
+    for name in &through {
+        assert!(
+            root().join("console").join(name).exists(),
+            ".dockerignore lets through console/{name}, which does not exist"
+        );
+    }
+}
+
+/// Each rule that lets in more than one plain entry of the console source is refused, and so is
+/// a rule before `console/*`. The control is the rule of this repository.
+#[test]
+fn a_loose_rule_of_the_console_is_refused() {
+    let good = "console/*\n!console/app/\n!console/package.json\n";
+    assert_eq!(
+        console_rules(good),
+        Ok(vec!["app".to_owned(), "package.json".to_owned()])
+    );
+    for loose in [
+        "!console/",
+        "!console",
+        "!**/out",
+        "!console/out/",
+        "!console/node_modules",
+        "!console/.env.local",
+        "!console/*.ts",
+        "!console/app/x",
+    ] {
+        assert!(
+            console_rules(&format!("{good}{loose}\n")).is_err(),
+            "{loose} is taken"
+        );
+    }
+    assert!(
+        console_rules("!console/app/\nconsole/*\n").is_err(),
+        "an exception before console/*"
+    );
+    assert!(console_rules("!console/app/\n").is_err(), "no console/*");
+}
+
+/// A file that git ignores in `console/`, such as the `.DS_Store` of macOS, is no entry of the
+/// console source. The test plants one, unless the checkout already holds one.
+#[test]
+fn a_file_that_git_ignores_is_no_entry_of_the_console() {
+    let planted = root().join("console/.DS_Store");
+    let made = !planted.exists();
+    if made {
+        std::fs::write(&planted, b"").expect("a .DS_Store");
+    }
+    let entries = console_entries();
+    if made {
+        std::fs::remove_file(&planted).expect("the .DS_Store goes");
+    }
+    assert!(
+        !entries.iter().any(|name| name == ".DS_Store"),
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().any(|name| name == "package.json"),
+        "{entries:?}"
+    );
+}
