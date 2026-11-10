@@ -204,3 +204,60 @@ async fn the_second_half_of_a_hedge_that_the_deadline_cuts_marks_no_server() {
         "the deadline cut the second"
     );
 }
+
+/// The lead of a hedge whose deadline falls exactly at the end of its whole timeout. Its wait is
+/// whole, so the loss of its datagram at 4096 marks its server, as it does a second half whose
+/// timeout ends on the deadline. Before, the lead read a deadline that equals its end as a cut,
+/// and marked nothing (review 9C-01). The same flag gives the lead its cut where it loses, so a
+/// timeout of it, after TC or not, is a silence and a sample as `lose` books it. Break: read the
+/// wait of the lead as cut where its end and the deadline are one moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_whose_deadline_is_its_whole_timeout_marks_its_server() {
+    let root = root().await;
+    let silent = FakeServer::serve(Box::new(|_| None)).await;
+    let marks = Arc::new(crate::PayloadMarks::default());
+    let namespace = namespace(&root, silent.socket, Some(&marks));
+    let request = Request::new(Question {
+        name: name("www.example.com"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    let zone = name("example.com");
+    let full = Instant::now() + namespace.iteration.client.timeout();
+    let sent = Outgoing {
+        asking: &request,
+        asked: Asked {
+            name: &request.question.name,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        },
+        query: Query::Whole,
+        on_mismatch: OnMismatch::MoveOn,
+        deadline: full,
+    };
+    // A second that starts long after the deadline, so the lead goes alone in its group.
+    let hedge = Hedge {
+        lead: IpAddr::V4(ip(6)),
+        second: IpAddr::V4(ip(3)),
+        after: Duration::from_secs(10),
+    };
+    let mut walk = Walk::new(Limits::default());
+    let raced = namespace
+        .iteration
+        .race(
+            &mut walk,
+            &sent,
+            (IpAddr::V4(ip(6)), silent.socket),
+            hedge,
+            (full, full),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(raced.exchange.reply, Err(UpstreamError::TimedOut { .. })),
+        "{:?}",
+        raced.exchange.reply
+    );
+    assert!(marks.smaller(silent.socket, std::time::Instant::now()));
+}

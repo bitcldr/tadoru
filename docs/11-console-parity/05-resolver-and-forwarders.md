@@ -475,6 +475,12 @@ test:
 4. A member that sent nothing is not held as asked. A datagram with TC and then no socket for the
    stream did ask, and keeps the mark that it replied (review WG2-02).
 
+Task 9c corrects one more rule, older than the engine (review WG-13). Each member keeps whether the
+deadline of the walk cut its wait short of a whole timeout, and `Iteration::lose` reads it. A
+timeout of a cut wait says nothing about its server. Before, it was read as a silence, and three
+such waits rested a server that answers. A deadline that falls on the end of a whole timeout leaves
+the wait whole, for the lead as for the second (review 9C-01).
+
 ### A bare denial (decision 300)
 
 `denial_without_soa_ttl` in `server.toml`, 0 to 300 seconds, 0 by default. With a value above 0, a
@@ -1175,7 +1181,7 @@ top. The estimate of each is in brackets.
       - a member of the grace still opens its stream after TC (review WG2-04)
       - one case per row of the accounting of a member, a datagram with TC and then no socket
         included (review WG2-02) [about 250]
-- [ ] 9c. `resolver`: a wait that the deadline of the walk cut is no silence of its server (review
+- [x] 9c. `resolver`: a wait that the deadline of the walk cut is no silence of its server (review
       WG-13). Tests: three cut losses do not rest an address and three uncut ones do, and a timeout
       after TC is no silence, cut or uncut. [about 30]
 - [ ] 9d. `resolver`: the group of the walk, with no setting: `Parallel` and

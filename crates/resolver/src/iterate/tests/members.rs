@@ -903,6 +903,7 @@ fn what_lose_books_of_each_kind_of_member() {
             socket,
             sends: &sends,
             elapsed: Duration::from_millis(5),
+            cut: false,
         };
         let done = row
             .done
@@ -932,5 +933,124 @@ fn what_lose_books_of_each_kind_of_member() {
             (row.heard, row.rejected),
             "{what}"
         );
+    }
+}
+
+/// What `lose` books of a member that lost after a timeout, three times in a row, where the wait
+/// was cut by the deadline of the walk and where it was whole. A whole wait is a silence, and the
+/// third rests the address. A cut one says nothing, and leaves the address as it was (task 9c,
+/// review WG-13). A member that replied with TC and then timed out on its stream replied, so it
+/// is no silence either way: a whole wait is its sample at the timeout, and a cut one nothing.
+/// Breaks: read every timeout as a whole wait, as before (the cut rows rest). Read a timeout
+/// after a reply as a silence (the row of TC rests).
+#[test]
+fn a_timeout_that_the_deadline_cut_is_no_silence() {
+    let request = question();
+    let zone = name("example.com");
+    let sent = Outgoing {
+        asking: &request,
+        asked: Asked {
+            name: &request.question.name,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        },
+        query: Query::Whole,
+        on_mismatch: OnMismatch::MoveOn,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let address = IpAddr::V4(ip(3));
+    let socket = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+    let target = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 53));
+    // `streams` is 1 where a datagram with TC came first.
+    let timed_out = |streams: u8| {
+        let sends = Sends::within(Allowance::FULL);
+        let protocols = [(UpstreamProtocol::Udp, 1), (UpstreamProtocol::Tcp, streams)];
+        for (protocol, count) in protocols {
+            for _ in 0..count {
+                let mut permit = sends.take(protocol, BoundStep::Initial).unwrap();
+                permit.mark_sent();
+                permit.done();
+            }
+        }
+        Exchange {
+            queries: 1 + u32::from(streams),
+            used: sends.used(),
+            reply: Err(UpstreamError::TimedOut { address: target }),
+            replied: streams > 0,
+            lost_large: false,
+        }
+    };
+    // The timeout of the client of `Namespace`.
+    let timeout = Some(Duration::from_millis(300));
+    for (streams, cut, rests, latency) in [
+        (0, false, true, timeout),
+        (0, true, false, None),
+        (1, false, false, timeout),
+        (1, true, false, None),
+    ] {
+        let namespace = Namespace::new(&[], Limits::default());
+        for _ in 0..3 {
+            let mut walk = Walk::new(Limits::default());
+            let sends = Sends::within(Allowance::FULL);
+            let loser = Loser {
+                address,
+                socket,
+                sends: &sends,
+                elapsed: Duration::from_millis(5),
+                cut,
+            };
+            let done = Some((timed_out(streams), Duration::from_millis(300)));
+            let _ = namespace
+                .iteration
+                .lose(&mut walk, &sent, loser, done, None);
+        }
+        let health = &namespace.iteration.health;
+        let what = format!("streams {streams}, cut {cut}");
+        assert_eq!(
+            health.resting(address, std::time::Instant::now()),
+            rests,
+            "{what}"
+        );
+        assert_eq!(health.latency(address), latency, "{what}");
+    }
+}
+
+/// A hedge whose two members stay silent. Where the deadline of the walk cuts both waits, the
+/// second ends in a timeout that says nothing, and its sample stays as it was. Where the walk has
+/// time, the second waits its whole timeout, and that silence moves its sample (task 9c, review
+/// WG-13). Break: read the timeout of a member that lost as a whole wait (the cut run moves it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hedge_that_the_deadline_cut_marks_no_silence() {
+    for cut in [true, false] {
+        let top = root().await;
+        let first = Gated::serve(Box::new(answered), true).await;
+        let second = Gated::serve(Box::new(answered), true).await;
+        let third = Gated::serve(Box::new(answered), false).await;
+        let namespace = namespace(&top, [&first, &second, &third], Limits::default());
+        let health = &namespace.iteration.health;
+        let before = health.latency(IpAddr::V4(ip(3))).unwrap();
+        let within = match cut {
+            true => Duration::from_millis(200),
+            false => Duration::from_secs(3),
+        };
+        let walked = namespace
+            .resolve_within("www.example.com", RecordType::A, within)
+            .await;
+        assert_eq!(second.udp(), 1, "cut {cut}");
+        let after = health.latency(IpAddr::V4(ip(3))).unwrap();
+        match cut {
+            true => {
+                assert!(
+                    matches!(walked, Err(IterationError::DeadlineSpent)),
+                    "{walked:?}"
+                );
+                assert_eq!(after, before);
+            }
+            false => {
+                assert_eq!(address_in(&walked.unwrap()), Some(ANSWER));
+                assert!(after > before, "{after:?} after {before:?}");
+            }
+        }
     }
 }

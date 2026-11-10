@@ -1936,7 +1936,7 @@ impl Iteration {
                             deadline,
                         };
                         let raced = self
-                            .race(walk, &sent, (address, socket), plan, until)
+                            .race(walk, &sent, (address, socket), plan, (until, full))
                             .await?;
                         losers = raced
                             .lost
@@ -2578,7 +2578,7 @@ impl Iteration {
         sent: &Outgoing<'_, '_>,
         (lead, lead_socket): (IpAddr, SocketAddr),
         plan: Hedge,
-        until: Instant,
+        (until, full): (Instant, Instant),
     ) -> Result<Raced, IterationError> {
         let second_socket = self.socket(plan.second);
         let question = &sent.asking.question;
@@ -2599,9 +2599,10 @@ impl Iteration {
         let group = Group::new(members[0].1, &members[1..], until, |member: Member| {
             let (socket, allowance, member_until, uncut) = match member == Member::LEAD {
                 // The caller cut `until` to the deadline of the walk where that came sooner than
-                // a whole timeout, so a wait to an earlier `until` is a whole one, and only its
-                // loss marks the server (decision 433).
-                true => (lead_socket, allowances[0], until, until < sent.deadline),
+                // a whole timeout, `full`. A wait to `until` is a whole one where it is `full`, a
+                // deadline that falls on it included, and only its loss marks the server (decision
+                // 433, review 9C-01).
+                true => (lead_socket, allowances[0], until, until == full),
                 false => {
                     counter!(HEDGED).increment(1);
                     let now = Instant::now();
@@ -2614,6 +2615,8 @@ impl Iteration {
                 }
             };
             let sends = Arc::new(Sends::within(allowance).spending(&budget).uncut(uncut));
+            // Whether the deadline of the walk cut the wait of this member, which `lose` reads.
+            let cut = !uncut;
             let counted = Arc::clone(&sends);
             let client = &self.client;
             #[cfg(test)]
@@ -2636,7 +2639,7 @@ impl Iteration {
                 }
                 exchange
             };
-            (exchange, sends)
+            (exchange, (sends, cut))
         });
         let mut group = group
             .read(|exchange: &Exchange| useful(&exchange.reply, sent))
@@ -2655,8 +2658,8 @@ impl Iteration {
                 true => (lead, lead_socket),
                 false => (plan.second, second_socket),
             };
-            let (fate, sends) = group.take(member);
-            let Some(sends) = sends else {
+            let (fate, tag) = group.take(member);
+            let Some((sends, cut)) = tag else {
                 continue;
             };
             let (done, waited, elapsed, in_grace) = match fate {
@@ -2677,6 +2680,7 @@ impl Iteration {
                 socket,
                 sends: &sends,
                 elapsed,
+                cut,
             };
             let mut gone = self.lose(walk, sent, loser, done, waited);
             gone.in_grace = in_grace;
@@ -2728,6 +2732,7 @@ impl Iteration {
             socket,
             sends,
             elapsed,
+            cut,
         }: Loser<'_>,
         done: Option<(Exchange, Duration)>,
         waited: Option<Duration>,
@@ -2810,7 +2815,10 @@ impl Iteration {
             }
             Err(error) => {
                 lost.mismatched = matches!(error, UpstreamError::CaseMismatch { .. });
-                let told = told(&error, false);
+                // A wait that the deadline of the walk cut says nothing about the server. Before,
+                // it was read as a silence, and three such waits rested a server that answers
+                // (review WG-13).
+                let told = told(&error, cut);
                 lost.heard = replied || matches!(told, Told::UselessReply);
                 // The replies that the read path refuses too, and no more: a datagram with TC whose
                 // stream then failed replied, but the rules refused nothing (review 9B-01).
@@ -3718,6 +3726,9 @@ struct Loser<'s> {
     sends: &'s Sends,
     /// How long it ran, where it was dropped while it waited.
     elapsed: Duration,
+    /// Whether the deadline of the walk cut its wait short of a whole timeout. A timeout of such a
+    /// wait says nothing about the server (review WG-13).
+    cut: bool,
 }
 
 /// What one exchange of `ask` sends, which both halves of a hedge share.
@@ -10259,6 +10270,7 @@ mod tests {
                 socket,
                 sends: &sends,
                 elapsed: Duration::from_millis(5),
+                cut: false,
             };
             let lost = namespace
                 .iteration
