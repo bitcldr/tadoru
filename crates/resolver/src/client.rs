@@ -215,6 +215,11 @@ pub struct Sends {
     /// nothing about the path (decision 433). False unless the caller that chose the deadline says
     /// so.
     uncut: bool,
+    /// A race dropped this exchange at the win of another (`Race::settle`), so a connection that
+    /// holds its written query keeps the entry apart from the abandoned ones until the timeout of
+    /// the attempt (`11-console-parity/05-resolver-and-forwarders.md`, "A loser on a shared
+    /// connection").
+    settled: AtomicBool,
 }
 
 impl Default for Sends {
@@ -237,6 +242,7 @@ impl Sends {
             offer: Offer::default(),
             lost_large: AtomicBool::new(false),
             uncut: false,
+            settled: AtomicBool::new(false),
         }
     }
 
@@ -395,6 +401,17 @@ impl Sends {
         }
     }
 
+    /// Mark the exchange as settled: a race drops it now, at the win of another. Set before the
+    /// drop, on the thread that drops it, so each query of it reads the mark as it leaves.
+    pub(crate) fn settle(&self) {
+        self.settled.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the exchange was settled ([`Sends::settle`]).
+    pub(crate) fn settled(&self) -> bool {
+        self.settled.load(Ordering::Relaxed)
+    }
+
     /// Whether a query of the exchange got a reply of the server.
     pub fn heard(&self) -> bool {
         self.heard.load(Ordering::Relaxed)
@@ -425,6 +442,13 @@ impl SendPermit<'_> {
                 .fetch_add(1, Ordering::Relaxed);
         }
         self.sent = true;
+    }
+
+    /// Whether the exchange of this query was settled, dropped by a race at the win of another
+    /// ([`Sends::settle`]).
+    #[must_use]
+    pub(crate) fn settled(&self) -> bool {
+        self.sends.settled()
     }
 
     /// Whether the bytes of the query began to leave.
@@ -2363,12 +2387,21 @@ mod tests {
     impl FakeStreamUpstream {
         /// Serve one connection, replying with the address given.
         async fn bind(address: [u8; 4]) -> Self {
-            Self::bind_at((Ipv4Addr::LOCALHOST, 0).into(), address).await
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            Self::serve(listener, address)
         }
 
-        /// Serve one connection on a chosen socket address.
-        async fn bind_at(at: SocketAddr, address: [u8; 4]) -> Self {
-            let listener = tokio::net::TcpListener::bind(at).await.unwrap();
+        /// A datagram socket, and a stream upstream on the same port number that serves one
+        /// connection.
+        async fn paired(address: [u8; 4]) -> (UdpSocket, Self) {
+            let (datagram, listener) = crate::scripted::one_port().await;
+            (datagram, Self::serve(listener, address))
+        }
+
+        /// Serve one connection on the listener given.
+        fn serve(listener: tokio::net::TcpListener, address: [u8; 4]) -> Self {
             let local = listener.local_addr().unwrap();
             tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
@@ -2412,10 +2445,9 @@ mod tests {
     /// resolver looks like.
     #[tokio::test]
     async fn a_truncated_udp_answer_is_asked_again_over_tcp() {
-        // Take a UDP port first, then put the listener on the same number.
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let shared = datagram.local_addr().unwrap();
-        let _stream = FakeStreamUpstream::bind_at(shared, REAL).await;
+        // A UDP port, and the listener on the same number.
+        let (datagram, stream) = FakeStreamUpstream::paired(REAL).await;
+        let shared = stream.address;
 
         // The datagram side answers TC, carrying the poison address so that
         // returning it rather than asking again would be visible.
@@ -2908,9 +2940,8 @@ mod tests {
     /// A walk that charged one for the pair sends twice the queries its own bound allows.
     #[tokio::test]
     async fn an_exchange_charges_two_queries_for_a_stream_after_a_truncated_reply() {
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let shared = datagram.local_addr().unwrap();
-        let _stream = FakeStreamUpstream::bind_at(shared, REAL).await;
+        let (datagram, stream) = FakeStreamUpstream::paired(REAL).await;
+        let shared = stream.address;
         tokio::spawn(async move {
             let mut buffer = vec![0u8; MAX_DATAGRAM];
             let (len, from) = datagram.recv_from(&mut buffer).await.unwrap();
@@ -2952,10 +2983,9 @@ mod tests {
     /// drop `sends.hear` after the datagram, and the first assertion fails.
     #[tokio::test]
     async fn a_truncated_datagram_is_a_reply_whatever_the_stream_after_it_did() {
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let shared = datagram.local_addr().unwrap();
         // A stream that is taken and never answered.
-        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        let (datagram, listener) = crate::scripted::one_port().await;
+        let shared = datagram.local_addr().unwrap();
         tokio::spawn(async move {
             let Ok((held, _)) = listener.accept().await else {
                 return;
@@ -3495,9 +3525,8 @@ mod tests {
     /// without. Break: mark the transport of the first query, and the next datagram goes plain.
     #[tokio::test]
     async fn a_mark_of_the_stream_leaves_the_datagram_its_record() {
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (datagram, listener) = crate::scripted::one_port().await;
         let shared = datagram.local_addr().unwrap();
-        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
         let over_udp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
         let over_tcp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
         let udp_seen = Arc::clone(&over_udp);
@@ -3562,9 +3591,8 @@ mod tests {
     /// stream goes without it too (R-UF-004).
     #[tokio::test]
     async fn a_mark_of_the_datagram_leaves_the_stream_its_record() {
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (datagram, listener) = crate::scripted::one_port().await;
         let shared = datagram.local_addr().unwrap();
-        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
         let over_udp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
         let over_tcp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
         let udp_seen = Arc::clone(&over_udp);
@@ -3952,9 +3980,8 @@ mod tests {
         #[tokio::test]
         async fn tcp_binds_too() {
             let source = second_loopback();
-            let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let (datagram, listener) = crate::scripted::one_port().await;
             let shared = datagram.local_addr().unwrap();
-            let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; MAX_DATAGRAM];
                 let (len, from) = datagram.recv_from(&mut buffer).await.unwrap();

@@ -414,6 +414,10 @@ pub struct Server {
     /// forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
     /// is tried at least once whatever this says.
     pub forwarder_retries: Option<u32>,
+    /// How many forwarders one question that a client waits for asks at once, and the first answer
+    /// that passes the checks wins. 1 or 2, and 1 by default. With 2, the upstreams get about twice
+    /// the queries. Background work, such as a prefetch, asks one at a time.
+    pub forwarder_concurrency: Option<u32>,
     /// How far one measurement moves an upstream's average round-trip time, in
     /// hundredths. 1 to 100, and 20 by default.
     pub latency_alpha: Option<u32>,

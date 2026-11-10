@@ -763,6 +763,16 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: tried at least once. No default of its own: without it, a forwarder takes
 #: max_retries, as before.
 
+#: How many forwarders one question asks at once. With 2, a question that a
+#: client waits for goes to two forwarders of the list at once, and the first
+#: answer that passes the checks wins. The forwarders get about twice the
+#: queries, and the two that lead the order both see most names. Background
+#: work, such as a prefetch, asks one at a time.
+#:
+#: 1 or 2.
+
+# forwarder_concurrency = 1
+
 #: How far one measurement moves an upstream's average round-trip time, in
 #: hundredths. A fifth of the way is a long way: a single two second timeout
 #: takes an average of one millisecond to four hundred, which is deliberate,
@@ -1775,15 +1785,15 @@ mod tests {
         // buffers are not among the 44, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 44);
-        // `root_hints` is not among the 46. Its default is the list built into the server, which
+        // `root_hints` is not among the 47. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 46, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 47, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            46
+            47
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

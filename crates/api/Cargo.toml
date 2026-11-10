@@ -32,6 +32,8 @@ arc-swap.workspace = true
 # A refresh somebody asks for is one pass over one source, which is that crate's own work. The
 # route calls it rather than repeating it, and nothing on the query path depends on either (ADR-029).
 blocklist-sources.workspace = true
+# The checksum of an uploaded list, in the form that the record of a pass gives it.
+blake3.workspace = true
 state.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

@@ -97,7 +97,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
-        .route("/blocking/catalog", get(crate::catalog::read))
+        .route("/blocking/catalog", get(crate::catalog::read_catalog))
         .route("/blocking/sources", get(blocking_sources))
         .route(
             "/blocking/sources/{id}/refresh",
@@ -1185,7 +1185,7 @@ fn is_true(value: &bool) -> bool {
 /// The same six numbers the log line for that source carries, so a report and a log line say the
 /// same thing. `rules` is beside them in `serving`, because it is the count after the repeats are
 /// dropped rather than something the reader counted.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SourceCounts {
     /// Lines in the body, which is what `wc -l` says.
     pub lines: u32,
@@ -1212,7 +1212,7 @@ pub struct SourceCounts {
 /// One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
 /// and those are two different lists: the first is a DNS list with a few rules this build skips, and
 /// the second wants patterns.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct UnreadCounts {
     /// Rules carrying a modifier this build does not read, such as `$important` or `$dnstype`.
     pub modifier: u32,
@@ -1228,6 +1228,39 @@ pub struct UnreadCounts {
     pub url: u32,
     /// Shapes this build has no name for, which includes the dnsmasq form.
     pub other: u32,
+}
+
+impl SourceCounts {
+    /// What the reader counted in a published body, as the report of a source gives it.
+    pub(crate) fn of(counts: &blocklist::Counts) -> Self {
+        Self {
+            lines: counts.lines,
+            candidates: counts.candidates,
+            duplicates: counts.duplicates,
+            ignored: counts.ignored,
+            unsupported: counts.unsupported,
+            invalid: counts.invalid,
+            cancelled: counts.cancelled,
+            cancels_unmatched: counts.cancels_unmatched,
+            unread: UnreadCounts::of(&counts.unread),
+        }
+    }
+}
+
+impl UnreadCounts {
+    /// The shapes that the reader did not read, as an answer gives them: the report of a source and
+    /// the refusal of an upload.
+    pub(crate) fn of(unread: &blocklist::UnreadCounts) -> Self {
+        Self {
+            modifier: unread.modifier,
+            regex: unread.regex,
+            wildcard: unread.wildcard,
+            leading_dot: unread.leading_dot,
+            cosmetic: unread.cosmetic,
+            url: unread.url,
+            other: unread.other,
+        }
+    }
 }
 
 /// What every blocklist source is doing.
@@ -1333,25 +1366,7 @@ pub(crate) fn report_of(
             rules: u32::try_from(compiled.rules.rules_of(source.action())).unwrap_or(u32::MAX),
             bytes: compiled.rules.bytes(),
             fetched_at: last.and_then(|attempt| attempt.content_at),
-            counts: SourceCounts {
-                lines: compiled.counts.lines,
-                candidates: compiled.counts.candidates,
-                duplicates: compiled.counts.duplicates,
-                ignored: compiled.counts.ignored,
-                unsupported: compiled.counts.unsupported,
-                invalid: compiled.counts.invalid,
-                cancelled: compiled.counts.cancelled,
-                cancels_unmatched: compiled.counts.cancels_unmatched,
-                unread: UnreadCounts {
-                    modifier: compiled.counts.unread.modifier,
-                    regex: compiled.counts.unread.regex,
-                    wildcard: compiled.counts.unread.wildcard,
-                    leading_dot: compiled.counts.unread.leading_dot,
-                    cosmetic: compiled.counts.unread.cosmetic,
-                    url: compiled.counts.unread.url,
-                    other: compiled.counts.unread.other,
-                },
-            },
+            counts: SourceCounts::of(&compiled.counts),
         }),
         last_attempt: last.map(last_attempt_of),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
@@ -7547,7 +7562,7 @@ pub(crate) fn now_seconds() -> i64 {
 #[openapi(
     paths(
         health,
-        crate::catalog::read,
+        crate::catalog::read_catalog,
         blocking_sources,
         refresh_blocklist_source,
         crate::blocking_refresh::refresh_all,

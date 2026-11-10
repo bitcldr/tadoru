@@ -42,7 +42,7 @@ pub use compile::{
     Checksum, Compiled, Compiler, Counts, Decision, Effect, Exceptions, IdProblem, Match, Matched,
     Origin, READER_VERSION, Rules, SourceId, SourceKey, Sources,
 };
-pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
+pub use line::{Format, Invalid, Line, MAX_LINE, Reading, UnreadCounts, read_each, read_line};
 pub use name::{EscapedText, Key, Labels, Name, NameProblem, escaped_text_of, labels, text_of};
 pub use pattern::{Action, GroupPatterns, PatternProblem, Patterns, Programs, RegexRule, Search};
 pub use set::Names;

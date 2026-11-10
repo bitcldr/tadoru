@@ -2318,6 +2318,7 @@ fn build_suffix_forwarders(
                 upstreams,
                 resolution: settings.forwarding.resolution.clone(),
                 latency_alpha: settings.forwarding.latency_alpha,
+                concurrency: settings.forwarding.concurrency,
             };
             let keep = running.and_then(|running| {
                 // The entry with this exact suffix, rather than the one a lookup would answer with.
@@ -2670,6 +2671,8 @@ fn build_stub_routes(
                     upstreams: Vec::new(),
                     health: Arc::new(UpstreamHealth::new(&[])),
                     epoch,
+                    // A stub walks, and a walk never races.
+                    concurrency: Concurrency::One,
                 })
             });
             StubRoute {
@@ -3480,6 +3483,17 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
     }
 }
 
+/// `answer` with `path`, and the upstream that the path names, only where the answer stays the
+/// upstream's, as `Forwarder::forward` gives them: a SERVFAIL that this server wrote, because a
+/// chain question failed or a budget ran out, is no upstream's reply (review RACE-10).
+fn traced_answer(answer: Answer<'static>, path: resolver::Path) -> Answer<'static> {
+    let upstream = match answer.source {
+        Source::Forwarded => upstream_of(Some(&path)),
+        _ => None,
+    };
+    Answer { upstream, ..answer }.with_path(path)
+}
+
 /// The upstream that a path names: the server of its last step of the question that a server
 /// replied to ([`resolver::Path::answered`]), as the address and port.
 fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
@@ -3619,6 +3633,9 @@ pub struct Forwarding {
     pub resolution: Resolution,
     /// How far one measurement moves an upstream's average, in hundredths.
     pub latency_alpha: u32,
+    /// How many upstreams a question that a client waits for goes to at once
+    /// (`forwarder_concurrency`). The ordinary list and each `[[forward]]` share it.
+    pub concurrency: Concurrency,
 }
 
 impl Forwarding {
@@ -3628,8 +3645,21 @@ impl Forwarding {
             upstreams,
             resolution: Resolution::default(),
             latency_alpha: u32::try_from(resolver::DEFAULT_ALPHA_PERCENT).unwrap_or(20),
+            concurrency: Concurrency::One,
         }
     }
+}
+
+/// How many upstreams of a route a forwarded question that a client waits for goes to at once
+/// (`11-console-parity/05-resolver-and-forwarders.md`, "Concurrent forwarding", ADR-341). An enum,
+/// because the setting has two values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Concurrency {
+    /// One at a time, as before the race.
+    #[default]
+    One,
+    /// Two at a time, in a race whose first reply that passes judgement wins.
+    Two,
 }
 
 /// What answers a name nothing else covers: the walk from the root, the upstream list, or nothing.
@@ -3720,6 +3750,7 @@ fn forwarder_on(forwarding: &Forwarding, keep: Option<&Forwarder>, route: &str) 
         upstreams: forwarding.upstreams.clone(),
         health,
         epoch: 0,
+        concurrency: forwarding.concurrency,
     }
 }
 
@@ -3771,6 +3802,8 @@ struct Forwarder {
     /// under the new store. Review found such a proof read
     /// (`09-authoritative-zones/07-zone-types.md`).
     epoch: u64,
+    /// Whether a question that a client waits for races two upstreams of this route.
+    concurrency: Concurrency,
 }
 
 /// What one probe of a negative trust anchor found (`07-dnssec-validation/04-trust-anchors.md`).
@@ -7173,6 +7206,7 @@ impl DnsService {
             return answer;
         }
         refused_alias(policy, question, &owner, &target);
+        RebindRefusal::count();
         Answer {
             source: answer.source,
             upstream: answer.upstream,
@@ -8055,10 +8089,12 @@ impl DnsService {
                         return read_answer(found);
                     }
                     let waited = received(heard(&mut answer, origin).await);
-                    // The leader was a later half of a chase of another question, and ran out of what
-                    // was left of that question's budget. That failure is not this question's: it
-                    // asks again, once, on its own (ADR-179 point 6). Review found a client able to
-                    // hand its spent budget to every client that waited.
+                    // The leader ran out of what was left of the budget of its own question: a
+                    // later half of a chase of another question, or a candidate of a race after one
+                    // that reduced the share. That failure is not this question's: it asks again,
+                    // once, on its own, and runs the race again where its route races (ADR-179
+                    // point 6, decision 346). Review found a client able to hand its spent budget to
+                    // every client that waited.
                     // It waits for that leader to leave first, or it joins the same flight again
                     // and reads the same answer. Review found it.
                     if waited.spent && !asked_again {
@@ -8592,18 +8628,39 @@ impl DnsService {
         let seen = self.flushes.seen();
         // The path of the answer, where the query log will store it (`10-web-console/06-query-log.md`).
         let traced = self.queries.is_some() && policy.settings.store_names;
-        let answer = forwarder
-            .forward(request, &policy, Some((seen, &self.flushes)), spend, traced)
-            .await;
+        // A question that a client waits for races two upstreams of a forwarded route where the
+        // route asks for it. A prefetch and the work of the server run one at a time, so the extra
+        // queries go only to a question that somebody waits for (decision 305).
+        let racing = forwarder.concurrency == Concurrency::Two
+            && forwarder.walk.is_none()
+            && trigger.waited_on();
+        let (answer, rebound) = match racing {
+            true => {
+                self.race_forward(forwarder, request, &policy, (seen, spend), traced)
+                    .await
+            }
+            false => {
+                let answer = forwarder
+                    .forward(request, &policy, Some((seen, &self.flushes)), spend, traced)
+                    .await;
+                let rebound = self.rebound(request, &answer, &policy, forwarder);
+                if let Rebound::Refused(refusal) = &rebound {
+                    refusal.log(&policy, &request.question);
+                }
+                (answer, rebound)
+            }
+        };
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
         // answer beats a quiet drop of the record that earned it. So the scrub below runs after
-        // this and not before it.
-        match self.rebound(request, &answer, &policy, forwarder) {
+        // this and not before it. A race read it for each candidate, logged each refusal, and gives
+        // the one of its reply. One refusal counts here, for the reply that goes out (R7C-04).
+        match rebound {
             Rebound::Ordinary => {}
             // The source, the upstream and the verdict stay, so the query log reads a fresh refusal
             // as it reads one from the cache (`DnsService::guarded`).
-            Rebound::Refused => {
+            Rebound::Refused(_) => {
+                RebindRefusal::count();
                 return Answer {
                     source: answer.source,
                     upstream: answer.upstream,
@@ -8854,6 +8911,222 @@ impl DnsService {
         answer
     }
 
+    /// The race of a forwarded question that a client waits for (`11-console-parity/05-resolver-and-
+    /// forwarders.md`, "Concurrent forwarding", ADR-341). Answers the reply that goes out, with
+    /// its path, and what rebinding protection said of it.
+    ///
+    /// The race gives each candidate in the order of arrival, and the candidates are judged one at
+    /// a time, with the one [`Judging`] and the one [`Spend`] of the question, so validation stays
+    /// sequential and no candidate gets a fresh budget. Where the caller gives no `Spend`, the race
+    /// makes one for the question. While a candidate is judged, `Race::next` is polled beside it,
+    /// so the other exchange goes on and its time is measured; a candidate that arrives meanwhile
+    /// waits in a queue. A candidate passes where its judgement gave no failure and rebinding
+    /// protection says `Ordinary` or `Allowed`; the first that passes wins, and `Race::settle`
+    /// drops the rest. A candidate after another, whose share was reduced before its judgement,
+    /// fails alone where it runs out (`alone`, decision 346, review RACE-15). Where none passes,
+    /// [`fallback`] picks the reply (decision 451). The loop ends where the race can give no more
+    /// candidates, no judgement runs and none waits (review RACE-14).
+    ///
+    /// `dns_forward_races_total` counts the question where two of its exchanges went out at once:
+    /// `first` where the first candidate to arrive passed the checks, `later` where it failed them
+    /// and a later one passed, `none` where none passed (the maintainer, Q4 (a)). A candidate is a
+    /// usable reply: the schedule keeps a failure code and a timeout back, so neither is first
+    /// (review R7C-05).
+    async fn race_forward(
+        &self,
+        forwarder: &Forwarder,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        (seen, spend): (tadoru_core::Seen, Option<&Spend>),
+        traced: bool,
+    ) -> (Answer<'static>, Rebound) {
+        let seen = Some((seen, &self.flushes));
+        let own;
+        let spend = match spend {
+            Some(spend) => spend,
+            None => {
+                own = Spend::until(tokio::time::Instant::now() + forwarder.resolution.deadline());
+                &own
+            }
+        };
+        let fresh = || match traced {
+            true => resolver::Path::new(),
+            false => resolver::Path::off(),
+        };
+        // The verdict of rebinding protection on one reply, with its refusal logged. A refusal of
+        // a candidate that does not go out is logged and not counted (review R7C-04).
+        let verdict = |answer: &Answer<'_>| {
+            let rebound = self.rebound(request, answer, policy, forwarder);
+            if let Rebound::Refused(refusal) = &rebound {
+                refusal.log(policy, &request.question);
+            }
+            rebound
+        };
+        let mut path = fresh();
+        let (judging, race) = forwarder.race(request, Some(spend), &mut path).await;
+        let mut race = match race {
+            Ok(race) => race,
+            Err(error) => {
+                let answer = traced_answer(forwarder.unanswered(error, &judging), path);
+                let rebound = verdict(&answer);
+                return (answer, rebound);
+            }
+        };
+        type Judgement<'j> = std::pin::Pin<
+            Box<dyn std::future::Future<Output = (ForwardJudged, resolver::Path)> + Send + 'j>,
+        >;
+        let mut queue: std::collections::VecDeque<resolver::Candidate> =
+            std::collections::VecDeque::new();
+        let mut current: Option<(resolver::Entrant, Judgement<'_>)> = None;
+        let mut done = false;
+        let mut judged = 0usize;
+        let mut first: Option<resolver::Entrant> = None;
+        let mut paths: Vec<(resolver::Entrant, resolver::Path)> = Vec::new();
+        let mut failed: Vec<Failed> = Vec::new();
+        let mut winner: Option<(resolver::Entrant, Answer<'static>, Rebound)> = None;
+        loop {
+            if current.is_none()
+                && let Some(candidate) = queue.pop_front()
+            {
+                // Read before the chase takes the share: a candidate after another fails alone
+                // where the one before it spent any of the budget.
+                let alone = judging.inherited || (judged > 0 && spend.reduced());
+                judged += 1;
+                let mut own_path = fresh();
+                let judging = &judging;
+                let judgement: Judgement<'_> = Box::pin(async move {
+                    let judged = forwarder
+                        .judge(
+                            candidate.reply,
+                            candidate.arrived,
+                            judging,
+                            alone,
+                            request,
+                            policy,
+                            seen,
+                            Some(spend),
+                            &mut own_path,
+                        )
+                        .await;
+                    (judged, own_path)
+                });
+                current = Some((candidate.entrant, judgement));
+            }
+            if done && current.is_none() && queue.is_empty() {
+                break;
+            }
+            let active = current.is_some();
+            let judging_now = async {
+                match current.as_mut() {
+                    Some((_, judgement)) => judgement.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                (judged_reply, own_path) = judging_now, if active => {
+                    let Some((entrant, _)) = current.take() else {
+                        continue;
+                    };
+                    paths.push((entrant, own_path));
+                    let ForwardJudged {
+                        answer,
+                        failure,
+                        aged,
+                    } = judged_reply;
+                    let failure = match failure {
+                        Some(failure) => Some((failure, Rebound::Ordinary)),
+                        None => match verdict(&answer) {
+                            Rebound::Refused(refusal) => {
+                                Some((Failure::Refused, Rebound::Refused(refusal)))
+                            }
+                            rebound => {
+                                race.settle();
+                                winner = Some((entrant, answer, rebound));
+                                break;
+                            }
+                        },
+                    };
+                    if let Some((failure, rebound)) = failure {
+                        failed.push(Failed {
+                            entrant,
+                            failure,
+                            answer,
+                            rebound,
+                            aged,
+                        });
+                    }
+                }
+                next = race.next(), if !done => match next {
+                    Some(candidate) => {
+                        first.get_or_insert(candidate.entrant);
+                        queue.push_back(candidate);
+                    }
+                    None => done = true,
+                },
+            }
+        }
+        let raced = race.raced();
+        let count = |outcome: &'static str| {
+            if raced {
+                counter!(telemetry::FORWARD_RACES, "outcome" => outcome).increment(1);
+            }
+        };
+        if let Some((entrant, answer, rebound)) = winner {
+            count(match first == Some(entrant) {
+                true => "first",
+                false => "later",
+            });
+            race.join(Some(entrant), paths, &mut path);
+            return (traced_answer(answer, path), rebound);
+        }
+        count("none");
+        let failures: Vec<Failure> = failed.iter().map(|failed| failed.failure).collect();
+        if let Some(at) = fallback(&failures) {
+            let Failed {
+                entrant,
+                failure,
+                answer,
+                rebound,
+                aged,
+            } = failed.swap_remove(at);
+            race.join(Some(entrant), paths, &mut path);
+            // It waited after its judgement for the rest of the race (review 7C-01).
+            let answer = traced_answer(aged_to(answer, aged, Instant::now()), path);
+            // A refused candidate was read once; any other is read now, as one reply is today.
+            let rebound = match failure {
+                Failure::Refused => rebound,
+                _ => verdict(&answer),
+            };
+            return (answer, rebound);
+        }
+        let (selected, unanswered) = race.unanswered();
+        let answer = match unanswered {
+            // The failure reply of the route is judged as one reply is, where a failure code
+            // carries nothing to judge.
+            Ok(reply) => {
+                forwarder
+                    .judge(
+                        reply,
+                        Instant::now(),
+                        &judging,
+                        judging.inherited,
+                        request,
+                        policy,
+                        seen,
+                        Some(spend),
+                        &mut resolver::Path::off(),
+                    )
+                    .await
+                    .answer
+            }
+            Err(error) => forwarder.unanswered(error, &judging),
+        };
+        race.join(selected, paths, &mut path);
+        let answer = traced_answer(answer, path);
+        let rebound = verdict(&answer);
+        (answer, rebound)
+    }
+
     /// What to do with an upstream answer that points at an address inside the network.
     ///
     /// [`Rebound::Ordinary`] for every answer on an ordinary server. The chain walk runs only where
@@ -8862,6 +9135,10 @@ impl DnsService {
     ///
     /// The refusal carries no records and is remembered nowhere, so the next query reaches a
     /// corrected upstream. The cost of the rule is one forwarded query per client that asks.
+    ///
+    /// A verdict and nothing else: the caller logs and counts a refusal with [`RebindRefusal::log`] and
+    /// [`RebindRefusal::count`], so a race that reads each candidate counts the reply that goes out alone
+    /// (review R7C-04).
     fn rebound(
         &self,
         request: &Request<'_>,
@@ -8917,8 +9194,10 @@ impl DnsService {
             if rebinding.allows(&request.question.name) {
                 return Rebound::Allowed;
             }
-            refused_alias(policy, &request.question, &record.name, &target);
-            return Rebound::Refused;
+            return Rebound::Refused(RebindRefusal::Alias {
+                owner: record.name.clone().into_owned(),
+                target: target.into_owned(),
+            });
         }
         let Some((record, address)) =
             rebinding.refuses(&request.question, reach, &answer.records, |name| {
@@ -8930,32 +9209,13 @@ impl DnsService {
         if rebinding.allows(&request.question.name) {
             return Rebound::Allowed;
         }
-        // The name asked for and the name that answered, because a refusal an operator cannot act
-        // on is a refusal they turn off. A chain that ends inside the network is refused over its
-        // last hop, and the question alone does not say which name carried the address.
-        //
-        // Both are names, so `store_names = false` takes them out and leaves the address, which is
-        // the part that is not somebody's browsing (`12-privacy-levels.md`). `cloaked` writes its
-        // own refusal the same way. Found by review.
-        let reason = "refused an answer that points at a private address";
-        match policy.settings.store_names {
-            true => tracing::warn!(
-                question = %request.question.name,
-                owner = %record.name,
-                %address,
-                "{reason}"
-            ),
-            false => tracing::warn!(%address, "{reason}"),
-        }
-        counter!(
-            telemetry::REFUSED,
-            "reason" => telemetry::REFUSED_REBINDING,
-        )
-        .increment(1);
         // SERVFAIL rather than REFUSED. REFUSED says this server will not do the work for policy
         // reasons (RFC 1035 section 4.1.1), and it did the work. What came back is the thing at
         // fault, so the failure is this server's to report.
-        Rebound::Refused
+        Rebound::Refused(RebindRefusal::Address {
+            owner: record.name.clone().into_owned(),
+            address,
+        })
     }
 
     /// Answer SERVFAIL when the real response cannot be written.
@@ -9107,7 +9367,9 @@ impl Forwarder {
         Answer { upstream, ..answer }.with_path(path)
     }
 
-    /// [`Forwarder::forward`] over the upstreams, recording each exchange in `path`.
+    /// [`Forwarder::forward`] over the upstreams, recording each exchange in `path`: the
+    /// resolution, then [`Forwarder::judge`] of its reply or [`Forwarder::unanswered`] of its error,
+    /// with the one [`Judging`] of the question.
     async fn forward_traced(
         &self,
         request: &Request<'_>,
@@ -9116,6 +9378,61 @@ impl Forwarder {
         spend: Option<&Spend>,
         path: &mut resolver::Path,
     ) -> Answer<'static> {
+        let judging = self.judging(spend);
+        let resolved = self
+            .resolution
+            .resolve_offering(
+                request,
+                &self.upstreams,
+                &self.health,
+                judging.until,
+                &judging.offer,
+                path,
+            )
+            .await;
+        match resolved {
+            Ok(reply) => {
+                let arrived = Instant::now();
+                let alone = judging.inherited;
+                self.judge(
+                    reply, arrived, &judging, alone, request, policy, seen, spend, path,
+                )
+                .await
+                .answer
+            }
+            Err(error) => self.unanswered(error, &judging),
+        }
+    }
+
+    /// The race of `request` over the upstreams of this route, with the one [`Judging`] of the
+    /// question, which comes back whatever the race answers, so the error of a race that could not
+    /// start is read with it (review RACE-13). Its probe, where a rest is due, goes into `path`.
+    async fn race<'a>(
+        &'a self,
+        request: &'a Request<'a>,
+        spend: Option<&Spend>,
+        path: &mut resolver::Path,
+    ) -> (Judging, Result<resolver::Race<'a>, resolver::UpstreamError>) {
+        let judging = self.judging(spend);
+        let race = self
+            .resolution
+            .race(
+                request,
+                &self.upstreams,
+                &self.health,
+                judging.until,
+                &judging.offer,
+                path,
+            )
+            .await;
+        (judging, race)
+    }
+
+    /// What one forwarded question fixes at its start, for the resolution and for the judgement of
+    /// each reply: its deadlines, its `until`, its offer, and whether a budget that runs out fails
+    /// it alone. A race judges each candidate with the same one, so no candidate gets a fresh
+    /// deadline (review RACE-04).
+    fn judging(&self, spend: Option<&Spend>) -> Judging {
         // The deadline of the question, where this is a later half of it.
         let until = spend
             .filter(|spend| spend.later())
@@ -9129,180 +9446,349 @@ impl Forwarder {
         // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). Where the
         // question crosses routes, every half shares the offer of its spend (task 9g).
         let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
-        let resolved = self
-            .resolution
-            .resolve_offering(request, &self.upstreams, &self.health, until, &offer, path)
-            .await;
-        match resolved {
-            Ok(reply) => {
-                let arrived = Instant::now();
-                // A chain that leaves this route with nothing at its end, or with a denial of the
-                // ordinary route there, is judged as the aliases before the name of the other route,
-                // and nothing of it is kept, the denial included: the pipeline asks that name on its
-                // own route (ADR-179). Only where this route validates, so a server
-                // with validation off answers as before (ADR-042).
-                let exit = self
-                    .validator
-                    .as_ref()
-                    .filter(|_| !resolver::is_failure_code(reply.rcode()))
-                    .and_then(|_| {
-                        policy.exit_of(
-                            &reply.answers,
-                            &reply.authorities,
-                            reply.rcode(),
-                            &request.question,
-                            request.dnssec_ok,
-                            &self.kind(),
-                        )
-                    });
-                // A failure code carries nothing to judge.
-                let verdict = match &self.validator {
-                    Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
-                        let speaker = resolver::Speaker::Resolver;
-                        let chase = match &exit {
-                            Some(exit) => {
-                                let mut before = reply.clone();
-                                before.answers = kept_before(&reply.answers, &exit.used);
-                                resolver::Chase::aliases(&before, speaker)
-                            }
-                            None => resolver::Chase::new(&reply, &request.question, speaker),
-                        };
-                        match self
-                            .chase(
-                                validator, chase, request, policy, seen, deadline, spend, &offer,
-                                path,
-                            )
-                            .await
-                        {
-                            // A later half whose chase ran out of the budget of its question
-                            // failed for that question alone: a crypto budget that ends Bogus
-                            // here was not full when it began. Review found its Bogus failure
-                            // held for every client.
-                            Ok(verdict) if inherited && on_budget(&verdict) => {
-                                return spent();
-                            }
-                            Ok(verdict) => Some(verdict),
-                            Err(Unjudged::Unknown) if inherited => return spent(),
-                            Err(why) => return why.answer(),
-                        }
-                    }
-                    _ => None,
-                };
-                // A reply arrived, and it can still be a failure: every upstream
-                // answered SERVFAIL or REFUSED, and the last of those codes is
-                // what the client gets. That is a failed forward from the
-                // client's side, so it is counted as one. The per-code
-                // breakdown is on the resolver's own rejection counter.
-                // Every upstream answered with a failure code and the last of
-                // them is what the client gets. No answer was obtained, which
-                // is what RFC 9520 section 3.2 calls a resolution failure,
-                // whether it arrived as a response code or as silence.
-                let failed = resolver::is_failure_code(reply.rcode());
-                if failed {
-                    counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
-                }
-                let kept = match exit {
-                    Some(_) => resolver::Cacheable::default(),
-                    None => cacheable(&reply, &request.question),
-                };
-                // The client counts a time to live from when it gets the answer, so the seconds the
-                // chase took come off, as they come off in the cache. Found by review.
-                let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
-                // A chain that leaves the route keeps the half of this route alone, for every
-                // client, one with CD and the failure entry of a Bogus half included: what this
-                // route said past that name is another route's to say, the denial with it. Review
-                // found the whole reply handed to a client with CD.
-                let rcode = match exit {
-                    Some(_) => Rcode::NOERROR,
-                    None => reply.rcode(),
-                };
-                let (records, authorities) = match &exit {
-                    Some(exit) => (kept_before(&reply.answers, &exit.used), Vec::new()),
-                    None => (reply.answers, reply.authorities),
-                };
-                Answer {
-                    arrived: Some(arrived),
-                    extended: Vec::new(),
-                    exit: exit.map(|exit| exit.target),
-                    spent: false,
-                    resting: false,
-                    rcode,
-                    source: Source::Forwarded,
-                    // Which upstream answered comes from the path, in `forward`.
-                    upstream: None,
-                    path: None,
-                    cacheable: kept.sets,
-                    denial: kept.denial,
-                    // A Bogus answer is a failed resolution to the failure cache and to
-                    // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
-                    failed: failed || bogus(verdict.as_ref()),
-                    records: aged(records, spent),
-                    authorities: aged(authorities, spent),
-                    additionals: Vec::new(),
-                    required: 0,
-                    truncated: false,
-                    // Never. We are repeating somebody else's answer, and AA
-                    // would claim this server owns the zone.
-                    authoritative: false,
-                    soa_line: None,
-                    blocked: None,
-                    limited: false,
-                    skipped: false,
-                    chain_judged: false,
-                    costly: None,
-                    scope: 0,
-                    verdict,
-                    held: None,
-                }
-            }
-            Err(error) => {
-                // The suffix, where this client belongs to one. A router that went quiet makes
-                // every name under its suffix fail, and a line naming no suffix reads as the
-                // ordinary upstream list going down (`12-reverse-forwarding.md`).
-                match &self.suffix {
-                    Some(suffix) => tracing::debug!(%error, %suffix, "forwarding failed"),
-                    None => tracing::debug!(%error, "forwarding failed"),
-                }
-                counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
-                // No upstream gave an answer whose alias chain can be walked, and one sent such an
-                // answer. A failure of the upstreams, cached as one, and the client learns why.
-                if matches!(error, resolver::UpstreamError::Unwalkable { .. }) {
-                    return Answer::unwalkable();
-                }
-                // Every upstream of this route rests, so nothing was asked. SERVFAIL, and nothing
-                // else: the rest is the cached failure, keyed by the destination as RFC 9520
-                // section 3.2 allows, and an entry for the question would outlive a probe that
-                // answers. No prefix is held off, because no client caused it. Stale data behind
-                // the question still answers, as for any refresh that failed
-                // (`02-forwarder-and-cache/05-latency-based-selection.md`).
-                if matches!(error, resolver::UpstreamError::Resting) {
-                    return Answer {
-                        resting: true,
-                        ..Answer::code(Rcode::SERVFAIL)
-                    };
-                }
-                let mut answer = Answer::code(Rcode::SERVFAIL);
-                // A full socket budget and a deadline spent before any attempt are this server's
-                // own, and say nothing about the upstreams. Caching one answered every client
-                // SERVFAIL for a failure one client's flood caused, so they are costly instead,
-                // which holds off that client's prefix alone. Found by review.
-                // So is the deadline of the question of a later half, where it came first: the
-                // name did not fail, this question ran out (ADR-179).
-                let cut =
-                    until.is_some_and(|until| until < own && tokio::time::Instant::now() >= until);
-                let ours = cut
-                    || matches!(
-                        error,
-                        resolver::UpstreamError::NoSocketsLeft { .. }
-                            | resolver::UpstreamError::DeadlineSpent { .. }
-                    );
-                answer.failed = !ours;
-                answer.costly = ours.then_some(Cost::Machine);
-                answer.spent = cut;
-                answer
-            }
+        Judging {
+            own,
+            deadline,
+            until,
+            offer,
+            inherited,
         }
     }
+
+    /// Judge `reply`, which arrived at `arrived`, as the answer of `request`: the exit of an alias
+    /// chain that leaves the route (ADR-179), the chase of validation where this route validates,
+    /// what the cache can keep, and the ageing of the records by the time since `arrived`. A reply
+    /// that waited while another was judged is aged for that wait too (review RACE-04).
+    ///
+    /// `alone` says that a budget that runs out in this chase fails this question alone, with
+    /// `spent()`: a later half whose share was reduced, and in a race a candidate after another
+    /// whose share was reduced (decision 346, review RACE-15). The answer comes with why it fails,
+    /// where it does, for the rank of a race where no candidate passes.
+    #[allow(clippy::too_many_arguments)]
+    async fn judge(
+        &self,
+        reply: Message<'static>,
+        arrived: Instant,
+        judging: &Judging,
+        alone: bool,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+        spend: Option<&Spend>,
+        path: &mut resolver::Path,
+    ) -> ForwardJudged {
+        // A chain that leaves this route with nothing at its end, or with a denial of the
+        // ordinary route there, is judged as the aliases before the name of the other route,
+        // and nothing of it is kept, the denial included: the pipeline asks that name on its
+        // own route (ADR-179). Only where this route validates, so a server
+        // with validation off answers as before (ADR-042).
+        let exit = self
+            .validator
+            .as_ref()
+            .filter(|_| !resolver::is_failure_code(reply.rcode()))
+            .and_then(|_| {
+                policy.exit_of(
+                    &reply.answers,
+                    &reply.authorities,
+                    reply.rcode(),
+                    &request.question,
+                    request.dnssec_ok,
+                    &self.kind(),
+                )
+            });
+        // A failure code carries nothing to judge.
+        let verdict = match &self.validator {
+            Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
+                let speaker = resolver::Speaker::Resolver;
+                let chase = match &exit {
+                    Some(exit) => {
+                        let mut before = reply.clone();
+                        before.answers = kept_before(&reply.answers, &exit.used);
+                        resolver::Chase::aliases(&before, speaker)
+                    }
+                    None => resolver::Chase::new(&reply, &request.question, speaker),
+                };
+                match self
+                    .chase(
+                        validator,
+                        chase,
+                        request,
+                        policy,
+                        seen,
+                        judging.deadline,
+                        spend,
+                        &judging.offer,
+                        path,
+                    )
+                    .await
+                {
+                    // A later half, or a candidate of a race after another, whose chase ran out
+                    // of the budget that an earlier one reduced failed for that question alone:
+                    // a crypto budget that ends Bogus here was not full when it began. Review
+                    // found its Bogus failure held for every client.
+                    Ok(verdict) if alone && on_budget(&verdict) => {
+                        return ForwardJudged::failed(spent(), Failure::Spent);
+                    }
+                    Ok(verdict) => Some(verdict),
+                    Err(Unjudged::Unknown) if alone => {
+                        return ForwardJudged::failed(spent(), Failure::Spent);
+                    }
+                    Err(why) => return ForwardJudged::failed(why.answer(), Failure::Unjudged(why)),
+                }
+            }
+            _ => None,
+        };
+        // A reply arrived, and it can still be a failure: every upstream
+        // answered SERVFAIL or REFUSED, and the last of those codes is
+        // what the client gets. That is a failed forward from the
+        // client's side, so it is counted as one. The per-code
+        // breakdown is on the resolver's own rejection counter.
+        // Every upstream answered with a failure code and the last of
+        // them is what the client gets. No answer was obtained, which
+        // is what RFC 9520 section 3.2 calls a resolution failure,
+        // whether it arrived as a response code or as silence.
+        let failed = resolver::is_failure_code(reply.rcode());
+        if failed {
+            counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
+        }
+        let kept = match exit {
+            Some(_) => resolver::Cacheable::default(),
+            None => cacheable(&reply, &request.question),
+        };
+        // The client counts a time to live from when it gets the answer, so the seconds the
+        // chase took come off, as they come off in the cache. Found by review.
+        let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
+        // A chain that leaves the route keeps the half of this route alone, for every
+        // client, one with CD and the failure entry of a Bogus half included: what this
+        // route said past that name is another route's to say, the denial with it. Review
+        // found the whole reply handed to a client with CD.
+        let rcode = match exit {
+            Some(_) => Rcode::NOERROR,
+            None => reply.rcode(),
+        };
+        let (records, authorities) = match &exit {
+            Some(exit) => (kept_before(&reply.answers, &exit.used), Vec::new()),
+            None => (reply.answers, reply.authorities),
+        };
+        let failure = match (failed, bogus(verdict.as_ref())) {
+            (true, _) => Some(Failure::Code),
+            (false, true) => Some(Failure::Bogus),
+            (false, false) => None,
+        };
+        let answer = Answer {
+            arrived: Some(arrived),
+            extended: Vec::new(),
+            exit: exit.map(|exit| exit.target),
+            spent: false,
+            resting: false,
+            rcode,
+            source: Source::Forwarded,
+            // Which upstream answered comes from the path, in `forward`.
+            upstream: None,
+            path: None,
+            cacheable: kept.sets,
+            denial: kept.denial,
+            // A Bogus answer is a failed resolution to the failure cache and to
+            // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
+            failed: failed || bogus(verdict.as_ref()),
+            records: aged(records, spent),
+            authorities: aged(authorities, spent),
+            additionals: Vec::new(),
+            required: 0,
+            truncated: false,
+            // Never. We are repeating somebody else's answer, and AA
+            // would claim this server owns the zone.
+            authoritative: false,
+            soa_line: None,
+            blocked: None,
+            limited: false,
+            skipped: false,
+            chain_judged: false,
+            costly: None,
+            scope: 0,
+            verdict,
+            held: None,
+        };
+        ForwardJudged {
+            answer,
+            failure,
+            aged: spent,
+        }
+    }
+
+    /// The answer where the route gave no reply: `error`, the last thing that went wrong, read as
+    /// one attempt at a time reads it, with the deadlines of `judging`.
+    fn unanswered(&self, error: resolver::UpstreamError, judging: &Judging) -> Answer<'static> {
+        // The suffix, where this client belongs to one. A router that went quiet makes
+        // every name under its suffix fail, and a line naming no suffix reads as the
+        // ordinary upstream list going down (`12-reverse-forwarding.md`).
+        match &self.suffix {
+            Some(suffix) => tracing::debug!(%error, %suffix, "forwarding failed"),
+            None => tracing::debug!(%error, "forwarding failed"),
+        }
+        counter!(telemetry::FORWARD_FAILURES, "reason" => error.label()).increment(1);
+        // No upstream gave an answer whose alias chain can be walked, and one sent such an
+        // answer. A failure of the upstreams, cached as one, and the client learns why.
+        if matches!(error, resolver::UpstreamError::Unwalkable { .. }) {
+            return Answer::unwalkable();
+        }
+        // Every upstream of this route rests, so nothing was asked. SERVFAIL, and nothing
+        // else: the rest is the cached failure, keyed by the destination as RFC 9520
+        // section 3.2 allows, and an entry for the question would outlive a probe that
+        // answers. No prefix is held off, because no client caused it. Stale data behind
+        // the question still answers, as for any refresh that failed
+        // (`02-forwarder-and-cache/05-latency-based-selection.md`).
+        if matches!(error, resolver::UpstreamError::Resting) {
+            return Answer {
+                resting: true,
+                ..Answer::code(Rcode::SERVFAIL)
+            };
+        }
+        let mut answer = Answer::code(Rcode::SERVFAIL);
+        // A full socket budget and a deadline spent before any attempt are this server's
+        // own, and say nothing about the upstreams. Caching one answered every client
+        // SERVFAIL for a failure one client's flood caused, so they are costly instead,
+        // which holds off that client's prefix alone. Found by review.
+        // So is the deadline of the question of a later half, where it came first: the
+        // name did not fail, this question ran out (ADR-179).
+        let cut = judging
+            .until
+            .is_some_and(|until| until < judging.own && tokio::time::Instant::now() >= until);
+        let ours = cut
+            || matches!(
+                error,
+                resolver::UpstreamError::NoSocketsLeft { .. }
+                    | resolver::UpstreamError::DeadlineSpent { .. }
+            );
+        answer.failed = !ours;
+        answer.costly = ours.then_some(Cost::Machine);
+        answer.spent = cut;
+        answer
+    }
+}
+
+/// What one forwarded question fixes at its start ([`Forwarder::judging`]).
+#[derive(Debug)]
+struct Judging {
+    /// The end of the resolution's own deadline.
+    own: tokio::time::Instant,
+    /// The one deadline of the resolution and of the chase of its reply: `own`, or `until` where
+    /// that comes first.
+    deadline: tokio::time::Instant,
+    /// The deadline of the question, where this is a later half of it.
+    until: Option<tokio::time::Instant>,
+    /// The offer of the question, shared by every datagram of it.
+    offer: resolver::Offer,
+    /// Whether this later half got less than a whole budget, so a budget that runs out fails it
+    /// alone.
+    inherited: bool,
+}
+
+/// A judged reply: the answer, and why it fails where it does ([`Forwarder::judge`]). Named apart
+/// from the `Judged` of blocking (review RACE-17).
+#[derive(Debug)]
+struct ForwardJudged {
+    answer: Answer<'static>,
+    failure: Option<Failure>,
+    /// The whole seconds that the judgement took off each time to live of the answer, from its
+    /// arrival to the end of the judgement.
+    aged: u32,
+}
+
+impl ForwardJudged {
+    /// An answer of this server that fails as `failure` says, with no record to age.
+    fn failed(answer: Answer<'static>, failure: Failure) -> Self {
+        Self {
+            answer,
+            failure: Some(failure),
+            aged: 0,
+        }
+    }
+}
+
+/// `answer`, whose judgement took `aged` whole seconds off each time to live, aged to `now`: the
+/// whole seconds since it arrived, less those taken off already, in the answer and the authority
+/// sections. So a reply that waited after its judgement loses that wait, and no second is taken
+/// twice or kept (reviews 7C-01, 7C-V2-01). An answer with no moment of arrival is this server's,
+/// and stays as it is.
+fn aged_to(answer: Answer<'static>, aged: u32, now: Instant) -> Answer<'static> {
+    let Some(arrived) = answer.arrived else {
+        return answer;
+    };
+    let whole = u32::try_from(now.saturating_duration_since(arrived).as_secs()).unwrap_or(u32::MAX);
+    let more = whole.saturating_sub(aged);
+    Answer {
+        records: self::aged(answer.records, more),
+        authorities: self::aged(answer.authorities, more),
+        ..answer
+    }
+}
+
+/// A candidate of a race that did not pass ([`DnsService::race_forward`]): why, its answer, the
+/// verdict of rebinding protection where that refused it, and the seconds its judgement aged it.
+struct Failed {
+    entrant: resolver::Entrant,
+    failure: Failure,
+    answer: Answer<'static>,
+    rebound: Rebound,
+    aged: u32,
+}
+
+/// Why a judged reply fails, so the rank of a race where no candidate passes reads the cause and
+/// not the code of the answer, which is SERVFAIL for most of them (review RACE-09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// A share of the budget that an earlier half or candidate reduced ran out: `spent()`.
+    Spent,
+    /// Validation found the reply Bogus.
+    Bogus,
+    /// The chase of the reply gave no verdict.
+    Unjudged(Unjudged),
+    /// The reply carries a failure code.
+    Code,
+    /// Rebinding protection refused the answer of the reply (`DnsService::rebound`), which a
+    /// race reads after the judgement.
+    Refused,
+}
+
+impl Failure {
+    /// The place of a failed candidate in the rank of [`fallback`], the best first, or `None` for
+    /// a failure code, which ranks with the failure reply of the route. A schedule never makes a
+    /// reply with a failure code a candidate, so that arm is a guard.
+    const fn rank(self) -> Option<u8> {
+        match self {
+            Self::Spent => Some(0),
+            Self::Bogus => Some(1),
+            Self::Unjudged(_) => Some(2),
+            Self::Refused => Some(3),
+            Self::Code => None,
+        }
+    }
+}
+
+/// Which reply goes out of a race where no candidate passed (the maintainer, 2026-11-09, Q3 (a)):
+/// the place in `failed`, the candidates that failed in the order they were judged, of the one
+/// whose answer goes out, or `None` where the route's own answer goes out, which
+/// `Race::unanswered` gives: the failure reply of the schedule, else its error.
+///
+/// The rank, the best first:
+///
+/// 1. a candidate that ran out of a share an earlier one reduced: `spent()`, SERVFAIL with no
+///    failure entry (decision 346);
+/// 2. a Bogus candidate, so a client with CD gets its data and its failure entry is written;
+/// 3. a candidate whose chase gave no verdict;
+/// 4. a candidate that rebinding protection refused, with the refusal of today;
+/// 5. the failure reply of the route, then its error.
+///
+/// Two of one rank go to the earlier. The rank reads the cause and not the code, so two SERVFAIL
+/// answers of different causes rank apart (review RACE-09).
+fn fallback(failed: &[Failure]) -> Option<usize> {
+    failed
+        .iter()
+        .enumerate()
+        .filter_map(|(at, failure)| Some((failure.rank()?, at)))
+        .min()
+        .map(|(_, at)| at)
 }
 
 impl Forwarder {
@@ -9317,6 +9803,7 @@ impl Forwarder {
             upstreams: self.upstreams.clone(),
             health: Arc::clone(&self.health),
             epoch: self.epoch,
+            concurrency: self.concurrency,
         }
     }
 
@@ -9337,6 +9824,7 @@ impl Forwarder {
             upstreams: self.upstreams.clone(),
             health: Arc::clone(&self.health),
             epoch,
+            concurrency: self.concurrency,
         }
     }
 
@@ -12274,10 +12762,62 @@ enum Rebound {
     /// The answer points inside and `rebind_allow` names the question. Serve it, store nothing.
     Allowed,
     /// The answer points inside and no exception covers it. The client gets SERVFAIL.
-    Refused,
+    Refused(RebindRefusal),
 }
 
-/// Log and count the refusal of an answer whose alias points into this network.
+/// What a refusal of rebinding protection names, for its log line ([`DnsService::rebound`]).
+#[derive(Debug, Clone)]
+enum RebindRefusal {
+    /// An alias at `owner` whose `target` is a name of this network.
+    Alias {
+        owner: Name<'static>,
+        target: Name<'static>,
+    },
+    /// A record at `owner` with an address inside the network.
+    Address {
+        owner: Name<'static>,
+        address: std::net::IpAddr,
+    },
+}
+
+impl RebindRefusal {
+    /// Log the refusal of the answer to `question`.
+    ///
+    /// The name asked for and the name that answered, because a refusal an operator cannot act on
+    /// is a refusal they turn off. A chain that ends inside the network is refused over its last
+    /// hop, and the question alone does not say which name carried the address. Both are names, so
+    /// `store_names = false` takes them out and leaves the address or the target, which is not
+    /// somebody's browsing (`12-privacy-levels.md`). `cloaked` writes its own refusal the same way.
+    /// Found by review.
+    fn log(&self, policy: &Policy, question: &Question<'_>) {
+        match self {
+            Self::Alias { owner, target } => refused_alias(policy, question, owner, target),
+            Self::Address { owner, address } => {
+                let reason = "refused an answer that points at a private address";
+                match policy.settings.store_names {
+                    true => tracing::warn!(
+                        question = %question.name,
+                        owner = %owner,
+                        %address,
+                        "{reason}"
+                    ),
+                    false => tracing::warn!(%address, "{reason}"),
+                }
+            }
+        }
+    }
+
+    /// Count the refusal of one reply that goes out, in `dns_refused_total`.
+    fn count() {
+        counter!(
+            telemetry::REFUSED,
+            "reason" => telemetry::REFUSED_REBINDING,
+        )
+        .increment(1);
+    }
+}
+
+/// Log the refusal of an answer whose alias points into this network. The caller counts it.
 fn refused_alias(policy: &Policy, question: &Question<'_>, owner: &Name<'_>, target: &Name<'_>) {
     let reason = "refused an answer whose alias points into this network";
     match policy.settings.store_names {
@@ -12294,11 +12834,6 @@ fn refused_alias(policy: &Policy, question: &Question<'_>, owner: &Name<'_>, tar
         // Review found the first version logging neither.
         false => tracing::warn!(%target, "{reason}"),
     }
-    counter!(
-        telemetry::REFUSED,
-        "reason" => telemetry::REFUSED_REBINDING,
-    )
-    .increment(1);
 }
 
 /// SERVFAIL in place of an answer from outside to `question` that reaches into a stopped zone
@@ -24108,6 +24643,1577 @@ mod tests {
         );
     }
 
+    /// The rank of the reply where no candidate of a race passed (task 7b, Q3 (a)), against
+    /// literals: each rank beats every rank after it in either order, two of one rank go to the
+    /// earlier, a failure code goes to the route, and two SERVFAIL answers of different causes,
+    /// `Spent` and `Unjudged`, rank apart. Breaks: swap two ranks of `Failure::rank`; take the
+    /// later of a tie (`max` in place of `min`); rank a failure code with the candidates.
+    #[test]
+    fn the_reply_where_no_candidate_passed_follows_its_rank() {
+        use Failure::{Bogus, Code, Refused, Spent, Unjudged as Kind};
+        let unknown = Kind(Unjudged::Unknown);
+        let expired = Kind(Unjudged::StubExpired);
+        // The order of the rank, written by hand, the best first.
+        let order = [Spent, Bogus, unknown, Refused];
+        for (better, first) in order.iter().enumerate() {
+            for second in &order[better + 1..] {
+                assert_eq!(
+                    fallback(&[*first, *second]),
+                    Some(0),
+                    "{first:?} before {second:?}"
+                );
+                assert_eq!(
+                    fallback(&[*second, *first]),
+                    Some(1),
+                    "{first:?} after {second:?}"
+                );
+            }
+        }
+        let cases: [(&[Failure], Option<usize>); 9] = [
+            (&[], None),
+            (&[Code], None),
+            (&[Code, Refused], Some(1)),
+            (&[unknown, expired], Some(0)),
+            (&[expired, unknown], Some(0)),
+            (&[Bogus, Bogus], Some(0)),
+            (&[Refused, Code, Bogus], Some(2)),
+            (&[unknown, Spent], Some(1)),
+            (&[Refused, unknown, Refused, Spent, Bogus], Some(3)),
+        ];
+        for (failed, expected) in cases {
+            assert_eq!(fallback(failed), expected, "{failed:?}");
+        }
+    }
+
+    /// [`scripted_upstream`], whose every reply leaves `delay` after its query came, and the
+    /// replies of two queries do not wait for each other. `code` replaces the code of each reply
+    /// where it is given.
+    async fn scripted_after(
+        table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        delay: Duration,
+        code: Option<Rcode>,
+    ) -> (Upstream, Arc<Mutex<Vec<(String, RecordType)>>>) {
+        let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let log = Arc::clone(&asked);
+        let table = Arc::new(table);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let mut out = scripted_reply(&table, &[], &log, &buffer[..len]);
+                if let Some(code) = code {
+                    let mut reply = Message::parse(&out).unwrap().into_owned();
+                    reply.set_rcode(code);
+                    reply.answers.clear();
+                    out.clear();
+                    reply.write(&mut out).unwrap();
+                }
+                let socket = Arc::clone(&socket);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = socket.send_to(&out, from).await;
+                });
+            }
+        });
+        (Upstream::udp([local]), asked)
+    }
+
+    /// A service that forwards to `upstreams` with `concurrency`, with a sample for each upstream,
+    /// the first the fastest, so a turn of the counter at 0 is a turn of the fastest and the race
+    /// is the pair of the first two.
+    fn racing(
+        upstreams: Vec<Upstream>,
+        concurrency: Concurrency,
+        dnssec: Option<Arc<resolver::Validator>>,
+    ) -> DnsService {
+        let sampled = vec![true; upstreams.len()];
+        racing_with(
+            &upstreams,
+            &sampled,
+            Settings {
+                forwarding: Forwarding {
+                    concurrency,
+                    ..Forwarding::to(upstreams.clone())
+                },
+                dnssec,
+                ..settings()
+            },
+        )
+    }
+
+    /// The count of `dns_forward_races_total` with `outcome` that `tally` holds.
+    fn races(tally: &browsing::Tally, outcome: &str) -> u64 {
+        tally.of(telemetry::FORWARD_RACES, Some(("outcome", outcome)))
+    }
+
+    /// A race takes the first usable reply (task 7c, ADR-341): a fast SERVFAIL and a slow answer
+    /// give the slow answer. The SERVFAIL is no candidate, because the schedule keeps a failure
+    /// code back, so the slow answer is the first candidate, and the race counts `first`. A fast
+    /// answer and a slow one give the fast one, and the slow server was asked too, `first` again.
+    /// With one at a time, the first upstream alone is asked, and nothing counts. A candidate that
+    /// reaches its judgement and fails it is the test of a Bogus candidate below. Break: never race
+    /// (the second server hears nothing).
+    #[tokio::test]
+    async fn a_race_gives_the_first_reply_that_passes() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let table = || {
+            std::collections::HashMap::from([(
+                ("www.example.".to_string(), RecordType::A),
+                vec![a_record("www.example")],
+            )])
+        };
+        let wire = b"\x03www\x07example\x00";
+
+        let (failing, failed) =
+            scripted_after(table(), Duration::ZERO, Some(Rcode::SERVFAIL)).await;
+        let (slow, slow_asked) = scripted_after(table(), Duration::from_millis(80), None).await;
+        let service = racing(vec![failing, slow], Concurrency::Two, None);
+        let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(reply.answers.len(), 1);
+        assert_eq!(
+            (
+                failed.lock().unwrap().len(),
+                slow_asked.lock().unwrap().len()
+            ),
+            (1, 1)
+        );
+        assert_eq!(races(&tally, "first"), 1);
+
+        let (fast, fast_asked) = scripted_after(table(), Duration::from_millis(10), None).await;
+        let (slow, slow_asked) = scripted_after(table(), Duration::from_millis(80), None).await;
+        let service = racing(vec![fast, slow], Concurrency::Two, None);
+        let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            (
+                fast_asked.lock().unwrap().len(),
+                slow_asked.lock().unwrap().len()
+            ),
+            (1, 1)
+        );
+        assert_eq!(races(&tally, "first"), 2);
+
+        let (fast, fast_asked) = scripted_after(table(), Duration::from_millis(10), None).await;
+        let (slow, slow_asked) = scripted_after(table(), Duration::from_millis(80), None).await;
+        let service = racing(vec![fast, slow], Concurrency::One, None);
+        let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            (
+                fast_asked.lock().unwrap().len(),
+                slow_asked.lock().unwrap().len()
+            ),
+            (1, 0)
+        );
+        assert_eq!(races(&tally, "first"), 2, "one at a time is no race");
+    }
+
+    /// A fast Bogus answer and a slow Secure one: the Secure one wins, counted as `later`, and
+    /// nothing of the Bogus one is in the cache, as the next question, answered from the cache
+    /// with no question upstream, shows. Where every candidate is Bogus and the other server
+    /// fails, the Bogus data goes out to a client with CD, and the race counts `none`. Breaks:
+    /// let a Bogus candidate win; write the failure of a candidate that did not go out.
+    #[tokio::test]
+    async fn a_bogus_candidate_loses_to_a_secure_one() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let table = |bogus: bool| {
+            let mut www = example.sign(vec![a_record("www.example")]);
+            if bogus {
+                www[0] = Record {
+                    rdata: RData::A([192, 0, 2, 99].into()),
+                    ..www[0].clone()
+                };
+            }
+            std::collections::HashMap::from([
+                ((".".to_string(), RecordType::DNSKEY), root.key_set()),
+                (
+                    ("example.".to_string(), RecordType::DS),
+                    root.sign(vec![example.ds()]),
+                ),
+                (
+                    ("example.".to_string(), RecordType::DNSKEY),
+                    example.key_set(),
+                ),
+                (("www.example.".to_string(), RecordType::A), www),
+            ])
+        };
+        let wire = b"\x03www\x07example\x00";
+
+        let (bogus, _) = scripted_after(table(true), Duration::ZERO, None).await;
+        let (secure, secure_asked) =
+            scripted_after(table(false), Duration::from_millis(150), None).await;
+        let service = racing(
+            vec![bogus, secure],
+            Concurrency::Two,
+            Some(validating(root.anchor())),
+        );
+        let reply = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert!(
+            reply
+                .answers
+                .iter()
+                .any(|record| matches!(record.rdata, RData::A(_)))
+        );
+        assert_eq!(races(&tally, "later"), 1);
+        let asked = secure_asked.lock().unwrap().len();
+        let again = answer_from(&service, &query_with_dnssec_ok(wire, RecordType::A)).await;
+        assert_eq!(
+            again.rcode(),
+            Rcode::NOERROR,
+            "the Secure answer from the cache"
+        );
+        assert_eq!(
+            secure_asked.lock().unwrap().len(),
+            asked,
+            "nothing asked again"
+        );
+
+        let (bogus, _) = scripted_after(table(true), Duration::ZERO, None).await;
+        let (failing, _) = scripted_after(
+            table(false),
+            Duration::from_millis(50),
+            Some(Rcode::SERVFAIL),
+        )
+        .await;
+        let service = racing(
+            vec![bogus, failing],
+            Concurrency::Two,
+            Some(validating(root.anchor())),
+        );
+        let mut cd = query_for(wire, RecordType::A);
+        cd[3] |= 0x10;
+        let reply = answer_from(&service, &cd).await;
+        assert_eq!(
+            reply.rcode(),
+            Rcode::NOERROR,
+            "a client with CD gets the Bogus data"
+        );
+        assert_eq!(races(&tally, "none"), 1);
+    }
+
+    /// Background work runs one at a time, whatever the route asks (decision 305): a prefetch of a
+    /// route with `Two` asks one upstream, and a question that a client waits for asks both.
+    /// Break: race every trigger.
+    #[tokio::test]
+    async fn a_prefetch_never_races() {
+        let table = || {
+            std::collections::HashMap::from([(
+                ("www.example.".to_string(), RecordType::A),
+                vec![a_record("www.example")],
+            )])
+        };
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let client = std::net::IpAddr::from([192, 0, 2, 1]);
+        for (trigger, heard) in [
+            (Trigger::Prefetch { client }, (1, 0)),
+            (Trigger::Query { client }, (1, 1)),
+        ] {
+            let (fast, fast_asked) = scripted_after(table(), Duration::from_millis(10), None).await;
+            let (slow, slow_asked) = scripted_after(table(), Duration::from_millis(80), None).await;
+            let service = racing(vec![fast, slow], Concurrency::Two, None);
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            let answer = service
+                .fetch(
+                    &forwarder,
+                    &request,
+                    false,
+                    Arc::clone(&policy),
+                    trigger,
+                    None,
+                )
+                .await;
+            assert_eq!(answer.rcode, Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let counts = (
+                fast_asked.lock().unwrap().len(),
+                slow_asked.lock().unwrap().len(),
+            );
+            assert_eq!(counts, heard, "{trigger:?}");
+        }
+    }
+
+    /// A service that races over `upstreams` with `settings`, with a sample for each upstream
+    /// where `sampled` holds: the first the fastest, so a turn of the counter at 0 is a turn of the
+    /// fastest sampled one.
+    fn racing_with(upstreams: &[Upstream], sampled: &[bool], settings: Settings) -> DnsService {
+        let service = DnsService::new().built_with(settings);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        for (n, upstream) in upstreams.iter().enumerate() {
+            if !sampled[n] {
+                continue;
+            }
+            let millis = 10 * (u64::try_from(n).unwrap() + 1);
+            let socket = upstream.addresses()[0].socket();
+            forwarder
+                .health
+                .record(n, 0, socket, "udp", Duration::from_millis(millis));
+        }
+        service
+    }
+
+    /// Give the upstream at `n` of `service` a slow sample, so the chase of a candidate asks the
+    /// others first whatever the load of the machine does to their samples.
+    fn slowed(service: DnsService, upstreams: &[Upstream], n: usize) -> DnsService {
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let socket = upstreams[n].addresses()[0].socket();
+        for _ in 0..8 {
+            forwarder
+                .health
+                .record(n, 0, socket, "udp", Duration::from_secs(2));
+        }
+        service
+    }
+
+    /// The forwarding of a race over `upstreams`, whose exchanges each wait up to `timeout`, under
+    /// a deadline of `deadline`, with `retries` after the first attempt.
+    fn patient(
+        upstreams: Vec<Upstream>,
+        timeout: Duration,
+        deadline: Duration,
+        retries: usize,
+    ) -> Forwarding {
+        Forwarding {
+            concurrency: Concurrency::Two,
+            resolution: resolver::Resolution::new(
+                resolver::UpstreamClient::new().with_timeout(timeout),
+                resolver::RetryPolicy {
+                    deadline,
+                    max_retries: retries,
+                    ..resolver::RetryPolicy::default()
+                },
+            ),
+            ..Forwarding::to(upstreams)
+        }
+    }
+
+    /// A scripted upstream over `table`, which the test can change and silence while it serves.
+    /// Each reply leaves `delay` after its query, from the table as it is when the query came, with
+    /// `code` in place of its own where given, and none goes out while `silent` holds.
+    async fn staged(
+        table: Table,
+        delay: Duration,
+        code: Option<Rcode>,
+    ) -> (
+        Upstream,
+        Arc<Mutex<Vec<(String, RecordType)>>>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (log, quiet) = (Arc::clone(&asked), Arc::clone(&silent));
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let served = table.lock().unwrap().clone();
+                let mut out = scripted_reply(&served, &[], &log, &buffer[..len]);
+                if quiet.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                if let Some(code) = code {
+                    let mut reply = Message::parse(&out).unwrap().into_owned();
+                    reply.set_rcode(code);
+                    reply.answers.clear();
+                    out.clear();
+                    reply.write(&mut out).unwrap();
+                }
+                let socket = Arc::clone(&socket);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = socket.send_to(&out, from).await;
+                });
+            }
+        });
+        (Upstream::udp([local]), asked, silent)
+    }
+
+    /// How many times `asked` holds the question of `owner` and `qtype`.
+    fn heard(asked: &Mutex<Vec<(String, RecordType)>>, owner: &str, qtype: RecordType) -> usize {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, rtype)| name == owner && *rtype == qtype)
+            .count()
+    }
+
+    /// The chain of `www.example` under `root` and `example`, with `www` as the answer of
+    /// `www.example. A`.
+    fn chain_table(
+        root: &resolver::testing::Signed,
+        example: &resolver::testing::Signed,
+        www: Vec<Record<'static>>,
+    ) -> std::collections::HashMap<(String, RecordType), Vec<Record<'static>>> {
+        std::collections::HashMap::from([
+            ((".".to_string(), RecordType::DNSKEY), root.key_set()),
+            (
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            ),
+            (
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            ),
+            (("www.example.".to_string(), RecordType::A), www),
+        ])
+    }
+
+    /// `rdata` at `owner` with a lifetime of `ttl`, signed by `zone` behind `bad` signatures that
+    /// do not hold for it, each a failed crypto call, and without its true signature where `good`
+    /// is false.
+    fn signed_behind(
+        zone: &resolver::testing::Signed,
+        owner: &str,
+        ttl: u32,
+        rdata: RData<'static>,
+        bad: u8,
+        good: bool,
+    ) -> Vec<Record<'static>> {
+        let at = |rdata: RData<'static>| Record {
+            name: name_of(owner),
+            class: Class::IN,
+            ttl: Ttl::new(ttl).unwrap(),
+            rdata,
+        };
+        let mut signed = zone.sign(vec![at(rdata.clone())]);
+        let mut records = vec![signed.remove(0)];
+        for n in 0..bad {
+            let other = match &rdata {
+                RData::Cname(_) => RData::Cname(name_of(&format!("bad{n}.example"))),
+                _ => RData::A([198, 51, 100, n].into()),
+            };
+            records.extend(
+                zone.sign(vec![at(other)])
+                    .into_iter()
+                    .filter(|record| record.record_type() == RecordType::RRSIG),
+            );
+        }
+        if good {
+            records.extend(signed);
+        }
+        records
+    }
+
+    /// The question of `www.example A`, as `fetch` takes it.
+    fn www_request() -> Request<'static> {
+        Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        })
+    }
+
+    /// One budget for the question across the candidates of a race (A341-001, RACE-04, RACE-15). A
+    /// fast reply spends 15 of the 16 failed crypto calls on bad signatures and ends Bogus. The slow
+    /// Secure reply needs two failed calls before its true signature, gets only what is left, runs
+    /// out, and fails alone: SERVFAIL, spent and not failed, so no failure entry holds the name and
+    /// no prefix of the client is held off. The next question of the same client, with the fast
+    /// server silent, gets the Secure answer on a whole budget. It holds for a plain query and for
+    /// one with DNSSEC OK, which this validating route caches as any other (the bypass and the
+    /// recheck entry are the two tests below); through `fetch` with no Spend of the
+    /// caller, with a fresh one, and with the Spend of a later half whose share is reduced, where
+    /// the spent answer names no upstream. Breaks: `alone` from `judging.inherited` alone (the slow
+    /// reply ends Bogus, its failure entry answers the next question SERVFAIL); a race that makes no
+    /// Spend of its own (each candidate gets a whole budget, and the slow one wins).
+    #[tokio::test]
+    async fn a_candidate_after_another_gets_what_the_first_left_of_the_budget() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut fast_www = signed_behind(
+            &example,
+            "www.example",
+            300,
+            RData::Cname(name_of("two.example")),
+            7,
+            true,
+        );
+        fast_www.extend(signed_behind(
+            &example,
+            "two.example",
+            300,
+            RData::A([192, 0, 2, 8].into()),
+            8,
+            false,
+        ));
+        let slow_www = signed_behind(
+            &example,
+            "www.example",
+            300,
+            RData::A([192, 0, 2, 7].into()),
+            2,
+            true,
+        );
+        let wire = b"\x03www\x07example\x00";
+        let serve = || async {
+            let table: Table = Arc::new(Mutex::new(chain_table(&root, &example, fast_www.clone())));
+            let (fast, _, silent) = staged(table, Duration::ZERO, None).await;
+            let (slow, slow_asked) = scripted_after(
+                chain_table(&root, &example, slow_www.clone()),
+                Duration::from_millis(100),
+                None,
+            )
+            .await;
+            let service = racing(
+                vec![fast, slow],
+                Concurrency::Two,
+                Some(validating(root.anchor())),
+            );
+            (service, silent, slow_asked)
+        };
+        for (how, query) in [
+            ("plain", query_for(wire, RecordType::A)),
+            ("dnssec ok", query_with_dnssec_ok(wire, RecordType::A)),
+        ] {
+            let (service, silent, slow_asked) = serve().await;
+            let first = answer_from(&service, &query).await;
+            assert_eq!(first.rcode(), Rcode::SERVFAIL, "{how}");
+            silent.store(true, std::sync::atomic::Ordering::SeqCst);
+            let again = answer_from(&service, &query).await;
+            assert_eq!(
+                again.rcode(),
+                Rcode::NOERROR,
+                "{how}: nothing held the name"
+            );
+            assert_eq!(
+                heard(&slow_asked, "www.example.", RecordType::A),
+                2,
+                "{how}"
+            );
+        }
+
+        let client = std::net::IpAddr::from([192, 0, 2, 1]);
+        let later = || {
+            let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(3));
+            spend.follow();
+            spend.give_share(resolver::Share {
+                asked: 1,
+                ..resolver::Share::default()
+            });
+            spend
+        };
+        for (how, spend) in [
+            ("no spend", None),
+            (
+                "a fresh spend",
+                Some(Spend::until(
+                    tokio::time::Instant::now() + Duration::from_secs(3),
+                )),
+            ),
+            ("a later half", Some(later())),
+        ] {
+            let (service, _, _) = serve().await;
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let service = service.with_query_log(telemetry.log.clone());
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            let answer = service
+                .fetch(
+                    &forwarder,
+                    &www_request(),
+                    false,
+                    Arc::clone(&policy),
+                    Trigger::Query { client },
+                    spend.as_ref(),
+                )
+                .await;
+            assert_eq!(answer.rcode, Rcode::SERVFAIL, "{how}");
+            assert_eq!((answer.spent, answer.failed), (true, false), "{how}");
+            assert_eq!(
+                answer.upstream, None,
+                "{how}: a spent answer is no upstream's"
+            );
+        }
+    }
+
+    /// A candidate that waits while another is judged keeps its own moment of arrival, and the
+    /// race goes on to its end while a judgement runs (RACE-04, RACE-14). The DS question of the
+    /// first candidate's chase is held until 2.5 seconds after the second server sent its reply, a
+    /// Secure one with a lifetime of three seconds, so the second waits in the queue and the race
+    /// has no more to give while the first is judged. The first ends Bogus, and the second goes
+    /// out with exactly one second left: it was aged from its arrival (review 7C-V2-03). The race
+    /// counts `later`. Where the first is Secure, the hold ends 200 ms after the second sent its
+    /// reply, and the first wins after the second completed: the answer names the first upstream,
+    /// the second's step is lost, and its time is the time to its reply, not to the end of the
+    /// race, so it completed and was not dropped. The race counts `first`. Break: judge a candidate
+    /// with `Instant::now()` as its arrival (the answer keeps three seconds).
+    #[tokio::test]
+    async fn a_queued_candidate_ages_from_its_arrival_while_another_is_judged() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let good = |ttl| {
+            signed_behind(
+                &example,
+                "www.example",
+                ttl,
+                RData::A([192, 0, 2, 7].into()),
+                0,
+                true,
+            )
+        };
+        let mut forged = good(3);
+        forged[0].rdata = RData::A([192, 0, 2, 99].into());
+        let wire = b"\x03www\x07example\x00";
+        let ds = ("example.".to_string(), RecordType::DS);
+
+        let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, forged)));
+        let (first, first_asked, came, release) = held_upstream(held, ds.clone()).await;
+        let (second, sent) = noted_after(
+            chain_table(&root, &example, good(3)),
+            Duration::from_millis(100),
+        )
+        .await;
+        let upstreams = vec![first, second];
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            Settings {
+                forwarding: patient(
+                    upstreams.clone(),
+                    Duration::from_secs(5),
+                    Duration::from_secs(8),
+                    2,
+                ),
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            },
+        );
+        let service = slowed(service, &upstreams, 1);
+        let releasing = async {
+            let asked = tokio::time::timeout(Duration::from_secs(5), came.notified()).await;
+            assert!(
+                asked.is_ok(),
+                "the chase asked the held upstream for the DS set: {:?}",
+                first_asked.lock().unwrap()
+            );
+            let replied = tokio::time::timeout(Duration::from_secs(5), sent.notified()).await;
+            assert!(replied.is_ok(), "the second server replied");
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            release.notify_one();
+        };
+        let query = query_with_dnssec_ok(wire, RecordType::A);
+        let (reply, ()) = tokio::join!(answer_from(&service, &query), releasing);
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        let address = reply
+            .answers
+            .iter()
+            .find(|record| matches!(record.rdata, RData::A(_)))
+            .expect("the address of the second");
+        assert_eq!(address.rdata, RData::A([192, 0, 2, 7].into()));
+        assert_eq!(address.ttl.seconds(), 1, "aged from its arrival");
+        assert_eq!(races(&tally, "later"), 1);
+
+        let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, good(300))));
+        let (first, _, came, release) = held_upstream(held, ds).await;
+        let first_at = first.addresses()[0].socket();
+        let (second, sent) = noted_after(
+            chain_table(&root, &example, good(300)),
+            Duration::from_millis(100),
+        )
+        .await;
+        let second_at = second.addresses()[0].socket();
+        let upstreams = vec![first, second];
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            Settings {
+                forwarding: patient(
+                    upstreams.clone(),
+                    Duration::from_secs(5),
+                    Duration::from_secs(8),
+                    2,
+                ),
+                dnssec: Some(validating(root.anchor())),
+                store_names: true,
+                ..settings()
+            },
+        )
+        .with_query_log(telemetry.log.clone());
+        let service = slowed(service, &upstreams, 1);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let releasing = async {
+            let asked = tokio::time::timeout(Duration::from_secs(5), came.notified()).await;
+            assert!(
+                asked.is_ok(),
+                "the chase asked the held upstream for the DS set"
+            );
+            let replied = tokio::time::timeout(Duration::from_secs(5), sent.notified()).await;
+            assert!(replied.is_ok(), "the second server replied");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            release.notify_one();
+        };
+        let request = www_request();
+        let (answer, ()) = tokio::join!(
+            service.fetch(
+                &forwarder,
+                &request,
+                false,
+                Arc::clone(&policy),
+                Trigger::Query {
+                    client: std::net::IpAddr::from([192, 0, 2, 1]),
+                },
+                None,
+            ),
+            releasing
+        );
+        assert_eq!(answer.rcode, Rcode::NOERROR);
+        assert_eq!(answer.upstream, Some(first_at.to_string()));
+        let path = answer.path.as_deref().expect("a path");
+        let lost: Vec<_> = path
+            .steps()
+            .iter()
+            .filter(|step| step.server == second_at && step.qtype == RecordType::A)
+            .map(|step| (step.outcome, step.elapsed < Duration::from_millis(250)))
+            .collect();
+        assert_eq!(
+            lost,
+            [(resolver::path::Outcome::Lost, true)],
+            "a reply that completed and lost: {path:?}"
+        );
+        assert_eq!(races(&tally, "first"), 1);
+    }
+
+    /// Rebinding protection reads each candidate on its own (RACE-05, R7C-04). A fast private
+    /// address and a slow public one: the public one goes out, and `dns_refused_total` counts no
+    /// refusal, because none went out. Two private addresses: SERVFAIL with the source, the upstream
+    /// and the verdict of the first, counted once. A fast alias into a zone of this server and a
+    /// slow clean answer: the clean one. A fast private address that `rebind_allow` covers: it goes
+    /// out, and stays out of the cache, so the next question asks again. Break: read every
+    /// candidate as `Rebound::Ordinary` (the private address goes out).
+    #[tokio::test]
+    async fn rebinding_protection_reads_each_candidate() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let refused = || {
+            tally.of(
+                telemetry::REFUSED,
+                Some(("reason", telemetry::REFUSED_REBINDING)),
+            )
+        };
+        let www = "www.example.com.";
+        let table = |records: Vec<Record<'static>>| {
+            std::collections::HashMap::from([((www.to_string(), RecordType::A), records)])
+        };
+        let address = |last: [u8; 4]| Record {
+            name: name_of(www),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::A(last.into()),
+        };
+        let private = || address([192, 168, 1, 10]);
+        let public = || address([203, 0, 113, 1]);
+        let alias = || Record {
+            name: name_of(www),
+            class: Class::IN,
+            ttl: Ttl::new(300).unwrap(),
+            rdata: RData::Cname(name_of("nas.example.test")),
+        };
+        let race = |fast: Vec<Record<'static>>,
+                    slow: Vec<Record<'static>>,
+                    allowed: Vec<Name<'static>>| {
+            let (fast, slow) = (table(fast), table(slow));
+            async move {
+                let (fast, fast_asked) = scripted_after(fast, Duration::ZERO, None).await;
+                let (slow, _) = scripted_after(slow, Duration::from_millis(80), None).await;
+                let fast_at = fast.addresses()[0].socket();
+                let upstreams = vec![fast, slow];
+                let service = racing_with(
+                    &upstreams,
+                    &[true, true],
+                    Settings {
+                        forwarding: Forwarding {
+                            concurrency: Concurrency::Two,
+                            ..Forwarding::to(upstreams.clone())
+                        },
+                        rebinding: tadoru_core::Rebinding::new(
+                            true,
+                            allowed,
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        zones: zoned(),
+                        store_names: true,
+                        ..settings()
+                    },
+                );
+                (service, fast_at, fast_asked)
+            }
+        };
+        let query = query_for(&wire_of(www), RecordType::A);
+        let data = |reply: &Message<'_>| -> Vec<RData<'static>> {
+            reply
+                .answers
+                .iter()
+                .map(|record| record.rdata.clone().into_owned())
+                .collect()
+        };
+
+        let (service, ..) = race(vec![private()], vec![public()], Vec::new()).await;
+        let reply = answer_from(&service, &query).await;
+        assert_eq!(data(&reply), [public().rdata]);
+        assert_eq!(refused(), 0, "a refused candidate that did not go out");
+
+        let (service, fast_at, _) = race(vec![private()], vec![private()], Vec::new()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = service.with_query_log(telemetry.log.clone());
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let request = Request::new(Question {
+            name: name_of(www),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let answer = service
+            .fetch(
+                &forwarder,
+                &request,
+                false,
+                Arc::clone(&policy),
+                Trigger::Query {
+                    client: std::net::IpAddr::from([192, 0, 2, 1]),
+                },
+                None,
+            )
+            .await;
+        assert_eq!(answer.rcode, Rcode::SERVFAIL);
+        assert_eq!(answer.source, Source::Forwarded);
+        assert_eq!(answer.upstream, Some(fast_at.to_string()));
+        assert!(answer.verdict.is_none());
+        assert_eq!(refused(), 1, "the refusal that went out");
+
+        let (service, ..) = race(vec![alias()], vec![public()], Vec::new()).await;
+        let reply = answer_from(&service, &query).await;
+        assert_eq!(data(&reply), [public().rdata]);
+
+        let (service, _, fast_asked) =
+            race(vec![private()], vec![public()], vec![name_of(www)]).await;
+        let reply = answer_from(&service, &query).await;
+        assert_eq!(data(&reply), [private().rdata], "the allowed answer");
+        answer_from(&service, &query).await;
+        assert_eq!(
+            heard(&fast_asked, www, RecordType::A),
+            2,
+            "an allowed answer is not cached"
+        );
+    }
+
+    /// What goes out where no candidate passes, and what it names. A candidate whose chase gets
+    /// no reply to its DS question, beside a slow SERVFAIL: the SERVFAIL of the unjudged answer,
+    /// which names no upstream and keeps the steps of its chase. Two failure codes, which are no
+    /// candidates: the failure reply of the route, which names the upstream whose code it carries,
+    /// counted `none`. Two silent upstreams: the error answer, failed, naming nobody, counted
+    /// `none`. A later half whose deadline passed: no race starts, the answer is spent, and nobody
+    /// is asked.
+    #[tokio::test]
+    async fn a_race_where_nothing_passes_names_what_it_can() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let www = || {
+            signed_behind(
+                &example,
+                "www.example",
+                300,
+                RData::A([192, 0, 2, 7].into()),
+                0,
+                true,
+            )
+        };
+        let client = std::net::IpAddr::from([192, 0, 2, 1]);
+        let fetched = |upstreams: Vec<Upstream>,
+                       dnssec: Option<Arc<resolver::Validator>>,
+                       spend: Option<Spend>| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let service = racing_with(
+                &upstreams,
+                &[true, true],
+                Settings {
+                    forwarding: patient(
+                        upstreams.clone(),
+                        Duration::from_millis(300),
+                        Duration::from_secs(2),
+                        0,
+                    ),
+                    dnssec,
+                    store_names: true,
+                    ..settings()
+                },
+            )
+            .with_query_log(telemetry.log.clone());
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            service
+                .fetch(
+                    &forwarder,
+                    &www_request(),
+                    false,
+                    Arc::clone(&policy),
+                    Trigger::Query { client },
+                    spend.as_ref(),
+                )
+                .await
+        };
+
+        let held: Table = Arc::new(Mutex::new(chain_table(&root, &example, www())));
+        let (unjudged, ..) = held_upstream(held, ("example.".to_string(), RecordType::DS)).await;
+        let (failing, _) = scripted_after(
+            chain_table(&root, &example, www()),
+            Duration::from_millis(50),
+            Some(Rcode::SERVFAIL),
+        )
+        .await;
+        let answer = fetched(
+            vec![unjudged, failing],
+            Some(validating(root.anchor())),
+            None,
+        )
+        .await;
+        assert_eq!(answer.rcode, Rcode::SERVFAIL);
+        assert_eq!(answer.upstream, None, "this server's failure");
+        let path = answer.path.as_deref().expect("a path");
+        assert!(
+            path.steps().iter().any(|step| step.qtype == RecordType::DS),
+            "the steps of its chase: {path:?}"
+        );
+
+        let none = races(&tally, "none");
+        let table = || chain_table(&root, &example, www());
+        let (servfail, _) = scripted_after(table(), Duration::ZERO, Some(Rcode::SERVFAIL)).await;
+        let (refused, _) =
+            scripted_after(table(), Duration::from_millis(50), Some(Rcode::REFUSED)).await;
+        let (servfail_at, refused_at) = (
+            servfail.addresses()[0].socket(),
+            refused.addresses()[0].socket(),
+        );
+        let answer = fetched(vec![servfail, refused], None, None).await;
+        let carrier = match answer.rcode {
+            Rcode::SERVFAIL => servfail_at,
+            _ => refused_at,
+        };
+        assert_eq!(
+            answer.upstream,
+            Some(carrier.to_string()),
+            "{:?}",
+            answer.rcode
+        );
+        assert_eq!(races(&tally, "none"), none + 1);
+
+        let silent_table = || Arc::new(Mutex::new(table()));
+        let (one, _, quiet_one) = staged(silent_table(), Duration::ZERO, None).await;
+        let (two, _, quiet_two) = staged(silent_table(), Duration::ZERO, None).await;
+        quiet_one.store(true, std::sync::atomic::Ordering::SeqCst);
+        quiet_two.store(true, std::sync::atomic::Ordering::SeqCst);
+        let answer = fetched(vec![one, two], None, None).await;
+        assert_eq!(answer.rcode, Rcode::SERVFAIL);
+        assert!(answer.failed);
+        assert_eq!(answer.upstream, None);
+        assert_eq!(races(&tally, "none"), none + 2);
+
+        let (one, one_asked) = scripted_after(table(), Duration::ZERO, None).await;
+        let (two, two_asked) = scripted_after(table(), Duration::ZERO, None).await;
+        let spend = Spend::until(tokio::time::Instant::now());
+        spend.follow();
+        let answer = fetched(vec![one, two], None, Some(spend)).await;
+        assert_eq!(answer.rcode, Rcode::SERVFAIL);
+        assert!(answer.spent, "a race that cannot start");
+        assert_eq!(
+            (
+                one_asked.lock().unwrap().len(),
+                two_asked.lock().unwrap().len()
+            ),
+            (0, 0)
+        );
+    }
+
+    /// `dns_forward_races_total` counts a question where two exchanges went out, and no other
+    /// (the maintainer, Q4 (a)). With no sample, the first turn goes alone, and where it answers,
+    /// nothing counts. Where the upstream with no sample fails, the pair of the other two races,
+    /// and counts once. Break: count every race, whether two went out or not (N4).
+    #[tokio::test]
+    async fn a_turn_alone_is_no_race() {
+        let tally = browsing::Tally::default();
+        let _recorder = metrics::set_default_local_recorder(&tally);
+        let table = || {
+            std::collections::HashMap::from([(
+                ("www.example.".to_string(), RecordType::A),
+                vec![a_record("www.example")],
+            )])
+        };
+        let all = |tally: &browsing::Tally| {
+            ["first", "later", "none"]
+                .into_iter()
+                .map(|outcome| races(tally, outcome))
+                .sum::<u64>()
+        };
+        let wire = b"\x03www\x07example\x00";
+        let settings_of = |upstreams: &[Upstream]| Settings {
+            forwarding: Forwarding {
+                concurrency: Concurrency::Two,
+                ..Forwarding::to(upstreams.to_vec())
+            },
+            ..settings()
+        };
+
+        let (one, _) = scripted_after(table(), Duration::from_millis(10), None).await;
+        let (two, _) = scripted_after(table(), Duration::from_millis(10), None).await;
+        let upstreams = vec![one, two];
+        let service = racing_with(&upstreams, &[false, false], settings_of(&upstreams));
+        let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(all(&tally), 0, "a sampled turn that answers");
+
+        let (failing, failed) =
+            scripted_after(table(), Duration::ZERO, Some(Rcode::SERVFAIL)).await;
+        let (one, _) = scripted_after(table(), Duration::from_millis(10), None).await;
+        let (two, _) = scripted_after(table(), Duration::from_millis(40), None).await;
+        let upstreams = vec![failing, one, two];
+        let service = racing_with(&upstreams, &[false, true, true], settings_of(&upstreams));
+        let reply = answer_from(&service, &query_for(wire, RecordType::A)).await;
+        assert_eq!(reply.rcode(), Rcode::NOERROR);
+        assert_eq!(failed.lock().unwrap().len(), 1, "the turn alone");
+        assert_eq!(all(&tally), 1, "the pair after it");
+    }
+
+    /// The reply that goes out where no candidate passes is aged for its wait after its judgement
+    /// (review 7C-01). A Bogus candidate with a lifetime of three seconds is judged at once, and the
+    /// other exchange fails after 2.1 seconds. A client with CD gets the Bogus data with exactly one
+    /// second left. Break: send the reply of `fallback` as it was judged (three seconds).
+    #[tokio::test]
+    async fn a_fallback_reply_is_aged_for_its_wait() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut forged = signed_behind(
+            &example,
+            "www.example",
+            3,
+            RData::A([192, 0, 2, 7].into()),
+            0,
+            true,
+        );
+        forged[0].rdata = RData::A([192, 0, 2, 99].into());
+        let (bogus, _) =
+            scripted_after(chain_table(&root, &example, forged), Duration::ZERO, None).await;
+        let (failing, _) = scripted_after(
+            chain_table(&root, &example, Vec::new()),
+            Duration::from_millis(2_100),
+            Some(Rcode::SERVFAIL),
+        )
+        .await;
+        let upstreams = vec![bogus, failing];
+        let service = racing_with(
+            &upstreams,
+            &[true, true],
+            Settings {
+                forwarding: patient(
+                    upstreams.clone(),
+                    Duration::from_secs(5),
+                    Duration::from_secs(8),
+                    2,
+                ),
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            },
+        );
+        let mut cd = query_for(b"\x03www\x07example\x00", RecordType::A);
+        cd[3] |= 0x10;
+        let reply = answer_from(&service, &cd).await;
+        assert_eq!(
+            reply.rcode(),
+            Rcode::NOERROR,
+            "a client with CD gets the data"
+        );
+        let address = reply
+            .answers
+            .iter()
+            .find(|record| matches!(record.rdata, RData::A(_)))
+            .expect("the Bogus address");
+        assert_eq!(address.ttl.seconds(), 1, "aged for its wait");
+    }
+
+    /// [`scripted_after`], which notifies `sent` after each reply goes out, so a test can wait for
+    /// the reply rather than for a timer.
+    async fn noted_after(
+        table: std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        delay: Duration,
+    ) -> (Upstream, Arc<tokio::sync::Notify>) {
+        let socket = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap());
+        let local = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+        let sent = Arc::new(tokio::sync::Notify::new());
+        let noted = Arc::clone(&sent);
+        let table = Arc::new(table);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let out = scripted_reply(&table, &[], &asked, &buffer[..len]);
+                let (socket, noted) = (Arc::clone(&socket), Arc::clone(&noted));
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = socket.send_to(&out, from).await;
+                    noted.notify_one();
+                });
+            }
+        });
+        (Upstream::udp([local]), sent)
+    }
+
+    /// Whether the cache of `service` holds a failure entry of `request` on the ordinary route,
+    /// which is what a recheck entry is.
+    fn holds_failure(service: &DnsService, request: &Request<'_>) -> bool {
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        service
+            .look(request, &policy, &forwarder, None)
+            .is_some_and(|found| found.negative() == Some("failed"))
+    }
+
+    /// The reply that goes out where no candidate passes is aged to the moment it goes out: the
+    /// whole seconds since its arrival, less the seconds its judgement took off already (reviews
+    /// 7C-01, 7C-V2-01, 7C-V2-04). With the moments set by hand: a lifetime of one second judged
+    /// at 0.6 s and sent at 1.2 s leaves with none; one of five judged at 1.7 s (one second off)
+    /// and sent at 2.2 s leaves with three; judged at 1.4 s and sent at 1.9 s it keeps four; a
+    /// lifetime of zero stays zero; an authority record of ten sent at 3.5 s has seven; and an
+    /// answer of this server, with no moment of arrival, stays as it is. Breaks: subtract the wait
+    /// since the judgement alone (the first case keeps one second); subtract the whole time since
+    /// the arrival again (the second leaves with two).
+    #[test]
+    fn a_fallback_reply_ages_by_whole_seconds_since_its_arrival() {
+        let arrived = Instant::now();
+        let after = |millis: u64| arrived + Duration::from_millis(millis);
+        let record = |ttl: u32| Record {
+            ttl: Ttl::new(ttl).unwrap(),
+            ..a_record("www.example")
+        };
+        let answer = |records: Vec<Record<'static>>, authorities: Vec<Record<'static>>| Answer {
+            arrived: Some(arrived),
+            records,
+            authorities,
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let ttls = |answer: &Answer<'_>| -> (Vec<u32>, Vec<u32>) {
+            (
+                answer.records.iter().map(|r| r.ttl.seconds()).collect(),
+                answer.authorities.iter().map(|r| r.ttl.seconds()).collect(),
+            )
+        };
+        let cases = [
+            (1, 0, 1_200, 0),
+            (5, 1, 2_200, 3),
+            (5, 1, 1_900, 4),
+            (0, 0, 2_500, 0),
+        ];
+        for (ttl, judged_off, sent, left) in cases {
+            // The judgement took its seconds off already.
+            let judged = answer(vec![record(ttl - judged_off)], Vec::new());
+            let aged = aged_to(judged, judged_off, after(sent));
+            assert_eq!(
+                ttls(&aged),
+                (vec![left], Vec::new()),
+                "{ttl} {judged_off} {sent}"
+            );
+        }
+        let aged = aged_to(answer(Vec::new(), vec![record(10)]), 0, after(3_500));
+        assert_eq!(ttls(&aged), (Vec::new(), vec![7]), "the authority section");
+        let ours = Answer {
+            arrived: None,
+            records: vec![record(5)],
+            ..Answer::code(Rcode::NOERROR)
+        };
+        assert_eq!(ttls(&aged_to(ours, 0, after(9_000))), (vec![5], Vec::new()));
+    }
+
+    /// Behind stale data, a race whose second candidate ran out of the share that the first left
+    /// writes no recheck entry: its answer is spent, a failure of this question and not of the
+    /// name, so the stale answer stays and nothing holds the name (A341-001, review 7C-V2-02). A
+    /// seed question puts a Secure answer of one second in the cache, which is stale a moment
+    /// later, and then the fast server spends 15 of the 16 failed crypto calls. Break: write the
+    /// recheck entry for a spent answer behind stale data.
+    #[tokio::test]
+    async fn a_spent_race_writes_no_recheck_entry_behind_stale_data() {
+        let root = resolver::testing::Signed::around_now(".");
+        let example = resolver::testing::Signed::around_now("example");
+        let mut fast_www = signed_behind(
+            &example,
+            "www.example",
+            300,
+            RData::Cname(name_of("two.example")),
+            7,
+            true,
+        );
+        fast_www.extend(signed_behind(
+            &example,
+            "two.example",
+            300,
+            RData::A([192, 0, 2, 8].into()),
+            8,
+            false,
+        ));
+        let short = signed_behind(
+            &example,
+            "www.example",
+            1,
+            RData::A([192, 0, 2, 7].into()),
+            0,
+            true,
+        );
+        let fast_table: Table = Arc::new(Mutex::new(chain_table(&root, &example, fast_www)));
+        let slow_table: Table = Arc::new(Mutex::new(chain_table(&root, &example, short)));
+        let (fast, _, quiet) = staged(fast_table, Duration::ZERO, None).await;
+        quiet.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (slow, ..) = staged(Arc::clone(&slow_table), Duration::from_millis(100), None).await;
+        let service = racing(
+            vec![fast, slow],
+            Concurrency::Two,
+            Some(validating(root.anchor())),
+        );
+        let stale =
+            cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).expect("limits");
+        service
+            .cache
+            .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let client = std::net::IpAddr::from([192, 0, 2, 1]);
+        let request = www_request();
+        let fetch = || {
+            service.fetch(
+                &forwarder,
+                &request,
+                false,
+                Arc::clone(&policy),
+                Trigger::Query { client },
+                None,
+            )
+        };
+        assert_eq!(fetch().await.rcode, Rcode::NOERROR, "the seed");
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        *slow_table.lock().unwrap() = chain_table(
+            &root,
+            &example,
+            signed_behind(
+                &example,
+                "www.example",
+                300,
+                RData::A([192, 0, 2, 7].into()),
+                2,
+                true,
+            ),
+        );
+        quiet.store(false, std::sync::atomic::Ordering::SeqCst);
+        let answer = fetch().await;
+        assert_eq!((answer.rcode, answer.spent), (Rcode::SERVFAIL, true));
+        assert!(
+            service.stale(&www_request(), &policy, &forwarder).is_some(),
+            "the stale answer stands"
+        );
+        assert!(!holds_failure(&service, &www_request()), "no recheck entry");
+    }
+
+    /// Where the route does not validate, a race takes the two paths of today after it ends
+    /// (review 7C-V2-02). Behind stale data, every member silent writes the recheck entry of RFC
+    /// 8767 section 5. A query with DNSSEC OK bypasses the cache on such a route: every member
+    /// silent writes no entry, the failure is costly for the question, and the next question of
+    /// the same client is held off, so nobody hears it; a later half past its deadline is spent
+    /// and costly for the machine, which holds nobody off. Breaks: no recheck entry where the
+    /// refresh failed; no cost of the question on the bypass path.
+    #[tokio::test]
+    async fn a_race_on_a_route_that_does_not_validate_keeps_the_cache_rules() {
+        let short = Record {
+            ttl: Ttl::new(1).unwrap(),
+            ..a_record("www.example")
+        };
+        let table = || {
+            Arc::new(Mutex::new(std::collections::HashMap::from([(
+                ("www.example.".to_string(), RecordType::A),
+                vec![short.clone()],
+            )])))
+        };
+        let pair = || async {
+            let (one, one_asked, one_quiet) = staged(table(), Duration::ZERO, None).await;
+            let (two, two_asked, two_quiet) =
+                staged(table(), Duration::from_millis(20), None).await;
+            let upstreams = vec![one, two];
+            let service = racing_with(
+                &upstreams,
+                &[true, true],
+                Settings {
+                    forwarding: patient(
+                        upstreams.clone(),
+                        Duration::from_millis(300),
+                        Duration::from_secs(1),
+                        0,
+                    ),
+                    ..settings()
+                },
+            );
+            let silence = move || {
+                one_quiet.store(true, std::sync::atomic::Ordering::SeqCst);
+                two_quiet.store(true, std::sync::atomic::Ordering::SeqCst);
+            };
+            let heard = move || one_asked.lock().unwrap().len() + two_asked.lock().unwrap().len();
+            (service, silence, heard)
+        };
+        let client = std::net::IpAddr::from([192, 0, 2, 1]);
+        let dnssec_ok = Request {
+            dnssec_ok: true,
+            ..www_request()
+        };
+
+        let (service, silence, _) = pair().await;
+        let stale =
+            cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).expect("limits");
+        service
+            .cache
+            .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let fetch = |request: Request<'static>, bypass: bool, spend: Option<Spend>| {
+            let (service, policy, forwarder) =
+                (service.clone(), Arc::clone(&policy), Arc::clone(&forwarder));
+            async move {
+                service
+                    .fetch(
+                        &forwarder,
+                        &request,
+                        bypass,
+                        policy,
+                        Trigger::Query { client },
+                        spend.as_ref(),
+                    )
+                    .await
+            }
+        };
+        assert_eq!(
+            fetch(www_request(), false, None).await.rcode,
+            Rcode::NOERROR
+        );
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        silence();
+        let failed = fetch(www_request(), false, None).await;
+        assert!(failed.failed);
+        assert!(holds_failure(&service, &www_request()), "the recheck entry");
+
+        let (service, silence, _) = pair().await;
+        silence();
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let bypassed = service
+            .fetch(
+                &forwarder,
+                &dnssec_ok,
+                true,
+                Arc::clone(&policy),
+                Trigger::Query { client },
+                None,
+            )
+            .await;
+        assert_eq!(
+            (bypassed.failed, bypassed.costly),
+            (true, Some(Cost::Question))
+        );
+        assert!(
+            !holds_failure(&service, &www_request()),
+            "the bypass writes nothing"
+        );
+        let late = Spend::until(tokio::time::Instant::now());
+        late.follow();
+        let spent = service
+            .fetch(
+                &forwarder,
+                &dnssec_ok,
+                true,
+                Arc::clone(&policy),
+                Trigger::Query { client },
+                Some(&late),
+            )
+            .await;
+        assert_eq!((spent.spent, spent.costly), (true, Some(Cost::Machine)));
+
+        let (service, silence, heard_now) = pair().await;
+        silence();
+        let query = query_with_dnssec_ok(b"\x03www\x07example\x00", RecordType::A);
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+        let asked = heard_now();
+        assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::SERVFAIL);
+        assert_eq!(heard_now(), asked, "the prefix of the client is held off");
+    }
+
+    /// The reply of the upstream of `service` to `request`, as the resolution of its forwarder
+    /// takes it, before any judgement.
+    async fn upstream_reply(service: &DnsService, request: &Request<'_>) -> Message<'static> {
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        forwarder
+            .resolution
+            .resolve(request, &forwarder.upstreams, &forwarder.health)
+            .await
+            .unwrap()
+    }
+
+    /// `Forwarder::judge` types each way a reply fails, and ages a reply from when it arrived
+    /// (task 7a, reviews RACE-04, RACE-09, RACE-15). On a validating forward:
+    ///
+    /// - a Secure reply passes, and a reply that arrived 30 s before its judgement has its TTL of
+    ///   300 aged to 270 or 269, against 299 or 300 for one judged at once, and each answer keeps
+    ///   the arrival it was given;
+    /// - a reply with a changed record is `Bogus`, and one with SERVFAIL is `Code`;
+    /// - a chase with its deadline spent gives no verdict, `Unjudged(Unknown)`, and the same with
+    ///   `alone` is `Spent`;
+    /// - a chase whose share of the budget is spent is Bogus by the budget, `Bogus`, and the same
+    ///   with `alone` is `Spent`, with the answer of `spent()`.
+    ///
+    /// Breaks: age from the moment of the judgement (the waited one keeps 300); give the answer
+    /// the moment of the judgement as its arrival; type a failure code as `None`; ignore `alone`
+    /// (no `Spent`).
+    #[tokio::test]
+    async fn a_judged_reply_says_why_it_fails() {
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let (service, _) =
+            signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let judge = |reply: Message<'static>,
+                     arrived: Instant,
+                     judging: Judging,
+                     alone: bool,
+                     spend: Option<Arc<Spend>>| {
+            let (forwarder, policy, request) = (&forwarder, &policy, &request);
+            async move {
+                forwarder
+                    .judge(
+                        reply,
+                        arrived,
+                        &judging,
+                        alone,
+                        request,
+                        policy,
+                        None,
+                        spend.as_deref(),
+                        &mut resolver::Path::off(),
+                    )
+                    .await
+            }
+        };
+        let ttl = |judged: &ForwardJudged| judged.answer.records[0].ttl.seconds();
+        let reply = upstream_reply(&service, &request).await;
+
+        // Bounds rather than one value, because a second of the clock can pass during a judgement
+        // (review 7A-03), and the arrival as given (review 7A-02).
+        let at = Instant::now();
+        let now = judge(reply.clone(), at, forwarder.judging(None), false, None).await;
+        assert_eq!(now.failure, None);
+        assert!(ttl(&now) >= 299, "aged {}", ttl(&now));
+        assert_eq!(now.answer.arrived, Some(at));
+        let earlier = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        let waited = judge(reply.clone(), earlier, forwarder.judging(None), false, None).await;
+        assert_eq!(waited.failure, None);
+        assert!((269..=270).contains(&ttl(&waited)), "aged {}", ttl(&waited));
+        assert_eq!(waited.answer.arrived, Some(earlier));
+
+        let mut failing = reply.clone();
+        failing.set_rcode(Rcode::SERVFAIL);
+        let coded = judge(
+            failing,
+            Instant::now(),
+            forwarder.judging(None),
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(coded.failure, Some(Failure::Code));
+
+        let late = || Judging {
+            deadline: tokio::time::Instant::now(),
+            ..forwarder.judging(None)
+        };
+        let unknown = judge(reply.clone(), Instant::now(), late(), false, None).await;
+        assert_eq!(unknown.failure, Some(Failure::Unjudged(Unjudged::Unknown)));
+        let spent_late = judge(reply.clone(), Instant::now(), late(), true, None).await;
+        assert_eq!(spent_late.failure, Some(Failure::Spent));
+        assert!(spent_late.answer.spent);
+
+        let spent_share = || {
+            let spend = Arc::new(Spend::until(
+                tokio::time::Instant::now() + Duration::from_secs(10),
+            ));
+            spend.give_share(Spend::spent());
+            spend
+        };
+        let budget = judge(
+            reply.clone(),
+            Instant::now(),
+            forwarder.judging(None),
+            false,
+            Some(spent_share()),
+        )
+        .await;
+        assert_eq!(budget.failure, Some(Failure::Bogus));
+        let alone = judge(
+            reply,
+            Instant::now(),
+            forwarder.judging(None),
+            true,
+            Some(spent_share()),
+        )
+        .await;
+        assert_eq!(alone.failure, Some(Failure::Spent));
+        assert!(alone.answer.spent);
+
+        let (service, _) = signed_forwarding(|example| {
+            let mut signed = example.sign(vec![a_record("www.example")]);
+            signed[0] = Record {
+                rdata: RData::A([192, 0, 2, 99].into()),
+                ..signed[0].clone()
+            };
+            signed
+        })
+        .await;
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let reply = upstream_reply(&service, &request).await;
+        let bogus = forwarder
+            .judge(
+                reply,
+                Instant::now(),
+                &forwarder.judging(None),
+                false,
+                &request,
+                &policy,
+                None,
+                None,
+                &mut resolver::Path::off(),
+            )
+            .await;
+        assert_eq!(bogus.failure, Some(Failure::Bogus));
+    }
+
     /// An answer that fails validation fails a lookup of the flattening task, as it is SERVFAIL to
     /// a client, so its addresses never enter a flattened set. The same answer signed as it was
     /// answers.
@@ -29847,6 +31953,7 @@ mod tests {
                     },
                 ),
                 latency_alpha: 20,
+                concurrency: Concurrency::One,
             });
             let query = query_for(b"\x07example\x03com\x00", RecordType::A);
             let mut out = Vec::new();
@@ -34044,7 +36151,7 @@ mod tests {
             };
             let rebound = service.rebound(&request, &answer, &policy, forwarder);
             assert_eq!(
-                matches!(rebound, Rebound::Refused),
+                matches!(rebound, Rebound::Refused(_)),
                 refused,
                 "{shape}: {rebound:?}"
             );
@@ -44674,6 +46781,110 @@ mod tests {
                     inner.heard("www.lab.corp", RecordType::A) >= 1,
                     "the inner stub"
                 );
+            }
+
+            /// A forwarded reply whose chain question goes to a learned stub past its expire is
+            /// judged `Unjudged(StubExpired)`, SERVFAIL with code 22, with `alone` and without it:
+            /// only `Unknown` becomes `Spent` (review 7A-01). The fixture is the one of
+            /// `a_chain_question_to_an_expired_stub_answers_code_22`, judged through
+            /// `Forwarder::judge` on the ordinary route. Break: make every `Unjudged` with `alone`
+            /// `Spent`.
+            #[tokio::test]
+            async fn a_forwarded_reply_with_an_expired_stub_is_unjudged_with_alone_too() {
+                let root = Signed::around_now(".");
+                let (public, inner) = (Served::at(60), Served::at(62));
+                let corp = Signed::around_now("corp");
+                let lab = delegated(&corp, &inner, "lab.corp", &[&inner]);
+                let mut nested = signed_settings(
+                    &root,
+                    &public,
+                    &[("lab.corp", &[&inner])],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let primary: SocketAddr = "127.0.0.1:9".parse().unwrap();
+                let id = zone::ZoneId::new("corp").expect("an id");
+                let learned = zone::StubZone::new(
+                    id.clone(),
+                    name("corp"),
+                    true,
+                    zone::StubSource::Learned {
+                        primaries: vec![primary],
+                    },
+                )
+                .expect("a stub zone");
+                let mut all: Vec<zone::StubZone> = nested.stubs.iter().cloned().collect();
+                all.push(learned);
+                nested.stubs = Arc::new(zone::Stubs::new(all, &nested.zones).expect("stubs"));
+                let servers = zone::StubServers::read(
+                    &name("corp"),
+                    "corp. 300 IN NS dc1.corp.\ndc1.corp. 300 IN A 192.0.2.61\n",
+                )
+                .expect("servers");
+                let soa = dns_proto::Soa {
+                    mname: name("dc1.corp"),
+                    rname: name("admin.corp"),
+                    serial: 1,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86_400,
+                    minimum: 300,
+                };
+                let held = Arc::new(LearnedStubs::default());
+                let two_days = std::time::Duration::from_secs(2 * 86_400);
+                held.put(
+                    id,
+                    zone::LearnedStub::new(
+                        servers,
+                        std::time::SystemTime::now() - two_days,
+                        zone::StubTimers::of_soa(&soa),
+                        &[primary],
+                    ),
+                );
+                let service = DnsService::new()
+                    .with_learned_stubs(held)
+                    .built_with(nested);
+                let policy = service.policy.load_full();
+                let forwarder = Forwarder {
+                    validator: policy.settings.dnssec.clone(),
+                    ..forwarder_of(&policy.settings.forwarding, None)
+                };
+                let wire = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
+                let query = Message::parse(&wire).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.answers = lab.sign(vec![host_in("www", &lab.apex)]);
+                let request = Request::new(Question {
+                    name: name("www.lab.corp"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                });
+                for alone in [false, true] {
+                    let judged = forwarder
+                        .judge(
+                            reply.clone(),
+                            Instant::now(),
+                            &forwarder.judging(None),
+                            alone,
+                            &request,
+                            &policy,
+                            None,
+                            None,
+                            &mut resolver::Path::off(),
+                        )
+                        .await;
+                    assert_eq!(
+                        judged.failure,
+                        Some(Failure::Unjudged(Unjudged::StubExpired)),
+                        "alone {alone}"
+                    );
+                    assert_eq!(judged.answer.rcode, Rcode::SERVFAIL);
+                    assert_eq!(
+                        judged.answer.extended,
+                        [ExtendedError::new(InfoCode::NO_REACHABLE_AUTHORITY)],
+                        "alone {alone}"
+                    );
+                }
             }
 
             /// A forward on a server with no ordinary upstream has nobody to ask the DS question

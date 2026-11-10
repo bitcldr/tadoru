@@ -760,6 +760,24 @@ pub struct Charge {
     _bytes: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
+#[cfg(test)]
+impl Charge {
+    /// A charge of the place of the large bodies of `budgets` and `bytes` of its protected budget,
+    /// as the guard of a large body makes one, for a test of a task that holds it.
+    pub(crate) fn for_test(budgets: &Budgets, bytes: u32) -> Option<std::sync::Arc<Self>> {
+        let place = std::sync::Arc::clone(&budgets.large)
+            .try_acquire_owned()
+            .ok()?;
+        let bytes = std::sync::Arc::clone(&budgets.protected)
+            .try_acquire_many_owned(bytes)
+            .ok()?;
+        Some(std::sync::Arc::new(Self {
+            _place: place,
+            _bytes: Some(bytes),
+        }))
+    }
+}
+
 /// The limits of a body (`10-web-console/01-console-listener.md`, "The guards of every door").
 ///
 /// A `route_layer` inside [`role`], so a protected request reaches it only with its role proved. A

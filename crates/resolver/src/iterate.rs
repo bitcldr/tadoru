@@ -1802,7 +1802,8 @@ impl Iteration {
             ..asking.clone()
         };
         let mut hedge = self.hedge_for(&servers, walk, asking, query);
-        let mut lost: Option<Lost> = None;
+        // The members of the first exchange whose replies the walk did not read, in member order.
+        let mut lost: Vec<Lost> = Vec::new();
         // A server with no address that leads while servers with one follow it leads on an
         // explore turn. Its lookup gets one timeout, the price of exploring a slow server, so
         // the servers after it still have the rest of the deadline. Found by review.
@@ -1874,10 +1875,7 @@ impl Iteration {
                 // The retry at 1232 is the one exchange past the rule of one whole question per
                 // address below, and it can go to the half of a hedge that lost.
                 let retry = again == Some(address);
-                if let Some(gone) = lost
-                    .as_ref()
-                    .filter(|gone| gone.address == address && !retry)
-                {
+                if let Some(gone) = lost.iter().find(|gone| gone.address == address && !retry) {
                     tried = true;
                     if !gone.heard {
                         continue;
@@ -1915,10 +1913,10 @@ impl Iteration {
                 // rest of this loop reads, so `address` and `socket` name the server that sent it.
                 // The budget is asked again here, because a lookup before this can have spent
                 // the room for two. Found by review.
-                // Both halves of a hedge are steps: the one the walk reads here, and the other as
-                // `lose` found it, in the order they started.
-                let mut loser: Option<(Exchanged, Outcome)> = None;
-                let mut loser_first = false;
+                // Each member of a hedge is a step: the one the walk reads here, and each other as
+                // `lose` found it, in member order, which is the order they started.
+                let mut losers: Vec<(usize, Exchanged, Outcome)> = Vec::new();
+                let mut read_at = 0;
                 let mut no_sockets = None;
                 let (address, socket, exchange, took) = match hedge.take() {
                     Some(plan) if plan.lead == address && walk.permits(2).is_ok() => {
@@ -1932,12 +1930,16 @@ impl Iteration {
                         let raced = self
                             .race(walk, &sent, (address, socket), plan, until)
                             .await?;
-                        loser = raced.lost.as_ref().and_then(|lost| lost.step);
+                        losers = raced
+                            .lost
+                            .iter()
+                            .filter_map(|(member, lost)| {
+                                lost.step.map(|(step, outcome)| (*member, step, outcome))
+                            })
+                            .collect();
                         no_sockets = raced.no_sockets;
-                        // The second half won, so the half that lost is the lead, which started
-                        // first.
-                        loser_first = raced.address != address;
-                        lost = raced.lost;
+                        read_at = raced.read_at;
+                        lost = raced.lost.into_iter().map(|(_, lost)| lost).collect();
                         (raced.address, raced.socket, raced.exchange, raced.took)
                     }
                     _ => {
@@ -2008,9 +2010,11 @@ impl Iteration {
                 };
                 // The step of this exchange, recorded once what its reply was is known.
                 let step = Pending {
-                    step: Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took),
-                    loser,
-                    loser_first,
+                    read: (
+                        read_at,
+                        Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took),
+                    ),
+                    lost: losers,
                 };
                 match query {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.used),
@@ -2022,7 +2026,7 @@ impl Iteration {
                 // that got TC and then lost its stream lost no datagram, so it is not the one
                 // (review EF-C-001).
                 if again.is_none() && lost_large.is_none() {
-                    let gone = lost.as_ref().filter(|gone| gone.lost_large);
+                    let gone = lost.iter().find(|gone| gone.lost_large);
                     lost_large = match (exchange.lost_large, gone) {
                         (true, _) => Some((server.name, address)),
                         (false, Some(gone)) => Some((server.name, gone.address)),
@@ -2471,9 +2475,7 @@ impl Iteration {
             && let Some(other) = first.addresses.iter().copied().find(|address| {
                 address.is_ipv4() != lead.is_ipv4()
                     && self.health.latency(*address).is_none()
-                    && (query == Query::Shortened
-                        || !walk.asked(self.socket(*address), &asking.question))
-                    && has_datagram(walk, self.socket(*address), &asking.question)
+                    && admits(walk, self.socket(*address), &asking.question, query)
             })
         {
             return Some(Hedge {
@@ -2490,10 +2492,7 @@ impl Iteration {
         // Another address than the lead. Two NS names can share one, and two exchanges at once
         // to one address are one server asked twice. Found by review.
         let second = addresses.find(|address| {
-            *address != lead
-                && (query == Query::Shortened
-                    || !walk.asked(self.socket(*address), &asking.question))
-                && has_datagram(walk, self.socket(*address), &asking.question)
+            *address != lead && admits(walk, self.socket(*address), &asking.question, query)
         })?;
         Some(Hedge {
             lead,
@@ -2544,7 +2543,8 @@ impl Iteration {
             socket: lead_socket,
             exchange,
             took: started.elapsed(),
-            lost: None,
+            read_at: LEAD,
+            lost: Vec::new(),
             no_sockets: None,
         };
         // The race of two families starts both at once. A timer of zero fires on the next tick of
@@ -2626,7 +2626,8 @@ impl Iteration {
                     socket: lead_socket,
                     exchange,
                     took,
-                    lost: Some(lost),
+                    read_at: LEAD,
+                    lost: vec![(SECOND, lost)],
                     no_sockets,
                 });
             }
@@ -2644,7 +2645,8 @@ impl Iteration {
                     socket: second_socket,
                     exchange,
                     took,
-                    lost: Some(lost),
+                    read_at: SECOND,
+                    lost: vec![(LEAD, lost)],
                     no_sockets: None,
                 });
             }
@@ -3466,32 +3468,32 @@ struct Heard {
     arrived: std::time::Instant,
 }
 
-/// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and the
-/// half of a hedge that lost beside it, with what that half was.
-#[derive(Debug, Clone, Copy)]
+/// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and each
+/// member of a hedge that lost beside it, with what that member was. Each carries its place among
+/// the members, which is the order they started. An exchange outside a hedge is member 0 alone.
+#[derive(Debug, Clone)]
 struct Pending {
-    step: Option<Exchanged>,
-    loser: Option<(Exchanged, Outcome)>,
-    /// Whether the half that lost started first: the lead, which the second half beat.
-    loser_first: bool,
+    read: (usize, Option<Exchanged>),
+    /// In member order.
+    lost: Vec<(usize, Exchanged, Outcome)>,
 }
 
 impl Pending {
-    /// Record the steps in the order they started, the exchange as `outcome`.
+    /// Record the steps in member order, which is the order they started, the exchange as
+    /// `outcome`.
     fn record(self, walk: &mut Walk, zone: &Name<'_>, asking: &Request<'_>, outcome: Outcome) {
-        let loser = |walk: &mut Walk| {
-            if let Some((step, outcome)) = self.loser {
+        let (read_at, read) = self.read;
+        let mut read = read.map(|step| (step, outcome));
+        for (member, step, lost) in self.lost {
+            if member > read_at
+                && let Some((step, outcome)) = read.take()
+            {
                 step.record(walk, zone, asking, outcome);
             }
-        };
-        if self.loser_first {
-            loser(walk);
+            step.record(walk, zone, asking, lost);
         }
-        if let Some(step) = self.step {
+        if let Some((step, outcome)) = read {
             step.record(walk, zone, asking, outcome);
-        }
-        if !self.loser_first {
-            loser(walk);
         }
     }
 }
@@ -3589,7 +3591,11 @@ struct Raced {
     socket: SocketAddr,
     exchange: Exchange,
     took: Duration,
-    lost: Option<Lost>,
+    /// The place of the member read among the members: [`LEAD`] or [`SECOND`].
+    read_at: usize,
+    /// The members whose replies the walk does not read, each with its place among the members,
+    /// in member order.
+    lost: Vec<(usize, Lost)>,
     /// The socket budget, where the half that lost found it full and the half read said nothing
     /// useful: the walk ends with this server's own limit, after it records both halves.
     no_sockets: Option<usize>,
@@ -3652,6 +3658,20 @@ fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '
         Step::StopShortening(_) => sent.query == Query::Shortened,
         _ => true,
     }
+}
+
+/// The place of the lead among the members of a hedge, which starts first.
+const LEAD: usize = 0;
+
+/// The place of the second member of a hedge, which starts after the lead.
+const SECOND: usize = 1;
+
+/// Whether the address at `socket` can be a member of the first exchange of `question` with a zone
+/// in `walk`: a whole question goes once to each address, and the address needs a datagram left
+/// ([`has_datagram`]). The one rule for each member that the hedge sends beside its lead.
+fn admits(walk: &Walk, socket: SocketAddr, question: &Question<'_>, query: Query) -> bool {
+    (query == Query::Shortened || !walk.asked(socket, question))
+        && has_datagram(walk, socket, question)
 }
 
 /// Whether `socket` may still receive a datagram of `question` in `walk`. A hedge to an address with
@@ -3931,6 +3951,77 @@ mod tests {
         Name::from_text(text).expect("a name this test wrote")
     }
 
+    /// The steps of the members of one exchange go into the path in member order, which is the
+    /// order they started, wherever the member read sits among them, and a read that sent nothing
+    /// leaves no step. Breaks: record the read first. Record the members in reverse. Record the
+    /// read after every member that lost.
+    #[test]
+    fn the_steps_of_an_exchange_go_in_member_order() {
+        let server = |last: u8| SocketAddr::from((Ipv4Addr::new(192, 0, 2, last), 53));
+        let exchanged = |last: u8| Exchanged {
+            server: server(last),
+            protocol: UpstreamProtocol::Udp,
+            queries: 1,
+            elapsed: Duration::from_millis(5),
+        };
+        let asking = Request::new(Question {
+            name: name("www.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let recorded = |pending: Pending| {
+            let mut walk = Walk::new(Limits::default()).tracing(Path::new());
+            pending.record(&mut walk, &name("example.com"), &asking, Outcome::Answer);
+            walk.take_path()
+                .steps()
+                .iter()
+                .map(|step| (step.server, step.outcome))
+                .collect::<Vec<_>>()
+        };
+        let members = [0, 1, 2];
+        for read_at in members {
+            let lost = members
+                .iter()
+                .filter(|member| **member != read_at)
+                .map(|member| (*member, exchanged(10 + *member as u8), Outcome::Lost))
+                .collect();
+            let steps = recorded(Pending {
+                read: (read_at, Some(exchanged(10 + read_at as u8))),
+                lost,
+            });
+            let outcome = |member: usize| match member == read_at {
+                true => Outcome::Answer,
+                false => Outcome::Lost,
+            };
+            assert_eq!(
+                steps,
+                vec![
+                    (server(10), outcome(0)),
+                    (server(11), outcome(1)),
+                    (server(12), outcome(2)),
+                ],
+                "read at {read_at}"
+            );
+        }
+        let steps = recorded(Pending {
+            read: (1, None),
+            lost: vec![
+                (0, exchanged(10), Outcome::Lost),
+                (2, exchanged(12), Outcome::Timeout),
+            ],
+        });
+        assert_eq!(
+            steps,
+            vec![(server(10), Outcome::Lost), (server(12), Outcome::Timeout)]
+        );
+        // Outside a hedge the exchange is member 0 alone.
+        let steps = recorded(Pending {
+            read: (0, Some(exchanged(10))),
+            lost: Vec::new(),
+        });
+        assert_eq!(steps, vec![(server(10), Outcome::Answer)]);
+    }
+
     /// The walk's reply carries the proof of a denial: the SOA and its signatures, then each NSEC
     /// set and its signatures, so the cache and a client that set DO get them.
     #[test]
@@ -4070,7 +4161,7 @@ mod tests {
         /// from one table.
         async fn serve(table: Box<Table>) -> Self {
             let table: Arc<Table> = Arc::from(table);
-            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let (socket, listener) = crate::scripted::one_port().await;
             let address = socket.local_addr().unwrap();
             let queries = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&queries);
@@ -4094,35 +4185,31 @@ mod tests {
                 }
             });
             let counted = Arc::clone(&queries);
-            let tcp = match tokio::net::TcpListener::bind(address).await {
-                Ok(listener) => tokio::spawn(async move {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    while let Ok((mut stream, _)) = listener.accept().await {
-                        let mut prefix = [0u8; 2];
-                        if stream.read_exact(&mut prefix).await.is_err() {
-                            continue;
-                        }
-                        let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
-                        if stream.read_exact(&mut body).await.is_err() {
-                            continue;
-                        }
-                        let Ok(query) = Message::parse(&body) else {
-                            continue;
-                        };
-                        counted.fetch_add(1, Ordering::SeqCst);
-                        let Some(reply) = table(&query) else {
-                            continue;
-                        };
-                        let mut wire = Vec::new();
-                        reply.write(&mut wire).unwrap();
-                        let mut framed = u16::try_from(wire.len()).unwrap().to_be_bytes().to_vec();
-                        framed.extend_from_slice(&wire);
-                        let _ = stream.write_all(&framed).await;
+            let tcp = tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut prefix = [0u8; 2];
+                    if stream.read_exact(&mut prefix).await.is_err() {
+                        continue;
                     }
-                }),
-                // Another process holds the port for TCP. The tests that need TCP say so.
-                Err(_) => tokio::spawn(async {}),
-            };
+                    let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                    if stream.read_exact(&mut body).await.is_err() {
+                        continue;
+                    }
+                    let Ok(query) = Message::parse(&body) else {
+                        continue;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let Some(reply) = table(&query) else {
+                        continue;
+                    };
+                    let mut wire = Vec::new();
+                    reply.write(&mut wire).unwrap();
+                    let mut framed = u16::try_from(wire.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&wire);
+                    let _ = stream.write_all(&framed).await;
+                }
+            });
             Self {
                 socket: address,
                 queries,

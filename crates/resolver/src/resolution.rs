@@ -12,7 +12,10 @@
 //!
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
+mod race;
 mod schedule;
+
+pub use race::{Candidate, Entrant, Race};
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -572,7 +575,7 @@ impl Resolution {
                 Begin::Stop => break,
             };
             let exchange = attempt.send().await;
-            match schedule.end(&attempt, exchange, path) {
+            match schedule.end(&attempt, exchange, &[], path) {
                 Verdict::Answer(answer) => return Ok(answer),
                 Verdict::Failed => {}
                 Verdict::Ends(error) | Verdict::NoSocket(error) => return Err(error),
@@ -1890,9 +1893,8 @@ pub(crate) mod tests {
     async fn a_truncated_reply_then_a_stalled_stream_stays_inside_the_deadline() {
         // One port serving both. UDP answers TC after a delay; TCP accepts and
         // never replies.
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (datagram, listener) = crate::scripted::one_port().await;
         let shared = datagram.local_addr().unwrap();
-        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
         tokio::spawn(async move {
             // Accept and hold, so the stream stalls rather than refusing.
             let mut held = Vec::new();
@@ -2251,7 +2253,7 @@ pub(crate) mod tests {
     async fn a_stream_after_a_truncated_datagram_costs_one_query_of_each_transport() {
         // One port for both, because UDP and TCP port numbers are separate namespaces. That is
         // what a real server looks like.
-        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let (datagram, listener) = crate::scripted::one_port().await;
         let shared = datagram.local_addr().unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&asked);
@@ -2270,7 +2272,6 @@ pub(crate) mod tests {
         });
         // The stream side refuses, so the resolution keeps retrying rather than stopping at an
         // answer. SERVFAIL is a reply, so it is what the caller gets in the end.
-        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
         let streams = Arc::new(AtomicUsize::new(0));
         let streamed = Arc::clone(&streams);
         tokio::spawn(async move {

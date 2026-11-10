@@ -161,7 +161,7 @@ fn entry_of(list: &KnownList, sources: &[config::blocking::Source]) -> CatalogEn
         (status = 500, body = crate::problem::Problem, content_type = "application/problem+json", description = "Reading the store failed"),
     ),
 )]
-pub(crate) async fn read(
+pub(crate) async fn read_catalog(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
