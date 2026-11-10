@@ -4864,11 +4864,24 @@ export type SourceReport = {
      * How often this source is read, in minutes.
      *
      * The interval the last pass decided on, which is the source's own number, or the file's
-     * shortened by what the publisher declares. Not the time left before the next read, and not the
-     * half minute a source that did not answer is tried again on.
+     * shortened by what the publisher declares. Not the time left before the next read, which
+     * `next_at` gives, and not the half minute a source that did not answer is tried again on.
      */
     interval_minutes?: number | null;
     last_attempt?: null | LastAttempt;
+    /**
+     * When the timer reads this source next, in seconds since the epoch. An estimate.
+     *
+     * The interval, a tenth longer at most by the jitter, or the half minute after a host that did
+     * not answer. Absent until the timer first reads the source after a start, while the source is
+     * due now, and at once after a change of its address, its list file, its compile settings or
+     * the limits of its gate. A change of `refresh_hours` or `min_refresh_minutes` leaves it, and
+     * the new interval counts from the read after it. A refresh that somebody asks for does not
+     * move it. It is the clock of this server when the answer is made, plus the time left before
+     * the read, so it follows a step of the clock and is never in the past while the read is
+     * ahead.
+     */
+    next_at?: number | null;
     /**
      * Where it reads from now: the URL, or the path inside the config root.
      */

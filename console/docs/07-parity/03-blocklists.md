@@ -4,8 +4,8 @@ This file adds the list functions of server feature 11.02 to the Blocklists page
 the Blocking settings page and the top bar. The source writes of server feature 10.05 came first.
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
-adds. Server 11.02 tasks 1 to 5 are on the server main now. Tasks 0, 1 and 2 of this file are done,
-and task 5a can be built now. Each other task names the server task that it waits for. ADR-069 gives the
+adds. Server 11.02 tasks 1 to 13 are on the server main, apart from 10c and 12b. Tasks 0, 1, 2, 3,
+5a, 8 and 9 of this file are done. Each other task names the server task that it waits for. ADR-069 gives the
 rules of the three writes that use their own routes after a review in the drawer. ADR-070 gives the
 form of the picker of a catalog. "Decisions" at the end holds what the maintainer decided.
 
@@ -43,7 +43,7 @@ form of the picker of a catalog. "Decisions" at the end holds what the maintaine
 | 4 and 5           | `action` of a source, and `action` of each `SourceReport`     | Yes (`b6dc7bf9c`)  |
 | 7                 | `enabled` and `in_force` of the state route and of the health | Yes (`07ba841fc`)  |
 | 8                 | The key `enabled` of `blocking.toml`                          | Yes (`22fc8f279`)  |
-| 13                | `next_at` of each `SourceReport`                              | No                 |
+| 13                | `next_at` of each `SourceReport`                              | Yes (`81e3e930b`)  |
 | 14 and 15         | `GET /api/blocking/catalog`                                   | No                 |
 | 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | No                 |
 | 19                | `accept` of the upload, and `409 list-shrinks`                | No                 |
@@ -88,15 +88,19 @@ sends it through `call` of `lib/api/client.ts`.
 - `min_rules` counts the rules of the action: block rules for a block source, and allow rules for an
   allow source.
 
-### The time of the next read (11.02 task 13)
+### The time of the next read (11.02 task 13, on the server main)
 
 - `SourceReport` gains `next_at`, in seconds since 1970. It is an estimate that holds the jitter of
-  the interval, up to a tenth longer.
-- `next_at` is absent before the first pass over the source, and where the source is due now. It
-  also hides at once after a change of the address, the file or the limits of a source.
+  the interval, up to a tenth longer. The server makes it from its clock when it answers, plus the
+  time left, so it is never in the past while the read is ahead.
+- `next_at` is absent before the timer first reads the source after a start, and while the source
+  is due now, so also while the timer's own pass over it runs. It also goes at once after a change of the
+  address, the list file, the compile settings or the limits of the gate of a source, and where no
+  refresher runs. A change of `refresh_hours` or `min_refresh_minutes` leaves it.
 - A refresh that the user asks for does not move it. A source whose host did not answer shows the
   half minute of its retry.
-- `POST /api/blocking/refresh` gives it in `report` too.
+- `POST /api/blocking/sources/{id}/refresh` gives it in its row, and `POST /api/blocking/refresh` in
+  `report`.
 
 ### The catalog (11.02 tasks 14 and 15)
 
@@ -1013,7 +1017,7 @@ The manual names each control by these words.
 
 ## Tasks
 
-Tasks 0, 1, 2, 5a, 8 and 9 are done. Each other task waits for the server task that it names, and
+Tasks 0, 1, 2, 3, 5a, 8 and 9 are done. Each other task waits for the server task that it names, and
 lands after the commit of that server task is on the server main. Each task that
 changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
@@ -1077,12 +1081,27 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     `zones.file.chosen` to `forms.file.choose` and `forms.file.chosen`, in the table of
     `01-foundation/04-feedback.md`. `fileProblem(error, file, lang)` of `features/zones/import.ts`
     gives the words of a zone file.
-- [ ] 3. The column "Next read" (11.02 task 13). About 150 lines.
+- [x] 3. The column "Next read" (11.02 task 13). About 150 lines.
   - `nextReadOf`, `showsNextRead(spec)`, the column, its tip, and its line at 360 px.
   - Update `manual/blocklists.md`. Remove the rest of the row of the next refresh.
   - Tests of `view.test.ts`, inside `withZone("America/New_York", ...)`: a time, an absent time, a
     time in the past, and a row with no report. `showsNextRead` with and without `next_at` in
     `SourceReport`.
+  - As built: lane C33 regenerated `lib/api/gen/` and the fixture from server main `81e3e930b`,
+    which adds only `next_at` and a new description of `interval_minutes`.
+    `nextReadOf(source, nowMs, receivedAtMs)` takes the report or null, and gives the time as a
+    string, the phrase `blocklists.nextReadSoon`, or null for a row with no report. A time is
+    "Soon" only where it passed while the page was open: after the answer came (`receivedAtMs`, the
+    `dataUpdatedAt` of the query of the reports) and at `nowMs` or before. A time that was already
+    behind the browser clock when the answer came shows as a time, because the two clocks can
+    differ. The table reads `showsNextRead` from `useApi`. `BlocklistTable` takes `receivedAt` and
+    gives it to the cells through a context, not through the columns. Each cell sets one timer to
+    the time of its read, with the wait of `nextReadWait`, at most 2^31 - 1 ms, and none once the
+    time has passed. Columns that change with a read or a clock would make TanStack Table mount
+    each cell again and close its open tip. At 360 px, the cell takes a line of its own
+    (`max-md:basis-full`), a row with no report has no such line (`max-md:empty:hidden`), and its
+    `PhoneLabel` opens the tip of the header. `tests/components/phone-label.test.ts` lists
+    `blocklists.nextRead`, and `LANDED` of `parity-words.test.ts` holds task 3.
 - [ ] 4. "Add a known list" (11.02 task 15, and task 3a of `02-forwarders.md` for `onBack`). About
       400 lines.
   - `catalogQuery`, `keys.blockingCatalog`, `features/blocklists/catalog.ts`, the picker, and the

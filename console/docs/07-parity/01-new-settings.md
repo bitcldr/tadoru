@@ -114,7 +114,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | The refusal of every public address in `api_trust`, `http_trust` and `proxy_protocol_from`                                       | 5b           | Yes            |
 | 11.06          | `edns_answer_payload`, `edns_upstream_payload`                                                                                   | 8, 9         | Yes            |
 | 11.06          | The fallback to a smaller `edns_upstream_payload` after a timeout, and new help                                                  | 9b, 9c, 9d   | Yes            |
-| 11.06          | The fallback of `edns_upstream_payload` for a learned stub, across questions, and for an alias chain across routes               | 9e, 9f, 9g   | No             |
+| 11.06          | The fallback of `edns_upstream_payload` for a learned stub, across questions, and for an alias chain across routes               | 9e, 9f, 9g   | Yes            |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | Yes            |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | Yes            |
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | No             |
@@ -625,7 +625,9 @@ the setting in `tadoru/manual/configuration.md`. Each help holds at least these 
   fragment attack forge one. `edns_upstream_payload` also acts on the check of a DNS-01 challenge
   of ACME. Since server 11.06 tasks 9b, 9c and 9d, a query over UDP above 1232 that gets no answer
   makes the later queries over UDP of the question offer 1232, and the check of its DNSSEC
-  signatures too. The server does not try 512.
+  signatures too. The server does not try 512. Since tasks 9e, 9f and 9g, where the deadline does
+  not cut the wait of that query short, the server remembers the upstream server for one minute,
+  and each question in that minute offers it 1232 from its first query.
 - `denial_without_soa_ttl`: a denial with no SOA record says nothing about how long it holds. 0
   keeps none. Two resolvers that forward to each other can pass one denial back and forth, so such
   a pair keeps 0. The cache never serves it stale.
@@ -886,10 +888,33 @@ Server feature 11.06:
     refresh of a learned stub and the rest of an alias chain that leaves a route of "Forwarding by
     name" under validation (ADR-179 of the server). The OpenAPI description of the field did not
     change, so the fixture and `lib/api/gen/` stay those of server 5b893401.
-- [ ] 8e. The help of `edns_upstream_payload` and its part of `manual/settings.md`, after 11.06
+- [x] 8e. The help of `edns_upstream_payload` and its part of `manual/settings.md`, after 11.06
       tasks 9e, 9f and 9g: the refresh of a learned stub, the memory across questions and the
       rest of an alias chain across routes. No words table holds a help, so the test of the words
       stays as it is.
+  - As built: the help and the manual follow `tadoru/manual/configuration.md` of server c0f64eff.
+    Where "Deadline of a resolution" does not cut the wait of a lost query short, the server
+    remembers the upstream server for one minute, and each question in that minute offers it 1232
+    at once, so a chance loss costs up to a minute of large answers over TCP. Above 1232, the only
+    server of a zone that does not answer no longer makes each question wait the whole deadline:
+    the first question can, and the zone stays unmarked. The next question within the minute asks
+    at 1232 at once, and where the deadline does not cut that wait short, the zone is marked as
+    failing for about a minute. The fallback still reaches the DNSSEC check of the question. The
+    check of a DNS-01 challenge starts at the setting each time. To stay as long as the help of 8d,
+    so that it opens above its button at 360 px, the help no longer names the same server and the
+    next one, the cut answer that comes over TCP after the fallback, the rest of the deadline that
+    the query at 1232 and the query over TCP need, or the mark of such a zone after one wait at
+    1232 or less. The manual keeps all four. The manual alone gives the address and port of the
+    memory, its ends (a change of the setting, a restart, and a UDP answer larger than one packet
+    of 1500 bytes), that the memory is about the server and not the way, the cost of a chance loss
+    where TCP does not finish, that the deadline cuts the second wait with the default waits, the
+    cut wait that never marks a zone, the refresh of a learned stub (three tries, and a try after
+    a lost one offers 1232), and the part of an alias chain on another route. That part offers
+    1232 after a fallback only where the chain starts on a route that forwards, and a chain out of
+    a stub zone or a zone of this server starts at the setting on each next route. The manual also
+    gives the two metrics: `dns_upstream_payload_fallbacks_total`, once per question and once per
+    probe of an upstream at rest, and `dns_upstream_payload_marks_total`. The OpenAPI description
+    of the field did not change, so the fixture and `lib/api/gen/` stay those of server 66e0ad28.
 - [ ] 9. The new help of the six listen lists, after 11.06 tasks 13 and 14. About 60 lines. Tests:
   - `tests/lib/drafts/rules.test.ts`: the restart mark of `listen` from the fixture
 - [ ] 10. The three settings of the rate limits, after 11.06 tasks 15, 16 and 17, with `inherits`

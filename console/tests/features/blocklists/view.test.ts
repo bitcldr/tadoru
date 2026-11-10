@@ -12,17 +12,22 @@ import {
   intervalPhrase,
   isNotRunning,
   lastReadTime,
+  LONGEST_WAIT_MS,
+  nextReadOf,
+  nextReadWait,
   passPhrase,
   rowLabels,
   rowLines,
   ruleParts,
   settingOffShown,
+  showsNextRead,
   stateInfoKey,
   stateOf,
   totalsOf,
   unreadParts,
 } from "../../../features/blocklists/view.ts"
-import { laterWord, withZone } from "../../helpers.ts"
+import { SECOND_MS } from "../../../lib/hours.ts"
+import { laterWord, readFixture, withZone } from "../../helpers.ts"
 
 type Unread = NonNullable<SourceReport["serving"]>["counts"]["unread"]
 type Counts = NonNullable<SourceReport["serving"]>["counts"]
@@ -467,4 +472,88 @@ test("settingOffShown is true for enabled false alone", () => {
   assert.equal(settingOffShown({ enabled: true }), false)
   assert.equal(settingOffShown({}), false)
   assert.equal(settingOffShown({ enabled: null }), false)
+})
+
+// 2026-10-19 09:47:30 UTC, which is 05:47:30 on 10-19 in New York. AT, when
+// the answer came and the clock of the page, is eight hours before it.
+const NEXT = 1_792_403_250
+const NEXT_MS = NEXT * SECOND_MS
+const AT_MS = AT * SECOND_MS
+
+const SOON = { key: "blocklists.nextReadSoon", values: {} }
+
+test("nextReadOf gives the time of the next read in the zone of the browser", () => {
+  withZone("America/New_York", () => {
+    assert.equal(nextReadOf(source({ next_at: NEXT }), AT_MS, AT_MS), "10-19 05:47:30")
+  })
+  withZone("UTC", () => {
+    assert.equal(nextReadOf(source({ next_at: NEXT }), AT_MS, AT_MS), "10-19 09:47:30")
+  })
+})
+
+test("nextReadOf gives Soon where the server gives no time", () => {
+  withZone("America/New_York", () => {
+    assert.deepEqual(nextReadOf(source(), AT_MS, AT_MS), SOON)
+    assert.deepEqual(nextReadOf(source({ next_at: null }), AT_MS, AT_MS), SOON)
+  })
+})
+
+test("nextReadOf gives Soon for a time that passed while the page was open, and for a time that is now", () => {
+  withZone("America/New_York", () => {
+    assert.deepEqual(nextReadOf(source({ next_at: NEXT }), NEXT_MS + 1, AT_MS), SOON)
+    assert.deepEqual(nextReadOf(source({ next_at: NEXT }), NEXT_MS, AT_MS), SOON)
+    assert.equal(nextReadOf(source({ next_at: NEXT }), NEXT_MS - 1, AT_MS), "10-19 05:47:30")
+  })
+})
+
+// The clock of the browser can be ahead of the clock of the server. A time
+// that was behind the browser clock when the answer came did not pass while
+// the page was open, so it shows as it is.
+test("nextReadOf gives the time where it was behind the browser clock when the answer came", () => {
+  withZone("America/New_York", () => {
+    assert.equal(nextReadOf(source({ next_at: NEXT }), NEXT_MS + 60_000, NEXT_MS + 1), "10-19 05:47:30")
+    assert.equal(nextReadOf(source({ next_at: NEXT }), NEXT_MS + 60_000, NEXT_MS), "10-19 05:47:30")
+  })
+})
+
+test("nextReadOf gives nothing for a row with no report", () => {
+  withZone("America/New_York", () => {
+    assert.equal(nextReadOf(null, AT_MS, AT_MS), null)
+  })
+})
+
+test("nextReadWait waits until the time of the next read", () => {
+  assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, AT_MS, AT_MS), NEXT_MS - AT_MS)
+  assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, AT_MS, NEXT_MS - 5), 5)
+})
+
+// The clock of the cell is behind the deadline, but the clock of the browser
+// passed it, so the cell reads the clock at once and turns to Soon.
+test("nextReadWait gives 0 for a time that the browser clock passed before the cell saw it", () => {
+  assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, AT_MS, NEXT_MS + 10), 0)
+})
+
+test("nextReadWait waits at most the longest wait of a timer", () => {
+  const far = AT + 60 * 24 * 60 * 60
+  assert.equal(nextReadWait(source({ next_at: far }), AT_MS, AT_MS, AT_MS), LONGEST_WAIT_MS)
+  assert.equal(LONGEST_WAIT_MS, 2_147_483_647)
+})
+
+test("nextReadWait runs no timer where nothing can change", () => {
+  assert.equal(nextReadWait(null, AT_MS, AT_MS, AT_MS), null)
+  assert.equal(nextReadWait(source(), AT_MS, AT_MS, AT_MS), null)
+  // The time passed: the cell says Soon, and stays so until the next read.
+  assert.equal(nextReadWait(source({ next_at: NEXT }), NEXT_MS, AT_MS, NEXT_MS), null)
+  // The time was behind the browser clock when the answer came, also where
+  // the clock of the cell is older than the answer.
+  assert.equal(nextReadWait(source({ next_at: NEXT }), NEXT_MS + 1, NEXT_MS + 1, NEXT_MS + 1), null)
+  assert.equal(nextReadWait(source({ next_at: NEXT }), AT_MS, NEXT_MS + 1, NEXT_MS + 1), null)
+})
+
+test("showsNextRead follows next_at in SourceReport", () => {
+  assert.equal(showsNextRead(readFixture()), true)
+  const older = readFixture()
+  const report = older.components?.schemas?.SourceReport as { properties: Record<string, unknown> }
+  delete report.properties.next_at
+  assert.equal(showsNextRead(older), false)
 })

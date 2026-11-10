@@ -408,22 +408,45 @@ its DNSSEC signatures asks. A larger answer then arrives cut, and the server ask
 
 So the question costs one wait, such as the 2000 milliseconds of "Wait for one upstream". It gets
 its answer if the rest of "Deadline of a resolution" holds a query at 1232 and the query over TCP
-after it. If the only server of a zone does not answer at all, each question to that zone waits
-the whole "Deadline of a resolution". The deadline cuts the query again at 1232, so the server does
-not mark the zone as failing. This happens only with a setting above 1232.
+after it.
+
+If "Deadline of a resolution" does not cut that wait short, the server also remembers the upstream
+server, by its address and port, for one minute. Each question in that minute, from every device,
+offers that server at most 1232 bytes from its first query over UDP, so it does not wait again. The
+memory ends after its minute, at a change of "Largest upstream answer", and at a restart. A change
+of other settings keeps it. It ends at once when that server sends an answer over UDP that one
+packet of 1500 bytes cannot carry: more than 1472 bytes from an IPv4 address, or more than 1452
+from an IPv6 address.
+
+So a chance loss costs up to a minute of queries at 1232 to that server. A large answer from it
+then needs TCP, and if TCP does not finish inside the deadline, the question fails. The memory is
+about the server, not about the way to it, so a node with more than one outgoing address uses one
+memory for all of them.
+
+If the only server of a zone does not answer at all, the first question waits at the setting, and
+then asks once more at 1232. With the default waits, the deadline cuts that second wait, so the
+server does not mark the zone as failing. A second question within the minute asks at 1232 at once.
+If the deadline does not cut that wait short, the server marks the zone as failing, and later
+questions to the zone fail at once for about a minute. A wait that the deadline cuts never marks a
+zone. With a setting of 1232 or less, one wait with no answer marks the zone as failing.
 
 If the way loses even 1232 bytes, the question fails, because the server does not try 512.
 Queries over TCP and the encrypted transports keep the setting, because a stream is not cut into
-fragments, and a setting below 1232 stays as it is. The next question starts at the setting again.
-These start at the setting each time too:
+fragments, and a setting below 1232 stays as it is. Three cases have their own rule:
 
-- The check of a DNS-01 challenge.
-- The refresh of a stub zone that learns its servers.
-- The rest of an alias chain that goes to other upstreams. An alias chain is a name that points to
-  another name, which can point to a third. The case is a name of "Forwarding by name" whose
-  resolver answers only with an alias, while "Check DNSSEC signatures" is on. If the forwarders
-  answer the target of the alias, the server asks them for it, and that query starts at the
-  setting.
+- The check of a DNS-01 challenge asks one query at a time, and each check starts at the setting.
+- The refresh of a stub zone that learns its servers asks each of its questions up to three times.
+  A try after a lost one offers 1232.
+- An alias chain is a name that points to another name, which can point to a third. While "Check
+  DNSSEC signatures" is on, a chain that starts on a route that forwards can lead to another route,
+  such as a name of "Forwarding by name" or a stub zone. If the question already fell back to 1232,
+  the part on that route offers 1232 too. A chain that starts in a stub zone or in a zone of this
+  server starts at the setting again on each next route.
+
+The metric `dns_upstream_payload_fallbacks_total` counts each start of the fallback to 1232: once
+per question, and once per probe. A probe is a query of its own that the server sends to an upstream
+that it stopped asking for a while. The metric `dns_upstream_payload_marks_total` counts each time
+the server remembers an upstream server. Neither says if a later query was sent or answered.
 
 Raise "Largest upstream answer" only where you know the way to the upstream carries it.
 

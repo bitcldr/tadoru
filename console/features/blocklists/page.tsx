@@ -182,6 +182,7 @@ export function Blocklists() {
     body = (
       <BlocklistTable
         rows={rows}
+        receivedAt={query.dataUpdatedAt}
         stateKnown={sources !== null}
         refusal={state.refusal}
         busy={rowRunning}

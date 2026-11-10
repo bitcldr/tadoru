@@ -6,7 +6,9 @@
 // gives keys of common.json and no English. The server gives each time in
 // seconds since the Unix epoch.
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
+import { hasField } from "../../lib/api/capabilities.ts"
 import type { Result } from "../../lib/api/client.ts"
+import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { BlockingSettings } from "../../lib/api/settings.ts"
 import { formatDayClock } from "../../lib/format.ts"
@@ -115,6 +117,55 @@ export function attemptOf(last: LastAttempt | null | undefined): Phrase {
 // The time of the last pass, "10-18 21:40:12", in the zone of the browser.
 export function lastReadTime(last: LastAttempt | null | undefined): string | null {
   return last ? formatDayClock(last.at * SECOND_MS) : null
+}
+
+// The column "Next read" shows only where the server gives `next_at`, from
+// server 11.02 task 13 on. So an older server shows no column, and no row
+// reads "Soon". The design is in docs/07-parity/03-blocklists.md, "The
+// column Next read".
+export function showsNextRead(spec: OpenApiDocument): boolean {
+  return hasField(spec, "SourceReport", "next_at")
+}
+
+// The longest wait that setTimeout keeps, 2^31 - 1 ms, about 24.8 days. A
+// longer wait fires at once.
+export const LONGEST_WAIT_MS = 2 ** 31 - 1
+
+// When the timer of the server reads the list next, "10-19 05:47:30", in the
+// zone of the browser. With no time, the server reads the list at its next
+// chance, so the row says "Soon". So does a time that passed while the page
+// was open: after the answer came (`receivedAtMs`) and by the clock of the
+// cell (`nowMs`). The page does not poll, so it gets the new time at its next
+// read. A time that was already behind the clock of the browser when the
+// answer came shows as it is, because the clock of the browser and the clock
+// of the server can differ. A row with no report gives null, because its
+// state says why.
+export function nextReadOf(source: SourceReport | null, nowMs: number, receivedAtMs: number): Phrase | string | null {
+  if (source === null) return null
+  const at = source.next_at
+  if (typeof at !== "number") return { key: "blocklists.nextReadSoon", values: {} }
+  const atMs = at * SECOND_MS
+  if (receivedAtMs < atMs && atMs <= nowMs) return { key: "blocklists.nextReadSoon", values: {} }
+  return formatDayClock(atMs)
+}
+
+// How long the cell of "Next read" waits before it reads the clock again:
+// until the time of the next read, when the time turns to "Soon", and at
+// most LONGEST_WAIT_MS. `clockMs` is the clock of the browser now. Null
+// where nothing can change, so no timer runs: a row with no time, a time
+// that was behind the browser clock when the answer came, and a time that
+// the cell already passed (`nowMs`).
+export function nextReadWait(
+  source: SourceReport | null,
+  nowMs: number,
+  receivedAtMs: number,
+  clockMs: number,
+): number | null {
+  const at = source?.next_at
+  if (typeof at !== "number") return null
+  const atMs = at * SECOND_MS
+  if (atMs <= receivedAtMs || atMs <= nowMs) return null
+  return Math.min(Math.max(atMs - clockMs, 0), LONGEST_WAIT_MS)
 }
 
 // "The copy of 10-18 21:40:12": the time of the body that the source serves.
