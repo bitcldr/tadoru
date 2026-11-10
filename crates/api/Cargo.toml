@@ -11,6 +11,9 @@ description = "The management API: HTTP over a Unix socket, and the TLS handshak
 # Serve the files of the pinned console on a door of `console_listen`. Off by default, so a plain
 # build needs no unpacked console (`10-web-console/01-console-listener.md`).
 console = ["dep:console-files", "console-files/embed"]
+# The hooks of the ring of the log, which the tests of `tadoru` hold and watch. A debug build only:
+# a release build has none of them, with this feature or without.
+test-support = []
 
 [dependencies]
 # The table of console files and the lookup of a path. A pure crate, so this adds no IO.

@@ -289,6 +289,36 @@ on it already, so no edge is new. The formats and the threads of the sinks stay 
 - The ring holds what the log writes: the lines that `log_level` and `TADORU_LOG` let through. It
   keeps no quieter level than the log. A restart empties it.
 
+As built in task 7a (`api/src/logs.rs`, decision 459, review LR-P):
+
+- The ring keeps 256 KiB of its 4 MiB free for the backlog. An eviction leaves the lines of the
+  ring at 3.75 MiB at most, and the backlog takes what is left of the 4 MiB, in 256 lines at most.
+  The room is free once the writer drains the backlog. A second reader that takes the lock before
+  that finds the backlog still full.
+- A line costs the octets of the allocation that the ring keeps and the length of its target. A
+  shared line counts its whole capacity, because the allocation is what the ring pins. A copy is a
+  boxed slice of exactly its length, so its cost is known before it is made (review LR-7A-001).
+  A buffer past 64 KiB is copied even where its octets fit, so the ring never pins it.
+- Every line follows one protocol: its cost is predicted with no allocation, then the writer tries
+  the lock, drains the backlog, evicts, reserves the octets, and only then makes the copy of a long
+  line and publishes it. So no copy exists before its room.
+- A line gets its `seq` as the ring or the backlog takes it. A line that the backlog had no room for
+  gets none, so the seqs of the ring have no hole, and a backlog line enters only after the newest
+  seq of the ring.
+- A panic in the middle of a change leaves the counts of octets above what the ring holds, never
+  below. A poisoned lock, and the close of the writer, count them again from the entries. The
+  count of the ring that the backlog reads without the lock takes each octet that comes into the
+  ring at once, so a drain that a panic stops part way cannot let the backlog take room that the
+  ring holds (review LR-7A-V2-001).
+- The writer keeps the seq of the last line that it put into the ring. The close drops a line of
+  the backlog at or below it with no count, because a panic left it in both, whether or not a
+  reader holds the ring then (review LR-7A-002). It then drains the backlog where no reader holds
+  the ring, and counts the rest as lost. Where the thread ends in a panic, the ring says that it
+  stopped.
+- The hooks of a test never make the writer wait: a step is recorded only after a test armed the
+  probe, the record is taken with `try_lock`, it keeps 4096 steps at most, and the close records
+  nothing (review LR-7A-003).
+
 ### `GET /api/logs`
 
 The route reads the ring alone (decision 3).
@@ -967,17 +997,35 @@ top. The estimate of each is in brackets.
       the stop does not end (review LS-C2-002, O5 of task 6). Tests: a hook pauses the collector
       before its first read, the stop begins, a second signal comes, and the collector goes on:
       the process ends with status 1 [about 120]
-- [ ] 7. `api` and `tadoru`: `api::logs::Ring`, its writer and its reader, the epoch and the
-      cursors, the cut of a long line, and the `try_lock` of the distributor with its backlog. A
-      property test holds the ring to a model, a `VecDeque` of the same bounds, through random
-      pushes and reads. Tests:
+- [x] 7a. `api`: `api::logs::Ring`, its writer, the epoch and the seq, the protocol of a line
+      (predict, lock, drain, evict, reserve, allocate, publish), the cut of a long line, the backlog
+      with its headroom, the close and the repair after a panic, and the hooks of a debug build
+      (feature `test-support`). Task 7 is split into 7a to 7c (decision 459). A property test holds
+      the ring to a model, a `VecDeque` of the same bounds, through random pushes, holds and
+      retries. Tests:
       - the ring keeps 10,000 lines and drops the oldest, and a line of 70 KiB is cut with its mark
-      - lines of 1 MiB and 7 MiB under a held lock: the high marks of the real allocations stay in
-        the bounds, and the ring pins no long line (review LG-A-001)
-      - a reader that holds the lock: the backlog takes 256 lines or its bytes, then `ring_busy`
-      - a held line reaches the ring within 100 ms on a quiet log (review LG-A-007)
-      - a reader that panics under the lock: the ring goes on
-      - a standard output that stops reading: the ring still takes each line [about 400]
+      - a reader that holds the lock: the backlog takes 256 lines or its bytes, then `Busy`
+      - no copy before its room, with a full ring and a full backlog and a line of 7 MiB (review
+        LR-P-001)
+      - a reader that panics under the lock: the ring goes on. A writer that panics at each step
+        of a change: the ring stays whole (review LR-P-005) [about 900, a size exception of decision
+        460]
+- [ ] 7b. `api`: the read: `Reader::read`, the filters by level and by time, the cursors and their
+      range, the bound of a snapshot, `reset` and `gap`. A property test holds the reads to the
+      model. Tests: the cursors 0 and `u64::MAX`, an empty ring and a cursor past the newest (review
+      LR-P-003), a read of 1 MiB and one line more, a cursor of another epoch, a cursor that left
+      the ring, and a filtered poll that names the newest line it looked at (review LG-A-002)
+      [about 190]
+- [ ] 7c. `tadoru`: the thread `log` writes the ring, with the retry before each item and at an
+      absolute deadline, `ring_busy`, the accounts of an event, and the close that counts the lost
+      backlog as `writer_gone`. `manual/observability.md`. Tests:
+      - lines of 1 MiB and 7 MiB under a held lock, each sent and written apart: the copies stay
+        in the bounds, and the ring pins no long line (reviews LG-A-001 and LR-P-006)
+      - a reader that holds the lock: the backlog takes 256 lines, then `ring_busy`
+      - a held line reaches the ring on a quiet log, and `Plain` items and barriers drain the
+        backlog too (reviews LG-A-007 and LR-P-002)
+      - each refusal counts once in `lost`, and a `Plain` item never (review LR-P-008)
+      - a standard output that stops reading: the ring still takes each line [about 150]
 - [ ] 8. `api`: `GET /api/logs`, its parameters, `LogPage`, its cursors, `reset` and `gap`, its two
       reads at a time, and its page of 1 MiB of JSON. `manual/api.md`, `manual/observability.md` and
       `manual/accounts.md`. Tests:
