@@ -1,7 +1,7 @@
 name: Packaging
 
-# Runs on every push to main, and on a pull request that changes `packaging/`, `.dockerignore` or
-# this file. A code change alone waits for the push to main. `ci.yml` builds and tests the code on
+# Runs on every push to main, and on a pull request that changes `packaging/`, `.dockerignore`,
+# `console/` or this file. A code change alone waits for the push to main. `ci.yml` builds and tests the code on
 # the pull request, and a change that breaks only the container is rare, so one image build per
 # task is enough.
 #
@@ -30,6 +30,8 @@ on:
       - "packaging/**"
       - ".github/workflows/packaging.yml"
       - ".dockerignore"
+      # The image builds the console and embeds it (ADR-351).
+      - "console/**"
 
 concurrency:
   group: packaging-${{ github.ref }}

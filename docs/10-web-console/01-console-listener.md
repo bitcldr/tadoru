@@ -951,6 +951,12 @@ preflight of the binary then refuses a revision with a non-empty `console_listen
 names 192.168.1.2:5343, and this build holds no console. Build with the console feature, or use
 api_listen".
 
+**The image.** `packaging/Dockerfile` builds the console in a stage of its own, from the source of
+`console/` and its lock file. Its Rust stage builds with the feature. `.dockerignore` lets
+through the source of the console that the build reads, and keeps `console/out/`,
+`node_modules/` and `.env` files out. So the image embeds the build of its own stage, never a local
+`out/`.
+
 ADR-351 records the rejected ways. They are a pinned release, the files of `out/` in the
 repository, a `build.rs` that runs pnpm, and a pin of the local build.
 
@@ -1462,12 +1468,17 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       server with it. One `mise.toml` at the root names Node and pnpm (decision 466). A test holds
       that a plain build prints only its own rerun line, and `doors_off` finds the console by its
       marks, with no pin.
-- [ ] The image builds the console in a Node stage and the server with the feature (ADR-351). The
+- [x] The image builds the console in a Node stage and the server with the feature (ADR-351). The
       Dockerfile, `.dockerignore` and the paths of `packaging.yml` change. A test of `packaging/`
       holds the stage, the feature and the rules of the context. `manual/install.md` says that the
       image holds the console. The CI job that runs the tests with the feature comes with the CI
       job of the console (decision 465). The release binary with the feature waits (needs the
       release workflow).
+      - As built: the Node major of the image is that of `mise.toml`, and pnpm comes through
+        corepack from `packageManager`. Each top-level entry of `console/` is on the list that
+        `.dockerignore` lets through, or on the list of the test that stays out, so a new one fails
+        the test. The first real run of the image is the packaging workflow, because this machine
+        holds no Node or Rust image; a build over a local image showed the context of the console.
 - [x] The live check, a manual test of the maintainer (needs the first pin): a build with the
       feature serves the pinned console on `console_listen` with a certificate. Each page of the
       page map loads in Firefox and in Chrome with no violation of the policy in the developer

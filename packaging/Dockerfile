@@ -1,13 +1,35 @@
-# The container image, built in two stages so the final one holds the binary and nothing else.
+# The container image, built in three stages so the final one holds the binary and nothing else.
 #
 # See docs/04-blocking-and-first-deploy/13-packaging-basics.md. Read what that file says about the
 # listener before you run this. The default is 127.0.0.1:5300, and a published port on a bridge
 # network cannot reach loopback inside the container. Host networking is the deployment that works
 # today, and manual/install.md says what it costs.
 
+# The web console, built from console/ and its lock file (ADR-351). The image never takes the
+# console/out/ of a checkout: .dockerignore keeps it out of the context, so the image embeds the
+# build of this stage alone. The major of Node is the one of mise.toml at the root, and the tag
+# moves within that major, as rust:1-bookworm moves within Rust 1. pnpm is the version that
+# `packageManager` of console/package.json names, through the corepack that this image ships.
+# tadoru/tests/packaging.rs holds both to mise.toml. The stage runs on the platform of the build,
+# so a build for amd64 and arm64 builds the console once: its files are the same for both.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS console
+WORKDIR /src/console
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable
+# The manifests first, so a change of the source keeps the layer of the install.
+COPY console/package.json console/pnpm-lock.yaml console/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY console/ ./
+RUN pnpm build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
+# The console of the stage above, where build.rs of console-files reads it. .dockerignore keeps the
+# console/out/ of a checkout out of the context; the `rm` holds that even where a rule lets it in,
+# so no file of a local build can mix with the build of the stage.
+RUN rm -rf console/out
+COPY --from=console /src/console/out console/out
 # The time of the commit this image builds, which the build script reads for the clock floor. The
 # context holds no `.git`, so the workflow passes it: `--build-arg SOURCE_DATE_EPOCH=$(git log -1
 # --format=%ct)`. Without it the floor comes from the clock of this build alone. Both are safe. The
@@ -19,8 +41,9 @@ ARG SOURCE_DATE_EPOCH
 # digits.
 ARG TADORU_COMMIT
 # `--locked` so the image builds the dependency versions this repository tested, rather than
-# whatever is newest on the day somebody builds it.
-RUN cargo build --release --locked --bin tadoru
+# whatever is newest on the day somebody builds it. The feature `console` embeds console/out/, so
+# `console_listen` can serve the console (manual/install.md).
+RUN cargo build --release --locked -p tadoru --bin tadoru --features console
 # The right to bind port 53, carried by the binary itself (ADR-062). Docker gives a capability to
 # root alone and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532,
 # and on host networking the host's limit of port 1024 applies. A file capability is raised at

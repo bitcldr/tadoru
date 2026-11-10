@@ -9,9 +9,26 @@
 .github/
 .remember/
 bench/
-# The web console. The image builds the server without the feature `console`, so it needs none of
-# it, and its node_modules, out/ and dist/ would make the context large.
-console/
+# The web console: only the files that its build reads (ADR-351). The rest stays out, above all
+# console/out/, so the image embeds the build of its own Node stage and never a local one, and
+# console/node_modules/ and console/.env*. A new top-level entry of console/ stays out until it is
+# named here, and tadoru/tests/packaging.rs fails until it is named here or in the test.
+console/*
+!console/package.json
+!console/pnpm-lock.yaml
+!console/pnpm-workspace.yaml
+!console/tsconfig.json
+!console/vite.config.ts
+!console/index.html
+!console/app/
+!console/components/
+!console/contexts/
+!console/features/
+!console/hooks/
+!console/i18n/
+!console/lib/
+!console/public/
+!console/scripts/
 data/
 docs/
 manual/

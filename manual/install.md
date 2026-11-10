@@ -56,6 +56,12 @@ docker run -d --name tadoru --restart unless-stopped \
 The two build arguments give the image its commit and the time of the commit.
 [Build and test from source](building.md) says what each one does.
 
+The image holds the web console. Its build compiles the console from the `console/` directory of the checkout in a
+stage of its own, with Node and pnpm, and builds the server with the feature `console`. So the build needs no Node on
+your machine, but it downloads the packages of the console. A `console/out/` of your checkout never goes into the
+image. An empty `console_listen`, the default, serves nothing. [Console and remote API](console.md) says how to turn it
+on.
+
 Four things in the `docker run` command need the reason said.
 
 The image runs as user 65532, which is why you own the directory to that number first. A bind
