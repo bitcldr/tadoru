@@ -10,7 +10,7 @@ import { english, ROOT, taskWordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/07-parity/03-blocklists.md"
 
-const LANDED = new Set(["1", "3", "8", "9"])
+const LANDED = new Set(["1", "3", "4a", "8", "9"])
 
 function landedRows(): [string, string][] {
   return taskWordsTable(FEATURE)

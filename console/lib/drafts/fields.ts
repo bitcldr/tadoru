@@ -148,6 +148,9 @@ export const FIELDS: readonly Field[] = [
     // file leaves these two out, and GET /api/server then gives null.
     { ...whole("forwarder_timeout_ms", "milliseconds"), inherits: "upstream_timeout_ms" },
     { ...whole("forwarder_retries"), inherits: "max_retries" },
+    // A count, 1 or 2 today, not a switch (decision 363): the range comes
+    // from the schema, so a server that allows 3 needs no change here.
+    whole("forwarder_concurrency"),
     list("root_hints"),
     choice("qname_minimization"),
     choice("ipv6"),

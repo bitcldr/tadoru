@@ -48,6 +48,12 @@ export const SOURCE_MEMBERS: readonly SourceMember[] = [
 // Where the list is: a web address or a file in the configuration folder.
 export type Where = "url" | "path"
 
+// The places that "Where the list is" offers. The form of a known list
+// offers only a web address, so "Done" is its one write (ADR-070.3).
+export function placesOf(fromCatalog: boolean): readonly Where[] {
+  return fromCatalog ? ["url"] : ["url", "path"]
+}
+
 // What the list does: it blocks its names, or it allows them.
 export type Action = "block" | "allow"
 

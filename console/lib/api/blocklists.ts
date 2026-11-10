@@ -1,16 +1,24 @@
-// GET /api/blocking/sources, the refresh and accept of one source, and the
-// refresh of every source. A server that keeps no lists answers 503. Tests
+// GET /api/blocking/sources, the refresh and accept of one source, the
+// refresh of every source, and the catalog of the known lists. A server that
+// keeps no lists answers 503 to the reads of the sources. Tests
 // give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { call, type Result, unwrap } from "./client.ts"
-import { acceptBlocklistSource, blockingSources, refreshAll, refreshBlocklistSource } from "./gen/sdk.gen.ts"
+import {
+  acceptBlocklistSource,
+  blockingSources,
+  readCatalog as readCatalogRoute,
+  refreshAll,
+  refreshBlocklistSource,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import { keys } from "./keys.ts"
 
 export type SourceReport = Gen.SourceReport
 export type SourceRun = Gen.SourceRun
+export type KnownList = Gen.CatalogEntry
 
 // The answer of a refresh or an accept. `done` holds the report of the
 // source after the pass. `running` means that the pass took longer than the
@@ -34,6 +42,12 @@ export function sourcesQuery(send?: typeof fetch) {
     queryKey: keys.blockingSources,
     queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readBlocklists(signal, send)),
   }
+}
+
+// GET /api/blocking/catalog: the known lists, in the order of the server. The
+// table is built into the server, and the route fetches nothing.
+export function readCatalog(signal?: AbortSignal, send?: typeof fetch): Promise<Result<KnownList[]>> {
+  return call(readCatalogRoute({ signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads

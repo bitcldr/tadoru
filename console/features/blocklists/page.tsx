@@ -5,6 +5,8 @@ import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RefreshAll, RowActions } from "@/features/blocklists/actions"
+import { offersCatalog } from "@/features/blocklists/catalog"
+import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
 import { RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
 import { SourceDialog } from "@/features/blocklists/source-dialog"
 import { BlocklistTable } from "@/features/blocklists/table"
@@ -13,6 +15,7 @@ import { NavLink } from "@/components/nav/link"
 import { ListsReview, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
+import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
@@ -70,6 +73,9 @@ export function Blocklists() {
   // The form of a source, or null.
   const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
+  // "Add a known list" is open.
+  const [knownOpen, setKnownOpen] = useState(false)
+  const api = useApi()
 
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
@@ -97,6 +103,8 @@ export function Blocklists() {
   const asked = useRef<string | null>(null)
 
   const writer = session !== null && canWrite(session.identity.role)
+  // "Add a known list" needs a writer and a server with the route of the catalog.
+  const known = writer && api.kind === "ready" && offersCatalog(api.spec)
   const { state } = edit
   const draft = draftOf(state, "source")
   const sources = query.data ?? null
@@ -214,6 +222,11 @@ export function Blocklists() {
               onRunning={setAllRunning}
             />
           ) : null}
+          {known && state.loaded ? (
+            <Button variant="outline" size="sm" onClick={() => setKnownOpen(true)}>
+              {t("blocklists.known.open")}
+            </Button>
+          ) : null}
           {writer && state.loaded ? (
             <Button size="sm" onClick={() => setDialog({ key: "new" })}>
               {t("blocklists.add")}
@@ -305,6 +318,15 @@ export function Blocklists() {
           onDone={done}
         />
       )}
+      {known ? (
+        <CatalogDrawer
+          open={knownOpen}
+          draft={draft.list.map((item) => item.entry)}
+          taken={takenIds(state, null)}
+          onClose={() => setKnownOpen(false)}
+          onAdd={(entry) => edit.add("source", entry)}
+        />
+      ) : null}
       <RemoveQuestion
         id={removing === null ? null : String(removingRow?.entry.id ?? "")}
         action={removing === null ? "block" : removalAction(state, removing, removingRow?.report ?? null)}

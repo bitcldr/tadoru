@@ -812,6 +812,76 @@ export type CacheView = {
 };
 
 /**
+ * One known list.
+ */
+export type CatalogEntry = {
+    /**
+     * Whether the source blocks the names of the list or gives them back.
+     */
+    action: SourceAction;
+    /**
+     * The date of the estimate `names`, `YYYY-MM-DD`.
+     */
+    as_of: string;
+    /**
+     * The dialect that the source reads the list as.
+     */
+    format: CatalogFormat;
+    /**
+     * The page of the project, `https`.
+     */
+    homepage: string;
+    /**
+     * The source id that the console proposes. The operator can change it.
+     */
+    id: string;
+    /**
+     * The license of the list: an SPDX identifier where it has one, or its name.
+     */
+    license: string;
+    /**
+     * An estimate of how many names the list held on `as_of`. It is not the size of the list
+     * today.
+     */
+    names: number;
+    /**
+     * Who keeps the list.
+     */
+    publisher: string;
+    /**
+     * The id of the first source of the running revision that reads this `url`. The scheme and the
+     * host count without case, and the rest of the address byte for byte. Absent where none does.
+     */
+    source?: string;
+    /**
+     * Whether a plain name of the list covers the names under it.
+     */
+    subtree: boolean;
+    /**
+     * The name of the list, as its publisher writes it.
+     */
+    title: string;
+    /**
+     * What the list is for.
+     */
+    topic: CatalogTopic;
+    /**
+     * The address of the list, `https`.
+     */
+    url: string;
+};
+
+/**
+ * The dialect that a source reads the list as, the key `format` of a `[[source]]`.
+ */
+export type CatalogFormat = 'auto' | 'abp';
+
+/**
+ * What a known list is for.
+ */
+export type CatalogTopic = 'ads' | 'privacy' | 'security' | 'adult' | 'gambling' | 'social' | 'fixes';
+
+/**
  * One certificate that the encrypted listeners serve, or wait for.
  *
  * The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
@@ -4017,6 +4087,12 @@ export type Server = {
      */
     forward?: Array<Forward> | null;
     /**
+     * How many forwarders one question that a client waits for asks at once, and the first answer
+     * that passes the checks wins. 1 or 2, and 1 by default. With 2, the upstreams get about twice
+     * the queries. Background work, such as a prefetch, asks one at a time.
+     */
+    forwarder_concurrency?: number | null;
+    /**
      * How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a
      * forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
      * is tried at least once whatever this says.
@@ -4347,6 +4423,12 @@ export type ServerPatch = {
      * most, and none by default. Each is a `[[forward]]` table.
      */
     forward?: Array<Forward> | null;
+    /**
+     * How many forwarders one question that a client waits for asks at once, and the first answer
+     * that passes the checks wins. 1 or 2, and 1 by default. With 2, the upstreams get about twice
+     * the queries. Background work, such as a prefetch, asks one at a time.
+     */
+    forwarder_concurrency?: number | null;
     /**
      * How many attempts after the first failure, for a forwarder. 0 to 10. Without it, a
      * forwarder takes `max_retries`, so the value of `max_retries` is its default. Every upstream
@@ -6129,6 +6211,47 @@ export type ReplaceBlockingResponses = {
 };
 
 export type ReplaceBlockingResponse = ReplaceBlockingResponses[keyof ReplaceBlockingResponses];
+
+export type ReadCatalogData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/blocking/catalog';
+};
+
+export type ReadCatalogErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the store failed
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadCatalogError = ReadCatalogErrors[keyof ReadCatalogErrors];
+
+export type ReadCatalogResponses = {
+    /**
+     * Every known list, in the order of the table. `source` names the first source of the running revision with the same address, and is absent where none has it. The scheme and the host count without case, the rest of the address byte for byte. `names` is an estimate of the date `as_of`
+     */
+    200: Array<CatalogEntry>;
+};
+
+export type ReadCatalogResponse = ReadCatalogResponses[keyof ReadCatalogResponses];
 
 export type CheckBlockingData = {
     /**

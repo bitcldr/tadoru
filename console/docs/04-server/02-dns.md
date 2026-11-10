@@ -52,7 +52,7 @@ section of its own.
 
 | Section                   | Settings                                                                                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Resolution                | `resolution`, `forwarders`, `forwarder_timeout_ms`, `forwarder_retries`, `root_hints`, `qname_minimization`, `ipv6`, `local_zones`                                                                          |
+| Resolution                | `resolution`, `forwarders`, `forwarder_timeout_ms`, `forwarder_retries`, `forwarder_concurrency`, `root_hints`, `qname_minimization`, `ipv6`, `local_zones`                                                 |
 | Upstreams                 | `max_retries`, `upstream_timeout_ms`, `resolution_deadline_ms`, `latency_alpha`, `hedge`, `case_randomization`, `max_concurrent_resolutions`, `lame_interval_minutes`                                       |
 | Message size over UDP     | `edns_answer_payload`, `edns_upstream_payload`                                                                                                                                                              |
 | Forwarding by name        | `forward`                                                                                                                                                                                                   |

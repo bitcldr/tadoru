@@ -104,7 +104,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.04          | `log_resolution_errors`                                                                                                          | 13           | No             |
 | 11.04          | `telemetry_storage`, `telemetry_memory_mib`                                                                                      | 19           | No             |
 | 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
-| 11.05          | `forwarder_concurrency`                                                                                                          | 8            | No             |
+| 11.05          | `forwarder_concurrency`                                                                                                          | 8            | Yes            |
 | 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | No             |
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
@@ -760,9 +760,17 @@ Server feature 11.05:
     acted on the walk, so its new help says that it does nothing in the recurse mode.
     `tests/features/settings/words.test.ts` holds the landed keys of this file to its tables, and
     each later task adds its keys there.
-- [ ] 4. `forwarder_concurrency` after `forwarder_retries`, after 11.05 task 8, as a whole number
+- [x] 4. `forwarder_concurrency` after `forwarder_retries`, after 11.05 task 8, as a whole number
       from 1 to 2 (decision 363). About 60 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` come from server dcb7e45bc. The field has no unit and
+    no `inherits`, and the limits line takes the range 1 to 2 and the default 1 from the schema,
+    with no restart mark. The help says that the fastest forwarder and the one after it in the list
+    both see most names, not that every forwarder sees every name. It also says that about one in
+    ten questions goes to one forwarder alone, so the server keeps measuring each one, that 2
+    changes nothing with one forwarder, and that background work, such as an early refresh, asks one
+    forwarder at a time. `tests/features/settings/words.test.ts` holds its label and short text to
+    the table.
 - [ ] 5. `recursion_parallel` after `hedge`, with the new help of `hedge`, after 11.05 task 10.
       `denial_without_soa_ttl` in "Cache", after 11.05 task 13. `ecs_network` in "Client subnet",
       after 11.05 task 18. Each lands with its server task where they do not land together.

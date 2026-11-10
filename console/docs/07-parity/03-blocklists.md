@@ -4,10 +4,11 @@ This file adds the list functions of server feature 11.02 to the Blocklists page
 the Blocking settings page and the top bar. The source writes of server feature 10.05 came first.
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
-adds. Server 11.02 tasks 1 to 13 are on the server main, apart from 10c and 12b. Tasks 0, 1, 2, 3,
-5a, 8 and 9 of this file are done. Each other task names the server task that it waits for. ADR-069 gives the
-rules of the three writes that use their own routes after a review in the drawer. ADR-070 gives the
-form of the picker of a catalog. "Decisions" at the end holds what the maintainer decided.
+adds. Server 11.02 tasks 1 to 15 are on the server main, apart from 10c and 12b. Tasks 0, 1, 2, 3,
+4a, 4b, 5a, 8 and 9 of this file are done. Each other task names the server task that it waits for.
+ADR-069 gives the rules of the three writes that use their own routes after a review in the drawer.
+ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the maintainer
+decided.
 
 ## What
 
@@ -44,7 +45,7 @@ form of the picker of a catalog. "Decisions" at the end holds what the maintaine
 | 7                 | `enabled` and `in_force` of the state route and of the health | Yes (`07ba841fc`)  |
 | 8                 | The key `enabled` of `blocking.toml`                          | Yes (`22fc8f279`)  |
 | 13                | `next_at` of each `SourceReport`                              | Yes (`81e3e930b`)  |
-| 14 and 15         | `GET /api/blocking/catalog`                                   | No                 |
+| 14 and 15         | `GET /api/blocking/catalog`                                   | Yes (`92a32e967`)  |
 | 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | No                 |
 | 19                | `accept` of the upload, and `409 list-shrinks`                | No                 |
 | 20                | `GET` and `DELETE /api/blocking/sources/{id}/list`            | No                 |
@@ -105,7 +106,8 @@ sends it through `call` of `lib/api/client.ts`.
 ### The catalog (11.02 tasks 14 and 15)
 
 `GET /api/blocking/catalog` gives the known lists, 40 at most. The table is built into the server,
-and the route fetches nothing. Each entry, `KnownList`, has:
+and the route fetches nothing. Each entry, the schema `CatalogEntry`, which `lib/api/blocklists.ts`
+names `KnownList`, has:
 
 - `id`: the source id that the console proposes. The user can change it.
 - `title`, as the publisher writes it, `publisher`, `url` and `homepage`, both `https`.
@@ -114,7 +116,8 @@ and the route fetches nothing. Each entry, `KnownList`, has:
   a string, so the page has a word for an unknown value too.
 - `action`, `format` and `subtree`, as the source takes them.
 - `names`: an estimate of how many names the list held on `as_of`, a date `YYYY-MM-DD`.
-- `source`: the id of a source of the running revision that reads the same `url`, where one does.
+- `source`: the id of the first source of the running revision that reads the same `url`, where one
+  does. The server compares the scheme and the host with no case, and the rest byte for byte.
 
 ### The upload (11.02 tasks 18 and 19)
 
@@ -209,7 +212,7 @@ Each task that uses a server change removes its row in the same commit:
 - Task 1 removes "A source that allows its names" from the row "A source that allows its names, and
   the time of the next refresh (11.02)". The row keeps "The time of the next refresh", and task 3
   removes it.
-- Task 4 removes "A catalog of known blocklists (11.02)".
+- Task 4b removes "A catalog of known blocklists (11.02)".
 - Task 5c removes "An upload of a list file (11.02)", task 6 "The accept of a smaller list in the
   same upload", and task 7b "The read and the delete of an uploaded list, and `uploaded` (11.02)".
 - Task 8 removes "`enabled` and `in_force` of the blocking state and the health (11.02)". Task 0 of
@@ -328,9 +331,10 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
   `["blocking", "catalog"]`. A save of `blocking.toml` marks it stale with the family `blocking`. So
   `source` follows the running list. The picker reads only while it is open, and does not poll.
 - The picker has no `<form>` element. Enter in "Find a list" sends nothing and picks nothing.
-- "Find a list" filters the rows by the title, the publisher and the word of the topic, in the
-  browser, as the user types. The match ignores case and accents. The rows keep the order of the
-  server. A search that hides the picked row clears the pick.
+- "Find a list" filters the rows in the browser, as the user types. Each word of the search must be
+  in the title, the publisher or the word of the topic, so "oisd ads" finds a list by its title and
+  its topic. The match ignores case and accents. The rows keep the order of the server. A search
+  that hides the picked row clears the pick.
 - The rows are one radio group, "Lists". Each radio gives the title, and the word of its topic after
   the label "Topic". The part of the picked row comes after the group, outside it, with the title as
   its heading and a labeled line for each value:
@@ -341,7 +345,8 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
     It opens in a new tab with `rel="noopener noreferrer"`.
 - A row whose `source` names a source carries "In use as fixes", and it cannot be picked. So does a
   row whose `url` a source of the draft holds, as "In your changes as fixes". The console compares
-  the two addresses after it trims the spaces at their ends.
+  the two addresses as the server compares `source`: after a trim of the spaces at their ends, the
+  scheme and the host with its port in lower case, and the rest byte for byte (`addressKey`).
 - A click on "Use this list" with no row picked shows "Pick a list." under the group.
 - The picker and the form of a new source are two views of the one drawer (ADR-070.3):
   - "Use this list" puts the form of a new source in the place of the picker. The form holds "A web
@@ -351,11 +356,12 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
       so the user then types another name.
   - "Where the list is" stays at "A web address", and the form offers no other place. So "Done" is
     its only button of the write, and the review of an upload never opens from the picker.
-    `sourceInputs` gives the flag `fromCatalog` for it.
+    `placesOf(true)` of `sources.ts` gives that one place, and the form shows it as text.
   - "Done" puts the entry at the end of the draft, as "Add a list" does. It clears the pick, and the
     picker shows again with its search and its rows. The row reads "In your changes". The focus goes
-    to "Find a list", which ADR-070.3 records as an exception to ADR-050. Nothing goes to the server
-    before "Review and save".
+    to "Find a list", which ADR-070.3 records as an exception to ADR-050. On a phone, it goes to the
+    drawer, as the open of the drawer does, so the keyboard does not cover the rows. Nothing goes to
+    the server before "Review and save".
   - The footer of the form gives "Back" in place of Cancel. "Back", Escape, a click outside, the
     close button and a swipe go back to the picker (`onBack`, ADR-070.3). The back keeps the pick
     and the search, and the focus goes to "Use this list".
@@ -368,13 +374,13 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
 - In the picker view, Cancel, Escape, a click outside, the close button and a swipe close the drawer
   at once, because the picker holds no text other than the search (ADR-070.2). The focus goes back
   to "Add a known list".
-- `knownView(view, event)` of `features/blocklists/catalog.ts` holds the rule of the two views. The
-  events are `use`, `done`, `back` and `close`. `use` gives `form`. `done` and `back` give `picker`.
-  A `close` in the view `form` gives `picker` through ADR-049.4, and a `close` in the view `picker`
-  gives `drawer`, which closes it.
+- `knownView(event)` of `features/blocklists/catalog.ts` holds the rule of the two views. The events
+  are `use`, `done` and `back`. `use` gives `form`, and `done` and `back` give `picker`. A close of
+  the form by the user is the step `back` of `closeStep` (ADR-049.4), and a close of the picker
+  closes the drawer, so neither is an event of `knownView`.
 - The states of the picker:
   - Loading: three gray rows, with "Loading the known lists" for a screen reader. "Use this list" is
-    off until the answer comes.
+    off until the answer comes, and while no row that the search shows can be picked.
   - An empty answer: "This server knows no lists. Add a list by its address.". The footer gives
     Cancel alone.
   - A search that finds no row: "No known list matches. Try another word.".
@@ -382,8 +388,8 @@ of `02-forwarders.md` follows it too. Each feature keeps its own code (ADR-048).
     under it (`problemText`), and "Try again", in one `role="alert"`, as the forwarders picker shows
     it.
 - `topicWord(topic)` of `catalog.ts` gives the word of each topic, and the word of the server for an
-  unknown one. `catalogRows(catalog, draft, search)` gives the rows with their state.
-  `knownEntry(row)` gives the entry that "Use this list" puts in the form.
+  unknown one. `catalogRows(catalog, draft, search, t)` gives the rows with their state.
+  `knownEntry(list)` gives the entry that "Use this list" puts in the form.
 
 ### Upload a list from this computer
 
@@ -915,39 +921,38 @@ list while this page holds a change.
 | `blocklists.deleteUnknown`          | The server did not say whether the delete landed. Read the list again before you delete again.                                                                            | 7b   |
 | `blocklists.downloadFailed`         | The file of {{id}} did not download.                                                                                                                                      | 7a   |
 | `blocklists.changesFirst`           | Save or discard the changes of the list first.                                                                                                                            | 5b   |
-| `blocklists.known.open`             | Add a known list                                                                                                                                                          | 4    |
-| `blocklists.known.title`            | Add a known list                                                                                                                                                          | 4    |
-| `blocklists.known.about`            | Lists that this release of Tadoru knows. Each size is an estimate of its date.                                                                                            | 4    |
-| `blocklists.known.find`             | Find a list                                                                                                                                                               | 4    |
-| `blocklists.known.noMatch`          | No known list matches. Try another word.                                                                                                                                  | 4    |
-| `blocklists.known.topic`            | Topic                                                                                                                                                                     | 4    |
-| `blocklists.known.lists`            | Lists                                                                                                                                                                     | 4    |
-| `blocklists.known.actionLabel`      | Action                                                                                                                                                                    | 4    |
-| `blocklists.known.pick`             | Pick a list.                                                                                                                                                              | 4    |
-| `blocklists.known.loading`          | Loading the known lists                                                                                                                                                   | 4    |
-| `blocklists.known.unread`           | The known lists did not load.                                                                                                                                             | 4    |
-| `blocklists.known.back`             | Back                                                                                                                                                                      | 4    |
-| `blocklists.known.backArmed`        | Discard and go back                                                                                                                                                       | 4    |
-| `blocklists.known.backAgain`        | Click again to go back without your changes.                                                                                                                              | 4    |
-| `blocklists.known.topicOf.ads`      | Ads and tracking                                                                                                                                                          | 4    |
-| `blocklists.known.topicOf.privacy`  | Privacy                                                                                                                                                                   | 4    |
-| `blocklists.known.topicOf.security` | Malware and phishing                                                                                                                                                      | 4    |
-| `blocklists.known.topicOf.adult`    | Adult sites                                                                                                                                                               | 4    |
-| `blocklists.known.topicOf.gambling` | Gambling                                                                                                                                                                  | 4    |
-| `blocklists.known.topicOf.social`   | Social media                                                                                                                                                              | 4    |
-| `blocklists.known.topicOf.fixes`    | Fixes for sites that break                                                                                                                                                | 4    |
-| `blocklists.known.topicOf.other`    | {{topic}}                                                                                                                                                                 | 4    |
-| `blocklists.known.blocks`           | Blocks names                                                                                                                                                              | 4    |
-| `blocklists.known.allows`           | Allows names                                                                                                                                                              | 4    |
-| `blocklists.known.publisher`        | Publisher                                                                                                                                                                 | 4    |
-| `blocklists.known.license`          | License                                                                                                                                                                   | 4    |
-| `blocklists.known.sizeLabel`        | Size                                                                                                                                                                      | 4    |
-| `blocklists.known.size`             | About {{count, number}} names on {{date}}                                                                                                                                 | 4    |
-| `blocklists.known.homepage`         | Home page                                                                                                                                                                 | 4    |
-| `blocklists.known.use`              | Use this list                                                                                                                                                             | 4    |
-| `blocklists.known.inUse`            | In use as {{id}}                                                                                                                                                          | 4    |
-| `blocklists.known.inDraft`          | In your changes as {{id}}                                                                                                                                                 | 4    |
-| `blocklists.known.empty`            | This server knows no lists. Add a list by its address.                                                                                                                    | 4    |
+| `blocklists.known.open`             | Add a known list                                                                                                                                                          | 4a   |
+| `blocklists.known.title`            | Add a known list                                                                                                                                                          | 4a   |
+| `blocklists.known.about`            | Lists that this release of Tadoru knows. Each size is an estimate of its date.                                                                                            | 4a   |
+| `blocklists.known.find`             | Find a list                                                                                                                                                               | 4a   |
+| `blocklists.known.noMatch`          | No known list matches. Try another word.                                                                                                                                  | 4a   |
+| `blocklists.known.topic`            | Topic                                                                                                                                                                     | 4a   |
+| `blocklists.known.lists`            | Lists                                                                                                                                                                     | 4a   |
+| `blocklists.known.actionLabel`      | Action                                                                                                                                                                    | 4a   |
+| `blocklists.known.pick`             | Pick a list.                                                                                                                                                              | 4a   |
+| `blocklists.known.loading`          | Loading the known lists                                                                                                                                                   | 4a   |
+| `blocklists.known.unread`           | The known lists did not load.                                                                                                                                             | 4a   |
+| `blocklists.known.backArmed`        | Discard and go back                                                                                                                                                       | 4a   |
+| `blocklists.known.backAgain`        | Click again to go back without your changes.                                                                                                                              | 4a   |
+| `blocklists.known.topicOf.ads`      | Ads and tracking                                                                                                                                                          | 4a   |
+| `blocklists.known.topicOf.privacy`  | Privacy                                                                                                                                                                   | 4a   |
+| `blocklists.known.topicOf.security` | Malware and phishing                                                                                                                                                      | 4a   |
+| `blocklists.known.topicOf.adult`    | Adult sites                                                                                                                                                               | 4a   |
+| `blocklists.known.topicOf.gambling` | Gambling                                                                                                                                                                  | 4a   |
+| `blocklists.known.topicOf.social`   | Social media                                                                                                                                                              | 4a   |
+| `blocklists.known.topicOf.fixes`    | Fixes for sites that break                                                                                                                                                | 4a   |
+| `blocklists.known.topicOf.other`    | {{topic}}                                                                                                                                                                 | 4a   |
+| `blocklists.known.blocks`           | Blocks names                                                                                                                                                              | 4a   |
+| `blocklists.known.allows`           | Allows names                                                                                                                                                              | 4a   |
+| `blocklists.known.publisher`        | Publisher                                                                                                                                                                 | 4a   |
+| `blocklists.known.license`          | License                                                                                                                                                                   | 4a   |
+| `blocklists.known.sizeLabel`        | Size                                                                                                                                                                      | 4a   |
+| `blocklists.known.size`             | About {{count, number}} names on {{date}}                                                                                                                                 | 4a   |
+| `blocklists.known.homepage`         | Home page                                                                                                                                                                 | 4a   |
+| `blocklists.known.use`              | Use this list                                                                                                                                                             | 4a   |
+| `blocklists.known.inUse`            | In use as {{id}}                                                                                                                                                          | 4a   |
+| `blocklists.known.inDraft`          | In your changes as {{id}}                                                                                                                                                 | 4a   |
+| `blocklists.known.empty`            | This server knows no lists. Add a list by its address.                                                                                                                    | 4a   |
 | `blocking.settingOff`               | Set in blocking.toml                                                                                                                                                      | 8    |
 | `blocking.setting.title`            | blocking.toml turns blocking off                                                                                                                                          | 8    |
 | `blocking.setting.detail`           | The setting Blocking of the Blocking page turns blocking off for every device, and a restart keeps it off. The switch of this bar cannot turn it on.                      | 8    |
@@ -1017,9 +1022,9 @@ The manual names each control by these words.
 
 ## Tasks
 
-Tasks 0, 1, 2, 3, 5a, 8 and 9 are done. Each other task waits for the server task that it names, and
-lands after the commit of that server task is on the server main. Each task that
-changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
+Tasks 0, 1, 2, 3, 4a, 4b, 5a, 8 and 9 are done. Each other task waits for the server task that it
+names, and lands after the commit of that server task is on the server main. Each task that changes
+a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
 - [x] 0. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types` against
       the server main, as a commit of its own before task 1 (decision 371). Lane C4 made it from
@@ -1102,19 +1107,53 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     (`max-md:basis-full`), a row with no report has no such line (`max-md:empty:hidden`), and its
     `PhoneLabel` opens the tip of the header. `tests/components/phone-label.test.ts` lists
     `blocklists.nextRead`, and `LANDED` of `parity-words.test.ts` holds task 3.
-- [ ] 4. "Add a known list" (11.02 task 15, and task 3a of `02-forwarders.md` for `onBack`). About
-      400 lines.
-  - `catalogQuery`, `keys.blockingCatalog`, `features/blocklists/catalog.ts`, the picker, and the
-    view of the form that a pick fills. It uses `backLoses` of `02-forwarders.md` task 3a, and
-    gives `BACK_WORDS` (ADR-070.3).
-  - Update `manual/blocklists.md` and the row of Blocklists in `05-page-map.md`. Remove the row of
-    the catalog.
+- [x] 4a. The pure rules of "Add a known list" (11.02 task 15). About 250 lines. No entry point
+      shows yet.
+  - `readCatalog`, `catalogQuery`, `keys.blockingCatalog`, `features/blocklists/catalog.ts` with
+    `BACK_WORDS` (ADR-070.3), `placesOf`, and the words of the picker.
   - Tests of `tests/features/blocklists/catalog.test.ts`: each topic and an unknown one, a row in
     use, a row in the draft, the search and a search that hides the pick, and the entry that a pick
-    gives. `knownView` of each event in each view. "Done" clears the pick, and a back keeps it.
-    `sourceInputs` with `fromCatalog` offers only "A web address".
-  - A test that the form of a known list gives `backLoses` with `BACK_WORDS`.
-  - Tests of `tests/lib/api/keys.test.ts`: a save of `blocking.toml` marks the catalog stale.
+    gives. A search of two words, and an address of the draft with its host in another case.
+    `knownView` of each event. "Done" clears the pick, and a back keeps it. The form of a known list
+    offers only "A web address".
+  - Tests of `tests/lib/api/keys.test.ts`: a save of `blocking.toml` marks the catalog stale. Tests
+    of `tests/lib/api/blocklists.test.ts`: the read of the route.
+  - As built: lane C35 regenerated `lib/api/gen/` and the fixture from server main `84dc1082b`,
+    which adds `CatalogEntry`, `CatalogFormat`, `CatalogTopic` and the route `read_catalog`.
+    `readCatalog` of `lib/api/blocklists.ts` reads the route through the generated `readCatalog`,
+    which it imports under another name, and `catalogQuery` of `reads.ts` holds it under
+    `keys.blockingCatalog`.
+  - As built: `offersCatalog(spec)` of `catalog.ts` holds the gate of `hasRoute`. `catalogRows`
+    takes `t` as its fourth argument, for the word of the topic in the search, and matches each
+    word of `wordsOf` of `lib/places/match.ts`, which it exports now. `addressKey` gives an address
+    as the server compares it, and a text that `URL` cannot read stays as it is. `shownPick` gives
+    the pick that a search keeps, and `keptPick` clears it on `done`. `knownFacts(list)` gives the
+    action, the size and the home page. `knownView` takes the event alone, because no event depends
+    on the view.
+  - As built: `placesOf(fromCatalog)` of `sources.ts` gives the places of "Where the list is", in
+    place of a flag of `sourceInputs`. The Cancel of the form says "Back" with `feedback.back`, so
+    the words table has no key `blocklists.known.back`.
+- [x] 4b. The picker and the form that a pick fills (11.02 task 15, and task 3a of
+      `02-forwarders.md` for `onBack`). About 400 lines.
+  - The button "Add a known list", `catalog-drawer.tsx`, and the view of the form that a pick
+    fills. It uses `backLoses` of `02-forwarders.md` task 3a, with `BACK_WORDS`.
+  - Update `manual/blocklists.md` and the row of Blocklists in `05-page-map.md`. Remove the row of
+    the catalog.
+  - A test that the form of a known list gives `backLoses` with `BACK_WORDS`, and a test that the
+    button and the drawer sit under `writer` and `offersCatalog(api.spec)`.
+  - As built: `SourceForm` of `source-dialog.tsx` is the second view, with `start`, `places` and
+    `back`. With `back`, its footer gives `onBack`, `backLoses` and `BACK_WORDS`, and its Cancel says
+    "Back". Where `places` holds one place, the form shows "Where the list is" and "A web address"
+    as text, with no choice. `CatalogDrawer` keeps the view, the search, the pick and the list of
+    the form, and reads the catalog with `enabled` while it is open. The `onClose` of the drawer
+    always closes it, as the back gesture of Android does.
+  - As built: a failed read and an empty answer give no search, and Cancel alone in the footer. A
+    row that cannot be picked has its radio off. "Use this list" is off while no row of the search
+    can be picked, which also covers the load. The link "Home page" says "(opens in a new tab)" to
+    a screen reader.
+  - As built: after "Done" on a phone, the focus goes to the drawer, as its open does, so the
+    keyboard of the phone does not rise over the rows. On a wide screen it goes to "Find a list"
+    (Zeus decided this after the review).
 - [x] 5a. Move to the core the parts that the upload, the delete and the import share, before any of
       them (ADR-048.3, decision 383). About 300 lines.
   - `lib/drafts/write.ts`: `writeView`, `writeKey`, `keySettles` and `pendingFor`.

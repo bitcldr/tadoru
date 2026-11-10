@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 63, node: 50, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 64, node: 50, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -216,6 +216,7 @@ const LANDED_FRAME = [
 const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
   "server.forwarder_retries",
+  "server.forwarder_concurrency",
   "server.edns_answer_payload",
   "server.edns_upstream_payload",
   "node.tcp_idle_timeout_seconds",

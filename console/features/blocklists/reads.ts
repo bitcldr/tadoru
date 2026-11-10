@@ -1,22 +1,35 @@
 // The changes of the blocklists page on the cache of queries (07-server-state.md, "What each rule
 // of today becomes"): the pass of one source, and "Refresh all". The list of the sources is the
-// query of sourcesQuery, which the overview reads too. Tests give their own fetch as the last
-// parameter.
-import type { MutationFunctionContext, QueryClient } from "@tanstack/query-core"
+// query of sourcesQuery, which the overview reads too. The read of the known lists is here too.
+// Tests give their own fetch as the last parameter.
+import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
 
 import {
   acceptBlocklist,
   type PassAnswer,
   readBlocklists,
+  readCatalog,
   refreshAllBlocklists,
   refreshBlocklist,
   type SourceReport,
 } from "../../lib/api/blocklists.ts"
-import type { Result } from "../../lib/api/client.ts"
+import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import * as session from "../../lib/session/store.ts"
 import { refreshAll, type RefreshAllOptions, type RunOutcome } from "./refresh-run.ts"
 import { afterPass } from "./view.ts"
+
+// The known lists of "Add a known list". The picker reads them only while it is open, and does
+// not poll. A save of blocking.toml marks them stale (keys.blocking), so `source` of each row
+// follows the running lists.
+export function catalogQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.blockingCatalog,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readCatalog(signal, send)),
+  }
+}
 
 // Puts the list that a change gives into the query of the sources. `next` gives null where the
 // answer does not fit the list on the screen, and nothing changes then. With no list, such as

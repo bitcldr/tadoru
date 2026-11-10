@@ -83,6 +83,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "forwarders",
       "forwarder_timeout_ms",
       "forwarder_retries",
+      "forwarder_concurrency",
       "root_hints",
       "qname_minimization",
       "ipv6",
@@ -550,6 +551,27 @@ test("limitsPhrase gives a field that inherits its range and no default", () => 
   ])
   assert.deepEqual(limitsPhrase(fieldOf("forwarder_retries")), [
     { key: "settings.limits.range", values: { least: 0, most: 10 } },
+  ])
+})
+
+// 07.01 task 4: decision 363 makes forwarder_concurrency a whole number, so
+// the range and the default come from the schema, and a later server that
+// allows 3 needs no change of the form.
+test("forwarder_concurrency is a whole number with no unit, right after forwarder_retries", () => {
+  const field = fieldOf("forwarder_concurrency")
+  assert.equal(field.file, "server")
+  assert.equal(field.section, "resolution")
+  assert.equal(field.kind, "whole")
+  assert.equal(field.unit, undefined)
+  assert.equal(field.inherits, undefined)
+  const keys = fieldsOf("server").map((entry) => entry.key)
+  assert.equal(keys.indexOf("forwarder_concurrency"), keys.indexOf("forwarder_retries") + 1)
+})
+
+test("limitsPhrase gives forwarder_concurrency the range 1 to 2 of the server, then the default 1", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("forwarder_concurrency")), [
+    { key: "settings.limits.range", values: { least: 1, most: 2 } },
+    { key: "settings.limits.fallback", values: { value: 1 } },
   ])
 })
 

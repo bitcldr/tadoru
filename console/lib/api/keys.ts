@@ -22,6 +22,8 @@ export const keys = {
   blocking: ["blocking"],
   blockingState: ["blocking", "state"],
   blockingSources: ["blocking", "sources"],
+  // `source` of each known list reads the running blocking.toml, so a save of the file marks it.
+  blockingCatalog: ["blocking", "catalog"],
   blockingSearches: ["blocking", "search"],
   blockingSearch: (name: string, by: "address" | "name", device: string, type: string | null) => [
     "blocking",

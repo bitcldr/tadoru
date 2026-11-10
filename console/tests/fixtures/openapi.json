@@ -1337,6 +1337,96 @@
         }
       }
     },
+    "/api/blocking/catalog": {
+      "get": {
+        "tags": ["blocking"],
+        "summary": "The known blocklists, in the order that the console shows them.",
+        "description": "Role: any role, as the other reads of the blocklists. The table is fixed by the release, and\n`source` is the only field that reads the running revision. The socket proves nobody here.",
+        "operationId": "read_catalog",
+        "responses": {
+          "200": {
+            "description": "Every known list, in the order of the table. `source` names the first source of the running revision with the same address, and is absent where none has it. The scheme and the host count without case, the rest of the address byte for byte. `names` is an estimate of the date `as_of`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogEntry"
+                  }
+                },
+                "example": [
+                  {
+                    "action": "block",
+                    "as_of": "2026-09-15",
+                    "format": "auto",
+                    "homepage": "https://github.com/hagezi/dns-blocklists",
+                    "id": "hagezi-pro",
+                    "license": "GPL-3.0-only",
+                    "names": 224572,
+                    "publisher": "HaGeZi",
+                    "source": "hagezi-pro",
+                    "subtree": true,
+                    "title": "HaGeZi's Multi PRO - extended protection (recommended)",
+                    "topic": "ads",
+                    "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/blocking/check": {
       "post": {
         "tags": ["configuration"],
@@ -9999,6 +10089,90 @@
           }
         }
       },
+      "CatalogEntry": {
+        "type": "object",
+        "description": "One known list.",
+        "required": [
+          "id",
+          "title",
+          "publisher",
+          "url",
+          "homepage",
+          "license",
+          "topic",
+          "action",
+          "format",
+          "subtree",
+          "names",
+          "as_of"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/SourceAction",
+            "description": "Whether the source blocks the names of the list or gives them back."
+          },
+          "as_of": {
+            "type": "string",
+            "description": "The date of the estimate `names`, `YYYY-MM-DD`."
+          },
+          "format": {
+            "$ref": "#/components/schemas/CatalogFormat",
+            "description": "The dialect that the source reads the list as."
+          },
+          "homepage": {
+            "type": "string",
+            "description": "The page of the project, `https`."
+          },
+          "id": {
+            "type": "string",
+            "description": "The source id that the console proposes. The operator can change it."
+          },
+          "license": {
+            "type": "string",
+            "description": "The license of the list: an SPDX identifier where it has one, or its name."
+          },
+          "names": {
+            "type": "integer",
+            "format": "int32",
+            "description": "An estimate of how many names the list held on `as_of`. It is not the size of the list\ntoday.",
+            "minimum": 0
+          },
+          "publisher": {
+            "type": "string",
+            "description": "Who keeps the list."
+          },
+          "source": {
+            "type": "string",
+            "description": "The id of the first source of the running revision that reads this `url`. The scheme and the\nhost count without case, and the rest of the address byte for byte. Absent where none does."
+          },
+          "subtree": {
+            "type": "boolean",
+            "description": "Whether a plain name of the list covers the names under it."
+          },
+          "title": {
+            "type": "string",
+            "description": "The name of the list, as its publisher writes it."
+          },
+          "topic": {
+            "$ref": "#/components/schemas/CatalogTopic",
+            "description": "What the list is for."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address of the list, `https`."
+          }
+        }
+      },
+      "CatalogFormat": {
+        "type": "string",
+        "description": "The dialect that a source reads the list as, the key `format` of a `[[source]]`.",
+        "enum": ["auto", "abp"]
+      },
+      "CatalogTopic": {
+        "type": "string",
+        "description": "What a known list is for.",
+        "enum": ["ads", "privacy", "security", "adult", "gambling", "social", "fixes"]
+      },
       "CertificateHealth": {
         "type": "object",
         "description": "One certificate that the encrypted listeners serve, or wait for.\n\nThe server looks at the metadata of the files every 30 seconds and reads them where it moved, so\na certificate that certbot renews reaches the listeners within about a minute, without a\nrevision. A certificate from ACME is ordered and renewed by the server. A\ndashboard alerts on `ok` going false.",
@@ -13536,6 +13710,14 @@
             "default": [],
             "maxItems": 32
           },
+          "forwarder_concurrency": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many forwarders one question that a client waits for asks at once, and the first answer\nthat passes the checks wins. 1 or 2, and 1 by default. With 2, the upstreams get about twice\nthe queries. Background work, such as a prefetch, asks one at a time.",
+            "default": 1,
+            "maximum": 2,
+            "minimum": 1
+          },
           "forwarder_retries": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -13907,6 +14089,13 @@
             },
             "description": "The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at\nmost, and none by default. Each is a `[[forward]]` table.",
             "maxItems": 32
+          },
+          "forwarder_concurrency": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many forwarders one question that a client waits for asks at once, and the first answer\nthat passes the checks wins. 1 or 2, and 1 by default. With 2, the upstreams get about twice\nthe queries. Background work, such as a prefetch, asks one at a time.",
+            "maximum": 2,
+            "minimum": 1
           },
           "forwarder_retries": {
             "type": ["integer", "null"],

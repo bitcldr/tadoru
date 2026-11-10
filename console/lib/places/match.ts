@@ -36,7 +36,8 @@ export function fold(text: string): string {
   return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
 }
 
-function wordsOf(text: string): string[] {
+// The words of the text, folded, such as ["oisd", "ads"] for "oisd Ads".
+export function wordsOf(text: string): string[] {
   return fold(text).match(/[\p{L}\p{N}]+/gu) ?? []
 }
 
