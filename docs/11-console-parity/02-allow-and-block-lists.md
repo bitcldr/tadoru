@@ -812,7 +812,7 @@ writes the table records the evidence for each entry in a comment above it: the 
 and the date it was read, and the date and the count of the read of the list. The review of that
 task reads the evidence.
 
-The addresses (review AB-A-026). `nightly-blocklists.yml` fetches addresses that it writes itself
+The addresses (review AB-A-026). `extended-checks.yml` fetches addresses that it writes itself
 today. A new test `catalog_lists_answer` in `blocklist-sources` reads each address of
 `config::catalog::BLOCKLISTS` with the fetcher of the crate. It compiles each body with the reading
 and the limits of the entry. `#[ignore]` keeps it out of `cargo test`. The nightly job runs it
@@ -1397,7 +1397,7 @@ AB-A-021).
       `manual/cli.md`, and C10 reads "Built". Tests: an import against a running server, a retry
       after a lost answer that gets the first answer, and the offline path with no server.
 - [ ] 28. `blocklist-sources` and `ci`: the test `catalog_lists_answer`, kept out of `cargo test` by
-      `#[ignore]`, and the run of it in `nightly-blocklists.yml`. The test reads each address of the
+      `#[ignore]`, and the run of it in `extended-checks.yml`. The test reads each address of the
       catalog and compiles its body. It changes no code that runs. Check: the command of "The
       catalog", by hand, once.
 - [ ] 29. Tests and docs: the exit criteria of the phase through the routes, the backup boundary and

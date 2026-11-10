@@ -11160,3 +11160,16 @@ and UC-A-001 to UC-A-007, UC-C-001 to UC-C-003. The landing fixes the number.
   - `config/src/node.rs` holds the rule in `holds_every_public_address`, which the readers of the
     three lists call. `config::check_file_of_history` and `config::check_set_of_history` give the
     check of the history.
+
+## ADR-350: Four workflows separate checks, packaging, external checks and long fuzzing
+
+- **Context:** On 2026-11-09, the maintainer approved consolidation of the GitHub workflows.
+- **Decision:** Keep `ci.yml` for the existing checks and short fuzz runs. Keep `nightly-fuzz.yml`
+  for manual long fuzz runs. Move the manual AMD64 and ARM64 image job into `packaging.yml`,
+  beside its existing image and systemd tests. A manual `multiarch` input selects that job.
+  Move the benchmark harness, comparison tests and published blocklist tests into
+  `extended-checks.yml`. Its manual input selects one suite or all suites.
+  The existing daily schedule runs the blocklist suite alone. The benchmark harness no longer runs on each push.
+- **Consequences:** Four workflow files replace seven without removing their test steps.
+  Runner assignments stay the same. The systemd installation test still uses a disposable hosted runner.
+  Image publication and a combined console release pipeline remain outside this change.

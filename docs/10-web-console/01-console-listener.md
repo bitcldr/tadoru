@@ -1631,7 +1631,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `manual/building.md` says how to build with the feature. Exit criteria 1 and 2 need it.
       (#324, #328)
 - [ ] The image build runs `scripts/fetch-console.sh` and builds with the feature, in the
-      Dockerfile, `packaging.yml` and `nightly-images.yml` (needs the first pin, because the
+      Dockerfile, `packaging.yml` (needs the first pin, because the
       script and a build with the feature stop without it). A CI job runs the script and the tests
       that need the embedded files. A test of `packaging/` holds that the Dockerfile reads
       the pin and names no digest of its own. `manual/install.md` says that the image holds the

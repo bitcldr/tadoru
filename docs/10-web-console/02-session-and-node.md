@@ -250,7 +250,7 @@ makes it smaller. Not on the socket, for the reason of `GET /api/session` above.
   digits, and fails the build for any other text, so a typo never reaches an answer. A build
   without the variable has no `build`.
 - The image build sets it. `packaging/Dockerfile` gains `ARG TADORU_COMMIT` beside
-  `ARG SOURCE_DATE_EPOCH`, and `.github/workflows/nightly-images.yml` and `packaging.yml` pass the
+  `ARG SOURCE_DATE_EPOCH`, and `.github/workflows/packaging.yml` pass the
   short hash as a build argument, as they pass `SOURCE_DATE_EPOCH` now. `tadoru --version` prints
   the build after the version, so the workflow checks the image with the command it already runs. No
   release workflow exists yet. When one is written, it sets the variable the same way. `build.rs`
@@ -374,7 +374,7 @@ changes a type.
       `manual/install.md` says that a build from source sets `TADORU_COMMIT` to give the build its
       commit.
 - [x] The image build: `ARG TADORU_COMMIT` in `packaging/Dockerfile`, and the build argument in
-      `nightly-images.yml` and `packaging.yml`, whose check of `--version` then finds the hash.
+      `packaging.yml`, whose check of `--version` then finds the hash.
       `manual/building.md` names the variable.
 - [x] `name` in `node.toml`: the raw field, the check, the default file, `Node::name`, the host
       name that the start reads, `node` in `GET /api/info`, and `manual/configuration.md`. (#327)
