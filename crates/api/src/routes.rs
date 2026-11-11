@@ -1073,6 +1073,10 @@ pub struct SourceReport {
     /// What its rules do: `block` blocks their names, and `allow` answers them normally whatever
     /// a block rule says. `serving.rules` counts the rules of this action.
     pub action: SourceAction,
+    /// Whether it reads `blocklists/<id>.txt`, the place where an upload writes the list of the
+    /// source `<id>`. So it is true for a source written by hand at that place too, and the upload
+    /// of a new version and the delete of the list are for such a source alone.
+    pub uploaded: bool,
     /// What this source is serving: `ok`, `refused` or `empty`.
     ///
     /// `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and
@@ -1273,7 +1277,7 @@ impl UnreadCounts {
     path = "/api/blocking/sources",
     tag = "blocking",
     responses(
-        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "state": "ok", "interval_minutes": 480, "next_at": 1789166216, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
+        (status = 200, body = Vec<SourceReport>, description = "Every source the configuration names", example = json!([{"id": "hagezi-pro", "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "action": "block", "uploaded": false, "state": "ok", "interval_minutes": 480, "next_at": 1789166216, "serving": {"rules": 224572, "bytes": 5187248, "fetched_at": 1789137416, "counts": {"lines": 224585, "candidates": 224572, "duplicates": 0, "ignored": 13, "unsupported": 0, "invalid": 0}}, "last_attempt": {"state": "read", "at": 1789137416, "succeeded_at": 1789137416, "declared_expiry": 480}}])),
         (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
         (status = 503, body = Problem, description = "Nothing keeps the lists current, so there is nothing to report"),
     ),
@@ -1361,6 +1365,7 @@ pub(crate) fn report_of(
         id: String::from(source.id().as_str()),
         origin,
         action: SourceAction::from(source.action()),
+        uploaded: source.list_path() == Some(crate::list_upload::identity::place_of(source.id())),
         state,
         serving: serving.map(|compiled| Serving {
             rules: u32::try_from(compiled.rules.rules_of(source.action())).unwrap_or(u32::MAX),

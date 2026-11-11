@@ -1404,31 +1404,47 @@ AB-A-021).
       - one identity for a creation and a replacement of one text (review UP-A-005)
       - a link on the way, a 65th source, and a plan past its deadline
       - each batch through the applier, with the text of `blocking.toml` that it writes
-- [ ] 18. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the large
-      bodies, the deadline, the submit, `ListUploaded` and its two forms of `unchanged`, and
-      `uploaded` on `SourceReport`. In this commit the continuity gate refuses no upload. The
-      revision lands, the pass refuses the file, and the operator takes it with
+- [x] 18a. `api`: `uploaded` on `SourceReport`, through `report_of`, true where `list_path()` is
+      `blocklists/<id>.txt`. `manual/api.md` and `manual/blocking.md`. Task 18 split in three, for
+      its size. Tests: `uploaded` on a URL source, a hand-written path elsewhere, the place of an
+      upload, the place written with `./`, and the place of another id, in the rows and in the
+      `report` of a refresh of every source
+- [ ] 18b. `api`: the steps of the upload that wait, with no route yet (`list_upload::write`):
+      the text and its digest, the stale check of `If-Match` by the deadline (review UR-P-002),
+      the files of the base, the batch on a blocking thread (review UR-P-007), the submit and the
+      record of a refusal. The outcome is `landing::Landed`, and `landing::refused` is generic over
+      the refusal that stands. A thread that does not end answers its task id alone (decision
+      469, review UR-P-003). Tests: a body that is not UTF-8, a panic whose text reaches neither
+      the answer nor the log, a stale tag, a read of the record past the deadline, the files of a
+      base that moved, the submit with and without a key, a write past the deadline that keeps its
+      `Charge`, and a refusal that stands, is recorded, meets a repeat, or meets a moved base
+- [ ] 18c. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the
+      large bodies with no socket, the head of the request marked by the guard of the role before
+      the proof of the caller (review UR-P-001), one deadline of `WRITE_TIMEOUT` from it, and
+      `ListUploaded` from `Landed` alone, never through the generic answer of `change_on` or
+      `refuse_keyed`. `accepted` comes with task 19. In this commit the continuity gate refuses no
+      upload. The revision lands, the pass refuses the file, and the operator takes it with
       `POST /api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. The
-      manual says so until task 19. The route answers from `list_upload::landing::Landed` alone,
-      for the look, the submit and the record of a refusal, and never through the generic answer of
-      `change_on` or `refuse_keyed`: so a repeat that races the request keeps `source` and
-      `repeat: true` (review UP-P-001). A moved revision is the `409`, with no read again. It runs
-      `ListText::new`, `planned` and `batch` on blocking threads by the deadline, each that holds
-      the text with a clone of the `Charge`. The manual says that an upload that adds a source or
-      changes its action writes every `[[source]]` block again, and loses the comments inside them
-      (decision 470). `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
-      - a new source: one revision with the file and the source, and the pass blocks its names
-      - `uploaded` on a URL source, a hand-written path, and the place of an upload
+      manual says so until task 19, and says that an upload that adds a source or changes its
+      action writes every `[[source]]` block again, and loses the comments inside them (decision
+      470). `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
+      - a new source: one revision with the file and the source, and the pass serves its names
       - a change between the read and the command: `409`
       - a keyed retry after the change landed, after another change, after a delete of the source,
-        and after a change of its action: each gets the first answer
-      - a keyed retry after a restart and after the prune of the generations: the first `revision`
-        and `command`, with `repeat: true`
+        after a change of its action and after the prune of the generations, and the ledger of a
+        manager opened again: each gets the first answer, with `repeat: true`
+      - a keyed try that lands between the look and the submit, and between the look and the
+        refusal; an equal upload with no key that lands first (`409`); a base that moves during a
+        refusal, with a key and without (review UR-P-005)
       - the same text with no key, and with a key
       - a body of 16 MiB and one more byte, with and without a declared length
       - no credential (`401` before the body), and a viewer (`403`)
-      - a second upload during the first (`503 busy`)
-      - a client that goes away during the check and during the write
+      - a body that is not UTF-8 and a query this route does not take: `400`, and nothing recorded
+        (review UR-P-006). Each refusal of the route, and its keyed retry: `409 already-refused`
+      - a 65th source, and the deadline from the head with the proof of the caller held
+      - a second upload during the first, and an import (`503 busy`)
+      - a client that goes away during the check and during the write, and the place of the large
+        bodies free after a cut body, a body past its 10 seconds, an early refusal and a panic
 - [ ] 19. `api` and `blocklist-sources`: the accept of a smaller list in the same request. The query
       `accept`, `accept-mismatch`, and `Refresher::accept_after`, pinned to the revision and the
       checksum. A shrink without `accept` is `409 list-shrinks` from this commit on.
