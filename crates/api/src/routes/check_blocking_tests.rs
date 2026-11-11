@@ -184,7 +184,7 @@ async fn the_check_says_what_its_save_says() {
         (
             JSON,
             format!(r#"{{"source": [{{"id": "ours", {url}, "nosuch": 1}}]}}"#),
-            Some("source[0].nosuch"),
+            Some("source[0]"),
         ),
         (
             JSON,

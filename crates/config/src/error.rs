@@ -118,6 +118,61 @@ fn line_at(text: &str, offset: usize) -> usize {
     upto.bytes().filter(|byte| *byte == b'\n').count() + 1
 }
 
+/// Where a file of TOML stopped reading, as a log line shows it: its line, from the span of the
+/// error, and never the text of the parser, which can quote a value of the file, such as a string
+/// of the wrong type (task 8s, review LR-8S-006). A file of the state root that another crate reads
+/// uses it too.
+#[must_use]
+pub fn unread_at(text: &str, error: &toml::de::Error) -> String {
+    match error.span() {
+        Some(span) => format!("line {} does not read", line_at(text, span.start)),
+        None => String::from("a value does not read"),
+    }
+}
+
+/// A refusal as a log line shows it: the file, the setting, the line and the token of the rule,
+/// and never the text of the problem, which can quote a value that the server refused, such as a
+/// string of the wrong type (task 8s, review LR-8S-001). The full text goes to the person who
+/// asked: the answer of the API, and `tadoru config validate` or `tadoru config apply`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logged(String);
+
+impl Logged {
+    /// A summary of the code's own words, with no outside text in it.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl std::fmt::Display for Logged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl ConfigError {
+    /// This refusal as a log line shows it.
+    #[must_use]
+    pub fn logged(&self) -> Logged {
+        let mut text = self.file.display().to_string();
+        if let Some(setting) = &self.setting {
+            text.push_str(&format!(", setting {setting}"));
+        }
+        if let Some(line) = self.line {
+            text.push_str(&format!(", line {line}"));
+        }
+        match self.rule {
+            Some(rule) => text.push_str(&format!(": refused by the rule {}", rule.token())),
+            None if self.setting.is_none() && self.line.is_none() => {
+                text.push_str(": the file could not be used");
+            }
+            None => text.push_str(": refused"),
+        }
+        Logged(text)
+    }
+}
+
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.file.display())?;
@@ -135,6 +190,56 @@ impl std::fmt::Display for ConfigError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The summary of a refusal names the file, the setting, the line and the rule, and never the
+    /// text of the problem, which quotes the value here (task 8s, review LR-8S-001). An error that
+    /// names no setting, no line and no rule says that the file could not be used. Break: the
+    /// problem added to the summary.
+    #[test]
+    fn the_summary_of_a_refusal_quotes_no_value() {
+        let file = Path::new("/etc/tadoru/node.toml");
+        let invalid = ConfigError::invalid(file, "log_level", "\"hunter2\" is not a level");
+        assert_eq!(
+            invalid.logged().to_string(),
+            "/etc/tadoru/node.toml, setting log_level: refused"
+        );
+        let ruled =
+            ConfigError::invalid(file, "record_expiry", "hunter2").with_rule(Rule::ExpiryHeld);
+        assert_eq!(
+            ruled.logged().to_string(),
+            "/etc/tadoru/node.toml, setting record_expiry: refused by the rule expiry-held"
+        );
+        let text = "log_level = \"info\"\nacme_terms_agreed = \"hunter2\"\n";
+        let typed = toml::from_str::<crate::raw::Node>(text).unwrap_err();
+        let unparsable = ConfigError::unparsable(file, &typed, text);
+        // The text of the refusal quotes the value, so a log line of it would show it.
+        assert!(unparsable.to_string().contains("hunter2"), "{unparsable}");
+        assert!(!unparsable.logged().to_string().contains("hunter2"));
+        assert!(
+            unparsable
+                .logged()
+                .to_string()
+                .starts_with("/etc/tadoru/node.toml, line ")
+        );
+        let unreadable = ConfigError::unreadable(file, &std::io::Error::other("hunter2"));
+        assert_eq!(
+            unreadable.logged().to_string(),
+            "/etc/tadoru/node.toml: the file could not be used"
+        );
+    }
+
+    /// A failed read of TOML names its line and not the text of the parser, which quotes the
+    /// string of the wrong type here (review LR-8S-006). Break: the message of the parser kept.
+    #[test]
+    fn a_failed_read_names_its_line_alone() {
+        let text = "log_level = \"info\"\nacme_terms_agreed = \"hunter2\"\n";
+        let error = toml::from_str::<crate::raw::Node>(text).unwrap_err();
+        assert!(error.message().contains("hunter2"), "{error}");
+        assert_eq!(unread_at(text, &error), "line 2 does not read");
+        let broken = "a = [\n";
+        let error = toml::from_str::<toml::Value>(broken).unwrap_err();
+        assert!(unread_at(broken, &error).ends_with("does not read"));
+    }
 
     /// The message is what somebody reads at three in the morning, so it names
     /// the file first and says the problem last.

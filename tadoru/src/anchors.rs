@@ -534,7 +534,8 @@ fn read(path: &Path) -> Result<Option<(Tracker, Attempts)>, String> {
         Err(crate::snapshots::Unread::Io(error)) => return Err(error.to_string()),
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| "it is not UTF-8".to_owned())?;
-    let file: Text = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    let file: Text =
+        toml::from_str(text).map_err(|error| config::error::unread_at(text, &error))?;
     parse(file).map(Some)
 }
 
@@ -731,6 +732,36 @@ mod tests {
 
     fn file(root: &Path) -> String {
         std::fs::read_to_string(root.join(FILE)).unwrap()
+    }
+
+    /// A damaged file of the anchors is read as damaged by its line, never by a value of it,
+    /// which the warning of the start logs whole (review LR-8S-006). Break: the message of the
+    /// parser kept.
+    #[test]
+    fn a_damaged_anchor_file_names_its_line_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, "deleted = \"hunter2\"\n").unwrap();
+        let damage = read(&path).unwrap_err();
+        assert_eq!(damage, "line 1 does not read");
+    }
+
+    /// The start logs a damaged anchor file by its line through the real forms of the log, text
+    /// and JSON, and the value of the file stays out (review LS1-A-007). The line of the damage
+    /// is there, so the capture reads it. Break: the message of the parser kept.
+    #[test]
+    fn a_damaged_anchor_file_is_logged_by_its_line_alone() {
+        for format in [config::LogFormat::Text, config::LogFormat::Json] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(FILE), "deleted = \"hunter2\"\n").unwrap();
+            let said = crate::logging::logged_as(format, || {
+                let opened = open(dir.path(), today());
+                assert!(opened.damaged);
+            });
+            assert!(said.contains("the trust anchor file is damaged"), "{said}");
+            assert!(said.contains("line 1 does not read"), "{said}");
+            assert!(!said.contains("hunter2"), "{format:?}: {said}");
+        }
     }
 
     /// A first start writes the built-in keys, each Valid, and a second start reads them back.

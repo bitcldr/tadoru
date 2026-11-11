@@ -46,7 +46,10 @@ fn each_entry_that_is_no_target_is_refused_at_its_place() {
         ("255.255.255.255", "is the broadcast address"),
         ("::ffff:255.255.255.255", "is the broadcast address"),
         ("192.0.2.54:0", "asks for port zero"),
-        ("tls://192.0.2.54", "is a tls address"),
+        (
+            "TLS://user:hunter2@192.0.2.54/hunter2?k=hunter2",
+            "tls://192.0.2.54 is a URL",
+        ),
         ("ns1.example.net", "is not an address"),
         ("192.0.2.53:53", "which the list already names"),
         ("::192.0.2.54", "in the old compatible IPv6 form"),
@@ -66,6 +69,8 @@ fn each_entry_that_is_no_target_is_refused_at_its_place() {
         assert!(problem.contains(words), "{entry}: {problem}");
         assert!(problem.contains("secondary"), "{entry}: {problem}");
         assert!(!problem.contains("resolver"), "{entry}: {problem}");
+        // A URL shows its scheme and its host alone (decision 478, review LS1-002).
+        assert!(!problem.contains("hunter2"), "{entry}: {problem}");
     }
 }
 

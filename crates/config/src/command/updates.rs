@@ -1980,7 +1980,7 @@ impl ConfigManager {
             // is not as recorded fails the update with SERVFAIL, before its row.
             let files = self.zone_files_in(&record, &id).map_err(|e| failed(&e))?;
             let at_files =
-                crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e))?;
+                crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e.logged()))?;
             let Some(at_files) = at_files else {
                 continue;
             };
@@ -2027,8 +2027,9 @@ impl ConfigManager {
         let files = self
             .zone_files_in(&record, id)
             .map_err(|error| error.to_string())?;
+        // The summary of a refusal, as a stop of the zone logs it, which quotes no value (task 8s).
         let at_files = crate::zones::zone_of(&directory, &files, id)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.logged().to_string())?
             .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
         match self.replay_one(
             &zones_dir,
@@ -2687,7 +2688,7 @@ impl ConfigManager {
             Ok(None) => (Vec::new(), MarkedAtHead::new()),
             Err(error) => {
                 tracing::warn!(
-                    %error,
+                    error = %error.logged(),
                     revision = snapshot.revision,
                     "the record of the revision cannot be read, so the health report names no \
                      zone that it lists"
@@ -7029,7 +7030,7 @@ pub(super) mod tests {
             std::fs::write(zones.join("example-test").join(FILE), b"TAD").unwrap();
         });
         drop(ledger);
-        generation(&stopped(&dir), "after the remake", note_at("after"), 300);
+        generation(&stopped(&dir), "after-the-remake", note_at("after"), 300);
         assert_eq!(std::fs::read(journal(&dir)).unwrap(), b"TAD");
         let (_manager, _live, replayed) = restarted(&dir);
         assert_eq!(replayed.cut, [example_test()]);
@@ -18094,7 +18095,7 @@ pub(super) mod tests {
                     "{case}: {error}"
                 );
                 assert_eq!(stop_of(&live), Some(None), "{case}");
-                generation_of_files(&manager, "n1 of the files", note_at("one"), 310);
+                generation_of_files(&manager, "n1-of-the-files", note_at("one"), 310);
             } else {
                 generation(&manager, "n1", note_at("one"), 300);
             }
@@ -21343,7 +21344,7 @@ pub(super) mod tests {
         ));
         let (cut, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
         let (manager, _live, _replayed) = restarted(&dir);
-        generation(&manager, "after the cut", note_at("cut"), 700);
+        generation(&manager, "after-the-cut", note_at("cut"), 700);
         let (held, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
         assert_eq!(held, cut, "the file still holds the cut");
         let marks = running_marks(&manager);
@@ -23718,7 +23719,7 @@ pub(super) mod tests {
         forward_at_added_cut(&manager);
         let to = manager.generations.current().unwrap().unwrap();
         let toml = super::super::tests::replace("server.toml", "# no forward\n");
-        generation(&manager, "no forward", toml, 270);
+        generation(&manager, "no-forward", toml, 270);
         let error = manager
             .submit(
                 super::super::tests::command("back", Payload::Rollback { to }),
@@ -25415,7 +25416,7 @@ pub(super) mod tests {
         assert!(error.to_string().contains("forward"), "{error}");
         let toml = super::super::tests::replace("server.toml", "# a change\n");
         generation(&manager, "server", toml, 270);
-        generation_of_files(&manager, "forward again", forward(), 280);
+        generation_of_files(&manager, "forward-again", forward(), 280);
         drop(manager);
         let (manager, live, replayed) = restarted(&dir);
         assert!(replayed.replayed.is_empty());
@@ -25444,7 +25445,7 @@ pub(super) mod tests {
         }
         // A change that deletes the forward passes, and the zone stays stopped.
         let toml = super::super::tests::replace("server.toml", "# no forward\n");
-        generation(&manager, "no forward", toml, 295);
+        generation(&manager, "no-forward", toml, 295);
         assert!(stop_of(&live).flatten().is_some());
         // A records edit of the stopped zone after which its journal does not replay is refused.
         let at_two = delegated.replace("( 1 3600", "( 2 3600");
@@ -25696,7 +25697,7 @@ pub(super) mod tests {
                     .expect_err("the journal does not replay onto the edit");
                 assert!(error.to_string().contains("would stop it"), "{error}");
                 // An earlier build checked the edit against its files alone, and the marks moved.
-                generation_of_files(&manager, "edit of the files", edit(), 310);
+                generation_of_files(&manager, "edit-of-the-files", edit(), 310);
             } else {
                 generation(&manager, "edit", edit(), 300);
             }

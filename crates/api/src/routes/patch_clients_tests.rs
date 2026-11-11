@@ -410,8 +410,8 @@ async fn a_body_that_clients_cannot_take_is_refused() {
         (
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"], "nosuch": 1}]}"#.into(),
             refused,
-            "is not a key of a [[client]] block",
-            Some("client[0].nosuch"),
+            "holds the key \"nosuch\", which is not a key of a [[client]] block",
+            Some("client[0]"),
         ),
         (r#"{"client": [1]}"#.into(), refused, "[[client]]", Some("client")),
         (

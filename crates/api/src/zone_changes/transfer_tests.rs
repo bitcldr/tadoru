@@ -422,7 +422,8 @@ async fn the_check_bounds_the_rules_of_a_patch() {
     };
     let no_network = "names no network. A rule names the networks that can transfer the zone, \
                       one at least";
-    let unknown = "is not a key of a [[{list}]] block, which takes from";
+    let unknown =
+        "holds the key \"note\", which is not a key of a [[{list}]] block. A block takes from";
     // The list, the status, and for a rule case the setting under the list and the detail. In a
     // detail, `{list}` is the name of the list of the route.
     let cases = [
@@ -440,7 +441,7 @@ async fn the_check_bounds_the_rules_of_a_patch() {
         (
             r#"[{"from": ["192.0.2.53"], "note": "x"}]"#.to_owned(),
             StatusCode::UNPROCESSABLE_ENTITY,
-            Some(("[0].note", unknown)),
+            Some(("[0]", unknown)),
         ),
         (networks(65), StatusCode::UNPROCESSABLE_ENTITY, None),
         (rules(16), StatusCode::OK, None),

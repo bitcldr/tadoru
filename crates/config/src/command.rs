@@ -264,7 +264,8 @@ pub enum CommandOutcome {
     /// Already answered, and the answer was yes. Nothing happened and nothing
     /// went wrong: the file has not changed since it was applied.
     Unchanged(CommandId),
-    Refused(CommandId, String),
+    /// Refused now, with the text of the refusal and the summary that a log line shows.
+    Refused(CommandId, String, crate::error::Logged),
     /// Refused before, and the ledger answers with that refusal again rather than judge it: the
     /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
     /// is reached (ADR-200).
@@ -407,6 +408,33 @@ pub enum CommandError {
     /// gets an answer of its own.
     #[error("the server is stopping, and takes no change")]
     Stopping,
+}
+
+impl CommandError {
+    /// This error as a log line shows it: the summary of a refusal of a file, and the code's own
+    /// words for the rest, never a value that a file or a request held (task 8s).
+    #[must_use]
+    pub fn logged(&self) -> crate::error::Logged {
+        match self {
+            Self::Invalid(error)
+            | Self::Frozen(error)
+            | Self::ZoneState(error)
+            | Self::Exists(error)
+            | Self::Missing(error) => error.logged(),
+            Self::Stale { .. } => crate::error::Logged::new(
+                "the change was made against a revision that is no longer the current one",
+            ),
+            Self::AlreadyFailed { id, .. } => {
+                crate::error::Logged::new(format!("command {id} was already refused"))
+            }
+            Self::Moved { .. }
+            | Self::AlreadyApplied(_)
+            | Self::Unfinished { .. }
+            | Self::NotARevision { .. }
+            | Self::Storage(_)
+            | Self::Stopping => crate::error::Logged::new(self.to_string()),
+        }
+    }
 }
 
 /// Whether the command applier still takes commands. Behind its lock, so a writer reads it under
@@ -1477,7 +1505,11 @@ impl ConfigManager {
                         .to_string();
                         CommandOutcome::RefusedBefore(recorded, reason)
                     }
-                    Err(error) => CommandOutcome::Refused(named.unwrap_or(id), error.to_string()),
+                    Err(error) => CommandOutcome::Refused(
+                        named.unwrap_or(id),
+                        error.to_string(),
+                        error.logged(),
+                    ),
                 },
             );
         }
@@ -1590,7 +1622,7 @@ impl ConfigManager {
             let contents = match read_recorded(&source, entry) {
                 Ok(contents) => contents,
                 Err(problem) => {
-                    projected.damaged.push((path.clone(), problem.to_string()));
+                    projected.damaged.push((path.clone(), problem.logged()));
                     continue;
                 }
             };
@@ -2532,7 +2564,7 @@ impl ConfigManager {
                     Err(UnverifiedParent(error)) => {
                         tracing::warn!(
                             zone = %zone,
-                            %error,
+                            error = %error.logged(),
                             "the zone.toml of the running generation does not verify, so the \
                              zone counts as changed"
                         );
@@ -6142,12 +6174,13 @@ impl ConfigManager {
                             Some(&problem),
                             now,
                         )?;
+                        // The problem of the preflight can quote a value of a file, so the
+                        // line names the command, and the ledger keeps the problem (task 8s).
                         tracing::error!(
                             command = %command.id,
                             revision = command.revision,
-                            %problem,
                             "a command left staged cannot be served now, so it was \
-                             written off rather than activated"
+                             written off rather than activated. The ledger keeps the reason"
                         );
                         recovered.unfinishable.push((command.id, problem));
                     }
@@ -6183,7 +6216,7 @@ impl ConfigManager {
                         tracing::error!(
                             command = %command.id,
                             revision = command.revision,
-                            %reason,
+                            reason = %error.logged(),
                             "a command left staged could not be finished"
                         );
                         recovered.unfinishable.push((command.id, reason));
@@ -6429,7 +6462,7 @@ impl ConfigManager {
             if let Err(problem) = self.generations.verify(&generation) {
                 tracing::error!(
                     revision,
-                    %problem,
+                    problem = %problem.logged(),
                     "the running generation does not match what was recorded for it, \
                      so the config root is left exactly as it is"
                 );
@@ -6688,7 +6721,7 @@ impl ConfigManager {
                  unknown and none was deleted"
             ),
             Err(error) => tracing::warn!(
-                %error,
+                error = %error.logged(),
                 "could not read the parent chain of the running generation, so no \
                  old generation was deleted"
             ),
@@ -6837,7 +6870,7 @@ impl ConfigManager {
                     .unwrap_or_else(|UnverifiedParent(error)| {
                         tracing::warn!(
                             zone = %zone.id(),
-                            %error,
+                            error = %error.logged(),
                             "the zone.toml of the parent of a staged generation does not verify, \
                              so the zone counts as changed"
                         );
@@ -7195,7 +7228,8 @@ mod tests {
     }
 
     pub(super) fn id(text: &str) -> CommandId {
-        CommandId::new(text).expect("a test identifier is not empty")
+        CommandId::new(text)
+            .unwrap_or_else(|| panic!("{text:?} is not an identifier of the rule of CommandId"))
     }
 
     /// The record of what this server wrote, for a test that reads it.
@@ -14032,9 +14066,9 @@ pub struct Projected {
     /// rename is neither seen nor kept. Nothing outside the filesystem closes
     /// it, and `tadoru config edit` is the path that takes the lock.
     pub rescued: Vec<(PathBuf, PathBuf)>,
-    /// Files of the generation that are not what its manifest records, with why, which nothing
-    /// was written for ([`read_recorded`]).
-    pub damaged: Vec<(PathBuf, String)>,
+    /// Files of the generation that are not what its manifest records, with the summary of why,
+    /// which nothing was written for ([`read_recorded`]). The summary is what a log line shows.
+    pub damaged: Vec<(PathBuf, crate::error::Logged)>,
     /// Files of a frozen zone that differ from the generation, which wait for its thaw, whoever
     /// wrote them. Nothing was written, removed or kept for them, and the record of each is as it
     /// was (`09-authoritative-zones/06-freeze-thaw.md`).
@@ -14265,7 +14299,7 @@ impl ConfigManager {
                     if overwrite == Overwrite::Edits {
                         tracing::error!(
                             file = %entry.path.display(),
-                            %problem,
+                            problem = %problem.logged(),
                             "a file of the running revision is not what was recorded for it, so \
                              it is not written into the config root. Roll back to a revision \
                              that verifies, or restore from a backup"
@@ -14273,7 +14307,7 @@ impl ConfigManager {
                     }
                     projected
                         .damaged
-                        .push((entry.path.clone(), problem.to_string()));
+                        .push((entry.path.clone(), problem.logged()));
                     continue;
                 }
             };

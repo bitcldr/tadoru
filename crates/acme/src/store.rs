@@ -50,8 +50,10 @@ pub enum StoreError {
     /// The leaf was issued for another key than the key of the order.
     #[error("the leaf names another key than the key of the order")]
     OtherKey,
-    /// The leaf names other names than the order.
-    #[error("the leaf names {found:?}, and the order named {ordered:?}")]
+    /// The leaf names other names than the order. The text names neither list: the names of the
+    /// leaf come from the authority, and those of the order from `order.toml`, a file of the state
+    /// root (reviews LS1-001 and LS1F-001).
+    #[error("the leaf names other names than the order")]
     OtherNames {
         found: Vec<String>,
         ordered: Vec<String>,
@@ -59,6 +61,15 @@ pub enum StoreError {
     /// A file of the tree does not hold what the store wrote.
     #[error("{path} does not read: {detail}")]
     Unreadable { path: PathBuf, detail: String },
+}
+
+/// Whether `serial` is the name of a certificate directory that this store writes: hexadecimal
+/// digits and hyphens.
+fn is_serial(serial: &str) -> bool {
+    !serial.is_empty()
+        && serial
+            .bytes()
+            .all(|octet| octet.is_ascii_hexdigit() || octet == b'-')
 }
 
 /// What `account.toml` holds.
@@ -346,10 +357,16 @@ impl Store {
                 let record: AccountRecord = read_toml(&dir.join("account.toml"), &text)?;
                 // The directory id is a short digest, so a record of another URL in the same
                 // directory is a collision, and its key belongs to another authority.
+                // Each URL as its scheme and host alone, since the record is a file of the state
+                // root and either can carry a credential (review LS1-001, decision 478).
                 if record.directory != directory {
                     return Err(StoreError::Unreadable {
                         path: dir.join("account.toml"),
-                        detail: format!("names {}, not {directory}", record.directory),
+                        detail: format!(
+                            "names another directory than {}, at {}",
+                            config::url::shown(directory),
+                            config::url::shown(&record.directory)
+                        ),
                     });
                 }
                 Some(record)
@@ -559,10 +576,20 @@ impl Store {
         if !self.real_tree(&self.root)? {
             return Ok(None);
         }
-        let Some(text) = read_optional(&self.root.join("current"))? else {
+        let pointer = self.root.join("current");
+        let Some(text) = read_optional(&pointer)? else {
             return Ok(None);
         };
-        self.read_certificate(text.trim_end_matches('\n')).map(Some)
+        let serial = text.trim_end_matches('\n');
+        // The pointer is text of the state root, so a pointer at no certificate is named by its
+        // own path, and its text stays out of the error (review LS1-001).
+        if !is_serial(serial) {
+            return Err(StoreError::Unreadable {
+                path: pointer,
+                detail: String::from("names no certificate"),
+            });
+        }
+        self.read_certificate(serial).map(Some)
     }
 
     /// The certificate directory `serial`, read whole: a name of hexadecimal digits and hyphens,
@@ -572,14 +599,13 @@ impl Store {
             path,
             detail: detail.to_owned(),
         };
-        let dir = self.root.join("certificates").join(serial);
-        if serial.is_empty()
-            || !serial
-                .bytes()
-                .all(|octet| octet.is_ascii_hexdigit() || octet == b'-')
-        {
-            return Err(unreadable(dir, "not the name of a certificate"));
+        if !is_serial(serial) {
+            return Err(unreadable(
+                self.root.join("certificates"),
+                "asked for a name that is not the name of a certificate",
+            ));
         }
+        let dir = self.root.join("certificates").join(serial);
         if !self.real_tree(&dir)? {
             return Err(unreadable(dir, "missing"));
         }
@@ -745,7 +771,7 @@ fn toml_text<T: Serialize>(path: &Path, value: &T) -> Result<String, StoreError>
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path, text: &str) -> Result<T, StoreError> {
     toml::from_str(text).map_err(|error| StoreError::Unreadable {
         path: path.to_path_buf(),
-        detail: error.to_string(),
+        detail: config::error::unread_at(text, &error),
     })
 }
 
@@ -807,6 +833,23 @@ fn pem_decode(text: &str, label: &str) -> Option<Vec<u8>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A file of the store that does not read names its line, and never a value of it, which the
+    /// task logs whole (review LR-8S-006). Break: the text of the parser in `detail`.
+    #[test]
+    fn a_damaged_file_of_the_store_names_its_line_alone() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Held {
+            created: i64,
+        }
+        let text = "created = \"hunter2\"\n";
+        let refused = read_toml::<Held>(Path::new("/var/lib/tadoru/acme/state.toml"), text)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("line 1 does not read"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+    }
 
     /// A chain of one certificate for `names`, issued for the key of `pkcs8`, as PEM.
     fn chain_for(pkcs8: &[u8], names: &[&str]) -> Vec<u8> {

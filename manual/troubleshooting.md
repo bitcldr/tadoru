@@ -209,6 +209,12 @@ the machine lets the edit land. After that the log says `an edit was refused 5 t
 longer judges it again`. To try it again without a restart, change the file, or run
 `tadoru config apply` with it.
 
+The log line of a refused edit names the file, the setting, the line and the rule, and not the
+whole reason, because the reason can quote a value of the file. `tadoru config validate` with the
+file gives the whole reason. For a refusal that does not come from the file, such as a port in use,
+`tadoru config apply` with the file gives it. A URL in a reason shows its scheme and its host alone, such as
+`https://lists.example`, never its path, its query or a user and a password.
+
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
 running, and the log line says which source and why:
 
@@ -495,7 +501,7 @@ tadoru: ./data/config/server.toml, setting zones.notify[1]: 224.0.0.1 is a multi
 | ------------------------------------------------------ | ---------------------------------------------------------------- |
 | `holds 17 entries, and a list notifies 16 secondaries` | Keep 16 secondaries at most                                      |
 | `is not an address`                                    | Write the IP address of the secondary. A name is not accepted    |
-| `is a tls address`, or another scheme                  | Write the address alone: a NOTIFY goes over plain DNS            |
+| `is a URL`                                             | Write the address alone: a NOTIFY goes over plain DNS            |
 | `is every address rather than one`                     | Write the address that the secondary listens on                  |
 | `is a multicast address`                               | Write the address of one secondary                               |
 | `is the broadcast address`                             | Write the address of one secondary                               |
@@ -2111,7 +2117,8 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `is not a host name`                                                                    | The name. Labels of letters, digits and hyphens                                                                                                                                                 |
 | `is named twice`                                                                        | Remove the second entry, in `acme_names`, `acme_contact` or `acme_http_listen`                                                                                                                  |
 | `one certificate holds 100 at most`                                                     | Split the names across two servers, or remove some                                                                                                                                              |
-| `acme_directory` `is not "letsencrypt"`                                                 | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL                                                                                                                                 |
+| `acme_directory` `which is not "letsencrypt"`                                           | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL. The refusal shows the URL as its scheme and host alone                                                                         |
+| `acme_directory` `names a URL with a user or a password in it`                          | Take the user and the password out of the URL. Configuration holds no secrets                                                                                                                   |
 | `acme_contact` `is not a mailto: address`                                               | Write `mailto:` and the address                                                                                                                                                                 |
 | `acme_http_listen` `is also in`                                                         | Choose another address or port. One TCP port serves one protocol                                                                                                                                |
 
