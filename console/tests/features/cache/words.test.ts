@@ -14,6 +14,7 @@ import {
   VALIDATION_STATES,
   validationOf,
 } from "../../../features/cache/view.ts"
+import { tabsOf } from "../../../features/cache/tabs.ts"
 import { labeledParts, splitRecord } from "../../../lib/record-line.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -58,6 +59,15 @@ test("each key that the helpers give has a text", () => {
     }),
     ...flushSummary({ answers: 1, tailored: 1, delegations: 1, links: 1, spans: 1 }),
   ]
+  // The label and the count of each tab, with a count that says more come.
+  const parts = { ...view, below: [{ label: "www", names: 1 }], entries: [], tailored: [], names_hidden: false }
+  const cut = { ttl: 60, failing: false, servers: [] }
+  for (const tab of tabsOf({ ...parts, more: "www", denied_by: "com.", delegation: cut })) {
+    phrases.push({ key: tab.label, values: {} })
+    if (tab.count) phrases.push(tab.count)
+  }
+  phrases.push(...tabsOf({ ...parts, more: null }).flatMap((tab) => (tab.count ? [tab.count] : [])))
+  phrases.push({ key: "cache.tabs", values: {} })
   phrases.push({ key: "cache.flushed", values: {} }, { key: "cache.flushedNone", values: {} })
   // toAsciiName of lib/dns-name.ts gives no words, so the page gives its own for a refused name.
   phrases.push({ key: "cache.nameInvalid", values: {} })

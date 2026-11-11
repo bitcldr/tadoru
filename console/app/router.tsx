@@ -5,6 +5,7 @@ import { AccountsPage } from "@/features/accounts/admin-page"
 import { YourAccount } from "@/features/accounts/your-account"
 import { Blocklists } from "@/features/blocklists/page"
 import { CacheBrowser } from "@/features/cache/page"
+import { cacheSearch } from "@/features/cache/view"
 import { Devices } from "@/features/devices/page"
 import { NotFoundPage } from "@/components/feedback/not-found"
 import { QueryLog } from "@/features/query-log/page"
@@ -79,7 +80,7 @@ const queries = createRoute({ ...inFrame, path: "queries", validateSearch: logSe
 const cache = createRoute({
   ...inFrame,
   path: "cache",
-  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["name", "server"]),
+  validateSearch: cacheSearch,
   component: CacheBrowser,
 })
 const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Blocklists })

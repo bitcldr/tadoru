@@ -5,6 +5,7 @@ import type { CacheView, FlushCounts } from "../../../lib/api/cache.ts"
 import {
   appendBelow,
   cacheHref,
+  cacheSearch,
   childName,
   crumbsOf,
   rootHelp,
@@ -16,7 +17,7 @@ import {
   serverName,
   validationOf,
 } from "../../../features/cache/view.ts"
-import { stringifySearch } from "../../../lib/nav-target.ts"
+import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
 
 const INVALID = { ok: false }
 
@@ -149,6 +150,39 @@ test("cacheHref marks a name of the server that the field would refuse", () => {
   assert.equal(cacheAddress("a\\032b.example.", true), "/cache/?name=a%5C032b.example.&server=1")
   assert.equal(cacheAddress("example.com.", true), "/cache/?name=example.com.")
   assert.equal(cacheAddress(".", true), "/cache/")
+})
+
+// The router replaces the whole query string with the search of a link. So a
+// link of the list of names below, or of the breadcrumb, opens its name on
+// the default tab of that name, not on the tab of the name that was open.
+test("cacheHref carries no tab, so a link to a name below opens its default tab", () => {
+  for (const [name, fromServer] of [
+    [childName("example.com.", "www"), true],
+    [childName("example.com.", "a\\032b"), true],
+    ["example.com.", false],
+    [".", true],
+  ] as const) {
+    const { search } = cacheHref(name, fromServer)
+    assert.ok(!("tab" in search), name)
+    assert.deepEqual(
+      Object.keys(search).filter((key) => key !== "name" && key !== "server"),
+      [],
+      name,
+    )
+  }
+})
+
+test("cacheSearch keeps the name, the mark of the server and the tab, as text", () => {
+  assert.deepEqual(cacheSearch(parseSearch("?name=example.com.&server=1&tab=cut&next=/x")), {
+    name: "example.com.",
+    server: "1",
+    tab: "cut",
+  })
+  // A bad tab stays as text, and the page gives the default in its place
+  // (activeTab of features/cache/tabs.ts).
+  assert.deepEqual(cacheSearch(parseSearch("?tab=nothing")), { tab: "nothing" })
+  assert.deepEqual(cacheSearch({ tab: 3, name: ["a"] }), {})
+  assert.deepEqual(cacheSearch({}), {})
 })
 
 test("childName puts a label in front of its name", () => {

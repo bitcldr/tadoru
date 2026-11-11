@@ -3,9 +3,8 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { type FormEvent, useId } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Below } from "@/features/cache/below"
-import { Entries } from "@/features/cache/entries"
 import { Flush } from "@/features/cache/flush"
+import { NameParts } from "@/features/cache/parts"
 import { Failure, Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import {
@@ -29,11 +28,11 @@ import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 
-// The cache page: the name field, the breadcrumb, the totals, the entries of
-// the name and the names below it. The design is a draft in
-// docs/02-monitor/04-cache.md. The page does not poll. It reads on open, on
-// "Read again", for "Show more", and after a flush. The read is the query of
-// features/cache/reads.ts.
+// The cache page: the name field, the breadcrumb, the totals, and the tabs of
+// the name: the names below it, its answers and its zone cut. The design is a
+// draft in docs/02-monitor/04-cache.md. The page does not poll. It reads on
+// open, on "Read again", for "Show more", and after a flush. The read is the
+// query of features/cache/reads.ts.
 export function CacheBrowser() {
   const { t } = useTranslation()
   return (
@@ -144,8 +143,7 @@ function CacheName({ name }: { name: string }) {
           </p>
         ) : null}
         <Totals view={view} />
-        <Entries view={view} />
-        <Below view={view} busy={busy} onMore={() => void showMore()} />
+        <NameParts view={view} busy={busy} onMore={() => void showMore()} />
       </>
     )
   }

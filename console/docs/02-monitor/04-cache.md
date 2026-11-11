@@ -48,12 +48,15 @@ and to remove it. Without this page, the user must wait for the time to live to 
 | 12 answers for client networks, 40 zone cuts, 3 zones with proven gaps    |
 +----------------------------------------------------------------------------+
 | example.com.                                                               |
+| [Names below 2] [Answers 2] [Zone cut 2]   (only the tabs with something)  |
+|                                                                            |
+| Answers (the default tab of a name with answers):                          |
 | Type   What        TTL     DNSSEC    Records                               |
 | A      Records     212 s   Secure    Name example.com.  TTL 212  Type A    |
 |                                      Data 93.184.215.14                    |
 | AAAA   No records  40 s    Insecure  (SOA, with the same labels)           |
-+----------------------------------------------------------------------------+
-| Below this name                                                            |
+|                                                                            |
+| Names below (the default tab of the root and of a name with no answers):   |
 | www   3 names                                                              |
 | mail  1 name                                                               |
 | [Show more]                                                                |
@@ -76,7 +79,7 @@ The design stays small, so a change after the review is cheap.
 - `toAsciiName(text)` in `lib/dns-name.ts` turns a Unicode name into its A-label with the `URL` API.
   An empty or broken name gives an error under the field, and no read. The page gives the words of
   the error, because `toAsciiName` gives none.
-- A label of "Below this name" or of the breadcrumb comes from the server, in the presentation
+- A label of "Names below" or of the breadcrumb comes from the server, in the presentation
   form of DNS. It can hold an escape such as `\032`, or a character that `toAsciiName` refuses.
   `cacheHref(name, true)` then adds `server=1` to the address. The page reads such a name with
   `serverName(text)`: printable ASCII, no empty label, and at most 253 octets. It goes to the
@@ -94,9 +97,66 @@ The design stays small, so a change after the review is cheap.
 - `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links of
   the breadcrumb. The breadcrumb shows the root as "All names", in the sans face, not as a dot.
 - At the root, the heading is "All names", with a line that says the root ends every name. The
-  line points at "Below this name" only when the page shows it (`rootHelp(view)`). An empty root
+  line points at "Names below" only when the page shows it (`rootHelp(view)`). An empty root
   shows no empty box. Another empty name shows the box with a line that says how an answer gets
   into the cache.
+
+### The tabs
+
+The maintainer chose the tabs on 2026-11-10 (decision 482). Before, the root showed its NS
+records, then the zone cut with the same root servers, and the list of the names below came last.
+The list is the main way to move through the cache, so it now has a tab of its own.
+
+- Under the heading of the name, and under the line of the root, three tabs: "Names below",
+  "Answers" and "Zone cut". The name field, the breadcrumb, the buttons and the totals stay above
+  the heading.
+- "Names below" holds the list of the labels below the name, with "Show more", or, at the root,
+  the line "Hidden by privacy settings". "Answers" holds the line of the forwarder, the denial of a name
+  above (`denied_by`), the denial of the whole name, the entries table and the answers for client
+  networks. "Zone cut" holds the time left of the cut, the line of a failing zone, and the servers
+  with their addresses.
+- `tabsOf(view)` of `features/cache/tabs.ts` gives the tabs that show, in this order. A tab with
+  nothing in it does not show. "Names below" shows where `below` lists a label, and at the root
+  where `names_hidden` is true, because the line of the root points at it. "Answers" shows where
+  it counts one thing or more. "Zone cut" shows where the view has a `delegation`, also with no
+  server.
+- Where `names_hidden` is true at a name other than the root (`belowHidden`), the page shows the
+  line "Names below" with "Hidden by privacy settings" under the heading of the name, as the line
+  of the forwarder. That line is not the content of a tab, so an empty name still gets the empty
+  state, and a name with answers alone gets no tab bar.
+- Each tab shows a count in gray, with tabular figures. "Answers" counts the entries, the answers
+  for client networks, and each denial (`answerCount`). "Zone cut" counts the servers of the cut.
+  "Names below" counts the labels that the page has read. While the server has `more`, the page
+  cannot know how many labels there are, so the count says "100+" (`cache.countMore`). "Show
+  more" makes it grow. With `names_hidden`, the tab has no count.
+- With `names_hidden`, the server also sends the cut with an empty `servers` list
+  (`crates/api/src/cache.rs` of the server). So "Zone cut" has no count then, and in place of the
+  servers the tab says "Hidden by privacy settings". Where the names show, a cut with no server
+  counts 0.
+- `activeTab(requested, tabs, name)` gives the tab that opens. The tab of the address opens when
+  it shows. Else the default opens: "Answers" on a name with answers, and the first tab that shows
+  at the root and on a name with no answers. At the root, it opens on the first tab that shows,
+  so on "Names below" when names are below it. A name with no answers opens on "Names below", or
+  on "Zone cut" where no name is below.
+- The tab is `?tab=below`, `?tab=answers` or `?tab=cut` in the address (ADR-047.2), and
+  `cacheSearch` of `features/cache/view.ts` is the `validateSearch` of the route. A value that
+  no tab has, or a tab that does not show, gives the default. A click on a tab replaces the
+  address, as on the settings pages (ADR-024.7), so Back leaves the name and does not walk through
+  the tabs. Back to a name opens the tab that it had.
+- A link of "Names below", of the breadcrumb and of the name field carries no tab
+  (`cacheHref`). So a new name opens on its own default tab, not on the tab of the name before.
+- `partsOf(view, requested)` gives the layout. With no tab, the page shows the empty state of the
+  name (the root shows none). With one tab, the page shows no tab bar: the label of the tab and its
+  count are a heading over its content. With two or three, the page shows the tab bar and the
+  active tab.
+- The line of the forwarder goes in "Answers". Where "Answers" does not show, the line shows
+  under the heading of the name, because it says where the answers go, not what the cache holds.
+- The tabs are `Tabs` of `components/ui/tabs.tsx` with `PageTab`, as on the rules page. The arrow
+  keys move the focus between the tabs, Enter or Space opens one, and the focus ring shows. The
+  open panel is the next focus stop after the tabs (Base UI gives it `tabIndex` 0), so it shows
+  the ring of focus too. On a phone, the tab bar scrolls sideways inside its own box.
+- "Answers for client networks" is a heading of level 4 at `text-sm`, under the tab or under the
+  heading of the one tab.
 
 ### The entries
 
@@ -124,11 +184,11 @@ The design stays small, so a change after the review is cheap.
   the answers go, not what the cache holds. An entry in another part of the cache than the name
   names that part under its kind, in small text: the suffix of its forwarder, or the main cache.
   Each suffix is in the mono face.
-- A denial of the whole name, `denied_by`, the answers for client networks, and the zone cut are
-  short sections. The page shows only the sections that the answer holds.
-- "Below this name" lists each label with its count. A click opens that name. "Show more" reads
-  the next page with `after`. If `names_hidden` is true, the list says "Hidden by privacy
-  settings".
+- A denial of the whole name, `denied_by` and the answers for client networks are short sections
+  of "Answers". The zone cut has its own tab. The page shows only the sections that the answer
+  holds.
+- "Names below" lists each label with its count. A click opens that name. "Show more" reads the
+  next page with `after`. If `names_hidden` is true, the tab says "Hidden by privacy settings".
 - The totals line uses `totals.answers`. The other three stores show as small text under it.
 - The read is an infinite query under `["cache", name]`, in `features/cache/reads.ts`, and each
   page of "Show more" is a page of it. "Read again" reads the name and each page again, and keeps
@@ -218,7 +278,11 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.servers`                  | Servers                                                           |
 | `cache.addresses`                | Addresses                                                         |
 | `cache.failing`                  | Every server of this zone fails now.                              |
-| `cache.below`                    | Below this name                                                   |
+| `cache.tabs`                     | What the cache holds for this name                                |
+| `cache.namesBelow`               | Names below                                                       |
+| `cache.answers`                  | Answers                                                           |
+| `cache.count`                    | {{total, number}}                                                 |
+| `cache.countMore`                | {{total, number}}+                                                |
 | `cache.belowCount`               | {{count, number}} names                                           |
 | `cache.more`                     | Show more                                                         |
 | `cache.hidden`                   | Hidden by privacy settings                                        |
@@ -277,6 +341,9 @@ in the form of the language, such as "4,120".
       state says what it means (the maintainer, 2026-11-06, decision 241).
 - [x] Show each state of the DNSSEC tip on a line of its own, under the line of what DNSSEC tells
       (the maintainer, 2026-11-07).
+- [x] Put what the cache holds for a name in the tabs "Names below", "Answers" and "Zone cut",
+      with a count each, the tab in `?tab=`, and no tab bar for one tab (the maintainer,
+      2026-11-10, decision 482).
 
 ## Testing
 
@@ -287,6 +354,12 @@ in the form of the language, such as "4,120".
 - `tests/features/cache/view.test.ts`: `serverName`, `crumbsOf`, `entryPart`, the keys of each
   entry kind and validation state, `flushQuestion` for each target, `flushSummary` without the
   parts of 0, `flushedMessage` with one, two and three parts, and `appendBelow`.
+- `tests/features/cache/tabs.test.ts`: the tabs that show and their order, a tab with nothing
+  in it, a zone cut with no server, names that the privacy settings hide, the count with `more`,
+  the count of "Answers", a cut whose servers the privacy settings hide, hidden names at the root
+  and below another name, the default tab of the root, of a name with answers and of a name with
+  none, the tab of the address, a bad tab, and the layout with no tab, one tab and two.
+  `tests/features/cache/view.test.ts` also holds `cacheSearch` and a `cacheHref` with no tab.
 - `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
   "Read again" reads each page with the `more` of the new pages, and stops where the new first page
   has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while

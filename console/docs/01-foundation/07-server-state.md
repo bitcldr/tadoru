@@ -483,7 +483,7 @@ of pages.
   again keeps the rows, with its problem above them.
 - Pages of the records of a zone. A `useInfiniteQuery`, with `{ from, version }` as the page
   parameter. A 409 of a page resets the query, and the reader starts from the first page.
-- Pages of "Below this name" of the cache. A `useInfiniteQuery` under the key of the name.
+- Pages of "Names below" of the cache. A `useInfiniteQuery` under the key of the name.
   "Read again" is `refetch`, which reads the first page and then each later page with the `more` of
   the new page before. So the view stays on the screen while it reads, as "Read again" does on the
   other pages. The flush resets the key, so the page shows its loading rows after it. A 429 gets one
