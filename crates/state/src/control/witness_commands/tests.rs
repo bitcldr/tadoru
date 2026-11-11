@@ -253,7 +253,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 22,
+                found: 23,
                 known: 19,
                 ..
             })
@@ -265,7 +265,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 22,
+                found: 23,
                 known: 21,
                 ..
             })
