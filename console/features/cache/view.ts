@@ -1,12 +1,14 @@
 // The rules of the cache page: a name that the server wrote, the labels of
-// the breadcrumb, the keys of an entry, and the question and the toast of a
-// flush. The A-label of a typed name is toAsciiName of lib/dns-name.ts. The
-// design is in docs/02-monitor/04-cache.md. The component calls `t`, so this
-// file gives keys of common.json and no English.
+// the breadcrumb, the keys of an entry, the question and the toast of a
+// flush, and the keys of the query string. The A-label of a typed name is
+// toAsciiName of lib/dns-name.ts. The design is in
+// docs/02-monitor/04-cache.md. The component calls `t`, so this file gives
+// keys of common.json and no English.
 import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { type AsciiName, MAX_NAME, ROOT, toAsciiName } from "../../lib/dns-name.ts"
+import { textKeys } from "../../lib/nav-target.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
 // One link of the breadcrumb: the label to show, and the name it opens.
@@ -20,7 +22,7 @@ const INVALID: AsciiName = { ok: false }
 // form that the server writes.
 const PRESENTATION = /^[\x21-\x7e]+$/
 
-// A name that the server wrote, such as a label of "Below this name". The
+// A name that the server wrote, such as a label of "Names below". The
 // server writes a byte that is not printable as an escape such as \032, and
 // a label can hold a character that toAsciiName refuses. Such a name goes to
 // the server as it is, with no URL API, so nothing changes it. A name of
@@ -142,9 +144,18 @@ export function flushedMessage(counts: FlushCounts, t: Translate, language: stri
   return t("cache.flushed", { parts: joined })
 }
 
-// The link target of the cache page for a name. The root needs no query
-// string. `fromServer` says that the server wrote the name. If toAsciiName
-// would refuse it, `server=1` tells the page to read it with serverName.
+// The keys of the query string that the cache page reads (validateSearch):
+// the name, the mark of a name that the server wrote, and the tab. A tab
+// that does not show gives the default tab (features/cache/tabs.ts).
+export function cacheSearch(search: Record<string, unknown>) {
+  return textKeys(search, ["name", "server", "tab"])
+}
+
+// The link target of the cache page for a name. It carries no tab, so a
+// link to another name opens that name on its own default tab. The root
+// needs no query string. `fromServer` says that the server wrote the name.
+// If toAsciiName would refuse it, `server=1` tells the page to read it with
+// serverName.
 export function cacheHref(name: string, fromServer = false) {
   const search: { name?: string; server?: string } = {}
   if (name !== ROOT) search.name = name
@@ -152,12 +163,12 @@ export function cacheHref(name: string, fromServer = false) {
   return { to: "/cache/", search } as const
 }
 
-// The name of a label below `parent`, as the list "Below this name" opens it.
+// The name of a label below `parent`, as the list "Names below" opens it.
 export function childName(parent: string, label: string): string {
   return parent === ROOT ? `${label}.` : `${label}.${parent}`
 }
 
-// The view with the next page of "Below this name" at its end. A page of
+// The view with the next page of "Names below" at its end. A page of
 // another name belongs to an old read, and changes nothing.
 export function appendBelow(view: CacheView, next: CacheView): CacheView {
   if (next.name !== view.name) return view

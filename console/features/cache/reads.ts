@@ -10,7 +10,7 @@ import type { Problem } from "../../lib/api/problem.ts"
 import { busyRetryMs, isBusy } from "../../lib/busy-retry.ts"
 import { viewOf } from "./view.ts"
 
-// The view of a name, with the pages of "Below this name" under its key. The first page has no
+// The view of a name, with the pages of "Names below" under its key. The first page has no
 // `after`, and each next page reads after the `more` of the page before. A browse that the page
 // stopped still runs on the server, so a 429 gets one more read after a second (busyRetryMs).
 export function cacheQuery(name: string, send?: typeof fetch) {

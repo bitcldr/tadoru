@@ -3,12 +3,10 @@ import { useId, useMemo } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
-import { Empty } from "@/components/feedback/states"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { DnssecTip } from "@/features/cache/dnssec-tip"
-import { entryPart, entryWhat, rootHelp, validationOf, type ValidationWord } from "@/features/cache/view"
-import { ROOT } from "@/lib/dns-name"
+import { entryPart, entryWhat, validationOf, type ValidationWord } from "@/features/cache/view"
 import { recordTypeInfoKey } from "@/lib/query-rows"
 import { splitRecord } from "@/lib/record-line"
 
@@ -20,41 +18,26 @@ const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, st
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, CacheEntry>()
 
-// What the cache holds at the name: the validating forwarder that keeps its
-// answers apart, a denial of the whole name, the entries of each type, the
-// answers for client networks and the zone cut. The page shows only the
-// parts that the answer holds. The root gets its name in words and a line
-// that says what it is. It holds nothing of its own on most servers, so an
-// empty root shows no empty box.
-export function Entries({ view }: { view: CacheView }) {
-  const { t } = useTranslation()
-  const { entries, tailored, delegation, does_not_exist: denial, denied_by: deniedBy } = view
-  const nothing = entries.length === 0 && tailored.length === 0 && !delegation && !denial && !deniedBy
-  const root = view.name === ROOT
+// The line that names the validating forwarder whose part of the cache
+// holds the name. It says where the answers go, not what the cache holds.
+export function ForwardLine({ forward }: { forward: string }) {
   return (
-    <section className="flex flex-col gap-4">
-      {root ? (
-        <div className="flex flex-col gap-1">
-          <h2 className="text-lg font-semibold">{t("cache.root")}</h2>
-          <p className="text-muted-foreground text-sm">
-            <Trans
-              i18nKey={rootHelp(view)}
-              components={{ dot: <code className="bg-muted text-foreground rounded px-1.5 font-mono" /> }}
-            />
-          </p>
-        </div>
-      ) : (
-        <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
-      )}
-      {view.forward ? (
-        <p className="text-sm">
-          <Trans
-            i18nKey="cache.forward"
-            values={{ name: view.forward }}
-            components={{ name: <span className="font-mono" /> }}
-          />
-        </p>
-      ) : null}
+    <p className="text-sm">
+      <Trans i18nKey="cache.forward" values={{ name: forward }} components={{ name: <span className="font-mono" /> }} />
+    </p>
+  )
+}
+
+// The tab "Answers": the validating forwarder that keeps the answers of the
+// name apart, a denial of a name above, a denial of the whole name, the
+// entries of each type and the answers for client networks. It shows only
+// the parts that the answer holds.
+export function Answers({ view }: { view: CacheView }) {
+  const { t } = useTranslation()
+  const { entries, tailored, does_not_exist: denial, denied_by: deniedBy } = view
+  return (
+    <div className="flex flex-col gap-4">
+      {view.forward ? <ForwardLine forward={view.forward} /> : null}
       {deniedBy ? <p className="text-sm">{t("cache.deniedBy", { name: deniedBy })}</p> : null}
       {denial ? (
         <div className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
@@ -91,9 +74,7 @@ export function Entries({ view }: { view: CacheView }) {
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}
       {tailored.length > 0 ? <Tailored view={view} /> : null}
-      {delegation ? <Delegation delegation={delegation} /> : null}
-      {nothing && !root ? <Empty title={t("cache.empty")} description={t("cache.emptyHelp")} /> : null}
-    </section>
+    </div>
   )
 }
 
@@ -254,7 +235,7 @@ function Tailored({ view }: { view: CacheView }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="font-semibold">{t("cache.tailored")}</h3>
+      <h4 className="text-sm font-semibold">{t("cache.tailored")}</h4>
       <ul className="flex flex-col divide-y rounded-lg border text-sm">
         {view.tailored.map((answer, index) => (
           <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
@@ -286,25 +267,46 @@ function Tailored({ view }: { view: CacheView }) {
   )
 }
 
-// The zone cut at the name: the servers of the zone and their addresses.
-function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegation"]> }) {
+type DelegationProps = {
+  delegation: NonNullable<CacheView["delegation"]>
+  // The privacy settings keep no names, so the server lists no server.
+  namesHidden: boolean
+}
+
+// The tab "Zone cut": the time left of the cut at the name, the servers of
+// the zone and their addresses. Where the privacy settings keep no names,
+// the servers say so in place of an empty list.
+export function Delegation({ delegation, namesHidden }: DelegationProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-sm tabular-nums">
+        <Label text={t("cache.timeLeft")} />
+        {t("cache.seconds", { ttl: delegation.ttl })}
+      </p>
+      {delegation.failing ? <p className="text-crimson text-sm">{t("cache.failing")}</p> : null}
+      {namesHidden ? (
+        <p className="text-sm">
+          <Label text={t("cache.servers")} />
+          {t("cache.hidden")}
+        </p>
+      ) : (
+        <ServerList servers={delegation.servers} />
+      )}
+    </div>
+  )
+}
+
+function ServerList({ servers }: { servers: NonNullable<CacheView["delegation"]>["servers"] }) {
   const { t } = useTranslation()
   const serversId = useId()
   return (
-    <div className="flex flex-col gap-2">
-      <h3 className="flex flex-wrap items-baseline gap-x-4 font-semibold">
-        {t("cache.delegation")}
-        <span className="text-sm font-normal tabular-nums">
-          <Label text={t("cache.timeLeft")} />
-          {t("cache.seconds", { ttl: delegation.ttl })}
-        </span>
-      </h3>
-      {delegation.failing ? <p className="text-crimson text-sm">{t("cache.failing")}</p> : null}
+    <>
       <p id={serversId} className="text-muted-foreground text-sm">
         {t("cache.servers")}
       </p>
       <ul aria-labelledby={serversId} className="flex flex-col divide-y rounded-lg border text-sm">
-        {delegation.servers.map((server) => (
+        {servers.map((server) => (
           <li key={server.name} className="flex flex-wrap gap-x-4 px-3 py-2.5">
             <span className="font-mono">{server.name}</span>
             {server.addresses.length === 0 ? null : (
@@ -316,6 +318,6 @@ function Delegation({ delegation }: { delegation: NonNullable<CacheView["delegat
           </li>
         ))}
       </ul>
-    </div>
+    </>
   )
 }

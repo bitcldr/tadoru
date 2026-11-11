@@ -12,8 +12,7 @@ From top to bottom, the page shows these parts:
 1. The field "Look up a name".
 2. The labels of the name.
 3. The totals of the cache.
-4. The entries of the name.
-5. The list "Below this name".
+4. The name, with what the cache holds for it in the tabs "Names below", "Answers" and "Zone cut".
 
 The page reads the cache when you open it, when you look up a name or click a label, when you
 click "Read again" or "Show more", and after a flush. It does not read again by itself.
@@ -24,8 +23,8 @@ click "Read again" or "Show more", and after a flush. It does not read again by 
 2. Click "Look up", or press Enter.
 
 The page then shows what the cache holds for that name. If the field is empty, the page shows "All
-names", the root of the DNS. Every name ends at the root, which DNS writes as a dot, `.`. The
-root holds no answer of its own, so the page shows the names below it.
+names", the root of the DNS. Every name ends at the root, which DNS writes as a dot, `.`. At the
+root, the page opens on the first tab that shows, so on "Names below" when names are below it.
 
 You can type a name with letters that are not ASCII, such as `bücher.example`. The page changes it
 to the form that DNS uses, such as `xn--bcher-kva.example`, before it asks the server.
@@ -40,8 +39,9 @@ examples:
 
 The page then reads nothing until you fix the name.
 
-The address of the page keeps the name, for example `/cache/?name=example.com.`. A link or a
-bookmark to that address opens the same name. If your session ended, a link or a bookmark first asks you
+The address of the page keeps the name and the tab, for example
+`/cache/?name=example.com.&tab=cut`. A link or a bookmark to that address opens the same name on
+the same tab. If your session ended, a link or a bookmark first asks you
 to log in. After the login, the page opens with the same name.
 
 ## The labels of the name
@@ -61,10 +61,48 @@ they use, such as "3.2 MB in memory". The line under it counts the other stores 
 - "zone cuts": the servers that the server knows for each zone.
 - "zones with proven gaps": zones where DNSSEC proved that some names do not exist.
 
-## The entries of the name
+## The tabs of the name
 
-The name that is open is the heading of this part. The table has one row for each record type that
-the cache holds at the name:
+The name that is open is the heading of this part. Under it, up to three tabs show what the cache
+holds for the name. Each tab has a count in gray:
+
+- "Names below": the labels directly below the name. The count is the number of labels that the
+  page shows. When the server has more labels, the count ends in `+`, such as "100+".
+- "Answers": the answers that the cache holds for the name. The count adds the record types, the
+  answers for client networks and the denials.
+- "Zone cut": the servers that the server knows for the zone at this name. The count is the number
+  of servers.
+
+A tab shows only when the cache holds something for it. When only one tab has something, the page
+shows no tabs, only that part under its name.
+
+The page opens on "Answers" when the name has answers. At the root, it opens on the first tab that
+shows, so on "Names below" when names are below it. For a name with no answers, it opens on
+"Names below", or on "Zone cut" when no name is below. A click on a tab opens
+it, and the address keeps it. "Back" goes to the page before the name, not to the tab before. To
+move between the tabs with the keyboard, press the arrow keys, then Enter or Space.
+
+When the cache holds nothing for the name, the page shows no tabs and says "The cache holds
+nothing for this name.". The server puts an answer in the cache the next time a device asks for
+the name.
+
+### Names below
+
+This tab lists each label directly below the name, with how many names at or below it the cache
+holds, such as "www 3 names". Click a label to open that name. The name opens on its own tab, as
+the rule above says, not on the tab that was open. A label can hold a character that the field "Look up a name"
+does not take, such as `\032` for a byte that is not printable. A click on such a label still
+opens its name, as the server wrote it.
+
+The page shows 100 labels at first. When there are more, click "Show more" to see the next 100.
+
+When the privacy settings of the server keep no names, the root keeps this tab with no count, and
+it says "Hidden by privacy settings". For any other name, the page has no such tab. A line under
+the name says "Names below" and "Hidden by privacy settings".
+
+### Answers
+
+The table has one row for each record type that the cache holds at the name:
 
 - "Type": the record type, such as A, AAAA or MX. A type with a dotted line under it has a short
   description: tap it, click it, or press Enter on it to see what the type holds. "TTL" and
@@ -83,12 +121,14 @@ the cache holds at the name:
   gets with the stale answer. "TTL" and the type open their description.
   For "No records", the line is the SOA record that came with the answer.
 
-The page can also show the parts below. The cache does not always hold them, and the page shows only the parts that it holds.
+The tab can also show the parts below. The cache does not always hold them, and the tab shows only
+the parts that it holds.
 
 - "The cache keeps names under ... apart.": a forward entry set to `validate` covers
   this name. The server checks the answers of that forwarder with DNSSEC, and keeps them in their
   own part of the cache. An entry from another part says so under "What", as "Kept for ..." or
-  "Kept in the main cache".
+  "Kept in the main cache". When the cache holds no answer for the name, this line shows under the
+  name, above the tabs.
 - "The name does not exist, for any type.": the cache holds a denial of the whole name. Its
   lines give the "TTL", "DNSSEC" and the "Record of the zone (SOA)" that came with the denial, with
   a label on each part of the SOA. A
@@ -98,23 +138,15 @@ The page can also show the parts below. The cache does not always hold them, and
 - "Answers for client networks": an answer for each client network, with the labels "Network",
   "Type" and "TTL", and the records, with a label on each part. When the privacy settings keep no client addresses, the
   network says "Hidden by privacy settings".
-- "Zone cut": the "Time left" of the names of its servers, then "Servers": each server of the
-  zone at this name, with its "Addresses". "Every server of this
-  zone fails now." in red means that the server cannot reach any of them.
 
-When the cache holds nothing for the name, the page says "The cache holds nothing for this name.".
-The server puts an answer in the cache the next time a device asks for the name.
+### Zone cut
 
-## Below this name
+This tab gives the "Time left" of the names of the servers, then "Servers": each server of the
+zone at this name, with its "Addresses". "Every server of this zone fails now." in red means that
+the server cannot reach any of them.
 
-This list shows each label directly below the name, with how many names at or below it the cache
-holds, such as "www 3 names". Click a label to open that name. A label can hold a character that
-the field "Look up a name" does not take, such as `\032` for a byte that is not printable. A click
-on such a label still opens its name, as the server wrote it.
-
-The page shows 100 labels at first. When there are more, click "Show more" to see the next 100.
-
-When the privacy settings of the server keep no names, the list says "Hidden by privacy settings".
+When the privacy settings of the server keep no names, the server does not name the servers.
+The tab then has no count, and "Servers" says "Hidden by privacy settings".
 
 ## Flush the cache
 
