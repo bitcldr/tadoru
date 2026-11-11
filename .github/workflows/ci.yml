@@ -131,6 +131,7 @@ jobs:
           - { crate: cache, target: snapshot_decode }
           - { crate: state, target: bands_decode }
           - { crate: outbound, target: proxy_head }
+          - { crate: outbound, target: proxy_reply }
           - { crate: zone, target: zone_read }
           - { crate: zone, target: zone_update }
           - { crate: zone, target: journal_read }

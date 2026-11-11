@@ -1,4 +1,4 @@
-//! Every hostile input of the `proxy_head` fuzz target, replayed under `cargo test`.
+//! Every hostile input of the `proxy_head` and `proxy_reply` fuzz targets, replayed under `cargo test`.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! fixture stating what it must do, and a replay of every file so a new crash file joins by being
@@ -19,17 +19,17 @@ use outbound::http::{LONGEST, Read, read};
 #[path = "../src/http/oracle.rs"]
 mod oracle;
 
-fn regressions_dir() -> PathBuf {
+fn regressions_dir(target: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fuzz")
         .join("regressions")
-        .join("proxy_head")
+        .join(target)
 }
 
 /// Every file, in a stable order, with every failure loud. A directory that quietly reads nothing
 /// tests nothing.
-fn inputs() -> Vec<(String, Vec<u8>)> {
-    let dir = regressions_dir();
+fn inputs(target: &str) -> Vec<(String, Vec<u8>)> {
+    let dir = regressions_dir(target);
     let entries = std::fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()));
     let mut found = Vec::new();
@@ -62,7 +62,7 @@ fn file_name(path: &Path) -> String {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    inputs()
+    inputs("proxy_head")
         .into_iter()
         .find(|(found, _)| found == name)
         .map(|(_, bytes)| bytes)
@@ -144,9 +144,15 @@ fn a_head_past_8_kib_is_refused() {
 /// Every file, as the fuzz target holds it: the oracle of the reader.
 #[test]
 fn every_regression_holds_the_properties_of_the_reader() {
-    for (name, bytes) in inputs() {
+    for (name, bytes) in inputs("proxy_head") {
         if let Err(broken) = oracle::holds(&bytes) {
             panic!("{name}: {broken}");
         }
     }
 }
+
+/// The replay of the regressions of `proxy_reply`, and the oracle of the SOCKS5 reader, which the
+/// unit tests and the fuzz target hold too. A file of its own, for the oracle names its items
+/// through `super` and the names here are the reader of HTTP.
+#[path = "regressions/socks_reply.rs"]
+mod socks_reply;

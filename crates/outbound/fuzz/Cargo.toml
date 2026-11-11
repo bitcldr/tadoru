@@ -23,3 +23,10 @@ path = "fuzz_targets/proxy_head.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "proxy_reply"
+path = "fuzz_targets/proxy_reply.rs"
+test = false
+doc = false
+bench = false

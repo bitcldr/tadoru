@@ -438,5 +438,7 @@ impl fmt::Display for ReplyCode {
 
 #[cfg(test)]
 mod oracle;
+#[cfg(any(test, fuzzing))]
+pub mod properties;
 #[cfg(test)]
 mod tests;
