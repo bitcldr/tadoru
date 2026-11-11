@@ -23,7 +23,7 @@ plain bytes.
 | `crates/pipeline`          | The request pipeline that every transport shares                                         |
 | `crates/server`            | The transport adapters: UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC         |
 | `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
-| `crates/outbound`          | The proxy client of the requests of the server: direct or SOCKS5, on the caller's socket |
+| `crates/outbound`          | The proxy client of the requests of the server: direct, HTTP or SOCKS5, on one socket    |
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
 | `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |

@@ -1,8 +1,10 @@
-//! The reader of the head of the answer of an HTTP proxy to `CONNECT`
-//! ([RFC 9112](https://datatracker.ietf.org/doc/html/rfc9112) sections 2, 4 and 5, and
-//! [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) section 9.3.6).
+//! The request of `CONNECT` that an HTTP proxy gets, and the reader of the head of its answer
+//! ([RFC 9112](https://datatracker.ietf.org/doc/html/rfc9112) sections 2 to 5,
+//! [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110) section 9.3.6, and
+//! [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617) for the user and the password).
 //!
-//! No IO and no async code, the same rule as [`crate::socks`]. Decision 483 chose a reader of our
+//! No IO and no async code, the same rule as [`crate::socks`]. [`Request::new`] checks the user and
+//! the password before any byte exists to write. Decision 483 chose a reader of our
 //! own over the client of `hyper`, for one narrow job: find where the head ends, within 8 KiB, and
 //! give its status. The client reads into a buffer of [`LONGEST`] bytes and never past it, so a
 //! head that does not end there is refused, and the bytes after a head that ends are the
@@ -22,6 +24,12 @@
 //! a field line, refuses at the CR that ends the line.
 
 use std::fmt;
+use std::net::IpAddr;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use tadoru_core::secret::REDACTED;
+use tadoru_core::{Destination, Secret};
 
 use crate::Problem;
 
@@ -41,6 +49,122 @@ mod wire {
     pub(super) const CODE_TENS: usize = 10;
     /// The byte after the status code: a space, or the end of the line.
     pub(super) const CODE_END: usize = 12;
+}
+
+/// The user and the password of Basic (RFC 7617). Its `Debug` prints neither.
+#[derive(Clone, Copy)]
+pub struct Login<'a> {
+    /// The user of `outbound_proxy_user`.
+    pub user: &'a str,
+    /// The password of the node secret `outbound_proxy_password`, or an empty one where none is
+    /// stored.
+    pub password: &'a Secret,
+}
+
+impl fmt::Debug for Login<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Login")
+            .field("user", &format_args!("{REDACTED}"))
+            .field("password", &format_args!("{REDACTED}"))
+            .finish()
+    }
+}
+
+/// The bytes of the request of `CONNECT`, checked whole before the first one can go out:
+/// `CONNECT host:port HTTP/1.1`, `Host: host:port`, and `Proxy-Authorization: Basic` where a login
+/// is set. Nothing else.
+///
+/// It holds the credential, so it has no `PartialEq`, and its `Debug` prints the authority and
+/// whether a login is set, never the bytes.
+#[derive(Clone)]
+pub struct Request {
+    authority: String,
+    login: bool,
+    bytes: Vec<u8>,
+}
+
+impl Request {
+    /// The request to `CONNECT` to `destination`, with the Basic credential of `login` where one
+    /// is set. It refuses a user that holds a colon or a control character, and a password that
+    /// holds a control character, because Basic does not carry them (RFC 7617 section 2).
+    pub fn new(destination: &Destination, login: Option<Login<'_>>) -> Result<Self, Problem> {
+        let authority = authority(destination);
+        let mut bytes = Vec::with_capacity(64 + 2 * authority.len());
+        bytes.extend(b"CONNECT ");
+        bytes.extend(authority.as_bytes());
+        bytes.extend(b" HTTP/1.1\r\nHost: ");
+        bytes.extend(authority.as_bytes());
+        bytes.extend(b"\r\n");
+        if let Some(login) = login {
+            let credential = basic(login)?;
+            bytes.extend(b"Proxy-Authorization: Basic ");
+            bytes.extend(credential.expose().as_bytes());
+            bytes.extend(b"\r\n");
+        }
+        bytes.extend(b"\r\n");
+        Ok(Self {
+            authority,
+            login: login.is_some(),
+            bytes,
+        })
+    }
+
+    /// Every byte of the request, the credential among them.
+    ///
+    /// Named `expose` as [`Secret::expose`] is: the call site says that the credential leaves the
+    /// type.
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// The authority and whether a login is set. Never the credential.
+impl fmt::Debug for Request {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Request")
+            .field("authority", &self.authority)
+            .field("login", &self.login.then_some("set"))
+            .finish()
+    }
+}
+
+/// The authority form of `destination` (RFC 9112 section 3.2.3): `host:port`, `192.0.2.1:853`, or
+/// `[2001:db8::1]:853`. An IPv4-mapped IPv6 address is written in its IPv4 form, and the scope of
+/// an IPv6 address is dropped, because the authority has no place for it. A host of a
+/// [`Destination`] is letters, digits, hyphens and dots alone, so it needs no escape.
+fn authority(destination: &Destination) -> String {
+    match destination {
+        Destination::Name { host, port } => format!("{}:{port}", host.as_str()),
+        Destination::Address(address) => {
+            let ip = match address.ip() {
+                IpAddr::V6(six) => six.to_ipv4_mapped().map_or(IpAddr::V6(six), IpAddr::V4),
+                four => four,
+            };
+            match ip {
+                IpAddr::V4(four) => format!("{four}:{}", address.port()),
+                IpAddr::V6(six) => format!("[{six}]:{}", address.port()),
+            }
+        }
+    }
+}
+
+/// The base64 of `user:password` (RFC 7617 section 2), in a [`Secret`] at each step. The user and
+/// the password leave their types by `expose` alone, and no step formats them (review OC-P-006).
+fn basic(login: Login<'_>) -> Result<Secret, Problem> {
+    if login.user.contains(':') || login.user.chars().any(char::is_control) {
+        return Err(Problem::BasicUser);
+    }
+    let password = login.password.expose();
+    if password.chars().any(char::is_control) {
+        return Err(Problem::BasicPassword);
+    }
+    let mut pair = String::with_capacity(login.user.len() + 1 + password.len());
+    pair.push_str(login.user);
+    pair.push(':');
+    pair.push_str(password);
+    let pair = Secret::new(pair);
+    Ok(Secret::new(STANDARD.encode(pair.expose())))
 }
 
 /// A status code, from 100 to 599 (RFC 9110 section 15).
