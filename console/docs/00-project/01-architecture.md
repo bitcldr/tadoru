@@ -25,7 +25,7 @@ The server records this in an ADR of its own (server ADR-088, ADR-351). The cons
 `pnpm build` checks the types with `tsc`, then Vite builds a single-page app into `out/`
 (ADR-045). `out/index.html` is the one page. It loads `/theme.js` and the code of the console, and
 TanStack Router draws each page in the browser. `scripts/not-found.ts` copies `index.html` to
-`out/404.html`, because the server needs that file in each build. `just all` at the root of the
+`out/404.html`, because the server needs that file in each build. `just build-all` at the root of the
 repository builds the console, then a server that embeds `out/` (server ADR-351). A change of the
 console reaches the server in the same commit. The console has no release of its own (ADR-071).
 

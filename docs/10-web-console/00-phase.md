@@ -77,7 +77,7 @@ Three requests of the console wait for the engine of another phase, so they stay
   Tadoru does the same with `console_listen`. `api_listen` serves the API alone, for scripts.
 - **The build is pinned, not "latest".** At build time, RustFS takes the newest console release.
   Tadoru kept the version and the SHA-256 of one console release in a file of this repository.
-  Since ADR-351 the console is in `console/`, and `just all` builds it, then the server that embeds
+  Since ADR-351 the console is in `console/`, and `just build-all` builds it, then the server that embeds
   it.
 - **No prefix and no rewrite.** RustFS rewrites the bytes of each asset in memory to move the
   console under a prefix. The console of Tadoru takes `/` with absolute paths (console ADR-002).

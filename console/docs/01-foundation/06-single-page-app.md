@@ -555,4 +555,4 @@ The checks by hand run against a live server, in both themes and at 360 px. They
 - `out/csp-hashes.json` has an empty `script-src` list. `out/404.html` is the same as
   `out/index.html`. `out/assets/` holds the fonts, and no CSS holds a `data:` address. Two builds of
   one tree give the same digest of `out/` in the line of the server build.
-- `just all` builds the server with this console, and it serves each address of the table.
+- `just build-all` builds the server with this console, and it serves each address of the table.
