@@ -20,7 +20,7 @@ use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 use crate::error::StoreError;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use crate::open::open;
-use crate::open::{Durability, Freed, Migration, open_as};
+use crate::open::{Durability, Freed, Migration, open_versioned};
 
 mod freeze_statements;
 mod journal_history;
@@ -402,6 +402,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 22,
         statements: witness_commands::MIGRATION_22,
     },
+    // The lists `replace`, `notes` and `file`, the kind of a row and the counts of an import
+    // (ADR-334 points 9 and 10). SQLite changes no `CHECK` in place, so the table is built again.
+    Migration {
+        version: 23,
+        statements: record_changes::MIGRATION_23,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -483,7 +489,12 @@ impl ControlStore {
         let path = state_root.join(FILE);
         // FAST: the ledger holds no secret (ADR-012), so a delete zeroes its cells and adds no
         // write. The pages that the prune frees keep their bytes (ADR-328 point 6).
-        let connection = open_as(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
+        let (connection, before) =
+            open_versioned(&path, Durability::Flush, Freed::ZeroedInPlace, MIGRATIONS)?;
+        // The rebuild of migration 23 leaves the space of the old table in the file and its log.
+        if (1..23).contains(&before) {
+            record_changes::give_back(&connection, &path);
+        }
         Ok(Self {
             connection: Mutex::new(connection),
             path,

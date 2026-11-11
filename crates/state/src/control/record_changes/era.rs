@@ -444,7 +444,11 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
 /// NULL, as a damaged file can hold one. A column of type `BLOB` keeps each value in the class it
 /// is written in.
 pub(super) fn loosen(store: &ControlStore) {
-    let connection = store.lock_for_tests();
+    loosen_at(&store.lock_for_tests());
+}
+
+/// [`loosen`], on a connection to a ledger at any version from migration 11 on.
+pub(super) fn loosen_at(connection: &rusqlite::Connection) {
     let version: i64 = connection
         .query_row("PRAGMA schema_version", [], |row| row.get(0))
         .unwrap();

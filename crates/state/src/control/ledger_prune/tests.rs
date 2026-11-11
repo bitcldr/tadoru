@@ -271,6 +271,47 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 23 {
+        // The table of record changes as migrations 9 and 11 wrote it, the five columns of
+        // migration 23 gone, with the triggers and the indexes of migrations 10 and 11 on it.
+        let record_changes = super::super::record_changes::MIGRATION_9;
+        let migration_10 = super::super::record_changes::MIGRATION_10;
+        let migration_11 = super::super::record_changes::MIGRATION_11;
+        let at = |text: &str| migration_11.find(text).unwrap();
+        let columns = &migration_11[..at("CREATE TABLE record_change_era")];
+        let indexes = &migration_11
+            [at("CREATE INDEX record_changes_caller")..at("CREATE INDEX commands_records_audit")];
+        let triggers = &migration_11[at("CREATE TRIGGER record_change_keeps_its_era")
+            ..at("CREATE TRIGGER record_change_era_starts_once")];
+        let drops: String = migration_10
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("CREATE TRIGGER "))
+            .map(|name| format!("DROP TRIGGER {name};\n"))
+            .collect();
+        let kept =
+            "key_id, command, caller, fingerprint, precondition, revision, result, settled_at,
+            journal, sequence, outcomes, serial, version, rule, list, line, excerpt, status, body,
+            counts_shared_quotas, era";
+        connection
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA legacy_alter_table = ON;
+                 {drops}
+                 ALTER TABLE record_changes RENAME TO record_changes_gone;
+                 {record_changes}
+                 {columns}
+                 INSERT INTO record_changes (rowid, {kept})
+                   SELECT rowid, {kept} FROM record_changes_gone;
+                 DROP TABLE record_changes_gone;
+                 PRAGMA legacy_alter_table = OFF;
+                 {indexes}
+                 {migration_10}
+                 {triggers}
+                 DELETE FROM schema_version WHERE version = 23;
+                 PRAGMA foreign_keys = ON;"
+            ))
+            .unwrap();
+    }
     if version < 22 {
         // The table of the audit rows as migration 20 wrote it, and the six columns of migration
         // 22 gone.
@@ -699,7 +740,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 22,
+                found: 23,
                 known: 13,
                 ..
             })

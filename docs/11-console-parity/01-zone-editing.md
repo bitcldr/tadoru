@@ -1118,7 +1118,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             (review ZR-P-002). For a request with notes in a zone with the key, it models the NS
             records that the apex keeps and their times. It holds `apex-ns-expiry` and its line to
             that model (review ZR-A-003).
-- [ ] 13. `state`: the migration of `record_changes` (reviews ZE-A-004, ZE-C-001 and ZE-C-002).
+- [x] 13. `state`: the migration of `record_changes` (reviews ZE-A-004, ZE-C-001 and ZE-C-002).
       SQLite changes no `CHECK` in place, so the migration builds the table again in one
       transaction. It takes the next free number. No table names `record_changes` by a foreign key,
       so the copy moves no child row. The steps:
@@ -1126,10 +1126,11 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         (`counts_shared_quotas` and `era`) included, and the new columns below. It copies each row
         with every value as it is, so an era of a restore and a flag of the quotas stay.
       - It drops the old table, renames the new one, and makes again every trigger and every index
-        that the drop removed: the ten triggers of migration 10, the three triggers and the indexes
-        `record_changes_caller`, `record_changes_shared`, `record_changes_window` and
-        `record_changes_pending` of migration 11. `commands_records_audit` is on `commands`, so it
-        stays. The queries that read an index `INDEXED BY` then still find it.
+        that the drop removed: the ten triggers of migration 10, and the two triggers on the table
+        and the indexes `record_changes_caller`, `record_changes_shared`, `record_changes_window`
+        and `record_changes_pending` of migration 11. `commands_records_audit` is on `commands`,
+        and the three triggers of migration 11 on `record_change_era` name no row of the table, so
+        they stay. The queries that read an index `INDEXED BY` then still find it.
       The new table takes:
       - `list` among `add`, `remove`, `turn_off`, `turn_on`, `set_ttl`, `replace`, `notes` and
         `file`. `line` stays 0 to 999 for a list of a request. For `file`, the line of a zone file of
@@ -1147,6 +1148,28 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a settlement to `applied` that keeps the counts, and one to `failed` that clears them
       - a stored refusal of `notes`, and an import refusal at line 5,000
       - a row of today read back unchanged
+
+      What it built, in one commit (the plan pass of task 13, reviews RC-P-001 to RC-P-006):
+      migration 23 in `crates/state/src/control/record_changes/rebuild.rs`. The rename refuses
+      while a trigger on another table names the table that is gone, so the seven triggers of
+      migration 10 on `commands`, `command_zones` and `journal_places` go before the drop, each
+      with `IF EXISTS`, and come back after it. The copy keeps the rowid of each row, which names a
+      row whose key does not read. It runs with `ignore_check_constraints` on, and the pragma goes
+      off after the copy, so a row that damage left against a `CHECK` comes across as it is
+      (decision of Zeus, Q1). `kind` has the default `change`, so the insert of today stays as it
+      is. Each count is in the range of a `u32`, and the zone holds the bound of 10,000. An
+      `unchanged` import adds and removes nothing. The remade triggers keep their order among
+      themselves, but they now come after those of migrations 12 and 14 on `commands`. So an update
+      of a command that breaks the prefix rule and the state rule raises the message of the state
+      rule now, and both refuse it. `state::RecordList` keeps its five lists: task 14 adds `replace`
+      and `notes` and their outcome octets, and task 24 the reading of `kind` and the counts. The
+      tests add each of the 16 sets of the four counts for each kind and result, a kill of the
+      process at the commit of the step, a table in the way of the new one, and a damaged row.
+      Before the copy, the step refuses a row with a value of another class than its column, by
+      its rowid and its columns, because `STRICT` would change a `REAL` 1.0 or 0.0 into an integer
+      in silence (review RC-A-003). After the step commits, the open of the store gives the pages
+      of the old table back with `incremental_vacuum`, in chunks, and empties the write-ahead log,
+      best effort (review RC-A-002). `manual/troubleshooting.md` names the free disk of the step.
 - [ ] 14. `api` and `config`: the route takes the two lists and answers their outcomes. It computes
       the fingerprint `v4` where they are not empty. `manual/api.md`, `manual/zones.md` and
       `manual/troubleshooting.md` for each new rule token. Tests:

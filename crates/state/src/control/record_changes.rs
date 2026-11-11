@@ -17,6 +17,7 @@ mod placed;
 mod prune;
 #[cfg(test)]
 mod quotas;
+mod rebuild;
 mod settle;
 mod stored;
 
@@ -27,6 +28,7 @@ pub use insert::{
 };
 pub use placed::{PlacedRecordChange, PlacedResult};
 pub use prune::MAX_PRUNE_ROWS;
+pub(super) use rebuild::{MIGRATION_23, give_back};
 pub use settle::{RecordSettlement, SettledRecordChange};
 
 pub use kinds::{
@@ -451,7 +453,7 @@ pub(super) mod tests {
     use super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex, open};
     use tadoru_core::{CommandId, CommandState};
 
-    const RESULTS: [&str; 7] = [
+    pub(super) const RESULTS: [&str; 7] = [
         "pending",
         "applied",
         "unchanged",
@@ -462,7 +464,7 @@ pub(super) mod tests {
     ];
 
     /// The columns that a result can leave empty, each with a value that its `CHECK` takes.
-    const OPTIONAL: [(&str, &str); 12] = [
+    pub(super) const OPTIONAL: [(&str, &str); 12] = [
         ("settled_at", "100"),
         ("journal", "x'07070707070707070707070707070707'"),
         ("sequence", "3"),
@@ -477,11 +479,47 @@ pub(super) mod tests {
         ("body", "x'7b7d'"),
     ];
 
-    /// Whether a row of `result` with the columns of `has` is one that the table keeps, by the
-    /// table of Decision 6 of ADR-095, written out apart from the `CHECK`s.
-    fn allowed(result: &str, has: impl Fn(&str) -> bool) -> bool {
+    /// The two kinds of a row (migration 23).
+    const KINDS: [&str; 2] = ["change", "import"];
+
+    /// The counts of a row of an import, each of which a shape holds or leaves empty on its own.
+    const COUNTS: [&str; 4] = ["added", "removed", "in_effect", "skipped"];
+
+    /// Whether the set `mask` of [`COUNTS`] holds the count `name`.
+    fn counts_hold(mask: u32, name: &str) -> bool {
+        COUNTS
+            .iter()
+            .position(|count| *count == name)
+            .is_some_and(|index| mask & (1 << index) != 0)
+    }
+
+    /// Whether `result` is one that holds what the change did: the outcomes of a change, or the
+    /// counts of an import, and a serial.
+    fn counted(result: &str) -> bool {
+        matches!(result, "pending" | "applied" | "unchanged")
+    }
+
+    /// The set of [`COUNTS`] that a row of `kind` at `result` holds: all four for an import that
+    /// holds what it did, and none otherwise.
+    fn counts_of(kind: &str, result: &str) -> u32 {
+        match kind == "import" && counted(result) {
+            true => 0b1111,
+            false => 0,
+        }
+    }
+
+    /// Whether a change row of `result` with the columns of `has` is one that the table keeps.
+    pub(super) fn allowed(result: &str, has: impl Fn(&str) -> bool) -> bool {
+        allowed_of("change", result, has)
+    }
+
+    /// Whether a row of `kind` and `result` with the columns of `has` is one that the table keeps,
+    /// by the table of Decision 6 of ADR-095 and by ADR-334 point 9, written out apart from the
+    /// `CHECK`s. An import holds its four counts where a change holds its outcomes.
+    fn allowed_of(kind: &str, result: &str, has: impl Fn(&str) -> bool) -> bool {
         let wrote = matches!(result, "pending" | "applied" | "failed" | "unknown");
-        let counted = matches!(result, "pending" | "applied" | "unchanged");
+        let counted = counted(result);
+        let import = kind == "import";
         let version = match result {
             "unchanged" => has("version"),
             "applied" => true,
@@ -494,7 +532,8 @@ pub(super) mod tests {
         let answered = result != "pending";
         has("journal") == wrote
             && has("sequence") == wrote
-            && has("outcomes") == counted
+            && has("outcomes") == (counted && !import)
+            && COUNTS.iter().all(|count| has(count) == (counted && import))
             && has("serial") == counted
             && version
             && refusal
@@ -574,23 +613,72 @@ pub(super) mod tests {
             .collect()
     }
 
-    /// The columns of the smallest row of `result` that [`allowed`] takes: each that its result
-    /// needs, and no other.
+    /// The columns of the smallest change row of `result` that [`allowed`] takes: each that its
+    /// result needs, and no other.
     pub(super) fn whole(result: &str) -> Vec<(&'static str, String)> {
-        let smallest = (0u32..(1 << OPTIONAL.len()))
-            .filter(|mask| allowed(result, |name| holds(*mask, name)))
-            .min_by_key(|mask| mask.count_ones())
-            .unwrap();
-        columns_of(result, smallest)
+        whole_of("change", result)
     }
 
-    /// [`whole`], and for a refusal the list, the index and the excerpt of its line, which come
-    /// together.
-    fn with_line(result: &str) -> Vec<(&'static str, String)> {
-        let mut columns = whole(result);
+    /// The columns of a row of `kind` and `result` with the set `mask` of [`OPTIONAL`] and the set
+    /// `counts` of [`COUNTS`]: its kind, a list that its kind can name, and each count at 0.
+    fn shape(kind: &str, result: &str, mask: u32, counts: u32) -> Vec<(&'static str, String)> {
+        let mut columns = columns_of(result, mask);
+        if kind == "import" {
+            for (name, value) in &mut columns {
+                if *name == "list" {
+                    *value = "'file'".to_string();
+                }
+            }
+        }
+        columns.push(("kind", format!("'{kind}'")));
+        columns.extend(
+            COUNTS
+                .iter()
+                .filter(|count| counts_hold(counts, count))
+                .map(|count| (*count, "0".to_string())),
+        );
+        columns
+    }
+
+    /// The smallest set of [`OPTIONAL`] of a row of `kind` and `result` that [`allowed_of`]
+    /// takes, with the counts that its kind needs.
+    fn smallest(kind: &str, result: &str) -> u32 {
+        let counts = counts_of(kind, result);
+        (0u32..(1 << OPTIONAL.len()))
+            .filter(|mask| {
+                allowed_of(kind, result, |name| {
+                    holds(*mask, name) || counts_hold(counts, name)
+                })
+            })
+            .min_by_key(|mask| mask.count_ones())
+            .unwrap()
+    }
+
+    /// The columns of the smallest row of `kind` and `result`.
+    fn whole_of(kind: &str, result: &str) -> Vec<(&'static str, String)> {
+        let mut columns = shape(
+            kind,
+            result,
+            smallest(kind, result),
+            counts_of(kind, result),
+        );
+        if kind == "change" {
+            columns.retain(|(name, _)| *name != "kind");
+        }
+        columns
+    }
+
+    /// [`whole_of`], and for a refusal the list, the index and the excerpt of its line, which come
+    /// together: `add` for a change, and `file` for an import.
+    pub(super) fn with_line(kind: &str, result: &str) -> Vec<(&'static str, String)> {
+        let mut columns = whole_of(kind, result);
         if result == "refused" {
+            let list = match kind {
+                "import" => "'file'",
+                _ => "'add'",
+            };
             columns.extend([
-                ("list", "'add'".to_string()),
+                ("list", list.to_string()),
                 ("line", "1".to_string()),
                 ("excerpt", "'a line'".to_string()),
             ]);
@@ -625,27 +713,59 @@ pub(super) mod tests {
         inserted
     }
 
-    /// Every result with every set of the columns that a result can leave empty: the table keeps
-    /// the row where the table of the decision says so, and refuses it otherwise.
+    /// Every kind and every result with every set of the columns that a result can leave empty,
+    /// with the counts that the kind needs: the table keeps the row where the table of the
+    /// decision says so, and refuses it otherwise.
     #[test]
     fn each_column_is_there_where_its_result_needs_it() {
         let (_dir, connection) = checks_alone();
-        let mut kept = [0usize; RESULTS.len()];
-        for (index, result) in RESULTS.into_iter().enumerate() {
-            for mask in 0u32..(1 << OPTIONAL.len()) {
-                let has = |name: &str| holds(mask, name);
-                let columns = columns_of(result, mask);
-                let inserted = try_insert(&connection, &row_sql(1, result, &columns));
-                assert_eq!(
-                    inserted.is_ok(),
-                    allowed(result, has),
-                    "{result} with {columns:?}: {inserted:?}"
-                );
-                kept[index] += usize::from(inserted.is_ok());
+        for kind in KINDS {
+            let mut kept = [0usize; RESULTS.len()];
+            for (index, result) in RESULTS.into_iter().enumerate() {
+                let counts = counts_of(kind, result);
+                for mask in 0u32..(1 << OPTIONAL.len()) {
+                    let has = |name: &str| holds(mask, name) || counts_hold(counts, name);
+                    let columns = shape(kind, result, mask, counts);
+                    let inserted = try_insert(&connection, &row_sql(1, result, &columns));
+                    assert_eq!(
+                        inserted.is_ok(),
+                        allowed_of(kind, result, has),
+                        "{kind} {result} with {columns:?}: {inserted:?}"
+                    );
+                    kept[index] += usize::from(inserted.is_ok());
+                }
+            }
+            // Each result keeps at least its whole row, so the test cannot pass by refusing all.
+            assert!(kept.iter().all(|count| *count > 0), "{kind}: {kept:?}");
+        }
+    }
+
+    /// Each of the 16 sets of the four counts, each count on its own, for each kind and each
+    /// result, beside the smallest row of that kind and result (review RC-P-002). An import that
+    /// holds what it did keeps all four and no other set, and every other row keeps none.
+    #[test]
+    fn the_counts_come_all_four_or_none() {
+        let (_dir, connection) = checks_alone();
+        for kind in KINDS {
+            for result in RESULTS {
+                let mask = smallest(kind, result);
+                let mut kept = Vec::new();
+                for counts in 0u32..(1 << COUNTS.len()) {
+                    let has = |name: &str| holds(mask, name) || counts_hold(counts, name);
+                    let columns = shape(kind, result, mask, counts);
+                    let inserted = try_insert(&connection, &row_sql(1, result, &columns));
+                    assert_eq!(
+                        inserted.is_ok(),
+                        allowed_of(kind, result, has),
+                        "{kind} {result} with {columns:?}: {inserted:?}"
+                    );
+                    if inserted.is_ok() {
+                        kept.push(counts);
+                    }
+                }
+                assert_eq!(kept, [counts_of(kind, result)], "{kind} {result}");
             }
         }
-        // Each result keeps at least its whole row, so the test cannot pass by refusing all.
-        assert!(kept.iter().all(|count| *count > 0), "{kept:?}");
     }
 
     /// Whether `error` is a refusal of a `CHECK` whose text holds `rule`.
@@ -660,6 +780,7 @@ pub(super) mod tests {
 
     /// The bound pairs of [`each_column_holds_its_bounds`], one a line: the result, the column, the
     /// value, and the text of the `CHECK` that refuses it, or `kept` where the table keeps it. A
+    /// result `import:<result>` is of a row of an import, and any other of a change. A
     /// value `A<n>` is a text of `n` octets, `B<n>` a blob of `n` octets, `K<n>` the command id of
     /// the key of `n`, `X<i>=<c>` the command id of the key of 1 with octet `i` made `c`, or a NUL
     /// for `NUL`, and `Q<n>` a quoted tag of `n` octets in all. Any other value is SQL.
@@ -704,11 +825,47 @@ pub(super) mod tests {
         refused | list | 'turn_off' | kept
         refused | list | 'turn_on' | kept
         refused | list | 'set_ttl' | kept
+        refused | list | 'replace' | kept
+        refused | list | 'notes' | kept
+        refused | list | 'file' | list IS NULL OR (list = 'file') = (kind = 'import')
         refused | list | 'other' | list IN
         refused | line | 0 | kept
         refused | line | 999 | kept
         refused | line | -1 | line BETWEEN 0 AND 999
         refused | line | 1000 | line BETWEEN 0 AND 999
+        refused | kind | 'other' | kind IN
+        refused | kind | 'Change' | kind IN
+        pending | added | 0 | (kind = 'import' AND result
+        import:refused | list | 'file' | kept
+        import:refused | list | 'add' | list IS NULL OR (list = 'file') = (kind = 'import')
+        import:refused | list | 'notes' | list IS NULL OR (list = 'file') = (kind = 'import')
+        import:refused | line | 0 | line BETWEEN 1 AND 4294967295
+        import:refused | line | 1 | kept
+        import:refused | line | 5000 | kept
+        import:refused | line | 4294967295 | kept
+        import:refused | line | 4294967296 | line BETWEEN 1 AND 4294967295
+        import:refused | added | 0 | (kind = 'import' AND result
+        import:pending | added | 0 | kept
+        import:pending | added | 4294967295 | kept
+        import:pending | added | -1 | added BETWEEN 0 AND 4294967295
+        import:pending | added | 4294967296 | added BETWEEN 0 AND 4294967295
+        import:pending | removed | 4294967295 | kept
+        import:pending | removed | -1 | removed BETWEEN 0 AND 4294967295
+        import:pending | removed | 4294967296 | removed BETWEEN 0 AND 4294967295
+        import:pending | in_effect | 4294967295 | kept
+        import:pending | in_effect | -1 | in_effect BETWEEN 0 AND 4294967295
+        import:pending | in_effect | 4294967296 | in_effect BETWEEN 0 AND 4294967295
+        import:pending | skipped | 4294967295 | kept
+        import:pending | skipped | -1 | skipped BETWEEN 0 AND 4294967295
+        import:pending | skipped | 4294967296 | skipped BETWEEN 0 AND 4294967295
+        import:pending | outcomes | B1 | (kind = 'change' AND result
+        import:pending | serial | NULL | (result IN ('pending', 'applied', 'unchanged')) = (serial
+        import:applied | added | 7 | kept
+        import:applied | removed | 3 | kept
+        import:unchanged | in_effect | 5 | kept
+        import:unchanged | skipped | 5 | kept
+        import:unchanged | added | 1 | result <> 'unchanged' OR kind <> 'import'
+        import:unchanged | removed | 1 | result <> 'unchanged' OR kind <> 'import'
         refused | excerpt | A198 || 'é' | kept
         refused | excerpt | A199 || 'é' | length(CAST(excerpt
         refused | excerpt | 'a' || char(0) | length(CAST(excerpt
@@ -782,7 +939,8 @@ pub(super) mod tests {
             let [result, column, value, rule] = parts[..] else {
                 panic!("{line}");
             };
-            let mut columns = with_line(result);
+            let (kind, result) = result.split_once(':').unwrap_or(("change", result));
+            let mut columns = with_line(kind, result);
             columns.push((column, bound_value(value)));
             let inserted = try_insert(&connection, &row_sql(1, result, &columns));
             match rule {

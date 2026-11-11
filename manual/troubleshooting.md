@@ -2964,6 +2964,42 @@ and it needs about twice the size of that index in free disk: about 100 MB for a
 which the stamp replaced. It needs little free disk, about 2 MB for a ledger of 1,000,000 commands.
 Until the step ends, `control.sqlite` stays at version 14.
 
+`migration to version 23 failed` is the same case for the step that builds the table
+`record_changes` again, for the new lists, the kind and the counts of an import. It copies every
+row of the table, so it needs about twice the size of the table in free disk: once in the file, and
+once in the write-ahead log. In one measure, 20,000 changes with an answer of 16 KiB each took 4
+seconds. The file grew from 353 MB to 694 MB, and the log held 345 MB. That is an example, not a
+bound. Until the step ends, `control.sqlite` stays at version 22, and the next start runs the step
+again. After the step, the start gives the space of the old table back to the file system and
+empties the log. A ledger that a build made before its file took `auto_vacuum` keeps its larger
+size until [`tadoru rewrite`](cli.md#tadoru-rewrite). Where the start cannot give the space back,
+such as while another process reads the ledger, it logs a warning and goes on. The space then stays
+until later writes take it again, or until `tadoru rewrite`.
+
+`migration to version 23 failed` with this message means that a row of `record_changes` holds a
+value of another class than its column, such as text where a number belongs:
+
+```text
+migration 23 copies each row of record_changes as it is, and these rows hold a value of another
+class than their column: row <rowid> (<columns>). Mend or delete them in control.sqlite, then start
+again
+```
+
+A ledger that the server wrote never holds such a value, so the file is damaged or was changed by
+hand. The step refuses the row rather than change its value as it copies it. The message names up
+to 20 rows. Until they go, `control.sqlite` stays at version 22, and the server does not start.
+Stop the server, copy `control.sqlite` aside, and look at those rows:
+
+```bash
+sqlite3 /path/to/state/control.sqlite \
+  "SELECT rowid, hex(key_id), result, settled_at, typeof(era), typeof(counts_shared_quotas)
+     FROM record_changes WHERE rowid IN (<rowids>)"
+```
+
+Delete each row that has settled, by its rowid. A repeat of its key then counts as a new request.
+The ledger refuses the delete of a pending row. For such a row, restore an archive
+([Backup and restore](backup.md)). Then start the new build again.
+
 ## The API refuses
 
 | Answer | Means                                                                                                                                                                                                                                                                                                                                                                                                             | Do                                                                                                                                                                                                                                                                                       |
