@@ -170,6 +170,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |
 | [RFC 9110](https://datatracker.ietf.org/doc/html/rfc9110)                     | HTTP Semantics                                      | 03, 08, 09, 10, 11 | partial |
 | [RFC 9111](https://datatracker.ietf.org/doc/html/rfc9111)                     | HTTP Caching                                        | 08, 10 | partial |
+| [RFC 9112](https://datatracker.ietf.org/doc/html/rfc9112)                     | HTTP/1.1                                            | 11     | partial |
 | [RFC 9457](https://datatracker.ietf.org/doc/html/rfc9457)                     | Problem Details for HTTP APIs                       | 03, 09 | partial |
 | [draft-ietf-httpapi-idempotency-key-header](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) | The Idempotency-Key HTTP Header Field | 03, 09 | partial |
 | [RFC 8246](https://datatracker.ietf.org/doc/html/rfc8246)                     | HTTP Immutable Responses                            | 10     | partial |

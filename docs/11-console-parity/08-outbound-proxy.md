@@ -312,9 +312,44 @@ What task 6a built (the function `outbound::connect`, plan review OC-P-001 to OC
   inside a reply says how many of its bytes came.
 - `connect` spawns no task, so a dropped future closes its socket.
 - An HTTP proxy is refused before `open`, with "HTTP CONNECT is not built yet". Decision 483
-  replaces `hyper` with a small reader of the head of the reply, of our own: task 6b builds it, with
-  its ADR and its fuzz target, and rewrites the parts of this file that name `hyper`. RFC 7617
-  stays `planned` until then.
+  replaces `hyper` with a small reader of the head of the reply, of our own. Task 6b builds the
+  reader with its fuzz target, and task 6c the request, the wiring and the ADR, and rewrites the
+  parts of this file that name `hyper`. RFC 7617 stays `planned` until then.
+
+What task 6b built (the module `outbound::http`, decision 483):
+
+- `read(input)` gives `Read::Incomplete`, `Read::Complete { length, status }` or a `Problem`, in
+  the shape of `socks::read`. `LONGEST` is 8192: the bound of every head of the answer together,
+  the interim ones too. A head that does not end within it is `HeadTooLarge`, even where its empty
+  line is in the input past the bound.
+- The reader is strict. Each line ends with CR LF. The status line is `HTTP/1.0` or `HTTP/1.1`, a
+  space, a code from 100 to 599, and a reason phrase after a space where there is one. A field line
+  is a name of token characters, a colon, and a value. A reason phrase and a value hold visible
+  characters, spaces, tabs and the bytes from 0x80 to 0xFF, the `obs-text` of RFC 9110 section
+  5.5. The obsolete folding, a space before the colon, a bare LF and a bare CR are refused.
+- The reader passes over an interim answer, a 1xx other than 101, and reads the next head (RFC 9110
+  section 15.2). 101 is final, and the connector refuses it. Every 2xx is a success, 204 too.
+- `HeadUnreadable { at }` names the first byte after which no valid head can follow, so an answer
+  that is not HTTP is refused at once, and not at the bound. The first digit of a code is 1 to 5,
+  so a code outside 100 to 599 is refused at that digit (review OH-001). A rule of a whole line,
+  such as the colon of a field line, refuses at the CR that ends the line (review OH-A-001). The
+  fuzz target holds that a refusal at a byte is what the bytes up to it give, and that no decision
+  changes with a later byte. It found three inputs where a later check came first: a bare LF after
+  a broken status line, a byte after a code out of range, and a CR as the first byte, which could
+  end an empty status line and so is refused at itself. Each is fixed, and each is a regression of
+  the crate.
+- The properties are one function, `http::oracle::holds`, under `cfg(test)` and `cfg(fuzzing)`. The
+  unit tests, the replay of the regressions and the fuzz target all hold it (review OH-A-005).
+- The reader reads no field. The client sends no body, and a 2xx answer to `CONNECT` has no
+  content (RFC 9110 section 9.3.6).
+- The deviations from RFC 9112 and RFC 9110 (review OH-A-003). Each refuses an answer that a
+  lenient client takes, so each fails safe: the request fails, and nothing goes direct.
+  - The obsolete folding is refused. RFC 9112 section 5.2 says that a user agent must replace it
+    with a space. Only a proxy or a gateway may refuse it. This client refuses it on purpose.
+  - `HTTP/1.x` with x past 1 is refused. RFC 9110 section 2.5 says that a client should take it as
+    1.1.
+  - A code from 600 to 999 is refused. RFC 9110 section 15 says that a client should take such a
+    code as a 5xx. This client refuses it on purpose.
 
 ### HTTP
 
@@ -691,14 +726,20 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         ready after the deadline: the deadline holds
       - a user set, the password cleared, and a fake SOCKS5 proxy that accepts X'00': the request
         fails, and the proxy never sees `CONNECT` (review OB-001) [about 400]
-- [ ] 6b. `outbound` and docs: HTTP `CONNECT` in `connect`, through a reader of our own of the
-      head of the answer (decision 483): `Host`, and `Proxy-Authorization` where a user is set,
-      alone. The head is at most 8 KiB, with no read past it, and any 2xx opens the tunnel, 204
-      too. The ADR of the reader, its fuzz target and seeds, and RFC 7617 `partial`. Where this
-      passes about 400 lines, it splits into the reader with its fuzz target, and the wiring with
-      the ADR. Tests against a fake HTTP proxy: a tunnel, the reply and the first bytes in one
-      write, a 204, a 101, a 407, a 403, a head past 8 KiB, the markers in no output, and a proxy
-      that stops answering.
+- [x] 6b. `outbound` and docs: the reader of the head of the answer of an HTTP proxy to `CONNECT`
+      (decision 483), with no IO: at most 8 KiB for every head together, and any 2xx a success,
+      204 too. The fuzz target `proxy_head`, its seeds, its regressions, a run of 60 seconds, and
+      its name in `ci.yml`, `nightly-fuzz.yml` and `08-fuzzing.md`. Tests: each final code, an
+      interim answer passed over, a head cut at each length, the bound at 8192 and 8193 bytes,
+      the bytes after a head, an answer that is not HTTP, a code outside 100 to 599 at its first
+      digit, each broken line, obs-text, and the properties of the fuzz target over seeded
+      inputs and over the regressions. [about 300]
+- [ ] 6c. `outbound` and docs: HTTP `CONNECT` in `connect`: the request with `Host`, and
+      `Proxy-Authorization` where a user is set, alone, the reads of the head into a buffer of
+      8 KiB with no read past it, and the bytes after the head in `Stream`. The ADR of the reader,
+      the Design of this file without `hyper`, and RFC 7617 `partial`. Tests against a fake HTTP
+      proxy: a tunnel, the reply and the first bytes in one write, a 204, a 101, a 407, a 403, a
+      head past 8 KiB, the markers in no output, and a proxy that stops answering. [about 300]
 - [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]
