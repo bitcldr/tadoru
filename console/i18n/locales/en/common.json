@@ -2201,6 +2201,7 @@
     "undo": "Undo",
     "rowActions": "Actions of {{name}}",
     "searchLists": "Search lists for this device",
+    "tabs": "Devices and groups",
     "mark": {
       "new": "new",
       "changed": "changed",
