@@ -262,22 +262,59 @@ What task 5 built (the module `outbound::socks`):
   `Request` or writes a byte. It never calls `Request::new` with no `Login` while a user is set
   (review OB-001).
 - `read(input, Reply)` gives `Read::Incomplete { more }`, `Read::Complete { length }` or a
-  `SocksProblem`, in the shape of the reader of the PROXY header in `server`. It reads the reply of
+  `Problem`, in the shape of the reader of the PROXY header in `server`. It reads the reply of
   `CONNECT` in three steps: VER and REP, then RSV and ATYP, then the address. So a reply code that
   is not 0 refuses after 2 bytes (review OB-P-002). `LONGEST` is 262.
 - X'FF' names the offer that the proxy refused: "the proxy does not accept a connection without
   authentication", or "the proxy refused user and password authentication" (review OB-P-003).
-- `SocksProblem` is the one error enum of the crate, for the request and the replies. No variant
-  holds a byte of the user or the password, and the `Debug` of `Login` and of `Request` prints
-  neither.
+- `SocksProblem` was the error enum of the codec, for the request and the replies. Task 6a renames
+  it `Problem`, the one error enum of the crate. No variant holds a byte of the user or the
+  password, and the `Debug` of `Login` and of `Request` prints neither.
 - The oracle tests each property on its own, and a mutant of the reader breaks each one (review
-  OB-P-001). The rows of RFC 1928 and RFC 1929 in the RFC index are `partial`: the codec landed,
-  and the connection, its reads and its deadline wait for task 6.
+  OB-P-001).
+- The rows of the RFC index (review OC-A-001), after task 6a:
+  - RFC 1928 stays `partial`. The deviations below stay open: no GSSAPI, no `BIND` and no
+    `UDP ASSOCIATE`, and no scope of an IPv6 address on the wire. The fuzz target of the replies,
+    `proxy_reply`, waits for task 7.
+  - RFC 1929 is `done`. It is the client side alone, and the client side is whole: the request of
+    section 2, the reply and its status, and the end of the connection where the status is not
+    0, which `connect` does by its refusal. The server side is not a part of this server.
 - The deviations from RFC 1928 (review OB-A-002):
   - No GSSAPI. Section 3 says that a client must support it. The client never offers X'01', and it
     refuses a proxy that chooses it.
   - `CONNECT` alone. The client sends no `BIND` and no `UDP ASSOCIATE`.
   - The wire has no place for the scope of an IPv6 address, so the codec drops it.
+
+What task 6a built (the function `outbound::connect`, plan review OC-P-001 to OC-P-006):
+
+- `connect` has the signature above, with `tokio::time::Instant` as the deadline, the type that
+  `resolver` keeps. `Credential` is `Password(Secret)` or `Unreadable`, and `None` means that no
+  password is stored.
+- `Stream` is one struct over the `TcpStream`, not an enum. Through SOCKS5 no read passes a reply,
+  so the stream holds no byte that was read before it. It implements the IO traits of `tokio`.
+- `Problem` is the one error enum of the crate: the variants of the codec, and those of the
+  connector. `Refusal` gives it the proxy and the destination. It holds the `Proxy`, never the
+  `Route`, so it holds no user. Its text is "dns.invalid:853 through the proxy
+  socks5://127.0.0.1:9050: the proxy refused the connection: host unreachable", or
+  "192.0.2.1:853, direct: ...".
+- An error of the socket, from `open` or from a read or a write, keeps its kind and its code of
+  the system alone. Its text and its sources can hold anything that the caller wrote, so they drop
+  at once (review OC-P-001).
+- The order of the checks (review OC-P-005). A deadline that has passed at the call is refused
+  first. Then every check that needs no network runs before `open`: a name on a `Direct` route, a
+  user with no password or an unreadable one, and the bounds of `Request::new`. So such a refusal
+  opens no socket. The clock is checked again just before `open` is called, because the `open` of
+  a caller can start its work at the call (review OC-001). Each step of IO checks the clock before
+  it and after it, because `tokio` polls a step before its timer, and a step that is ready after
+  the deadline is refused.
+- Each read of a reply asks the codec for its count and reads at most that. The codec reads the
+  bytes after each read, so a reply code that comes before the end of the stream is named. An end
+  inside a reply says how many of its bytes came.
+- `connect` spawns no task, so a dropped future closes its socket.
+- An HTTP proxy is refused before `open`, with "HTTP CONNECT is not built yet". Decision 483
+  replaces `hyper` with a small reader of the head of the reply, of our own: task 6b builds it, with
+  its ADR and its fuzz target, and rewrites the parts of this file that name `hyper`. RFC 7617
+  stays `planned` until then.
 
 ### HTTP
 
@@ -640,18 +677,28 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - a reply cut short asks for the bytes it needs
       - a domain, a user and a password of 255 bytes each, and of 256: refused before any write
       - the properties of the oracle above, with a test that each assertion can fail [about 350]
-- [ ] 6. `outbound`: `connect`, with `open` from the caller and no lookup of its own, the exact
-      reads of SOCKS5, HTTP `CONNECT` through `hyper` and its upgrade, `Stream`, the deadline, and
-      the refusal that holds no credential. Tests against a fake proxy of each kind:
-      - a tunnel, then bytes both ways
+- [x] 6a. `outbound`: `connect`, with `open` from the caller and no lookup of its own, the exact
+      reads of SOCKS5, `Stream`, the deadline, the cancel, and the refusal that holds no
+      credential. An HTTP proxy is refused before `open`. Tests against a fake SOCKS5 proxy:
+      - a tunnel, then bytes both ways, with and without a user
       - a proxy that sends its reply and the first bytes of the target in one write: no byte is lost
-      - a 101, a 407, a 403, a head past 8 KiB, and each code of SOCKS5: each refusal names the
+      - each code of SOCKS5 before a close, and a reply cut at each length: each refusal names the
         proxy and the destination
-      - no output holds the marker of the user or the password, or the base64 of `user:password`
+      - no output holds the marker of the user or the password, or the base64 of `user:password`,
+        and an error of `open` leaves none of its text
       - a `Direct` route with a name destination: refused, with no lookup
-      - a proxy that stops answering: the deadline holds
+      - a proxy that stops answering at each step, an `open` that stays pending, and one that is
+        ready after the deadline: the deadline holds
       - a user set, the password cleared, and a fake SOCKS5 proxy that accepts X'00': the request
         fails, and the proxy never sees `CONNECT` (review OB-001) [about 400]
+- [ ] 6b. `outbound` and docs: HTTP `CONNECT` in `connect`, through a reader of our own of the
+      head of the answer (decision 483): `Host`, and `Proxy-Authorization` where a user is set,
+      alone. The head is at most 8 KiB, with no read past it, and any 2xx opens the tunnel, 204
+      too. The ADR of the reader, its fuzz target and seeds, and RFC 7617 `partial`. Where this
+      passes about 400 lines, it splits into the reader with its fuzz target, and the wiring with
+      the ADR. Tests against a fake HTTP proxy: a tunnel, the reply and the first bytes in one
+      write, a 204, a 101, a 407, a 403, a head past 8 KiB, the markers in no output, and a proxy
+      that stops answering.
 - [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]

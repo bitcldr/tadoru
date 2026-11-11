@@ -14,7 +14,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [1886](https://datatracker.ietf.org/doc/html/rfc1886)                                              | DNS Extensions to support IPv6 (historic, see 3596)    | 01         | planned |
 | [1912](https://datatracker.ietf.org/doc/html/rfc1912)                                              | Common DNS Operational and Configuration Errors        | 09         | partial |
 | [1928](https://datatracker.ietf.org/doc/html/rfc1928)                                              | SOCKS Protocol Version 5                               | 11         | partial |
-| [1929](https://datatracker.ietf.org/doc/html/rfc1929)                                              | Username/Password Authentication for SOCKS V5          | 11         | partial |
+| [1929](https://datatracker.ietf.org/doc/html/rfc1929)                                              | Username/Password Authentication for SOCKS V5          | 11         | done    |
 | [1982](https://datatracker.ietf.org/doc/html/rfc1982)                                              | Serial Number Arithmetic                               | 07, 09, 12 | partial |
 | [1995](https://datatracker.ietf.org/doc/html/rfc1995)                                              | Incremental Zone Transfer (IXFR)                       | 12         | partial |
 | [1996](https://datatracker.ietf.org/doc/html/rfc1996)                                              | DNS NOTIFY                                             | 12         | partial |

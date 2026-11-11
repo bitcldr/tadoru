@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 
-type Outcome = Result<Read, SocksProblem>;
+type Outcome = Result<Read, Problem>;
 
 /// A property of the oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,7 +292,7 @@ fn a_panic_breaks_the_property_panicked() {
 #[test]
 fn an_answer_that_depends_on_the_cut_breaks_the_property_split() {
     let broken = broken_by(|bytes| match bytes.len() {
-        1 => Err(SocksProblem::EmptyDomain),
+        1 => Err(Problem::EmptyDomain),
         _ => read(bytes, Reply::Connect),
     });
     assert!(broken.contains(&Broken::Split), "{broken:?}");
