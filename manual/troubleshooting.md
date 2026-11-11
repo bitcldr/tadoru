@@ -3018,7 +3018,7 @@ The ledger refuses the delete of a pending row. For such a row, restore an archi
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
 
-The blocking routes have ten of their own. The `type` in the document says which:
+The blocking routes have thirteen of their own. The `type` in the document says which:
 
 | `type`                 | Means                                                            | Do                                                                            |
 | ---------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -3032,6 +3032,17 @@ The blocking routes have ten of their own. The `type` in the document says which
 | `no-client`            | The running configuration holds no client of that name           | Apply the change, or read `GET /api/clients` for the names                    |
 | `search-busy`          | A search is running, and one runs at a time                      | Ask again after a second                                                      |
 | `search-unavailable`   | The search got no answer. The `detail` says why                  | Read the log. Where the task stopped, a restart of the server starts it again |
+| `source-not-uploaded`  | An upload named a source that reads a URL or another path        | Upload under another id, or change the source with `PATCH /api/blocking`      |
+| `list-shared`          | Another source reads `blocklists/<id>.txt`, which the upload writes | Upload under another id, or change `path` of the source that `detail` names first |
+| `list-unusable`        | A gate refused the uploaded list: `gate` and its numbers say which | Fix the list, or the setting of the source that the gate reads             |
+
+An upload of a list file, `PUT /api/blocking/sources/{id}/list`, answers `409 stale-revision` where
+another change landed while it checked the list, and nothing of it was written: read the sources
+again, and send it again. With an `Idempotency-Key`, its refusals are recorded, and the same key
+again answers `409 already-refused` with the words of the first answer. Send it again with a new
+key, or with none, to read the numbers of a `list-unusable` again. An upload and the import of a
+zone take the one place of the large bodies, so one of them during the other answers `503 busy`.
+[Blocking](blocking.md#uploading-a-list-file) says what an upload does.
 
 `202` from a refresh, a refresh of every list or an accept means the pass is taking longer than
 the request waits. Your request started it, and it carries on. `GET /api/blocking/sources` says

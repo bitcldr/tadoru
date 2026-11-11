@@ -1912,7 +1912,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make. A replace of a zone with `record_expiry` whose text leaves no NS record of the apex without an expiry time is `apex-ns-expiry`, with `setting` `zones` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -3339,6 +3339,82 @@ curl -s -X POST --unix-socket $S -H "$A" \
   http://localhost/api/blocking/sources/{id}/accept
 ```
 
+### PUT /api/blocking/sources/{id}/list
+
+Upload the text of a list as the list file of source `id`, `blocklists/<id>.txt`, in one
+revision with its `[[source]]`.
+
+Where the configuration names no source `id`, the upload adds one at the end of the `source`
+array, reading the file. Where it names one that reads the file, the upload writes the new
+version, and with `action` it changes the action of the source too. The text is checked as the
+pass reads it first, so a list that the pass refuses is refused here, before a revision. A list
+that the continuity gate would refuse still lands, and the pass refuses it: take it with `POST
+/api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. A change of the
+`source` array writes each `[[source]]` block again, as a `PATCH` of `source` does, so the
+comment lines inside the blocks go. The body is read as UTF-8 text, whatever its
+`Content-Type` says.
+
+Role: `operator` or `admin`. No socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the source: lower case letters, digits and hyphens, 40 bytes at most |
+| query | `action` | [`UploadAction`](#schema-uploadaction) | no | `block` or `allow`. Left out, a new source blocks its names, and a source that exists keeps its action. |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. A change written against a tag that does not run is refused with 409, before the list is checked |
+| header | `idempotency-key` | string | no | Names this upload, by the id, the text and the query, so sending it again answers with the first outcome rather than applying it twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `text/plain` | string | yes | The text of the list, up to 16 MiB: names, hosts lines or Adblock rules, one a line. It is read as UTF-8 text, whatever the `Content-Type` says, so `curl --data-binary @list.txt` works. The body has to arrive within 10 seconds of the head, and the whole upload answers within 20 seconds of it |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ListUploaded`](#schema-listuploaded) as `application/json` | Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`. A 200 confirms the revision: the names block or allow after the pass that it wakes |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not UTF-8 (`unreadable-body`), a query this route does not take, or a header this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not one a source can have |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 MiB (`body-too-large`). |
+| 422 | [`ListUnusable`](#schema-listunusable) or [`Problem`](#schema-problem) as `application/problem+json` | A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions` |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: text/plain' \
+  --data-binary $'ads.example.com\ntracker.example.net\n' \
+  http://localhost/api/blocking/sources/{id}/list
+```
+
+```json
+{
+  "command": "api:4be1c0a7de54b18e2b7ac641",
+  "counts": {
+    "cancelled": 0,
+    "cancels_unmatched": 0,
+    "candidates": 2,
+    "duplicates": 0,
+    "ignored": 0,
+    "invalid": 0,
+    "lines": 2,
+    "unread": {
+      "cosmetic": 0,
+      "leading_dot": 0,
+      "modifier": 0,
+      "other": 0,
+      "regex": 0,
+      "url": 0,
+      "wildcard": 0
+    },
+    "unsupported": 0
+  },
+  "created": true,
+  "revision": 12,
+  "source": "ours"
+}
+```
+
 ### POST /api/blocking/sources/{id}/refresh
 
 Read one source now, whatever its interval says.
@@ -4556,6 +4632,73 @@ One band of time: the answers that took at least `from_us` and less than `to_us`
 What one line did: `applied` where it acted, `in_effect` where the zone was as it says.
 
 One of `applied`, `in_effect`.
+
+<a id="schema-listcounts"></a>
+
+### ListCounts
+
+What the reader made of a refused list.
+
+The counts of a source report, with the three that the sort makes optional: a gate that refuses
+the list before the sort leaves them unknown, and they are then absent rather than 0.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cancelled` | integer | no | Rules a `$badfilter` line in the same list took out. Absent where the list was refused before the sort. |
+| `cancels_unmatched` | integer | no | Cancellations that matched no rule in this list. Absent where the list was refused before the sort. |
+| `candidates` | integer | yes | Lines the reader was meant to make a rule of. |
+| `duplicates` | integer | no | Lines whose rule was already there. Absent where the list was refused before the sort. |
+| `ignored` | integer | yes | Comments, blank lines and real hosts mappings. |
+| `invalid` | integer | yes | Lines that look like a rule and hold no usable name. |
+| `lines` | integer | yes | Lines in the list, which is what `wc -l` says. |
+| `unread` | [`UnreadCounts`](#schema-unreadcounts) | yes | Which shapes the unsupported lines were. |
+| `unsupported` | integer | yes | Lines in a syntax this build does not read. |
+
+<a id="schema-listunusable"></a>
+
+### ListUnusable
+
+`422 list-unusable`: a gate refuses the list as one this server cannot use.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bytes` | integer | no | `too_large`: the bytes of the list. `too_big`: the bytes of its compiled set. |
+| `candidates` | integer | no | `not_a_list`: the lines that were meant to be rules. |
+| `counts` | [`ListCounts`](#schema-listcounts) | no | What the reader made of the list. Absent for `too_large`, which refuses the list before it is read. A gate that refuses before the sort, `not_a_list`, leaves out the numbers of the sort. |
+| `declared` | integer | no | `drifted`: the count of entries that the header of the list declares. |
+| `detail` | string | yes | The gate and its numbers, in the words of `last_attempt.problem` for the same refusal. |
+| `floor` | integer | no | `too_few`: the fewest rules the source is allowed. |
+| `gate` | [`UnusableGate`](#schema-unusablegate) | yes | The gate that refuses the list. The members below that the gate fills are present, and the others are absent. |
+| `invalid` | integer | no | `not_a_list`: the lines that are not names. |
+| `limit` | integer | no | The bound of the gate. Bytes for `too_large` and `too_big`, and a percentage for `not_a_list` and `drifted`. |
+| `read` | integer | no | `drifted`: the lines that were meant to be rules, which the declared count is held to. |
+| `rules` | integer | no | `too_few`: the rules of the action of the source that the list holds. |
+| `short` | integer | no | `drifted`: how far `read` is below `declared`, as a percentage. |
+| `status` | integer | yes | 422. |
+| `title` | string | yes | The same sentence for every list of this kind. |
+| `type` | string | yes | `/problems/list-unusable`. |
+
+<a id="schema-listuploaded"></a>
+
+### ListUploaded
+
+The answer of an upload.
+
+Three forms. A revision that this request made gives `revision`, `command`, `source`, `created`
+and `counts`. A keyed repeat gives `revision`, `command` and `source` of the first try, with
+`repeat: true`. The same text and the same source as they run, sent with no key, give the
+revision that runs, `source`, `counts` and `unchanged: true`, and no `command`. The pass that
+the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `command` | string | no | The command of the change. Absent where nothing changed. |
+| `counts` | [`SourceCounts`](#schema-sourcecounts) | no | What the reader made of the list, as the check read it. Absent on a repeat, because the first answer is not kept. |
+| `created` | boolean | no | Whether the upload added the `[[source]]`. Absent on a repeat and where nothing changed. |
+| `repeat` | boolean | no | True for the answer of a keyed repeat. Absent otherwise. |
+| `revision` | integer | yes | The revision that the upload made, or the one that runs where nothing changed. |
+| `source` | string | yes | The id of the source. |
+| `unchanged` | boolean | no | True where the request had no key and the revision that runs holds this text for this source. Absent otherwise. |
 
 <a id="schema-liveness"></a>
 
@@ -5866,6 +6009,22 @@ the second wants patterns.
 | `regex` | integer | yes | Regular expressions. |
 | `url` | integer | yes | Rules about a URL: a path, a scheme or a port. The same. |
 | `wildcard` | integer | yes | Patterns with a wildcard in them. |
+
+<a id="schema-unusablegate"></a>
+
+### UnusableGate
+
+The gate that refuses a list as unusable.
+
+One of `too_large`, `not_a_list`, `too_few`, `too_big`, `drifted`.
+
+<a id="schema-uploadaction"></a>
+
+### UploadAction
+
+What the rules of the list do, as the query names it.
+
+One of `block`, `allow`.
 
 <a id="schema-validationstate"></a>
 

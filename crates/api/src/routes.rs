@@ -26,6 +26,7 @@ use serde::Serialize;
 use tadoru_core::Role;
 
 use crate::guard::TheGuardAnswers;
+use crate::list_upload::route::UnusableIsEither;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
 use crate::settings_file::SettingsFile;
@@ -106,6 +107,13 @@ pub fn router() -> Router<ApiState> {
         .route(
             "/blocking/sources/{id}/accept",
             post(accept_blocklist_source),
+        )
+        // One list file, which no other route of the blocking takes (ADR-337 point 9).
+        .route(
+            "/blocking/sources/{id}/list",
+            put(crate::list_upload::route::upload).layer(axum::extract::DefaultBodyLimit::max(
+                crate::list_upload::route::UPLOAD_BODY,
+            )),
         )
         .route(
             "/blocking/refresh",
@@ -189,6 +197,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
+    "/api/blocking/sources/{id}/list",
     "/api/blocking/refresh",
     "/api/blocking/state",
     "/api/blocking/search",
@@ -7572,6 +7581,7 @@ pub(crate) fn now_seconds() -> i64 {
         refresh_blocklist_source,
         crate::blocking_refresh::refresh_all,
         accept_blocklist_source,
+        crate::list_upload::route::upload,
         blocking_state,
         set_blocking_state,
         openapi,
@@ -7686,6 +7696,11 @@ pub(crate) fn now_seconds() -> i64 {
         QueryStepPurpose,
         crate::info::Info,
         crate::catalog::CatalogEntry,
+        crate::list_upload::route::ListUploaded,
+        crate::list_upload::route::UploadAction,
+        crate::list_upload::problem::ListUnusable,
+        crate::list_upload::problem::UnusableGate,
+        crate::list_upload::problem::ListCounts,
         crate::catalog::CatalogTopic,
         crate::catalog::CatalogFormat,
         crate::search::Search,
@@ -7772,6 +7787,7 @@ pub(crate) fn now_seconds() -> i64 {
         &HowToAuthenticate,
         &TheGuardAnswers,
         &HealthIsEither,
+        &UnusableIsEither,
         &SettingRules
     ),
     security(("bearer" = []), ("session" = [])),

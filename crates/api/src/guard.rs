@@ -435,6 +435,14 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
+    // No socket: no command of the command line uploads a list (ADR-337 point 8).
+    change(
+        Method::PUT,
+        crate::list_upload::route::PATH,
+        Needs::Operator,
+        false,
+        crate::list_upload::route::UPLOAD_BODY,
+    ),
     change(
         Method::POST,
         "/api/cache/flush",
@@ -573,6 +581,11 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
         .find(|route| route.path == template && route.method == *method)
 }
 
+/// When the guard of the role met the request: the head of the request, as a handler counts its
+/// deadline from it.
+#[derive(Debug, Clone, Copy)]
+pub struct Arrived(pub tokio::time::Instant);
+
 /// The guard of the role (`10-web-console/01-console-listener.md`, "The guards of every door").
 ///
 /// A `route_layer`, so it runs after a route matched and before the extractors of its handler,
@@ -583,10 +596,17 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
 /// arrived, as ADR-025 says: a credential that arrives wins. The handler keeps its own check.
 pub async fn role(
     axum::extract::State(state): axum::extract::State<crate::ApiState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    // The head of the request, before the proof of the caller, for a route whose one deadline
+    // counts from it (review UR-P-001).
+    request
+        .extensions_mut()
+        .insert(Arrived(tokio::time::Instant::now()));
+    #[cfg(test)]
+    crate::list_upload::route::hooks::proving(request.uri().path()).await;
     // One budget for the reads of the store of this request, the guard's and the handler's, so
     // the body and the change keep their room in `REQUEST_TIMEOUT` (ADR-336 point 4).
     let budget = state.auth_reads.budget();
@@ -800,14 +820,27 @@ pub async fn body(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let deadline = tokio::time::Instant::now() + BODY_WAIT;
-    let Some(route) = request
+    let matched = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
-        .and_then(|matched| row(request.method(), matched.as_str()))
+        .map(|matched| matched.as_str().to_owned());
+    let Some(route) = matched
+        .as_deref()
+        .and_then(|matched| row(request.method(), matched))
     else {
         return no_route_row().into_response();
     };
+    // The upload of a list counts the 10 seconds of its body from the head, before the proof of the
+    // caller, as its one deadline does (review UR-002). Every other route counts them from here.
+    let from_head = match (matched.as_deref(), request.extensions().get::<Arrived>()) {
+        (Some(crate::list_upload::route::PATH), Some(Arrived(head))) => Some(*head),
+        _ => None,
+    };
+    let deadline = from_head.unwrap_or_else(tokio::time::Instant::now) + BODY_WAIT;
+    // A wait with a timer polls its work first, so a free place or a body already in hand passes a
+    // deadline that ran out during the proof. A deadline from the head is held to the clock before
+    // the place and after the read (review UR-F-001).
+    let expired = || from_head.is_some() && tokio::time::Instant::now() >= deadline;
     if route.body == 0 {
         return next.run(request).await;
     }
@@ -824,6 +857,9 @@ pub async fn body(
     } else {
         (&state.bodies.protected, PROTECTED_BUDGET)
     };
+    if expired() {
+        return too_slow().into_response();
+    }
     let place = if route.body > size / 2 {
         let waiting = deadline.min(tokio::time::Instant::now() + LARGE_WAIT);
         let taking = std::sync::Arc::clone(&state.bodies.large).acquire_owned();
@@ -839,6 +875,10 @@ pub async fn body(
         Ok(read) => read,
         Err(problem) => return problem.into_response(),
     };
+    if expired() {
+        // The place and the bytes go back as they drop here.
+        return too_slow().into_response();
+    }
     let charge = place.map(|place| {
         let charge = std::sync::Arc::new(Charge {
             _place: place,
@@ -953,8 +993,8 @@ fn one_at_a_time() -> Problem {
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "busy",
         "Another large body is in flight",
-        "this route reads one large body at a time, and the one before this held its place for 1 \
-         second. Nothing of this request was read. Try again when it is done",
+        "another large body, an upload of a list or the import of a zone, held the one place of the \
+         large bodies for 1 second. Nothing of this request was read. Try again when it is done",
     )
 }
 
@@ -1074,8 +1114,9 @@ impl utoipa::Modify for TheGuardAnswers {
                     add(
                         &mut operation.responses,
                         "503",
-                        "Another large body of this route was in flight for 1 second, and nothing \
-                         of this one was read (`busy`)",
+                        "Another large body, an upload of a list or the import of a zone, held the \
+                         one place of the large bodies for 1 second, and nothing of this one was \
+                         read (`busy`)",
                     );
                 }
             }

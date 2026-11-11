@@ -684,7 +684,8 @@ revision is made. The client sends the same request again with `accept=<checksum
 - `source`, the id, from the identity
 - `created`, true where the route added the `[[source]]`
 - `counts`, the `SourceCounts` of the check
-- `accepted`, true where the request named `accept` and its pass published the body
+- `accepted`, true where the request named `accept` and its pass published the body. Task 19
+  brings it, with the query `accept`, so the answer of task 18 has no `accepted`
 
 `created`, `counts` and `accepted` come from the run of the request, and the ledger keeps
 `Applied` alone. So the answer of a keyed repeat holds `revision`, `command` and `source`, and
@@ -1418,7 +1419,7 @@ AB-A-021).
       the answer nor the log, a stale tag, a read of the record past the deadline, the files of a
       base that moved, the submit with and without a key, a write past the deadline that keeps its
       `Charge`, and a refusal that stands, is recorded, meets a repeat, or meets a moved base
-- [ ] 18c. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the
+- [x] 18c. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the
       large bodies with no socket, the head of the request marked by the guard of the role before
       the proof of the caller (review UR-P-001), one deadline of `WRITE_TIMEOUT` from it, and
       `ListUploaded` from `Landed` alone, never through the generic answer of `change_on` or

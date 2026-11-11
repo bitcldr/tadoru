@@ -13,12 +13,20 @@ use tower::ServiceExt as _;
 /// The server of one test.
 pub(crate) struct Server {
     pub(crate) _dir: tempfile::TempDir,
+    pub(crate) state: crate::ApiState,
+    pub(crate) manager: Arc<config::ConfigManager>,
     pub(crate) router: axum::Router,
+    pub(crate) refresher: Arc<blocklist_sources::Refresher>,
 }
 
 /// A server whose `blocking.toml` is `text`, with each list file of `files`, in one revision.
 pub(crate) fn server(text: &str, files: &[(&str, &str)]) -> Server {
-    let (dir, mut state, manager, _token) = crate::testing::served();
+    server_as(tadoru_core::Role::Admin, text, files)
+}
+
+/// The same, with a caller of `role` behind [`TOKEN`](crate::testing::TOKEN).
+pub(crate) fn server_as(role: tadoru_core::Role, text: &str, files: &[(&str, &str)]) -> Server {
+    let (dir, mut state, manager, _token) = crate::testing::served_as(role);
     revise(&manager, "test:start", text, files);
     let held = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     let records = Arc::new(arc_swap::ArcSwap::from_pointee(
@@ -36,14 +44,25 @@ pub(crate) fn server(text: &str, files: &[(&str, &str)]) -> Server {
         held,
         records,
         refreshing: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        refresher: Some(refresher),
+        refresher: Some(Arc::clone(&refresher)),
     });
-    let router = crate::testing::router(state, crate::Door::Api);
-    Server { _dir: dir, router }
+    let router = crate::testing::router(state.clone(), crate::Door::Api);
+    Server {
+        _dir: dir,
+        state,
+        manager,
+        router,
+        refresher,
+    }
 }
 
 /// One revision with `blocking.toml` as `text` and each list file of `files`, as a hand edit.
-fn revise(manager: &config::ConfigManager, id: &str, text: &str, files: &[(&str, &str)]) {
+pub(crate) fn revise(
+    manager: &config::ConfigManager,
+    id: &str,
+    text: &str,
+    files: &[(&str, &str)],
+) {
     let running = manager.generations().current().unwrap().unwrap();
     let file = |path: PathBuf, content: String| match manager.file_of(running, &path).unwrap() {
         Some(_) => config::Payload::ReplaceFile { path, content },
@@ -85,4 +104,12 @@ pub(crate) fn get(path: &str) -> Request<Body> {
         .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
         .body(Body::empty())
         .unwrap()
+}
+
+/// A router over the same server with budgets of its own, as another door of another process would
+/// be: a request through it races one that holds the place of the large bodies of the first.
+pub(crate) fn other_door(server: &Server) -> axum::Router {
+    let mut state = server.state.clone();
+    state.bodies = Arc::new(crate::guard::Budgets::default());
+    crate::testing::router(state, crate::Door::Api)
 }
