@@ -584,7 +584,15 @@ AB-P-006). Each step below runs by it:
      and no `Set` where nothing in it changes.
    - An upload that turns a source to `allow` also takes `exceptions` out of its entry, because an
      allow source refuses the key (review AB-A-017). The `Set` names the whole array, so the
-     revision shows the change.
+     revision shows the change. Its entries come from the checked file of the revision, so the
+     applier writes every block again, as for a `PATCH` of `source`: the comment lines above each
+     block stay, and those inside a block go (ADR-092, decision 470).
+   - Before the check of the list, `list_upload::batch::planned` checks the file with the new
+     array, as the applier does, without its entries and patterns, which change no source. So a
+     65th source is the `422` of the applier before the list is read, and the check gets the
+     source and its limits as the new revision names them. It looks at each step of each `path`
+     source under the config root, 512 looks at most, so the route runs it on a blocking thread by
+     the deadline (review UP-P-004).
 5. The submit. The command takes the revision that the route read as its expected revision,
    whether the caller sent `If-Match` or not. So a change that lands between the read and the
    command is a `409`, and the route never writes over it. Every check of a revision applies, the
@@ -606,7 +614,8 @@ can read `blocklists/<id>.txt`. Each rule below compares `list_path()`, so `./bl
 is the same file (review AB-A-014).
 
 - A source `{id}` that reads a URL, or a path other than `blocklists/<id>.txt`, is
-  `409 source-not-uploaded`: the source reads its list from somewhere else.
+  `409 source-not-uploaded`: the source reads its list from somewhere else. This rule comes before
+  the next one. A path in another case, such as `Blocklists/<id>.txt`, is not the place.
 - Where another source reads `blocklists/<id>.txt`, the upload is `409 list-shared`, and the
   problem names that source. An upload never changes the input of another source.
 - Where the revision holds a file at `blocklists/<id>.txt` that no source reads, the upload
@@ -1383,7 +1392,7 @@ AB-A-021).
       - the same text with no key: unchanged by the applier, and never for a revision that moved,
         an equal request that landed first, or a damaged generation (review UP-001)
       - a command of the key that has not settled is no repeat for the look
-- [ ] 17b. `api`: who owns the list file and the batch of an upload, with no route.
+- [x] 17b. `api`: who owns the list file and the batch of an upload, with no route.
       `list_upload::owner` (`owner_of`, `Owner`, `Unowned`) and `list_upload::batch` (`planned`,
       `Planned`, `Built`), with the change of `action` and the removal of `exceptions`. Tests of
       each part against a snapshot built by hand:
@@ -1392,7 +1401,7 @@ AB-A-021).
         file, and the same file written with `./`
       - a property over random files: a change of action keeps every other source and every
         other key (review UP-P-005), and through the applier, every other source and its limits
-      - one identity for a creation and a replacement of one text
+      - one identity for a creation and a replacement of one text (review UP-A-005)
       - a link on the way, a 65th source, and a plan past its deadline
       - each batch through the applier, with the text of `blocking.toml` that it writes
 - [ ] 18. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the large
@@ -1400,8 +1409,14 @@ AB-A-021).
       `uploaded` on `SourceReport`. In this commit the continuity gate refuses no upload. The
       revision lands, the pass refuses the file, and the operator takes it with
       `POST /api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. The
-      manual says so until task 19. `manual/api.md`, `manual/blocking.md` and
-      `manual/troubleshooting.md`. Tests:
+      manual says so until task 19. The route answers from `list_upload::landing::Landed` alone,
+      for the look, the submit and the record of a refusal, and never through the generic answer of
+      `change_on` or `refuse_keyed`: so a repeat that races the request keeps `source` and
+      `repeat: true` (review UP-P-001). A moved revision is the `409`, with no read again. It runs
+      `ListText::new`, `planned` and `batch` on blocking threads by the deadline, each that holds
+      the text with a clone of the `Charge`. The manual says that an upload that adds a source or
+      changes its action writes every `[[source]]` block again, and loses the comments inside them
+      (decision 470). `manual/api.md`, `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
       - a new source: one revision with the file and the source, and the pass blocks its names
       - `uploaded` on a URL source, a hand-written path, and the place of an upload
       - a change between the read and the command: `409`
