@@ -16,8 +16,8 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use dns_proto::{Message, Name, Question, RData, RecordType};
-use tadoru_core::cached::Seen;
-use tadoru_core::{Fault, RecordSet, Unsigned};
+use tadoru_core::cached::Running;
+use tadoru_core::{Fault, Flushes, RecordSet, Seen, Unsigned};
 
 use crate::inflight::{InFlight, Joined};
 use crate::request::Request;
@@ -125,126 +125,25 @@ pub type Heard = Option<Arc<ChainReply>>;
 ///
 /// An epoch read while a flush of its store runs holds nothing (11.05 task 4f). Evidence read then
 /// can come from a shard that the flush has not reached yet, and a link written from it can land in
-/// a shard that the flush already passed, where it would survive the flush. The count of the flushes
-/// that run tells such a read, where two flushes at once leave the count itself even.
+/// a shard that the flush already passed, where it would survive the flush. Each store counts its
+/// flushes with a [`Flushes`] of its own, whose mark of the flushes that run tells such a read, as
+/// it does for the count of the server (11.05 task 4i).
 #[derive(Debug, Clone)]
 pub struct Epoch {
-    flushing: Arc<Flushing>,
-    /// The count when it was read, or `None` where a flush ran then.
-    at: Option<u64>,
+    flushes: Arc<Flushes>,
+    /// The count when it was read, and whether a flush ran then.
+    seen: Seen,
 }
 
 impl Epoch {
     /// Whether this epoch was read while no flush ran, and no flush of the store came since.
     pub fn holds(&self) -> bool {
-        self.at
-            .is_some_and(|at| self.flushing.count.load(Ordering::SeqCst) == at)
+        !self.flushes.since(self.seen)
     }
 
-    /// Whether two epochs are of one store, read at one count.
+    /// Whether two epochs are of one store, read at one count in one state.
     fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.flushing, &other.flushing) && self.at == other.at
-    }
-}
-
-/// The two counts of the flushes of one store: how many began or ended, and how many run now.
-#[derive(Debug, Default)]
-struct Flushing {
-    count: AtomicU64,
-    running: AtomicU64,
-}
-
-/// One step of the counts of a flush, or of the read of an epoch. The orders below are the whole
-/// protocol, and the test of every order runs them step by step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
-    /// A flush marks itself running.
-    Mark,
-    /// A flush moves the count.
-    Move,
-    /// A flush ends its mark.
-    Unmark,
-}
-
-impl Flushing {
-    /// The start of a flush: the mark comes before the move, so a read that sees the moved count
-    /// sees the mark too.
-    const START: [Part; 2] = [Part::Mark, Part::Move];
-
-    /// The end of a flush: the move comes before the end of the mark, so a read that sees no mark
-    /// sees the moved count.
-    const END: [Part; 2] = [Part::Move, Part::Unmark];
-
-    fn step(&self, part: Part) {
-        match part {
-            Part::Mark => self.running.fetch_add(1, Ordering::SeqCst),
-            Part::Move => self.count.fetch_add(1, Ordering::SeqCst),
-            Part::Unmark => self.running.fetch_sub(1, Ordering::SeqCst),
-        };
-    }
-
-    /// The read of an epoch: the count, then whether a flush runs. In the opposite order of the
-    /// start, so a read that sees the count a flush moved sees its mark.
-    const READ: [Look; 2] = [Look::Count, Look::Running];
-
-    fn look(&self, look: Look, reading: &mut Reading) {
-        match look {
-            Look::Count => reading.at = Some(self.count.load(Ordering::SeqCst)),
-            Look::Running => reading.running = self.running.load(Ordering::SeqCst) != 0,
-        }
-    }
-
-    /// The epoch now, or `None` where a flush runs.
-    fn read(&self) -> Option<u64> {
-        let mut reading = Reading::default();
-        for look in Self::READ {
-            self.look(look, &mut reading);
-        }
-        reading.epoch()
-    }
-}
-
-/// One step of the read of an epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
-    Count,
-    Running,
-}
-
-/// What the read of an epoch saw so far.
-#[derive(Debug, Default)]
-struct Reading {
-    at: Option<u64>,
-    running: bool,
-}
-
-impl Reading {
-    /// The count it saw, where it saw no flush that runs.
-    fn epoch(&self) -> Option<u64> {
-        self.at.filter(|_| !self.running)
-    }
-}
-
-/// One flush of a store from its start to its end. The start moves the count and marks the flush
-/// as running. The end, in `drop`, moves the count again and ends the mark, so a removal that
-/// unwinds still ends it, and the store does not stay flushing for good.
-#[derive(Debug)]
-struct Mark<'a>(&'a Flushing);
-
-impl<'a> Mark<'a> {
-    fn new(flushing: &'a Flushing) -> Self {
-        for part in Flushing::START {
-            flushing.step(part);
-        }
-        Self(flushing)
-    }
-}
-
-impl Drop for Mark<'_> {
-    fn drop(&mut self) {
-        for part in Flushing::END {
-            self.0.step(part);
-        }
+        Arc::ptr_eq(&self.flushes, &other.flushes) && self.seen == other.seen
     }
 }
 
@@ -554,7 +453,7 @@ pub struct Chain {
     /// One DNSKEY or DS question in flight per zone, however many answers wait for it.
     asking: Arc<InFlight<Heard>>,
     /// The counts of the flushes of this store ([`Epoch`]).
-    flushing: Arc<Flushing>,
+    flushes: Arc<Flushes>,
     /// The budget of the replies that the open flights keep, shared by every store by default.
     kept: Arc<KeptBytes>,
 }
@@ -612,7 +511,7 @@ impl Chain {
             hasher: RandomState::new(),
             bytes,
             asking: Arc::new(InFlight::quiet(Self::FLIGHTS)),
-            flushing: Arc::default(),
+            flushes: Arc::default(),
             kept: Arc::clone(&KEPT),
         }
     }
@@ -623,12 +522,11 @@ impl Chain {
     }
 
     /// The epoch of this store now, for the evidence that a chase begins to read from it. The count
-    /// is read before the flushes that run: a flush marks itself running before it moves the count,
-    /// so a read of the count it moved sees the mark.
+    /// is read before the flushes that run, in the order of [`Flushes::seen`].
     pub fn epoch(&self) -> Epoch {
         Epoch {
-            flushing: Arc::clone(&self.flushing),
-            at: self.flushing.read(),
+            flushes: Arc::clone(&self.flushes),
+            seen: self.flushes.seen(),
         }
     }
 
@@ -793,10 +691,7 @@ impl Chain {
     ) -> usize {
         let stores: Vec<&Chain> = stores.into_iter().collect();
         // Dropped at the end, after every removal, or on an unwind.
-        let _marks: Vec<Mark<'_>> = stores
-            .iter()
-            .map(|store| Mark::new(&store.flushing))
-            .collect();
+        let _marks: Vec<Running<'_>> = stores.iter().map(|store| store.flushes.begin()).collect();
         stores
             .iter()
             .map(|store| {
@@ -1510,8 +1405,9 @@ mod tests {
     /// before the flush ends is refused, even into a shard that the flush already passed (11.05
     /// task 4f). The flush pauses after its removal and before its end. With one flush, and with two
     /// at once, which leave the count even. Control: an epoch read after the flushes end stores.
-    /// Break 1: read the count whatever runs, and the link of one flush is stored and survives it.
-    /// Break 2: take an even count as quiet, and the link of two flushes is.
+    /// Break 1: let `Flushes::since` pass a read that saw a flush run, and the link of each count is
+    /// stored and survives the flushes. Break 2: let `Chain::epoch` read a `Flushes` other than that
+    /// of its store, and the control fails.
     #[test]
     fn an_epoch_read_while_a_flush_runs_holds_nothing() {
         let now = Instant::now();
@@ -1565,10 +1461,12 @@ mod tests {
     /// chase keeps it. `Chain::flush_all` over D and then S pauses after the removal of D. The test
     /// writes the child into D under the parent it read: refused, and no child after the flush.
     /// After the flush, the parent read before it refuses the child with no fence too, by its own
-    /// epoch. Control: with the parent put back and read again, the child is stored. Break 1: end
-    /// the mark of each store after its own removal, as one flush after another does, and the child
-    /// is stored and survives the flush of S. Break 2: drop the check of the epoch of a parent of
-    /// another store in `insert`, and the write with no fence is stored.
+    /// epoch. Control: with the parent put back and read again, the child is stored. Break 1: flush
+    /// each store in turn, with one `Chain::flush` per store, so S begins only after the removal of
+    /// D, and the child is stored and survives the flush of S. Break 2: drop the check of the epoch
+    /// of a parent of another store in `insert`, and the write with no fence is stored. A break that
+    /// begins every store first and ends the mark of each after its own removal passes this test,
+    /// and fails `a_flush_of_every_store_keeps_the_mark_of_a_store_it_passed`.
     #[test]
     fn a_flush_of_every_store_fences_a_parent_of_a_store_not_reached_yet() {
         let now = Instant::now();
@@ -1624,127 +1522,68 @@ mod tests {
         );
     }
 
-    /// One step of a run of [`every_order_of_flushes_reads_and_writes_keeps_the_fence`]: a part of
-    /// the start or of the end of a flush, its removal, a look of the read of the epoch, or the
-    /// write.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Step {
-        Start(usize, usize),
-        Remove(usize),
-        End(usize, usize),
-        Read(usize),
-        Write,
-    }
-
-    /// Every order of two flushes of a store S and of the read of an epoch of S and the write of a
-    /// link into another store D, fenced by that epoch, each split into the steps that the code
-    /// takes one after another (11.05 task 4f, review CE-A-004): the two parts of the start of a
-    /// flush (`Flushing::START`), its removal, the two parts of its end (`Flushing::END`), the two
-    /// looks of the read (`Flushing::READ`) and the write. 13! / (5! 5! 3!) orders. The epoch
-    /// stands for the evidence that a chase reads from S right after it, and the first flush
-    /// removes that evidence. A link held at the end rests on evidence of after the removal, or was
-    /// written before the first flush moved the count. A link is held where each flush ended before
-    /// the read began or began after the write. After every run, a fresh epoch stores. Breaks: swap the two
-    /// parts of `START`, or the two looks of `READ`, and an order holds a link from evidence of
-    /// before the removal. Each break of `an_epoch_read_while_a_flush_runs_holds_nothing` fails an
-    /// order too.
+    /// A flush of every store keeps the mark of each store until the last removal, the stores that
+    /// it already passed included (11.05 task 4i, CM-P-001). `Chain::flush_all` over D and then S
+    /// pauses after the removal of S, when the removal of D is done. A fresh epoch of D holds
+    /// nothing, and a write into D refuses on its own epoch, with no fence. An epoch of D read while
+    /// a second flush of D runs too holds nothing, and the two epochs, at two counts, are two
+    /// entries of a fence (CM-P-002).
+    /// Control: after the flushes, the same write is stored. Break: end the mark of each store after
+    /// its own removal, and the write into D is stored while S is still being flushed.
     #[test]
-    fn every_order_of_flushes_reads_and_writes_keeps_the_fence() {
-        fn orders(left: &mut [Vec<Step>], run: &mut Vec<Step>, all: &mut Vec<Vec<Step>>) {
-            if left.iter().all(Vec::is_empty) {
-                all.push(run.clone());
-                return;
-            }
-            for lane in 0..left.len() {
-                if left[lane].is_empty() {
-                    continue;
-                }
-                let step = left[lane].remove(0);
-                run.push(step);
-                orders(left, run, all);
-                run.pop();
-                left[lane].insert(0, step);
-            }
-        }
-        let flush = |at: usize| {
-            vec![
-                Step::Start(at, 0),
-                Step::Start(at, 1),
-                Step::Remove(at),
-                Step::End(at, 0),
-                Step::End(at, 1),
-            ]
-        };
-        let read = vec![Step::Read(0), Step::Read(1), Step::Write];
-        let mut left = vec![flush(0), flush(1), read];
-        let mut all = Vec::new();
-        orders(&mut left, &mut Vec::new(), &mut all);
-        assert_eq!(all.len(), 72_072, "13! / (5! 5! 3!) orders");
+    fn a_flush_of_every_store_keeps_the_mark_of_a_store_it_passed() {
         let now = Instant::now();
-        let child = name("child.order.test");
-        let reaches = [
-            Flush::Below(name("order.test")),
-            Flush::Below(name("other.test")),
-        ];
-        let (mut kept, mut refused) = (0, 0);
-        for run in all {
-            let (evidence, store) = (
-                Chain::with_shards(1, 1 << 20),
-                Chain::with_shards(1, 1 << 20),
+        let zone = name("passed.cross.test");
+        let (first, second) = (Chain::default(), Chain::default());
+        let gone = name("gone.cross.test");
+        let other = name("other.cross.test");
+        std::thread::scope(|scope| {
+            let pause = pause::Pause::after_removal(&second, &gone);
+            let flushing =
+                scope.spawn(|| Chain::flush_all([&first, &second], &Flush::Below(gone.clone())));
+            pause.reached();
+            let early = first.epoch();
+            assert!(!early.holds(), "an epoch of a store the flush passed");
+            let written = first.insert(
+                zone.clone(),
+                insecure(),
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now,
             );
-            let mut reading = Reading::default();
-            for step in &run {
-                match *step {
-                    Step::Start(_, part) => evidence.flushing.step(Flushing::START[part]),
-                    Step::Remove(at) => {
-                        evidence.remove(&reaches[at]);
-                    }
-                    Step::End(_, part) => evidence.flushing.step(Flushing::END[part]),
-                    Step::Read(look) => evidence.flushing.look(Flushing::READ[look], &mut reading),
-                    Step::Write => {
-                        let epoch = Epoch {
-                            flushing: Arc::clone(&evidence.flushing),
-                            at: reading.epoch(),
-                        };
-                        let fence = fence_of(&epoch);
-                        let grounds = Grounds {
-                            fence: &fence,
-                            seen: None,
-                        };
-                        store.insert(child.clone(), insecure(), HOUR, Above::Anchor, grounds, now);
-                    }
-                }
-            }
-            let at = |wanted: Step| run.iter().position(|step| *step == wanted).unwrap();
-            let (read, write) = (at(Step::Read(0)), at(Step::Write));
-            let held = store.get(&child, now).is_some();
-            // A flush begins, for a write, when it moves the count.
-            let moved = Flushing::START.iter().position(|part| *part == Part::Move);
-            let begun = at(Step::Start(0, moved.unwrap()));
-            let fresh = at(Step::Remove(0)) < read || begun > write;
+            assert!(!written, "a write into a store the flush passed");
+            let again = pause::Pause::after_removal(&first, &other);
+            let second_flush = scope.spawn(|| first.flush(&Flush::Below(other.clone())));
+            again.reached();
+            let late = first.epoch();
             assert!(
-                !held || fresh,
-                "{run:?}: a link from evidence of before the removal"
+                !late.holds(),
+                "an epoch read while two flushes run, which the first does not show"
             );
-            let clear = |flush| at(Step::End(flush, 1)) < read || at(Step::Start(flush, 0)) > write;
-            if clear(0) && clear(1) {
-                assert!(held, "{run:?}: a write that no flush overlapped");
-            }
-            match held {
-                true => kept += 1,
-                false => refused += 1,
-            }
-            let fence = fence_of(&evidence.epoch());
-            let grounds = Grounds {
-                fence: &fence,
-                seen: None,
-            };
-            assert!(
-                store.insert(child.clone(), insecure(), HOUR, Above::Anchor, grounds, now),
-                "{run:?}: a fresh epoch stores after the flushes"
-            );
-        }
-        assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
+            let mut fence = fence_of(&early);
+            fence.add(&late);
+            // Both stay in the fence, as two counts of one store did before task 4i. Before it,
+            // two reads during flushes were one epoch whatever their counts (CM-P-002).
+            let printed = format!("{fence:?}");
+            assert_eq!(printed.matches("Epoch").count(), 2, "{printed}");
+            again.release();
+            assert_eq!(second_flush.join().unwrap(), 0);
+            pause.release();
+            assert_eq!(flushing.join().unwrap(), 0);
+        });
+        assert!(first.get(&zone, now).is_none(), "no link after the flushes");
+        assert!(
+            first.insert(
+                zone.clone(),
+                insecure(),
+                HOUR,
+                Above::Anchor,
+                Grounds::NONE,
+                now
+            ),
+            "control: the write after the flushes"
+        );
     }
 
     #[test]

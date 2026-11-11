@@ -1017,9 +1017,13 @@ top. The estimate of each is in brackets.
       flush that unwinds ends; every order of two flushes and a read; a link written from a count
       read inside `DnsService::flush`, after its removals, is not stored; the count of a read before
       the flush no longer holds at its first removal. [about 120]
-- [ ] 4i. `resolver`: the chain store uses `tadoru_core::Flushes` and `Seen` in place of its own
+- [x] 4i. `resolver`: the chain store uses `tadoru_core::Flushes` and `Seen` in place of its own
       copy of the mark protocol, which removes about 80 lines of `chain.rs` and one order test
-      (review FC-A-004). [about 100]
+      (review FC-A-004). Built: `Epoch` holds the `Seen` of the `Flushes` of its store, and
+      `Chain::flush_all` holds a `Running` of each store until its last removal, with no change
+      of behavior. The order test of the chain store goes. The order test of `Flushes` asserts its
+      case of a write before the removal of a flush, and a new test holds the mark of a store
+      that a flush already passed (review CM-P-001). [about 100]
 - [x] 5a. `resolver`: the scheduler gets ready for a race, with no change of behavior.
       `Schedule::begin` splits into `place` and `ready` around its wait. `Turn` gains the turns of
       a second member. `Attempt::exchange` owns what it sends, with `Arc<Sends>`. The move search
