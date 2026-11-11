@@ -467,8 +467,9 @@ the old time was for the list as it was. A change of `refresh_hours` or `min_ref
 it as it was, and the new interval counts from the read after it. A refresh that you ask for leaves
 it as it was too. It is an estimate, worked out from the clock of the machine when you ask, so it
 follows the clock if the clock jumps, and it is never in the past while the read is still ahead. `state` is `ok` while it is serving, `refused` where a gate refused
-the body it read, and `empty` for every other way of serving nothing. [API Reference](api.md) has
-every field.
+the body it read, and `empty` for every other way of serving nothing. `uploaded` is true where the
+source reads `blocklists/<id>.txt`, the place of an upload of that id, whether an upload or a hand
+edit wrote it. [API Reference](api.md) has every field.
 
 The file itself, as the server runs it:
 

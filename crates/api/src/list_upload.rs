@@ -16,3 +16,11 @@ pub mod identity;
 pub mod landing;
 pub mod owner;
 pub mod problem;
+
+#[cfg(test)]
+#[path = "list_upload/testing.rs"]
+pub(crate) mod testing;
+
+#[cfg(test)]
+#[path = "list_upload/uploaded_tests.rs"]
+mod uploaded_tests;

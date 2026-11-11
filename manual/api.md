@@ -3206,7 +3206,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
         },
         "next_at": 1789166216,
         "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
-        "state": "ok"
+        "state": "ok",
+        "uploaded": false
       }
     },
     {
@@ -3296,7 +3297,8 @@ curl -s --unix-socket $S -H "$A" \
       "fetched_at": 1789137416,
       "rules": 224572
     },
-    "state": "ok"
+    "state": "ok",
+    "uploaded": false
   }
 ]
 ```
@@ -5605,6 +5607,7 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
 | `serving` | [`Serving`](#schema-serving) | no | What is answering queries for this source, where anything is. |
 | `state` | [`SourceReportState`](#schema-sourcereportstate) | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
+| `uploaded` | boolean | yes | Whether it reads `blocklists/<id>.txt`, the place where an upload writes the list of the source `<id>`. So it is true for a source written by hand at that place too, and the upload of a new version and the delete of the list are for such a source alone. |
 
 <a id="schema-sourcereportstate"></a>
 
