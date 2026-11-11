@@ -27,7 +27,11 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 mod hooks;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{Hold, Seen};
+mod page;
 mod read;
+pub use page::{
+    LogLevel, LogLine, LogPage, LogsQuery, Miscounted, PAGE_BYTES, Paged, decode, page,
+};
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
 
 /// The end of a line that the ring cut, after its first octets.
@@ -80,10 +84,6 @@ pub struct Seq(u64);
 
 impl Seq {
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "task 8 reads a seq from a cursor")
-    )]
     pub(crate) const fn new(value: u64) -> Self {
         Self(value)
     }
