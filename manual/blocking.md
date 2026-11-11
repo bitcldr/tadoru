@@ -596,6 +596,50 @@ that the entry proposes. An entry that no source reads has no `source`. Any role
 the rest byte for byte. The route is on the socket too, but the word of the socket does not count
 here: a token or a session is needed.
 
+## Uploading a list file
+
+A list that is on no web server goes to the server as a file. The upload writes it into the config
+root as `blocklists/<id>.txt` and adds a `[[source]]` that reads it, in one revision. So a backup,
+a rollback and a cluster carry the list with its source. `$TOKEN` is a token of `operator` or
+`admin`. The route takes no word of the socket:
+
+```bash
+# The ETag of a read of the configuration names the revision that the upload is written against.
+TAG=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $TOKEN" "$API/api/blocking" \
+  | awk 'tolower($1) == "etag:" {print $2}' | tr -d '\r')
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
+  -H "Idempotency-Key: $(uuidgen)" --data-binary @ours.txt \
+  "$API/api/blocking/sources/ours/list"
+```
+
+- The body is the text of the list, up to 16 MiB, in UTF-8. Its lines are read as the lines of any
+  list (see [The lines this server reads](#the-lines-this-server-reads)).
+- `?action=allow` makes the source allow its names (see
+  [A list of names to allow](#a-list-of-names-to-allow)). With no `action`, a new source blocks
+  its names, and a source that exists keeps its action.
+- A new id adds the source at the end of the `source` array. An id that reads `blocklists/<id>.txt`
+  gets the new version of its file. A source that reads a URL or another path is refused
+  (`source-not-uploaded`), and so is an upload of a file that another source reads
+  (`list-shared`).
+- An upload that adds a source or changes its action writes each `[[source]]` block of
+  `blocking.toml` again, as a `PATCH` of `source` does. The comment lines above each block stay,
+  and the comment lines inside a block go. A new version of a list leaves `blocking.toml` as it is.
+- The list is checked as a pass reads it, before the revision. A list that a gate refuses gets
+  `422 list-unusable`, with the gate and its numbers, and no revision is made.
+- A list much smaller than the one it replaces still lands for now. The pass after it refuses it,
+  and the row says `refused` with the checksum in `last_attempt.refused`. Take it with
+  `POST /api/blocking/sources/{id}/accept`, as below.
+
+The answer `200` gives `revision`, `command`, `source`, `created`, and `counts`, what the reader
+made of the list. A `200` confirms the revision. The names block or allow after the pass that the
+revision wakes, a second or two later, and `GET /api/blocking/sources` says what that pass did.
+
+The same `Idempotency-Key` again gets the first answer, whatever ran since: `revision`, `command`
+and `source` of the first try, with `repeat: true`. A refusal with a key is kept as its words, so the
+same key again answers `409 already-refused`. Send it again with a new key, or with none, to read
+its numbers again. The same text and the same source as they run, sent with no key, change nothing,
+and the answer says `unchanged: true` with the revision that runs.
+
 ## Reading a list now, and taking one this server refused
 
 Two things you can ask for. Read a list at once, whatever its interval says:

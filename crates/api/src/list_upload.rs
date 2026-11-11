@@ -1,7 +1,7 @@
 //! The upload of a list file: `PUT /api/blocking/sources/{id}/list`
 //! (`11-console-parity/02-allow-and-block-lists.md`, "The upload").
 //!
-//! The route comes in its own task. This module holds its parts first: [`identity`] names the
+//! [`route`] is the handler, and runs the parts in the order of "The work": [`identity`] names the
 //! command by what the request asks for, [`landing`] says how that command stands, [`owner`] says
 //! whether the upload may write the list file, [`check`] reads the body as the pass reads a list
 //! file, so the route refuses a list that the pass refuses before it spends a revision on it,
@@ -9,8 +9,7 @@
 //! steps that wait: the text, the tag, the files of the revision, the submit and the record of a
 //! refusal.
 //!
-//! The items are `pub` until the route calls them. With no caller, a `pub(crate)` item is dead
-//! code, which the lints refuse.
+//! The parts are `pub`, as they were before the route came. Task 19 adds the accept to them.
 
 pub mod batch;
 pub mod check;
@@ -18,6 +17,7 @@ pub mod identity;
 pub mod landing;
 pub mod owner;
 pub mod problem;
+pub mod route;
 pub mod write;
 
 #[cfg(test)]

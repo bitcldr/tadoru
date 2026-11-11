@@ -84,9 +84,9 @@ fn a_source_with_a_url_or_another_path_is_not_uploaded() {
             "type": "/problems/source-not-uploaded",
             "title": "The source reads its list from somewhere else",
             "status": 409,
-            "detail": "source a reads https://lists.example/a.txt, and an upload writes only the \
-                       list of a source that reads blocklists/a.txt. Upload it under another id, or \
-                       change the source with PATCH /api/blocking",
+            "detail": "source a reads a list at https://lists.example, and an upload writes only \
+                       the list of a source that reads blocklists/a.txt. Upload it under another \
+                       id, or change the source with PATCH /api/blocking",
             "file": "blocklists/a.txt",
         })
     );
@@ -149,4 +149,24 @@ fn the_place_is_a_list_file() {
     let place = place_of(&id("a"));
     assert_eq!(place, PathBuf::from("blocklists/a.txt"));
     assert_eq!(config::max_bytes_of(&place), 16 * 1024 * 1024);
+}
+
+/// The words of a source that reads a URL hold its scheme and its host alone: no port, path, query
+/// or fragment, which can hold a token (decision 478, review UR-001).
+#[test]
+fn a_url_shows_its_scheme_and_host_alone() {
+    for (url, shown) in [
+        (
+            "https://lists.example/a.txt?token=s3cr3t",
+            "https://lists.example",
+        ),
+        (
+            "https://lists.example:8443/p/s3cr3t#frag",
+            "https://lists.example",
+        ),
+        ("https://[2001:db8::1]:443/s3cr3t", "https://[2001:db8::1]"),
+        ("https://lists.example", "https://lists.example"),
+    ] {
+        assert_eq!(super::scheme_and_host(url), shown, "{url}");
+    }
 }

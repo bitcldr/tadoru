@@ -63,8 +63,11 @@ impl Unowned {
         let place = place_of(id);
         let problem = match self {
             Self::NotUploaded { origin } => {
+                // The scheme and the host of a URL alone, never its path or its query, which can
+                // hold a token: the words go into the answer and, with a key, into the ledger
+                // (decision 478, review UR-001).
                 let reads = match origin {
-                    Origin::Url(url) => url.clone(),
+                    Origin::Url(url) => format!("a list at {}", scheme_and_host(url)),
                     Origin::Path(path) => path.display().to_string(),
                 };
                 Problem::new(
@@ -95,6 +98,21 @@ impl Unowned {
             ..problem
         }
     }
+}
+
+/// The scheme and the host of `url`, such as `https://lists.example`, with no port, path, query or
+/// fragment. A URL of a source is checked as `https` with no user or password, so nothing before
+/// the host is secret.
+fn scheme_and_host(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(inside) => inside
+            .split_once(']')
+            .map_or(authority, |(address, _)| &authority[..address.len() + 2]),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    format!("{scheme}://{host}")
 }
 
 #[cfg(test)]
