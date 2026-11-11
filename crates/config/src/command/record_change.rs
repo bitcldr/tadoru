@@ -283,8 +283,8 @@ fn cut(mut text: String, limit: usize) -> String {
     text
 }
 
-/// The text of `line` of `lists`, as `zone::Edit::text` gives it: a record line as sent, and a
-/// `set_ttl` item as `<owner> <TYPE> <ttl>`.
+/// The text of `line` of `lists`, as `zone::Edit::text` gives it: a record line as sent, a
+/// `set_ttl` item as `<owner> <TYPE> <ttl>`, and a `replace` item as `<owner> <TYPE>`.
 fn text_of(lists: &zone::Lists, line: zone::EditLine) -> Option<String> {
     let at = line.index();
     match line.list() {
@@ -296,6 +296,10 @@ fn text_of(lists: &zone::Lists, line: zone::EditLine) -> Option<String> {
             .set_ttl
             .get(at)
             .map(|item| format!("{} {} {}", item.owner, item.rtype, item.ttl.seconds())),
+        zone::EditList::Replace => lists
+            .replace
+            .get(at)
+            .map(|item| format!("{} {}", item.owner, item.rtype)),
     }
 }
 
@@ -391,7 +395,7 @@ pub fn fingerprint(zone: &zone::ZoneId, edit: &zone::Edit) -> [u8; 32] {
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"tadoru/record-change/v3");
     field(zone.as_str().as_bytes(), &mut hasher);
-    for list in zone::EditList::ALL {
+    for list in zone::EditList::V3 {
         let lines = edit.octets(list);
         hasher.update((lines.len() as u64).to_le_bytes());
         for line in lines {
@@ -574,6 +578,7 @@ mod tests {
                     ttl: Ttl::new(900).unwrap(),
                 },
             ],
+            ..zone::Lists::default()
         }
     }
 

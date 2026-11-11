@@ -145,7 +145,8 @@ fn word(list: Option<RecordList>) -> Option<String> {
     })
 }
 
-/// Every list writes the word of the body that holds it, which `zone::EditList` names too.
+/// Every list of the route writes the word of the body that holds it, which `zone::EditList` names
+/// too: the five lists of fingerprint `v3`.
 #[test]
 fn a_list_writes_the_word_of_its_body() {
     let lists = [
@@ -155,9 +156,11 @@ fn a_list_writes_the_word_of_its_body() {
         (EditList::TurnOn, "turn_on"),
         (EditList::SetTtl, "set_ttl"),
     ];
-    assert_eq!(lists.map(|(list, _)| list), EditList::ALL);
+    assert_eq!(lists.map(|(list, _)| list), EditList::V3);
     for (list, literal) in lists {
-        assert_eq!(word(Some(RecordList::from(list))).as_deref(), Some(literal));
+        let of = RecordList::of(list);
+        assert!(of.is_some(), "{list:?} has a word of the body");
+        assert_eq!(word(of).as_deref(), Some(literal));
         assert_eq!(list.label(), literal);
     }
     // Each word that the schema lists reads back to the list whose label it is.
@@ -167,15 +170,17 @@ fn a_list_writes_the_word_of_its_body() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(listed.len(), EditList::ALL.len());
+    assert_eq!(listed.len(), EditList::V3.len());
     for written in listed {
         let written = written.as_str().unwrap();
-        let list = EditList::ALL
+        let list = EditList::V3
             .into_iter()
             .find(|list| list.label() == written)
             .unwrap_or_else(|| panic!("no list is {written}"));
-        assert_eq!(word(Some(RecordList::from(list))).as_deref(), Some(written));
+        assert_eq!(word(RecordList::of(list)).as_deref(), Some(written));
     }
+    // The route takes no `replace` yet, so no problem names it (task 14).
+    assert_eq!(RecordList::of(EditList::Replace), None);
 }
 
 /// A problem goes out as `application/problem+json` with its members and its `Retry-After`, and

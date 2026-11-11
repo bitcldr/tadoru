@@ -264,6 +264,7 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         turn_off,
         turn_on,
         set_ttl,
+        replace: Vec::new(),
     })
 }
 

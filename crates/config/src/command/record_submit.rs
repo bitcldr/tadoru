@@ -1390,7 +1390,7 @@ fn refusal_of_edit(
                     let kept = edit.text(line).and_then(|text| {
                         let index = u16::try_from(line.index()).ok()?;
                         let excerpt = state::Excerpt::new(&text)?;
-                        state::RefusedLine::new(record_list(line.list()), index, excerpt)
+                        state::RefusedLine::new(record_list(line.list())?, index, excerpt)
                     });
                     let Some(kept) = kept else {
                         return Err(RecordChangeAnswer::Internal {
@@ -1430,14 +1430,17 @@ fn refusal_of_edit(
     }
 }
 
-/// The list of a line as the row names it.
-fn record_list(list: zone::EditList) -> state::RecordList {
+/// The list of a line as the row names it, or `None` for a list that no row keeps yet: the route
+/// takes `replace` from task 14 of `11-console-parity/01-zone-editing.md`, after the store keeps
+/// it (task 13), so a line of it here is a defect.
+fn record_list(list: zone::EditList) -> Option<state::RecordList> {
     match list {
-        zone::EditList::Add => state::RecordList::Add,
-        zone::EditList::Remove => state::RecordList::Remove,
-        zone::EditList::TurnOff => state::RecordList::TurnOff,
-        zone::EditList::TurnOn => state::RecordList::TurnOn,
-        zone::EditList::SetTtl => state::RecordList::SetTtl,
+        zone::EditList::Add => Some(state::RecordList::Add),
+        zone::EditList::Remove => Some(state::RecordList::Remove),
+        zone::EditList::TurnOff => Some(state::RecordList::TurnOff),
+        zone::EditList::TurnOn => Some(state::RecordList::TurnOn),
+        zone::EditList::SetTtl => Some(state::RecordList::SetTtl),
+        zone::EditList::Replace => None,
     }
 }
 
@@ -1449,13 +1452,20 @@ fn record_outcomes(
     serial: u32,
 ) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
     let count = lines.len();
-    let lines = lines
+    let lines: Option<Vec<state::RecordOutcome>> = lines
         .iter()
-        .map(|(list, outcome)| state::RecordOutcome {
-            list: record_list(*list),
-            acted: *outcome == zone::Outcome::Acted,
+        .map(|(list, outcome)| {
+            Some(state::RecordOutcome {
+                list: record_list(*list)?,
+                acted: *outcome == zone::Outcome::Acted,
+            })
         })
         .collect();
+    let internal = || RecordChangeAnswer::Internal {
+        rule: "internal",
+        detail: format!("the change has outcomes of {count} lines, which no row keeps"),
+    };
+    let lines = lines.ok_or_else(internal)?;
     state::RecordOutcomes::new(lines, serial).ok_or_else(|| RecordChangeAnswer::Internal {
         rule: "internal",
         detail: format!("the change has outcomes of {count} lines, which no row keeps"),

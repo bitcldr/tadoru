@@ -42,10 +42,10 @@ pub(crate) struct Step {
 /// name one identity, which the checks of the request refuse, and then the list and the place
 /// sent decide, so the order is total:
 /// 1. the adds and turns on of NS records at the apex
-/// 2. every removal
+/// 2. every removal, each record that a replace takes included
 /// 3. every turn off
 /// 4. every other turn on
-/// 5. every `set_ttl` item
+/// 5. every `set_ttl` item, and the retime of a replaced set (ADR-334 point 8)
 /// 6. every other add
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Steps([Vec<Step>; 6]);

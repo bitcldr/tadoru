@@ -4,7 +4,8 @@
 //! The input is the text of `records.zone` at `home.arpa` up to the first NUL byte, then the lines
 //! of the request, one to a line of text. The first byte of a line names its list: `a` an add with
 //! no lifetime, `A` an add with the lifetime that its record states, `r` a removal, `f` a turn off,
-//! `n` a turn on, and `t` a `set_ttl` item of the owner, the type and the lifetime of its record.
+//! `n` a turn on, `t` a `set_ttl` item of the owner, the type and the lifetime of its record, and
+//! `p` a replace of the set of the owner and the type of its record (ADR-334 point 8).
 //! The rest of the line is one record, read as a line of a master file at `home.arpa`. A line
 //! that does not read is passed over. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
@@ -19,7 +20,11 @@
 //! - A request whose every line is in effect is unchanged, with the serial of the zone.
 //! - The set of each add has the lifetime that the rules give: its `set_ttl` item, else the
 //!   lifetime that the zone serves it with, else the lifetime that an add states, else 600 for an
-//!   NS set and 300 for any other.
+//!   NS set and 300 for any other. A replaced set takes the lifetime that an add states before the
+//!   lifetime served, and a turn on states none there.
+//! - A replaced set serves exactly the records that its adds and its turns on name, and holds off
+//!   the records that it held off, less those that a removal or a turn on names, with those that a
+//!   turn off names.
 //! - A change that holds something moves the serial once by the scheme in use, its replay onto
 //!   the zone before gives the zone after whole, and the same request again on the zone after is
 //!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
@@ -43,7 +48,7 @@ use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
 use zone::{
     Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Files, Item, Lists, Outcome,
-    Sent, SerialScheme, SetTtl, Zone, ZoneId,
+    Replace, Sent, SerialScheme, SetTtl, Zone, ZoneId,
 };
 
 /// The apex of the zone and of every line.
@@ -150,6 +155,10 @@ fn lists_of(text: &str) -> Lists {
                 rtype: record.record_type(),
                 ttl: record.ttl,
             }),
+            'p' => lists.replace.push(Replace {
+                owner: record.name.clone(),
+                rtype: record.record_type(),
+            }),
             _ => {}
         }
     }
@@ -160,7 +169,8 @@ fn lists_of(text: &str) -> Lists {
 /// before alone: the `set_ttl` item of the set, else the lifetime that `before` serves it with,
 /// else the lifetime that an add of the set states, else 600 for an NS set and 300 for any other
 /// (ADR-095 Decision 3, ADR-334 point 9). A set that a turn on names is passed over, because its
-/// `;off` line gives the lifetime.
+/// `;off` line gives the lifetime. A replaced set takes the lifetime that an add states before the
+/// lifetime served, and a turn on states none there (ADR-334 point 8).
 fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
     let key = |owner: &Name<'_>| owner.to_string().to_ascii_lowercase();
     for add in &lists.add {
@@ -172,12 +182,15 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
             .filter(of)
             .map(|record| record.ttl.seconds())
             .collect();
-        if set.is_empty()
-            || lists
-                .turn_on
-                .iter()
-                .any(|line| line.item.record_type() == rtype && key(line.item.owner()) == owner)
-        {
+        let replaced = lists
+            .replace
+            .iter()
+            .any(|item| item.rtype == rtype && key(&item.owner) == owner);
+        let turned_on = lists
+            .turn_on
+            .iter()
+            .any(|line| line.item.record_type() == rtype && key(line.item.owner()) == owner);
+        if set.is_empty() || (turned_on && !replaced) {
             continue;
         }
         let named = lists
@@ -194,7 +207,11 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
             })
             .find_map(|other| other.item.lifetime)
             .map(|ttl| ttl.seconds());
-        let wanted = named.or(served).or(stated).unwrap_or(match rtype {
+        let first = match replaced {
+            true => named.or(stated).or(served),
+            false => named.or(served).or(stated),
+        };
+        let wanted = first.unwrap_or(match rtype {
             RecordType::NS => 600,
             _ => 300,
         });
@@ -202,6 +219,74 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
             set.iter().all(|ttl| *ttl == wanted),
             "{owner} {rtype} is at {set:?}, and the rules give {wanted}"
         );
+    }
+}
+
+/// Each replaced set of `lists`, applied: `after` serves exactly the records that the adds and the
+/// turns on of the set name, and holds off those of the set that `before` held off, less those
+/// that a removal or a turn on names, with those that a turn off names. By owner and data.
+fn check_replaced(before: &Zone, lists: &Lists, after: &Zone) {
+    let key = |owner: &Name<'_>| owner.to_string().to_ascii_lowercase();
+    // The data of a record as a set tells it apart: its canonical form, else its octets
+    // (RFC 4034 section 6.2), as `zone` holds it.
+    let data = |rdata: &RData<'_>| {
+        let mut bytes = Vec::new();
+        if rdata.write_canonical(&mut bytes).is_err() {
+            bytes.clear();
+            rdata.write(&mut bytes);
+        }
+        bytes
+    };
+    for replaced in &lists.replace {
+        let (owner, rtype) = (key(&replaced.owner), replaced.rtype);
+        let in_set = |item: &Item| item.record_type() == rtype && key(item.owner()) == owner;
+        let of =
+            |record: &&Record<'static>| record.record_type() == rtype && key(&record.name) == owner;
+        let mut wanted: Vec<Vec<u8>> = lists
+            .add
+            .iter()
+            .map(|sent| &sent.item.item)
+            .chain(lists.turn_on.iter().map(|sent| &sent.item))
+            .filter(|item| in_set(item))
+            .map(|item| data(item.rdata()))
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        let mut served: Vec<Vec<u8>> = after
+            .holds()
+            .filter(of)
+            .map(|record| data(&record.rdata))
+            .collect();
+        served.sort();
+        assert_eq!(served, wanted, "the replaced set {owner} {rtype}");
+        let named = |list: &[Sent<Item>], record: &Record<'_>| {
+            list.iter()
+                .any(|sent| in_set(&sent.item) && data(sent.item.rdata()) == data(&record.rdata))
+        };
+        let mut off: Vec<Vec<u8>> = before
+            .turned_off()
+            .iter()
+            .filter(of)
+            .filter(|record| !named(&lists.remove, record) && !named(&lists.turn_on, record))
+            .map(|record| data(&record.rdata))
+            .chain(
+                lists
+                    .turn_off
+                    .iter()
+                    .filter(|sent| in_set(&sent.item))
+                    .map(|sent| data(sent.item.rdata())),
+            )
+            .collect();
+        off.sort();
+        off.dedup();
+        let mut held_off: Vec<Vec<u8>> = after
+            .turned_off()
+            .iter()
+            .filter(of)
+            .map(|record| data(&record.rdata))
+            .collect();
+        held_off.sort();
+        assert_eq!(held_off, off, "the records off of {owner} {rtype}");
     }
 }
 
@@ -215,6 +300,7 @@ fn reversed(lists: &Lists) -> Lists {
         turn_off: back(&lists.turn_off),
         turn_on: back(&lists.turn_on),
         set_ttl: back(&lists.set_ttl),
+        replace: back(&lists.replace),
     }
 }
 
@@ -292,7 +378,32 @@ fn left_untimed(keyed: &Zone, lists: &Lists) -> bool {
         .filter(|record| record.name == *apex && record.record_type() == RecordType::NS)
         .map(|record| (record.name.clone(), record.rdata.clone()))
         .collect();
-    let gone = lists.remove.iter().chain(&lists.turn_off).map(|sent| &sent.item);
+    // A replace of the NS set of the apex keeps only the records that a record line names.
+    if lists
+        .replace
+        .iter()
+        .any(|item| item.owner == *apex && item.rtype == RecordType::NS)
+    {
+        let named: Vec<&Item> = lists
+            .add
+            .iter()
+            .map(|sent| &sent.item.item)
+            .chain(
+                lists
+                    .remove
+                    .iter()
+                    .chain(&lists.turn_off)
+                    .chain(&lists.turn_on)
+                    .map(|sent| &sent.item),
+            )
+            .collect();
+        left.retain(|held| named.iter().any(|item| same(held, item)));
+    }
+    let gone = lists
+        .remove
+        .iter()
+        .chain(&lists.turn_off)
+        .map(|sent| &sent.item);
     for item in gone {
         left.retain(|held| !same(held, item));
     }
@@ -344,10 +455,17 @@ fn expiry_explained(
         (Ok(Edited::Applied { applied, .. }), Err(EditError::Refused(refusal)))
             if !untimed(&applied.zone) =>
         {
-            assert_eq!(refusal.rule(), "apex-ns-expiry", "the rule refused another way");
+            assert_eq!(
+                refusal.rule(),
+                "apex-ns-expiry",
+                "the rule refused another way"
+            );
         }
         (Ok(Edited::Applied { applied, .. }), Ok(Edited::Applied { applied: kept, .. })) => {
-            assert!(untimed(&applied.zone), "a change that leaves no NS without a time");
+            assert!(
+                untimed(&applied.zone),
+                "a change that leaves no NS without a time"
+            );
             assert_eq!(kept.change, applied.change, "the key changed the change");
         }
         (Ok(Edited::Unchanged { .. }), Ok(Edited::Unchanged { .. })) => {}
@@ -431,6 +549,7 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(outcomes.lines().len(), edit.len());
             assert!(!outcomes.unchanged() && !applied.change.is_empty());
             check_lifetimes(&before, &lists, &applied.zone);
+            check_replaced(&before, &lists, &applied.zone);
             let serials = (before.soa().serial, applied.zone.soa().serial);
             assert_eq!(serials.1, serials.0.wrapping_add(1), "the serial after");
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)

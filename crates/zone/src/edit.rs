@@ -15,8 +15,8 @@ use crate::master::not_record_data;
 use crate::update::{MAX_UPDATE_RECORDS, wks_head};
 use crate::{RecordKey, canonical_data, key_of, made_by_a_signer, record_key};
 
-/// One of the five lists of a request, in the order of the fingerprint (ADR-095 Decision 4) and of
-/// the outcomes that a row keeps (Decision 6).
+/// One of the lists of a request, in the order of the fingerprint (ADR-095 Decision 4, ADR-334
+/// point 8) and of the outcomes that a row keeps (Decision 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EditList {
     Add,
@@ -24,11 +24,23 @@ pub enum EditList {
     TurnOff,
     TurnOn,
     SetTtl,
+    Replace,
 }
 
 impl EditList {
-    /// The lists in the order of the fingerprint.
-    pub const ALL: [Self; 5] = [
+    /// Every list, in the order of the fingerprint `v4`.
+    pub const ALL: [Self; 6] = [
+        Self::Add,
+        Self::Remove,
+        Self::TurnOff,
+        Self::TurnOn,
+        Self::SetTtl,
+        Self::Replace,
+    ];
+
+    /// The five lists of the fingerprint `v3`, which a request with no `replace` and no `notes`
+    /// keeps across the upgrade (ADR-334 point 8).
+    pub const V3: [Self; 5] = [
         Self::Add,
         Self::Remove,
         Self::TurnOff,
@@ -44,6 +56,7 @@ impl EditList {
             Self::TurnOff => "turn_off",
             Self::TurnOn => "turn_on",
             Self::SetTtl => "set_ttl",
+            Self::Replace => "replace",
         }
     }
 
@@ -54,6 +67,7 @@ impl EditList {
             Self::TurnOff => 2,
             Self::TurnOn => 3,
             Self::SetTtl => 4,
+            Self::Replace => 5,
         }
     }
 }
@@ -131,6 +145,14 @@ pub struct SetTtl {
     pub ttl: Ttl,
 }
 
+/// A set that a replace names, by its owner and its type: its served records that no record line of
+/// the request names leave the zone (ADR-334 point 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replace {
+    pub owner: Name<'static>,
+    pub rtype: RecordType,
+}
+
 /// The lifetime of a set that the zone does not serve and that no line gives one: rule 4 of the
 /// lifetimes of ADR-095 Decision 3. An NS set takes `ns`, and a set of any other type takes the
 /// default (ADR-334 point 9). `config` finds each value in `zone.toml`, else in `[zones]`.
@@ -174,7 +196,7 @@ pub struct Sent<T> {
     pub text: String,
 }
 
-/// The five lists of a request, as the API reads them, unchecked.
+/// The lists of a request, as the API reads them, unchecked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lists {
     pub add: Vec<Sent<Add>>,
@@ -182,6 +204,7 @@ pub struct Lists {
     pub turn_off: Vec<Sent<Item>>,
     pub turn_on: Vec<Sent<Item>>,
     pub set_ttl: Vec<SetTtl>,
+    pub replace: Vec<Replace>,
 }
 
 impl Lists {
@@ -192,10 +215,12 @@ impl Lists {
             EditList::TurnOff => self.turn_off.len(),
             EditList::TurnOn => self.turn_on.len(),
             EditList::SetTtl => self.set_ttl.len(),
+            EditList::Replace => self.replace.len(),
         }
     }
 
-    /// The item of a record line, or `None` for an item of `set_ttl` or past its list.
+    /// The item of a record line, or `None` for an item of `set_ttl` or `replace`, or past its
+    /// list.
     fn item(&self, line: EditLine) -> Option<&Item> {
         let at = line.index;
         match line.list {
@@ -203,7 +228,7 @@ impl Lists {
             EditList::Remove => self.remove.get(at).map(|sent| &sent.item),
             EditList::TurnOff => self.turn_off.get(at).map(|sent| &sent.item),
             EditList::TurnOn => self.turn_on.get(at).map(|sent| &sent.item),
-            EditList::SetTtl => None,
+            EditList::SetTtl | EditList::Replace => None,
         }
     }
 
@@ -214,15 +239,19 @@ impl Lists {
             EditList::Remove => self.remove.get(at).map(|sent| sent.text.as_str()),
             EditList::TurnOff => self.turn_off.get(at).map(|sent| sent.text.as_str()),
             EditList::TurnOn => self.turn_on.get(at).map(|sent| sent.text.as_str()),
-            EditList::SetTtl => None,
+            EditList::SetTtl | EditList::Replace => None,
         }
     }
 
-    /// The owner and the type of the line.
+    /// The owner and the type of the line, or `None` past its list.
     fn named(&self, line: EditLine) -> Option<(&Name<'static>, RecordType)> {
         match line.list {
             EditList::SetTtl => self
                 .set_ttl
+                .get(line.index)
+                .map(|item| (&item.owner, item.rtype)),
+            EditList::Replace => self
+                .replace
                 .get(line.index)
                 .map(|item| (&item.owner, item.rtype)),
             _ => self
@@ -248,7 +277,8 @@ pub enum RequestError {
     #[error("the request names no line")]
     Empty,
     #[error(
-        "the request holds {lines} lines and set_ttl items, and a request holds {limit} at most"
+        "the request holds {lines} lines and items of all its lists, and a request holds {limit} \
+         at most"
     )]
     TooManyLines { lines: usize, limit: usize },
     /// A type that no zone holds: OPT, a meta type, or a reserved one. The reader of the API
@@ -478,15 +508,15 @@ pub enum NotEditable {
 
 /// A request of the record route that passed every check of the request alone.
 ///
-/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and set_ttl items. No identity is in two lines and
-/// no set in two set_ttl items, no set gets two stated lifetimes, no line is a SOA, a type that a
-/// signer makes or a type that no zone holds, each record writes in wire form, no text holds a
-/// NUL, and no two adds or turns on replace each other (ADR-158).
+/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and items. No identity is in two record lines, no
+/// set in two set_ttl items and no set in two replace items, no set gets two stated lifetimes, no
+/// line is a SOA, a type that a signer makes or a type that no zone holds, each record writes in
+/// wire form, no text holds a NUL, and no two adds or turns on replace each other (ADR-158).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     lists: Lists,
     /// The octets of Decision 4 of each line, list by list, in the order sent.
-    octets: [Vec<Vec<u8>>; 5],
+    octets: [Vec<Vec<u8>>; EditList::ALL.len()],
 }
 
 impl Edit {
@@ -516,7 +546,7 @@ impl Edit {
         &self.lists
     }
 
-    /// How many lines and set_ttl items the request holds.
+    /// How many lines and items the request holds, in all its lists.
     pub fn len(&self) -> usize {
         self.octets.iter().map(Vec::len).sum()
     }
@@ -530,7 +560,8 @@ impl Edit {
     /// form with no compression: the owner in lowercase, the type, the class and the lifetime
     /// (`0xFFFFFFFF` where the line gives none), RDLENGTH and the data in canonical form, each
     /// number big-endian. A set_ttl item is its owner in lowercase wire form, its type as a `u16`
-    /// little-endian and its lifetime as a `u32` little-endian.
+    /// little-endian and its lifetime as a `u32` little-endian. A replace item is its owner in
+    /// lowercase wire form and its type as a `u16` little-endian (ADR-334 point 8).
     pub fn octets(&self, list: EditList) -> &[Vec<u8>] {
         &self.octets[list.at()]
     }
@@ -542,8 +573,9 @@ impl Edit {
         })
     }
 
-    /// The text of a line, which a refusal quotes: a record line as sent, and a set_ttl item as
-    /// `<owner> <TYPE> <ttl>`, such as `www.example.com. A 600`. `None` past its list.
+    /// The text of a line, which a refusal quotes: a record line as sent, a set_ttl item as
+    /// `<owner> <TYPE> <ttl>`, such as `www.example.com. A 600`, and a replace item as
+    /// `<owner> <TYPE>`, such as `www.example.com. A`. `None` past its list.
     pub fn text(&self, line: EditLine) -> Option<Cow<'_, str>> {
         match line.list {
             EditList::SetTtl => self.lists.set_ttl.get(line.index).map(|item| {
@@ -554,6 +586,11 @@ impl Edit {
                     item.ttl.seconds()
                 ))
             }),
+            EditList::Replace => self
+                .lists
+                .replace
+                .get(line.index)
+                .map(|item| Cow::Owned(format!("{} {}", item.owner, item.rtype))),
             _ => self.lists.sent_text(line).map(Cow::Borrowed),
         }
     }
@@ -616,16 +653,17 @@ impl Edit {
 
     /// The rules of two lines, in rank order: the second line of the first pair answers.
     fn check_pairs(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
-        // One identity in two lines, and one set in two set_ttl items.
+        // One identity in two record lines, one set in two set_ttl items, and one set in two
+        // replace items. A replace and a set_ttl item of one set are two lists, so both stand.
         let mut records: HashSet<RecordKey> = HashSet::new();
-        let mut sets: HashSet<(Vec<u8>, RecordType)> = HashSet::new();
+        let mut sets: HashSet<(EditList, Vec<u8>, RecordType)> = HashSet::new();
         for line in ranked {
             let fresh = match self.item(*line) {
                 Some(item) => records.insert(item.key()),
                 None => self
                     .lists
                     .named(*line)
-                    .is_some_and(|(owner, rtype)| sets.insert((key_of(owner), rtype))),
+                    .is_some_and(|(owner, rtype)| sets.insert((line.list, key_of(owner), rtype))),
             };
             if !fresh {
                 return Err(RequestError::NamedTwice { line: *line });
@@ -715,6 +753,16 @@ fn octets_of(lists: &Lists, list: EditList) -> Vec<Vec<u8>> {
                 item.owner.write_canonical(&mut out);
                 out.extend_from_slice(&item.rtype.value().to_le_bytes());
                 out.extend_from_slice(&item.ttl.seconds().to_le_bytes());
+                out
+            })
+            .collect(),
+        EditList::Replace => lists
+            .replace
+            .iter()
+            .map(|item| {
+                let mut out = Vec::new();
+                item.owner.write_canonical(&mut out);
+                out.extend_from_slice(&item.rtype.value().to_le_bytes());
                 out
             })
             .collect(),
