@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { PhoneLabel } from "@/components/tables/phone-label"
+import type { groupDevicesHref } from "@/features/devices/tabs"
 import { type DeviceRow, type GroupRow, groupRowId } from "@/features/devices/view"
 import { problemText } from "@/lib/feedback/problem-message"
 import { formatCount } from "@/lib/format"
@@ -42,8 +43,8 @@ function MarkedName({ name, mark }: { name: string; mark: Mark | null }) {
   )
 }
 
-// The devices of the draft, in the order of the file, and "Every other
-// device" last. A wide screen shows the values that pick a device in a third
+// The devices of one page of the table, in the order of the file, and
+// "Every other device" last on the last page (search.ts). A wide screen shows the values that pick a device in a third
 // column. On a phone, the two short columns keep their shape, and the values
 // take a line of their own under the row, after the words "Picked by". A
 // changed row has a mark at its left edge, and the row that a refusal names
@@ -240,13 +241,22 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>
   },
 }
 
+type GroupTableProps = {
+  rows: GroupRow[]
+  actions?: (row: GroupRow) => ReactNode
+  // The link of the count of devices of a group, and what the page does as
+  // the user follows it.
+  devicesLink: (group: string) => ReturnType<typeof groupDevicesHref>
+  onDevicesLink: () => void
+}
+
 // Each group and its policy, in the order of the server, `default` first.
 // The "Also" line under a row names the extra parts that the group sets.
 // On a phone, the header goes and each row stacks its parts. A changed row
 // has a mark at its left edge, and the row that a refusal names shows the
 // words of the server under it. `actions` gives the menu or the "Undo" of a
 // group, for an operator and an admin only.
-export function GroupTable({ rows, actions }: { rows: GroupRow[]; actions?: (row: GroupRow) => ReactNode }) {
+export function GroupTable({ rows, actions, devicesLink, onDevicesLink }: GroupTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo(
@@ -264,12 +274,29 @@ export function GroupTable({ rows, actions }: { rows: GroupRow[]; actions?: (row
         groupHelper.display({
           id: "devices" satisfies GroupColumn,
           header: t("devices.groups.devices"),
-          cell: ({ row }) => (
-            <>
-              <PhoneLabel text={t("devices.groups.devices")} />
-              {formatCount(row.original.devices, lang)}
-            </>
-          ),
+          // A count above 0 opens the tab "Devices" with the devices of the
+          // group alone (decision 487).
+          cell: ({ row }) => {
+            const { name, devices } = row.original
+            return (
+              <>
+                <PhoneLabel text={t("devices.groups.devices")} />
+                {devices === 0 ? (
+                  formatCount(devices, lang)
+                ) : (
+                  <NavLink
+                    {...devicesLink(name)}
+                    resetScroll={false}
+                    onClick={onDevicesLink}
+                    aria-label={t("devices.groups.devicesOf", { count: devices, name })}
+                    className="focus-visible:outline-ring rounded-sm underline underline-offset-4 focus-visible:outline-2"
+                  >
+                    {formatCount(devices, lang)}
+                  </NavLink>
+                )}
+              </>
+            )
+          },
         }),
         groupHelper.display({
           id: "blocking" satisfies GroupColumn,
@@ -344,7 +371,7 @@ export function GroupTable({ rows, actions }: { rows: GroupRow[]; actions?: (row
             ]
           : []),
       ]),
-    [t, lang, actions],
+    [t, lang, actions, devicesLink, onDevicesLink],
   )
   // The key of the draft names the row. The group default keeps one id, also
   // when the file starts to hold it.

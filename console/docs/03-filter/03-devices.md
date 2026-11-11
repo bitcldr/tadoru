@@ -67,13 +67,16 @@ name a new device or to change a group, the user had to edit that file on the se
 |                                                                                    |
 | [ Devices 128 (pencil) | Groups 4 ]                                                |
 |                                                                                    |
-|                                                                    [Add a device]  |
+| [(search) Name, address or group   (x)]  [Group: kids x]           [Add a device]  |
+| The search hides 1 device with changes or a refusal.  [Show it]                    |
 +------------------------------------------------------------------------------------+
 | Device               Group     Picked by                                           |
 | kids-tablet   (new)  kids      192.168.1.20                                  [...] |
 | guest-network        default   192.168.20.0/24  2001:db8:20::/64             [...] |
 | iot                  default   Arrived on 10.0.5.53                          [...] |
-| Every other device   default                                                       |
++------------------------------------------------------------------------------------+
+| 1–50 of 128                      Rows per page [50 v]  [< Previous]  [Next >]      |
+| Changes on page [3]                                                                |
 +------------------------------------------------------------------------------------+
 | 1 change                                             [Discard]  [Review and save]  |
 +------------------------------------------------------------------------------------+
@@ -105,21 +108,71 @@ long list of devices does not push the groups out of sight (decision 487).
   tabs of the settings pages and of the Rules page do (ADR-024.5), with the words "Has changes",
   "Has a conflict" or "Has an error" for a screen reader. `deviceTabMarks` gives one mark a tab:
   the refusal of an entry of its list first, then a list that waits for a pick, then a change.
-- The route reads `tab` of the query string as text (`devicesSearch`, the `validateSearch` of the
-  route). `viewOf` turns it into the view: a value that the page does not know gives the tab
-  "Devices". `devicesHref` leaves the default out of the address.
-- A click on a tab replaces the address, as the tabs of ADR-024.7 do. So Back leaves the page, and
-  a link and a reload keep the tab. `tab` is a view key of the leave guard (`lib/leave-guard.ts`),
-  so a move between the tabs does not ask "Leave this page?".
-- The tab "Devices" holds "Add a device" on the right, for an operator and an admin, then the
-  devices table. The tab "Groups" holds "Add a group" on the right, then the groups table.
+- The route reads `tab`, `q`, `group`, `page` and `size` of the query string as text
+  (`devicesSearch`, the `validateSearch` of the route). `viewOf` turns them into the view: a value
+  that the page does not know gives the default, which is the tab "Devices", no search, every group,
+  the first page and 50 rows. Any whole number from 1 is a page, and a page past the end shows the
+  last page. `devicesHref` leaves each default out of the address.
+- A click on a tab, a letter of the search, the cross of the group, a page and a size replace the
+  address, as the tabs of ADR-024.7 do. So Back leaves the page, and a link, a reload and Back to
+  the page keep the view. The five keys are view keys of the leave guard (`lib/leave-guard.ts`), so
+  a move between them does not ask "Leave this page?".
+- The tab "Groups" holds "Add a group" on the right, for an operator and an admin, then the groups
+  table. "The search and the pages" below gives the tab "Devices".
 - A refusal above the tabs, the problem of a failed read and the save bar belong to both tabs. The
   line of a conflict shows at the top of the tab of its list.
 - A refusal that names an entry opens the tab of that entry when the review closes with "Back"
-  (`tabOfKey`), also the refusal of a save. The focus then moves to the menu button of the row, or
-  its "Undo", once the row is drawn. A row with neither, such as a row of a viewer, gives the focus
-  to its first link, and else to the open tab. Where the row already shows on the open tab, the
-  focus goes to it at once, and a row with no control leaves the focus on "Review and save".
+  (`tabOfKey`), also the refusal of a save. On the tab "Devices", it opens the page of the entry
+  (`placeOfKey` of `features/devices/search.ts`). The search and the group stay where they keep
+  the entry, and go else. The focus then moves to the menu button of the row, or its "Undo", once
+  the row is drawn. A row with neither, such as a row of a viewer, gives the focus to its first link,
+  and else to the table. Where the row already shows on the open tab and page, the focus goes to
+  it at once, and a row with no control leaves the focus on "Review and save".
+
+### The search and the pages
+
+- The tab "Devices" opens with a toolbar: the search field and the chip of a group on the left, and
+  "Add a device" on the right, for an operator and an admin. The table follows, then the pager.
+- The search is one field, "Find a device by its name, an address or its group", with the
+  placeholder "Name, address or group" and a button "Clear the search" while it holds text. It
+  keeps the rows whose name, address, subnet, listening address or group holds the text, in any
+  case (`matches` and `searchRows` of `features/devices/search.ts`). The row "Every other device"
+  matches its words and `default`. The search runs in the browser over the rows of the draft,
+  because `GET /api/clients` gives the whole list, and the list is small. The server has no search.
+- The field keeps the text that the user types, and the address follows it. A new `q` of the
+  address, such as Back, takes the field. A new search goes to the first page. The cross of the
+  field gives the focus back to the field.
+- The count of devices of a group in the groups table is a link (`groupDevicesHref`). It opens the
+  tab "Devices" with `?group=` and no search, and keeps the rows a page. The table then keeps
+  exactly the devices of that group, by its name, before the text of the search (`inGroup`): a
+  group `kids-teen` and a device `kids-laptop` of another group stay out. "Every other device" is a
+  device of `default`. A removed device is no longer in its group, so the view of the group leaves
+  it out, and the line of hidden changes counts it. So the rows match the count of the link. A count
+  of 0 is no link. The table takes the focus after the link.
+- The group shows as a chip beside the field: "Group: kids" with a cross. The cross shows every
+  group again, and gives the focus to the field.
+- The filter and the pages are pure functions of `search.ts`, so a test of Node reaches them.
+  TanStack Table draws the rows of the page that they give.
+- A page holds 50 named devices (`PAGE_SIZE`), and the user can pick 25, 50 or 100. The row "Every
+  other device" follows the last device of the last page, and does not count. The pager says
+  "51–100 of 128", with "Rows per page", "Previous" and "Next", as the records table of a zone
+  does. It shows only when more than 25 devices show after the search (`pagerShows`). A new size
+  keeps the first device of the page on the screen (`pageOfStart`).
+- After "Previous", "Next", a page of the line of changes and a new size, the top of the table
+  comes into view where the page had scrolled past it, and the box of the table takes the focus,
+  because the button that moved can be disabled or gone. The records of a zone do the same.
+- A line under the pager offers each other page that holds a change or a refusal
+  (`changedPages`), as the records table of a zone does.
+- A new device goes to the end of the list. When its form closes after "Done", the page opens the
+  page of the new device, drops the search and the group where they hide it, and moves the focus to
+  its menu (`placeOfKey`).
+- A search that keeps no row says so: "No device matches kids.", "No device is in the group kids."
+  or "No device of the group kids matches tv." (`noMatchPhrase`), with "Clear the search", which
+  clears the text and the group and gives the focus to the field. A device with a change or a
+  refusal that the search or the group hides counts in a line above the table (`hiddenChanges`),
+  such as "The search hides 2 devices with changes or a refusal.", with "Show them". The button
+  clears the search and the group, opens the page of the first such device, and moves the focus to
+  its row.
 
 ### The draft
 
@@ -148,9 +201,9 @@ long list of devices does not push the groups out of sight (decision 487).
 ### The devices table
 
 - `deviceRows(draft, read)` in `features/devices/view.ts` gives the devices of the draft in the
-  order of the file, each removed device at its place. The row "Every other device" comes last,
-  with the group `default`, because it is not one device. Its menu holds "Search lists for this
-  device" alone (decision 181).
+  order of the file, each removed device at its place. The table shows a page of them, after the
+  search. The row "Every other device" comes last, with the group `default`, because it is not one
+  device. Its menu holds "Search lists for this device" alone (decision 181).
 - "Device": the name in the mono face. A changed row has a mark at its left edge, with the word
   "new", "changed" or "removed" for a screen reader, as on the Blocklists page.
 - "Group": the `group` of the entry, or `default` where the entry names none.
@@ -385,13 +438,13 @@ draft in the order of the file. Each text is a `Phrase`.
 - The page reads on open and on "Read again". It does not poll, because ADR-009 names only the
   overview and the query log.
 - Loading: gray rows. An error: the words of the server and "Try again".
-- If the draft holds no device, `isUnnamed(draft)` is true. In place of the devices table, the tab
-  "Devices" shows "No devices are named yet." For an operator, "Add a device" is under the line.
-  For a viewer, a second line says "An operator or an admin can name them on this page." The tab
-  "Groups" still shows the groups table.
-- A viewer sees "Read again" and the two tabs, with the links of the addresses, and no add button
-  and no save bar (ADR-007). The menu of a device holds "Search lists for this device" alone,
-  because the item writes nothing.
+- If the draft holds no device, `isUnnamed(draft)` is true. In place of the search and the devices
+  table, the tab "Devices" shows "No devices are named yet." For an operator, "Add a device" is
+  under the line. For a viewer, a second line says "An operator or an admin can name them on this
+  page." The tab "Groups" still shows the groups table.
+- A viewer sees "Read again" and the two tabs with the search and the pages, with the links of the
+  addresses and of the counts of devices, and no add button and no save bar (ADR-007). The menu of
+  a device holds "Search lists for this device" alone, because the item writes nothing.
 
 ### Words on the screen
 
@@ -410,6 +463,24 @@ draft in the order of the file. Each text is a `Phrase`.
 | `devices.rowActions`         | Actions of {{name}}                                                                                                |
 | `devices.searchLists`        | Search lists for this device                                                                                       |
 | `devices.tabs`               | Devices and groups                                                                                                 |
+| `devices.find`               | Find a device by its name, an address or its group                                                                 |
+| `devices.findHint`           | Name, address or group                                                                                             |
+| `devices.clearSearch`        | Clear the search                                                                                                   |
+| `devices.noMatch`            | No device matches {{text}}.                                                                                        |
+| `devices.noneInGroup`        | No device is in the group {{group}}.                                                                               |
+| `devices.noMatchInGroup`     | No device of the group {{group}} matches {{text}}.                                                                 |
+| `devices.groupChip`          | Group: {{group}}                                                                                                   |
+| `devices.clearGroup`         | Show the devices of every group                                                                                    |
+| `devices.hidden`             | The search hides {{count, number}} devices with changes or a refusal.                                              |
+| `devices.showHidden`         | Show them                                                                                                          |
+| `devices.pages.label`        | Pages of devices                                                                                                   |
+| `devices.pages.place`        | {{first, number}}–{{last, number}} of {{total, number}}                                                            |
+| `devices.pages.size`         | Rows per page                                                                                                      |
+| `devices.pages.previous`     | Previous                                                                                                           |
+| `devices.pages.next`         | Next                                                                                                               |
+| `devices.pages.changed`      | Changes on pages                                                                                                   |
+| `devices.pages.goTo`         | Go to page {{page}}                                                                                                |
+| `devices.groups.devicesOf`   | {{count, number}} devices in {{name}}                                                                              |
 | `devices.mark.new`           | new                                                                                                                |
 | `devices.mark.changed`       | changed                                                                                                            |
 | `devices.mark.removed`       | removed                                                                                                            |
@@ -595,6 +666,13 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       bar and one review. A refusal opens the tab of its row when the review closes, also the
       refusal of a save. Pure rules in `features/devices/tabs.ts`, with tests. Update
       `manual/devices.md` (the maintainer, 2026-11-10, decision 487).
+- [x] 9b. Give the devices table a search over the name, the addresses and the group, pages of 25,
+      50 or 100 rows, and the search and the page in `?q=`, `?page=` and `?size=`. Make the count
+      of devices of a group a link to exactly its devices, with `?group=` and a chip. The leave
+      guard counts the four keys as view keys. Say how many changed rows the search hides, with
+      "Show them". A refusal and a new device open the page of their row, and a move to another
+      page gives the focus to the table. Pure rules in `features/devices/search.ts`, with tests.
+      Update `manual/devices.md`. Task 9 was one line of about 800 lines, so it is two steps.
 
 ## Testing
 
@@ -613,12 +691,21 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
 - `tests/lib/drafts/problems.test.ts`: a place of `client` and of `group`, a group by its name, a
   member alone and a list alone, for `clients.toml`. A refusal of `blocking.toml` still marks no
   entry of `clients.toml`.
-- `tests/features/devices/tabs.test.ts`: the default tab, the tab of the address, and the default
-  for a value that the page does not know. `devicesHref` leaves the default out. The counts leave
-  out removed entries and every other device. The mark of each tab: none, a change on one tab or on
+- `tests/features/devices/tabs.test.ts`: the default view, each key of the address, the default
+  for a value that the page does not know, and a page of any size. `devicesHref` leaves the
+  defaults out, and the link of a group writes the group and the size. The counts leave out
+  removed entries and every other device. The mark of each tab: none, a change on one tab or on
   both, a refusal over a change, a conflict.
+- `tests/features/devices/search.test.ts`: the search over the name, each kind of address and the
+  group, in any case, and every other device. The group of a link keeps exactly its devices, and
+  leaves out a removed one. The page size of 50, every other device on the last page, a page past
+  the end, the bounds of "Previous" and "Next", the pager over more than 25 rows, a new size. The
+  changes and refusals that the search hides, the other pages with a change, the place of a row
+  with and without the search and the group, and the words of a search with no match.
+- `tests/lib/leave-guard.test.ts`: a move that changes only `q`, `group`, `page` or `size` does not
+  ask.
 - `tests/features/devices/words.test.ts`: holds `common.json` to the table above, and the keys of
-  the page and the labels of the tabs to their texts.
+  the page, of `parts.tsx` and of the helpers of the tabs and the search to their texts.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and the page of a viewer.
 - By hand, against a scratch server with `pnpm serve:csp`: add a device and a group in one save,

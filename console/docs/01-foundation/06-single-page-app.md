@@ -277,7 +277,8 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
 - `shouldBlockFn` blocks a move only while the count is not 0, and the path or a key that names
   what the page edits changes. Until the task of the path addresses, the page of a zone is
   `/zones/zone/?id=<id>`, so a move to another zone asks. The view keys `tab`, `range`, `device`,
-  `name`, `server` and `revision` only change the view, and so does `setting` (ADR-064). A move that changes only them, such as
+  `name`, `server` and `revision` only change the view, and so does `setting` (ADR-064). So do
+  `q`, `group`, `page` and `size`, the search, the group and the pages of the devices table (decision 487). A move that changes only them, such as
   another tab or another filter of the same page, does not ask. That is the behavior of today.
 - A second Back or Forward can come while the question of the first is open. When it brings the
   address back to the page that shows, the first move ends with no move, and the history stays in

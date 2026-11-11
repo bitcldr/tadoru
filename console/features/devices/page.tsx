@@ -6,6 +6,17 @@ import { useTranslation } from "react-i18next"
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
 import { InUseDialog } from "@/features/devices/in-use-dialog"
+import { ChangedPages, GroupChip, HiddenLine, Pager, SearchField } from "@/features/devices/parts"
+import {
+  changedPages,
+  hiddenChanges,
+  noMatchPhrase,
+  pageOfStart,
+  pageRows,
+  pagerShows,
+  placeOfKey,
+  searchRows,
+} from "@/features/devices/search"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import {
   DEVICE_TABS,
@@ -13,6 +24,7 @@ import {
   type DevicesTab,
   type DevicesView,
   deviceTabMarks,
+  groupDevicesHref,
   tabCounts,
   tabOfKey,
   viewOf,
@@ -59,6 +71,7 @@ import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } fr
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { searchHref } from "@/lib/navigation"
 import { formatCount } from "@/lib/format"
+import { textOf } from "@/lib/phrase"
 import { canWrite } from "@/lib/session/store"
 
 // The open form of a device or of a group: its list, the key of its row,
@@ -75,7 +88,7 @@ type Removing = { list: "client" | "group"; key: string; builtIn?: true }
 const unlisted = (key: string) => key === "new" || key === BUILT_IN
 
 // The control of a row: the "Undo" of a removed row, or the menu button of a
-// row. A row of another tab is not drawn.
+// row. A row of another tab or of another page is not drawn.
 const control = (id: string, kind: "undo" | "menu") =>
   document.querySelector<HTMLElement>(`[data-row="${id}"] [data-focus="${kind}"]`)
 
@@ -91,8 +104,12 @@ function rowFocus(id: string): HTMLElement | null {
 }
 
 // The frames that the page waits for the row of a target to be drawn after a
-// move to its tab.
+// move to its tab or its page.
 const TARGET_FRAMES = 30
+
+// What takes the focus after a move of the view: the row of an id, or the box
+// of the devices table, such as after a move to another page.
+type Target = { kind: "row"; id: string } | { kind: "table" }
 
 // The open tab panel is a focus stop after the tabs, so it shows the ring.
 // outline-none of TabsContent sets the style of the outline to none, so the
@@ -103,8 +120,8 @@ const PANEL =
 // The devices page: the devices that clients.toml names, with the addresses
 // that pick each one and its group, and the policy of each group, in the tabs
 // "Devices" and "Groups" (decision 487). The design is in
-// docs/03-filter/03-devices.md (ADR-062). The tab is in the address. The
-// page keeps the draft of the two
+// docs/03-filter/03-devices.md (ADR-062). The tab, the search and the page of
+// the devices table are in the address. The page keeps the draft of the two
 // lists of the file, with one save and one review for both tabs (ADR-043). It
 // does not poll (ADR-009). It reads on open, on "Read again" and after each
 // save. Only an operator and an admin see "Add a group", "Add a device", the
@@ -114,28 +131,44 @@ export function Devices() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const view = viewOf(useSearch({ from: "/dashboard/devices" }))
-  // A click on a tab replaces the address, so Back leaves the page and does
-  // not walk through the tabs. Only the query string changes, so the page
-  // keeps its place. The leave guard does not ask, because tab is a view key
-  // (lib/leave-guard.ts).
+  // A move of the view replaces the address, so Back leaves the page and does
+  // not walk through the tabs, the pages or each letter of the search. Only
+  // the query string changes, so the page keeps its place. The leave guard
+  // does not ask, because these are view keys (lib/leave-guard.ts).
   const moveView = (next: Partial<DevicesView>) =>
     void navigate({ ...devicesHref({ ...view, ...next }), replace: true, resetScroll: false })
-  // The row whose control takes the focus after a move to its tab: the row
-  // that a refusal names. The focus waits a few frames for React to draw it.
-  // A row with no control, or a row that did not come, gives the focus to the
-  // open tab.
-  const [target, setTarget] = useState<{ id: string; seq: number } | null>(null)
-  const aim = (id: string) => setTarget((old) => ({ id, seq: (old?.seq ?? 0) + 1 }))
+  // The text of the search follows the field at once, and the address after
+  // it. A new search of the address, such as Back, takes the field.
+  const [text, setText] = useState(view.q)
+  const [synced, setSynced] = useState(view.q)
+  if (view.q !== synced) {
+    setSynced(view.q)
+    setText(view.q)
+  }
+  const onSearch = (value: string) => {
+    setText(value)
+    moveView({ q: value, page: 0 })
+  }
+  const field = useRef<HTMLInputElement>(null)
+  const tableBox = useRef<HTMLDivElement>(null)
+  // What takes the focus after a move to another tab or page: the row that a
+  // refusal names, the first row that the search hid, a new device, or the
+  // table after a move to another page or the link of a group. The focus
+  // waits a few frames for React to draw it. A row with no control, or a row
+  // that did not come, gives the focus to the table, or else to the open tab.
+  const [target, setTarget] = useState<(Target & { seq: number }) | null>(null)
+  const aim = (next: Target) => setTarget((old) => ({ ...next, seq: (old?.seq ?? 0) + 1 }))
   useEffect(() => {
     if (target === null) return
     let tries = 0
     let frame = 0
     const step = () => {
-      const found = rowFocus(target.id)
-      const drawn = document.querySelector(`[data-key="${target.id}"]`) !== null
-      if (found) found.focus()
-      else if (drawn || tries >= TARGET_FRAMES) document.querySelector<HTMLElement>("[role=tabpanel]")?.focus()
-      else {
+      const found = target.kind === "row" ? rowFocus(target.id) : tableBox.current
+      const drawn = target.kind === "row" && document.querySelector(`[data-key="${target.id}"]`) !== null
+      if (found) found.focus({ preventScroll: target.kind === "table" })
+      else if (drawn || tries >= TARGET_FRAMES) {
+        ;(tableBox.current ?? document.querySelector<HTMLElement>("[role=tabpanel]"))?.focus()
+      } else {
         tries += 1
         frame = requestAnimationFrame(step)
       }
@@ -143,6 +176,14 @@ export function Devices() {
     frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
   }, [target])
+  // A new page starts at the top of the table, where the page had scrolled
+  // past it, and the table takes the focus, because the button that moved can
+  // be disabled or gone (as the records of a zone do).
+  const turnTo = (next: Partial<DevicesView>) => {
+    moveView(next)
+    if ((tableBox.current?.getBoundingClientRect().top ?? 0) < 0) tableBox.current?.scrollIntoView({ block: "start" })
+    aim({ kind: "table" })
+  }
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(DEVICE_LISTS, "device", CLIENTS_LISTS)
@@ -180,22 +221,51 @@ export function Devices() {
   const nextGroup = nextShown(shownGroup, open?.list === "group" ? open : null)
   if (nextGroup !== shownGroup) setShownGroup(nextGroup)
   // "Done" adds or edits only in the open form of its list (formStep).
+  // The keys of the devices before an add, so the close of the form finds the
+  // new device and opens its page (show).
+  const addedFrom = useRef<ReadonlySet<string> | null>(null)
   function done(list: Opened["list"], entry: Entry, edited = true) {
     const step = formStep(open, list, edited)
     if (step === null) return
+    if (step.kind === "add" && list === "client") addedFrom.current = new Set(devices.list.map((item) => item.key))
     if (step.kind === "add") edit.add(list, entry)
     else if (step.kind === "edit") edit.edit(list, step.key, entry)
     setDialog(null)
   }
   const keyOf = (form: Shown<Opened>) => (form === null || unlisted(form.item.key) ? null : form.item.key)
 
-  const rows = policy === undefined ? [] : deviceRows(state, policy)
-  // Opens the tab of the row of the key, and gives its control the focus.
+  // The devices table shows the rows that the search keeps, a page at a time
+  // (search.ts). A device with a change or a refusal that the search hides
+  // has a line with a way to it.
+  const everyOther = t("devices.everyOther")
+  const all = policy === undefined ? [] : deviceRows(state, policy)
+  const search = { q: text, group: view.group }
+  const found = searchRows(all, search, everyOther)
+  const page = pageRows(found, view.page, view.size)
+  const hidden = hiddenChanges(all, found)
+  const goToPage = (index: number) => turnTo({ page: index })
+  // Opens the tab and the page of the row of the key, and gives its control
+  // the focus. The search and the group stay where they keep the device, and
+  // go else.
   const show = (key: string) => {
     const tab = tabOfKey(state, key)
-    if (tab === null) return
-    moveView({ tab })
-    aim(tab === "groups" ? refusedRowId(state, key) : key)
+    if (tab === "groups") {
+      moveView({ tab })
+      aim({ kind: "row", id: refusedRowId(state, key) })
+    } else if (tab === "devices") {
+      const place = placeOfKey(all, key, { ...search, size: view.size }, everyOther)
+      if (place === null) return
+      setText(place.q)
+      moveView({ tab, ...place })
+      aim({ kind: "row", id: key })
+    }
+  }
+  // "Clear the search" of an empty search: no text and no group. The field
+  // takes the focus, because the button goes.
+  const clearSearch = () => {
+    setText("")
+    moveView({ q: "", group: "", page: 0 })
+    field.current?.focus()
   }
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
@@ -422,8 +492,58 @@ export function Devices() {
               />
             ) : (
               <>
-                {writer ? <div className="flex justify-end">{addDevice}</div> : null}
-                <DeviceTable rows={rows} actions={actions} />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <SearchField value={text} onChange={onSearch} inputRef={field} />
+                    {view.group === "" ? null : (
+                      <GroupChip
+                        group={view.group}
+                        onClear={() => {
+                          moveView({ group: "", page: 0 })
+                          field.current?.focus()
+                        }}
+                      />
+                    )}
+                  </div>
+                  {writer ? addDevice : null}
+                </div>
+                <HiddenLine
+                  count={hidden.length}
+                  onShow={() => {
+                    const [first] = hidden
+                    if (first) show(first.key)
+                  }}
+                />
+                {found.length === 0 ? (
+                  <Empty
+                    title={textOf(noMatchPhrase(search), t)}
+                    action={
+                      <Button variant="outline" size="sm" onClick={clearSearch}>
+                        {t("devices.clearSearch")}
+                      </Button>
+                    }
+                  />
+                ) : (
+                  // The box takes the focus after a move to another page.
+                  <div
+                    ref={tableBox}
+                    role="region"
+                    tabIndex={-1}
+                    aria-label={t("devices.title")}
+                    className="focus-visible:ring-ring scroll-mt-4 rounded-lg outline-none focus-visible:ring-2"
+                  >
+                    <DeviceTable rows={page.rows} actions={actions} />
+                  </div>
+                )}
+                {pagerShows(page.place.total) ? (
+                  <Pager
+                    place={page.place}
+                    size={view.size}
+                    onPage={goToPage}
+                    onSize={(size) => turnTo({ size, page: pageOfStart(page.place.start, size) })}
+                  />
+                ) : null}
+                <ChangedPages pages={changedPages(found, page.place.index, view.size)} onPage={goToPage} />
               </>
             )}
           </TabsContent>
@@ -436,7 +556,13 @@ export function Devices() {
                 </Button>
               </div>
             ) : null}
-            <GroupTable rows={groupRows(state, policy)} actions={writer ? groupActions : undefined} />
+            <GroupTable
+              rows={groupRows(state, policy)}
+              actions={writer ? groupActions : undefined}
+              devicesLink={(group) => groupDevicesHref(group, view.size)}
+              // The link opens the tab "Devices", and its table takes the focus.
+              onDevicesLink={() => aim({ kind: "table" })}
+            />
           </TabsContent>
         </Tabs>
       </>
@@ -477,7 +603,7 @@ export function Devices() {
               onOpen={() => void edit.runCheck()}
               onClose={() => {
                 // A refusal of the check or of the save that names an entry
-                // opens the tab of its row.
+                // opens the tab and the page of its row.
                 afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
               }}
               finalFocus={() => {
@@ -511,6 +637,17 @@ export function Devices() {
           taken={takenNames(state, "client", keyOf(shownDevice))}
           groups={(current) => groupChoices(state, current)}
           onClose={() => setDialog(null)}
+          // A new device goes to the end of the list, so its page opens and its
+          // menu takes the focus. An edit gives the focus back to the menu
+          // that opened it.
+          finalFocus={() => {
+            const before = addedFrom.current
+            addedFrom.current = null
+            const added = before && draftOf(state, "client").list.find((item) => !before.has(item.key))
+            if (!added) return true
+            show(added.key)
+            return false
+          }}
           onDone={(entry) => done("client", entry)}
         />
       )}

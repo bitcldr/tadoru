@@ -21,6 +21,17 @@ test("a move that changes only a view key, such as a tab or a filter, does not a
   assert.ok(!asksBeforeMove(2, at("/queries/", { range: "1h" }), at("/queries/", { range: "24h", device: "x" })))
 })
 
+// The devices page keeps its search, its page and its rows a page in the
+// address (decision 487).
+test("a move that changes only the search, the group, the page or the size of a table does not ask", () => {
+  const devices = "/devices/"
+  assert.ok(!asksBeforeMove(2, at(devices), at(devices, { q: "kids" })))
+  assert.ok(!asksBeforeMove(2, at(devices, { q: "kids", page: "2" }), at(devices, { q: "kid" })))
+  assert.ok(!asksBeforeMove(2, at(devices), at(devices, { tab: "groups", page: "3", size: "100" })))
+  assert.ok(!asksBeforeMove(2, at(devices, { tab: "groups" }), at(devices, { group: "kids", size: "100" })))
+  assert.ok(asksBeforeMove(2, at(devices, { q: "kids" }), at("/rules/", { q: "kids" })))
+})
+
 // The search box opens a setting with ?setting=, and the form takes it out again (ADR-064).
 test("a move that adds or takes out ?setting= does not ask", () => {
   const dns = "/settings/dns/"

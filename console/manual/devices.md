@@ -33,8 +33,10 @@ out of sight. A screen reader reads the mark as "Has changes", "Has an error" or
 
 ## The devices table
 
-The tab "Devices" shows "Add a device" for an `operator` and an `admin`, and the devices table. The
-table has one row for each device that `clients.toml` names, in the order of the file.
+The tab "Devices" shows a search field, "Add a device" for an `operator` and an `admin`, and the
+devices table. The table has one row for each device that `clients.toml` names, in the order of the
+file. After "Done" of a new device, the page opens the page of the new device and moves the focus
+to its menu.
 
 - "Device": the name of the device in `clients.toml`.
 - "Group": the name of the group of the device.
@@ -47,8 +49,39 @@ Each address that the server uses for the device is a link. Click it to open the
 the queries of that address. A subnet and an address after "Arrived on" are no link, because the query log shows the
 queries of one address only.
 
-The last row is "Every other device". It is not one device. It is each device that `clients.toml`
-does not name, and the column "Group" gives the group of those devices.
+The last row of the last page is "Every other device". It is not one device. It is each device that
+`clients.toml` does not name, and the column "Group" gives the group of those devices.
+
+### Find a device
+
+Type in the search field to show only the devices whose name, address, subnet, listening address
+or group holds the text. Upper and lower case are the same. For example, `kids` shows the devices
+of the group `kids`, and also a device whose name holds `kids`. The button with a cross clears the
+search. "Every other device" shows for a search of `default`, or of words of its own name.
+
+The count of devices of a group on the tab "Groups" opens the devices of that group alone. A chip
+beside the search field then says, for example, "Group: kids". Click its cross to show every group
+again. The search field still works inside the group.
+
+When no device holds the text, the page says, for example, "No device matches kids.", with "Clear
+the search", which clears the text and the group. When the search or the group hides devices that
+you changed, or that the server refused, a line says how many, such as "The search hides 2 devices
+with changes or a refusal.". Click "Show them" to clear the search and the group, and open the page
+of the first such device.
+
+### Pages
+
+A page holds 50 devices. Under the table, a line says where you are, such as "51–100 of 128", with
+"Rows per page" (25, 50 or 100), "Previous" and "Next". These show only when more than 25 devices
+show, after the search. A new number of rows per page keeps the first device of the page on the
+screen. After a move to another page, the top of the table comes into view, and the table takes
+the focus of the keyboard. When another page holds a change or a refusal, a line under the table
+says "Changes on pages", with a button for each such page.
+
+The search, the group and the page are in the address, as `?q=tv&group=kids&page=2&size=100`. A
+link to the page, a reload and Back to the page keep them. A page past the last one shows the last
+page. As with the tabs, the search and a move to another page add no step to the history of the
+browser.
 
 ## The groups table
 
@@ -58,7 +91,8 @@ come in the order of the file.
 
 - "Group": the name of the group.
 - "Devices": how many rows of the devices table are in this group. "Every other device" counts as
-  one row.
+  one row. Click the count to open the tab "Devices" with the devices of this group alone. A removed
+  device is not counted, and does not show there.
 - "Blocking": "On" means that the group blocks names. "Off" in yellow-brown means that the group
   blocks nothing.
 - "Lists": the blocklists that the group uses.
@@ -96,7 +130,8 @@ it, so you can make several changes and save them together. A `viewer` sees the 
 no bar of changes. The menu of a device holds only "Search lists for this device" for a `viewer`.
 
 - "Add a device": opens a panel for a new device at the right side of the page, beside the tables.
-  On a phone, it rises from the bottom. Click "Done", and the device goes to the end of the table.
+  On a phone, it rises from the bottom. Click "Done", and the device goes to the end of the table,
+  on its last page.
   - "Name": lower case letters, digits and hyphens, 40 characters at most. The query log shows
     this name. Each device has its own name, and `default` is the name of every other device.
   - "Group": the group of the device. `default` is first. A group that `clients.toml` does not
@@ -213,9 +248,9 @@ first. Under it, each part has its title before it, for example "Blocking On".
 ## When there is nothing to show
 
 "No devices are named yet.": `clients.toml` names no device. The tab "Devices" shows this line in
-place of the devices table. The tab "Groups" still shows the groups, because the group `default`
-applies to every device. An `operator` and an `admin` click "Add a device" under the line. A
-`viewer` sees "An operator or an admin can name them on this page."
+place of the search and the devices table. The tab "Groups" still shows the groups, because the
+group `default` applies to every device. An `operator` and an `admin` click "Add a device" under
+the line. A `viewer` sees "An operator or an admin can name them on this page."
 
 ## Errors
 
@@ -227,11 +262,12 @@ on the screen and shows the error above the tabs.
 - Your session ended: the console opens the login page. Log in again.
 - The server refuses the change: the review stays open and shows the words of the server. When the
   words name one device or one group, they also show under its row, with a red line at its left
-  edge. Click "Back", and the page opens the tab of that row and moves the focus to its menu. Words
-  that name no device show above the tabs, with the file and the setting that the server names,
-  under "File" and "Setting". Most refusals of a device name no device today, and the words of the
-  server then name it. When the file is `blocking.toml`, a link under the words says "Open the Rules
-  page". Your next change clears the words.
+  edge. Click "Back", and the page opens the tab and the page of that row, and moves the focus to
+  its menu. The search and the group stay when they show the row, and go else. Words that name no
+  device show above the tabs, with the file and the setting that the server names, under "File" and
+  "Setting". Most refusals of a device name no device today, and the words of the server then name
+  it. When the file is `blocking.toml`, a link under the words says "Open the Rules page". Your next
+  change clears the words.
 - Another change of the configuration came first: the page reads `clients.toml` again and keeps
   your changes, and the review says "Another change came first.". If the other change also changed
   the devices, a line at the top of the tab "Devices" asks you to pick: "Keep your list" or "Take

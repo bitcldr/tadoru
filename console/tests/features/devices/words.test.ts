@@ -9,6 +9,7 @@ import { test } from "node:test"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceInputs, deviceOf, groupInputs, groupOf, MODES } from "../../../features/devices/entries.ts"
 import { DEVICE_LISTS, deviceRows, groupRows } from "../../../features/devices/view.ts"
+import { noMatchPhrase, pagePlace, placePhrase } from "../../../features/devices/search.ts"
 import { DEVICE_TABS } from "../../../features/devices/tabs.ts"
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import { addEntry, editEntry, initialLists, removeEntry, withListsRead } from "../../../lib/drafts/lists-draft.ts"
@@ -160,7 +161,7 @@ test("each mode, each address and each choice of the form of a group has a text"
 
 // The page and its tables name the parts of the screen with these keys.
 test("the page and the tables use the keys of the screen", () => {
-  const source = ["page.tsx", "tables.tsx", "device-form.tsx", "group-form.tsx", "in-use-dialog.tsx"]
+  const source = ["page.tsx", "parts.tsx", "tables.tsx", "device-form.tsx", "group-form.tsx", "in-use-dialog.tsx"]
     .map((file) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8"))
     .join("\n")
   for (const key of [
@@ -228,15 +229,37 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.builtIn",
     "devices.builtInLine",
     "devices.tabs",
+    "devices.find",
+    "devices.findHint",
+    "devices.clearSearch",
+    "devices.hidden",
+    "devices.showHidden",
+    "devices.groupChip",
+    "devices.clearGroup",
+    "devices.pages.label",
+    "devices.pages.size",
+    "devices.pages.previous",
+    "devices.pages.next",
+    "devices.pages.changed",
+    "devices.pages.goTo",
+    "devices.groups.devicesOf",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the devices page does not use ${key}`)
   }
 })
 
-// tabs.ts gives the label of each tab.
-test("each tab has a text", () => {
-  assert.equal(DEVICE_TABS.length, 2)
-  for (const tab of DEVICE_TABS) assert.equal(typeof english(tab.label), "string", tab.label)
+// search.ts and tabs.ts give these keys: the label of each tab, the place of
+// the pager and the words of a search with no match.
+test("each key that the tabs and the search give has a text", () => {
+  const phrases = [
+    placePhrase(pagePlace(1, 128, 50)),
+    noMatchPhrase({ q: "a", group: "" }),
+    noMatchPhrase({ q: "", group: "kids" }),
+    noMatchPhrase({ q: "a", group: "kids" }),
+  ]
+  const keys = [...DEVICE_TABS.map((tab) => tab.label), ...phrases.map((phrase) => phrase.key)]
+  assert.equal(new Set(keys).size, 6, keys.join(", "))
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
 
 // The page keeps the draft of clients.toml, with the edits of a device and of

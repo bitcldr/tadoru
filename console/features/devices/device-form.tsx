@@ -24,6 +24,9 @@ type DeviceFormProps = {
   // The choices of "Group" (groupChoices).
   groups: (current: string) => GroupChoice[]
   onClose: () => void
+  // Where the focus goes as the drawer closes, such as the row of a new
+  // device. Without it, the focus goes back to the button that opened it.
+  finalFocus?: () => HTMLElement | boolean | null
   onDone: (entry: Entry) => void
 }
 
@@ -32,7 +35,7 @@ type DeviceFormProps = {
 // address and each subnet, so the form does not parse them, and the words
 // of the server show on a refusal. The design is in
 // docs/03-filter/03-devices.md, under "The form of a device".
-export function DeviceForm({ open, onClose, ...rest }: DeviceFormProps) {
+export function DeviceForm({ open, onClose, finalFocus, ...rest }: DeviceFormProps) {
   const { t } = useTranslation()
   const { entry } = rest
   return (
@@ -44,6 +47,7 @@ export function DeviceForm({ open, onClose, ...rest }: DeviceFormProps) {
         </span>
       }
       onClose={onClose}
+      finalFocus={finalFocus}
     >
       <DeviceFields {...rest} />
     </FormDrawer>
@@ -52,7 +56,7 @@ export function DeviceForm({ open, onClose, ...rest }: DeviceFormProps) {
 
 const LISTS = ["addresses", "subnets"] as const
 
-function DeviceFields({ entry, taken, groups, onDone }: Omit<DeviceFormProps, "open" | "onClose">) {
+function DeviceFields({ entry, taken, groups, onDone }: Omit<DeviceFormProps, "open" | "onClose" | "finalFocus">) {
   const { t } = useTranslation()
   const id = useId()
   // What the form opened with, so a close asks only after a change.
