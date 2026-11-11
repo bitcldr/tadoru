@@ -43,8 +43,9 @@ pub struct Flushed {
     pub spans: usize,
 }
 
-/// How many flushes this server ran, so a resolution that started before one stores nothing
-/// after it (`06-advanced-cache/04-cache-api.md`).
+/// How many flushes of a store or of the server ran, so a resolution that started before one
+/// stores nothing after it (`06-advanced-cache/04-cache-api.md`). The server keeps one, and each
+/// chain store of `resolver` keeps one of its own.
 ///
 /// A flush does not stop a resolution in flight, and that resolution can bring back what the flush
 /// removed. A walk that read the old cut of a domain before the flush asks the old provider, and
@@ -62,7 +63,7 @@ pub struct Flushed {
 /// that the flush already passed, such as a chain store, before the second move. That write would
 /// outlive the flush. So a flush also marks itself running, and a read that sees a mark holds
 /// nothing. The count of the flushes that run tells such a read, where the count itself cannot: two
-/// flushes at once leave it even. The chain stores of `resolver` keep the same two counts.
+/// flushes at once leave it even. Each chain store of `resolver` counts its flushes with one too.
 ///
 /// The two looks of a read are two loads, not one snapshot. A read that saw the count of a flush
 /// that runs sees its mark at the later look, or that flush ended in between, and its end moved the
@@ -89,9 +90,9 @@ pub struct Seen {
     during: bool,
 }
 
-/// One flush of the server, from [`Flushes::begin`] to its drop. The drop moves the count again and
-/// ends the mark, so a removal that unwinds still ends the flush, and the server does not stay
-/// flushing for good.
+/// One flush of a store or of the server, from [`Flushes::begin`] to its drop. The drop moves the
+/// count again and ends the mark, so a removal that unwinds still ends the flush, and the store or
+/// the server does not stay flushing for good.
 #[derive(Debug)]
 #[must_use = "the flush ends where this drops"]
 pub struct Running<'a>(&'a Flushes);
@@ -129,7 +130,7 @@ impl Flushes {
     /// The read: the count, then whether a flush runs, in the opposite order of the start.
     const READ: [Look; 2] = [Look::Count, Look::Running];
 
-    /// The count now, for a resolution that starts.
+    /// The count now, for a read that starts.
     ///
     /// It runs the looks of `READ` and nothing else, in their order. The test of every order
     /// drives the same looks, so a read made another way is not the read that the test proves.
@@ -612,7 +613,14 @@ mod tests {
     /// its two looks (`Flushes::READ`). 12! / (5! 5! 2!) orders, 16632, with the protocol as it is.
     ///
     /// A count that holds at a check after the removal of a flush was read after that removal, so
-    /// it never saw what the flush removed. And a count read after both flushes end holds.
+    /// it never saw what the flush removed. A count that holds at a check after a flush moved the
+    /// count at its begin was read after the removal of that flush too, so a check between the move
+    /// and the removal does not hold, and a write it stands for never lands in a store that the
+    /// removal does not reach (11.05 task 4i, the order test of the chain store that this one
+    /// replaced). The first clause catches a begin that does not move the count, which the second
+    /// passes. A removal moves no count, so a break that the second catches fails the first one step
+    /// later: the second names the case of a write before the removal, and fails first. And a count
+    /// read after both flushes end holds.
     ///
     /// The steps run on one thread, one after another, so the test holds for the orders that
     /// `SeqCst` allows, and it would not see a weaker order of the atomics (review FC-C-002).
@@ -654,15 +662,22 @@ mod tests {
             };
             let mut done = [0_usize; 2];
             let mut looks = 0;
-            // The index of the first look of the read, and of the removal of each flush.
+            // The index of the first look of the read, and of the first move and the removal of
+            // each flush.
             let mut read_at = None;
+            let mut moved_at = [None; 2];
             let mut removed_at = [None; 2];
             for (index, step) in order.iter().enumerate() {
                 match *step {
                     Step::Flush(flush) => {
                         let at = done[flush];
                         match at.checked_sub(start) {
-                            None => flushes.step(Flushes::START[at]),
+                            None => {
+                                if Flushes::START[at] == Part::Move {
+                                    moved_at[flush] = Some(index);
+                                }
+                                flushes.step(Flushes::START[at]);
+                            }
                             Some(0) => removed_at[flush] = Some(index),
                             Some(past) => flushes.step(Flushes::END[past - 1]),
                         }
@@ -682,6 +697,16 @@ mod tests {
                         read_at.is_some_and(|read| read > *removed),
                         "a count that holds after a removal was read before it"
                     );
+                }
+                for (moved, removed) in moved_at.iter().zip(removed_at) {
+                    if moved.is_some() {
+                        assert!(
+                            removed
+                                .zip(read_at)
+                                .is_some_and(|(removed, read)| read > removed),
+                            "a count that holds after a move was read before the removal"
+                        );
+                    }
                 }
             }
             let ended = |flush: usize| {
