@@ -946,13 +946,17 @@ async fn the_answer_of_a_thread_that_did_not_judge() {
         answered(Err(cancelled), deadline).unwrap_err().kind,
         "/problems/unavailable"
     );
-    let panicked = tokio::spawn(async { panic!("a test task panics") })
+    let panicked = tokio::spawn(async { panic!("a test task panics with secret-7f3a") })
         .await
         .unwrap_err();
     assert!(panicked.is_panic());
+    let task = panicked.id();
+    let answer = answered(Err(panicked), deadline).unwrap_err();
+    assert_eq!(answer.kind, "/problems/internal");
+    // The task and the word, never the payload of the panic (decision 469).
     assert_eq!(
-        answered(Err(panicked), deadline).unwrap_err().kind,
-        "/problems/internal"
+        answer.detail,
+        format!("this build could not read the list: task {task} panicked")
     );
     // A verdict is an answer before the deadline, and out-of-time at it: the join can win over a
     // timer that expired, so the answer reads the clock (review UC-16-001).

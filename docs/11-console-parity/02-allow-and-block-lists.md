@@ -556,18 +556,24 @@ identity is a payload of four parts:
 - the word of `action`, or its absence
 - the checksum of `accept`, or its absence
 
-So a key sent again with another text, another action or another accept is `key-reused`. A creation
-and a replacement of the same text are one identity.
+So a key sent again with another text, another action or another accept names another command,
+as for the zone import: the identifier of a key hashes the key with the identity, and only the
+record change of ADR-095 answers `key-reused` (Zeus, plan of task 17, Q1). A creation and a
+replacement of the same text are one identity. `list_upload::identity::identity_of` builds it as one
+`Batch`, with a member for each part that the request names: a `ReplaceFile` of the place with
+`sha256:<hex>`, a `Set` named `action` of `blocking.toml`, and a `Set` named `accept` of the place.
+Nothing applies this payload. The route submits the batch of the upload under its id.
 
 **The work.** One deadline starts at the head of the request, the deadline of a change (review
 AB-P-006). Each step below runs by it:
 
-1. The repeat first. With an `Idempotency-Key`, `repeat_answer` reads the ledger for the command of
-   the identity. A command that settled answers its first answer, whatever `If-Match` says and
+1. The repeat first. With an `Idempotency-Key`, `list_upload::landing::repeat` reads the ledger for
+   the command of the identity. A command that settled answers its first answer, whatever `If-Match` says and
    whatever the state is now (ADR-099 point 5).
 2. The cheap checks: the id, the query, and an `If-Match` that does not name the revision of the
    snapshot, which is `409 stale-revision`. With a key, a refusal is recorded under it through
-   `refuse_keyed`, so a retry gets the same refusal.
+   `ConfigManager::refuse_on`, read by `list_upload::landing::refused`, so a retry gets the same
+   refusal, and a try of the key that landed first is answered as a repeat.
 3. The check of the list (below), on a blocking thread.
 4. The `Batch`, built against the revision that the route read:
    - `CreateFile` of `blocklists/<id>.txt` where that revision holds no such file, and
@@ -582,7 +588,10 @@ AB-P-006). Each step below runs by it:
 5. The submit. The command takes the revision that the route read as its expected revision,
    whether the caller sent `If-Match` or not. So a change that lands between the read and the
    command is a `409`, and the route never writes over it. Every check of a revision applies, the
-   bound of 64 sources and the cross-file check of the groups included.
+   bound of 64 sources and the cross-file check of the groups included. A command of the key that
+   landed comes first, under the lock, so a repeat that races the request is answered as a repeat
+   (reviews UP-P-001 and UP-P-002). `list_upload::landing::Landed` keeps the three outcomes apart
+   up to the answer: applied by this request, a repeat, and unchanged.
 6. The accept, where the request names one (below).
 
 The deadline. A step that does not finish by the deadline answers `503`. It is `out-of-time`
@@ -675,7 +684,13 @@ revision is made. The client sends the same request again with `accept=<checksum
 The same text and the same source as they run (review AB-A-018):
 
 - Without a key, the route makes no revision. The answer is `200` with `revision`, the revision that
-  runs, `source`, `counts` and `unchanged: true`, and no `command`.
+  runs, `source`, `counts` and `unchanged: true`, and no `command`. The applier decides it, under its
+  lock: the route submits the batch with no key against the revision that it read, and the
+  applier answers that it writes what runs in that revision, in a generation that holds to its
+  record. The route never answers `unchanged` from its snapshot alone (review UP-P-003). The ledger
+  is read before the revision, so an equal request with no key against the same revision that
+  landed first is answered as another revision, and that is the `409` of a moved revision: other
+  changes can have landed after it (review UP-001).
 - With a key, the route records the request as a revision of its own, as ADR-150 point 2 says of the
   zone import. The answer is the full answer, with `unchanged` absent.
 
@@ -1354,14 +1369,32 @@ AB-A-021).
       past the `max_source_bytes` of its source is `422 list-unusable` with the gate `too_large`.
       The counts of a refusal before the sort leave out the numbers of the sort. Tests: each
       document whole, against a literal, and each schema with its required members.
-- [ ] 17. `api`: the parts of the upload, with no route: the identity, the look for a repeat, the
-      check of a shared file and the build of the `Batch` against a revision, with the change of
-      `action` and the removal of `exceptions`. Tests of each part against a snapshot built by hand:
+- [x] 17a. `api`: the identity of an upload and how its command stands, with no route.
+      `list_upload::identity` (`ListText`, `Asked`, `identity_of`, `place_of`) and
+      `list_upload::landing` (`Landed`, `Sent`, `repeat`, `applied`, `refused`): the look for a
+      repeat, and the outcome of the submit and of the record of a refusal, with a repeat, a moved
+      revision and an unchanged batch kept apart (reviews UP-P-001 to UP-P-003). Task 17 split in
+      two, for its size. Tests:
+      - one identity for each request, which holds no state of the revision, and another one for
+        another id, text, action or accept, each pinned to the literal of its command id
+      - a repeat found by the look, by the submit and by the record of a refusal, a refusal
+        recorded under the key, and a ledger past the deadline
+      - a moved revision: `409`, and a repeat before it
+      - the same text with no key: unchanged by the applier, and never for a revision that moved,
+        an equal request that landed first, or a damaged generation (review UP-001)
+      - a command of the key that has not settled is no repeat for the look
+- [ ] 17b. `api`: who owns the list file and the batch of an upload, with no route.
+      `list_upload::owner` (`owner_of`, `Owner`, `Unowned`) and `list_upload::batch` (`planned`,
+      `Planned`, `Built`), with the change of `action` and the removal of `exceptions`. Tests of
+      each part against a snapshot built by hand:
       - a new source, a new version, a change of action, and a change to allow over `exceptions`
       - a source with a URL, one with another path, a file that another source reads, an orphan
         file, and the same file written with `./`
-      - one identity for a creation and a replacement of one text, and another one for another
-        action or another accept
+      - a property over random files: a change of action keeps every other source and every
+        other key (review UP-P-005), and through the applier, every other source and its limits
+      - one identity for a creation and a replacement of one text
+      - a link on the way, a 65th source, and a plan past its deadline
+      - each batch through the applier, with the text of `blocking.toml` that it writes
 - [ ] 18. `api`: `PUT /api/blocking/sources/{id}/list`, with no `accept` yet: its row of the large
       bodies, the deadline, the submit, `ListUploaded` and its two forms of `unchanged`, and
       `uploaded` on `SourceReport`. In this commit the continuity gate refuses no upload. The

@@ -220,8 +220,11 @@ fn answered(
         Err(error) if error.is_cancelled() => Err(Problem::unavailable(
             "the server is stopping, and the check of the list did not finish",
         )),
+        // The task id and the word alone: the payload of a panic can carry any text, a secret
+        // included, and the detail of a `500` reaches the log (decision 469).
         Err(error) => Err(internal(format!(
-            "this build could not read the list: {error}"
+            "this build could not read the list: task {} panicked",
+            error.id()
         ))),
     }
 }
