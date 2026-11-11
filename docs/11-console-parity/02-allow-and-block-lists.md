@@ -1409,7 +1409,7 @@ AB-A-021).
       its size. Tests: `uploaded` on a URL source, a hand-written path elsewhere, the place of an
       upload, the place written with `./`, and the place of another id, in the rows and in the
       `report` of a refresh of every source
-- [ ] 18b. `api`: the steps of the upload that wait, with no route yet (`list_upload::write`):
+- [x] 18b. `api`: the steps of the upload that wait, with no route yet (`list_upload::write`):
       the text and its digest, the stale check of `If-Match` by the deadline (review UR-P-002),
       the files of the base, the batch on a blocking thread (review UR-P-007), the submit and the
       record of a refusal. The outcome is `landing::Landed`, and `landing::refused` is generic over
