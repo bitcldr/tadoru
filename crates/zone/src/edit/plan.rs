@@ -9,7 +9,7 @@ use dns_proto::{Name, Record, RecordType, Ttl};
 use super::engine::{Act, Step, Steps};
 use super::{
     AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Item, MAX_CHANGE_OCTETS,
-    MAX_CHANGE_RECORDS,
+    MAX_CHANGE_RECORDS, record_octets,
 };
 use crate::journal::{JournalError, Transaction};
 use crate::update::{Applied, WKS, wks_head};
@@ -68,9 +68,9 @@ struct Before<'z> {
     served: HashSet<RecordKey>,
     /// The records of each set served, and its lifetime (one per set, as a zone holds it).
     sets: HashMap<SetKey, (usize, Ttl)>,
-    /// The records served of each set of a CNAME, a DNAME or a WKS record, which an add can
-    /// replace.
-    replaceable: HashMap<SetKey, Vec<&'z Record<'static>>>,
+    /// The records served of each set: those that a replace takes, and those of a CNAME, a DNAME
+    /// or a WKS record that an add can replace.
+    records: HashMap<SetKey, Vec<&'z Record<'static>>>,
     off: HashMap<RecordKey, &'z Record<'static>>,
 }
 
@@ -80,20 +80,17 @@ impl<'z> Before<'z> {
     fn of(zone: &'z Zone, edit: &Edit) -> Self {
         let mut owners: HashMap<Vec<u8>, Name<'static>> = HashMap::new();
         owners.insert(key_of(zone.apex()), zone.apex().clone());
-        for line in edit.each() {
-            let owner = owner_of(edit, line);
+        for (owner, _) in edit.each().filter_map(|line| named(edit, line)) {
             owners.entry(key_of(owner)).or_insert_with(|| owner.clone());
         }
         let mut served = HashSet::new();
         let mut sets: HashMap<SetKey, (usize, Ttl)> = HashMap::new();
-        let mut replaceable: HashMap<SetKey, Vec<&'z Record<'static>>> = HashMap::new();
+        let mut records: HashMap<SetKey, Vec<&'z Record<'static>>> = HashMap::new();
         for owner in owners.values() {
             for record in zone.held_at(owner) {
                 served.insert(record_key(record));
                 let set = (key_of(&record.name), record.record_type());
-                if replaces_at_its_name(record.record_type()) {
-                    replaceable.entry(set.clone()).or_default().push(record);
-                }
+                records.entry(set.clone()).or_default().push(record);
                 sets.entry(set).or_insert((0, record.ttl)).0 += 1;
             }
         }
@@ -106,7 +103,7 @@ impl<'z> Before<'z> {
         Self {
             served,
             sets,
-            replaceable,
+            records,
             off,
         }
     }
@@ -114,14 +111,16 @@ impl<'z> Before<'z> {
 
 /// Whether the NS records that the apex serves as the request leaves them, by their identity,
 /// hold one with no expiry time (ADR-334 point 5): those served before, less the removals and the
-/// turns off that act, with the adds and the turns on that act. An add is of an identity that the
-/// zone does not hold, so it has no notes, and a turn on keeps the notes of its record turned off.
-/// A zone with no note has no expiry time, and the rule of the last NS of the apex holds there.
+/// turns off that act and the records that a replace takes (`taken`), with the adds and the turns
+/// on that act. An add is of an identity that the zone does not hold, so it has no notes, and a
+/// turn on keeps the notes of its record turned off. A zone with no note has no expiry time, and
+/// the rule of the last NS of the apex holds there.
 fn keeps_untimed_apex_ns(
     zone: &Zone,
     edit: &Edit,
     before: &Before<'_>,
     acts: &HashMap<EditLine, bool>,
+    taken: &HashSet<RecordKey>,
 ) -> bool {
     if zone.notes.is_empty() {
         return true;
@@ -131,7 +130,7 @@ fn keeps_untimed_apex_ns(
     let mut left: HashSet<RecordKey> = before
         .served
         .iter()
-        .filter(|key| apex_ns(key))
+        .filter(|key| apex_ns(key) && !taken.contains(*key))
         .cloned()
         .collect();
     for (line, acting) in acts {
@@ -149,7 +148,7 @@ fn keeps_untimed_apex_ns(
             EditList::Remove | EditList::TurnOff => {
                 left.remove(&key);
             }
-            EditList::SetTtl => {}
+            EditList::SetTtl | EditList::Replace => {}
         }
     }
     left.iter().any(|key| zone.expiry_of_key(key).is_none())
@@ -175,23 +174,23 @@ fn replaces(record: &Record<'_>, held: &Record<'_>) -> bool {
     wks_head(record).is_some() && wks_head(record) == wks_head(held)
 }
 
-/// The owner that `line` names.
-fn owner_of(edit: &Edit, line: EditLine) -> &Name<'static> {
-    match edit.item(line) {
-        Some(item) => item.owner(),
-        None => &edit.lists().set_ttl[line.index()].owner,
-    }
+/// The owner and the type that `line` names, or `None` past its list.
+fn named(edit: &Edit, line: EditLine) -> Option<(&Name<'static>, RecordType)> {
+    edit.lists().named(line)
 }
 
-/// The set that `line` names.
-fn set_of(edit: &Edit, line: EditLine) -> SetKey {
-    match edit.item(line) {
-        Some(item) => (key_of(item.owner()), item.record_type()),
-        None => {
-            let item = &edit.lists().set_ttl[line.index()];
-            (key_of(&item.owner), item.rtype)
-        }
-    }
+/// The set that `line` names, or `None` past its list.
+fn set_of(edit: &Edit, line: EditLine) -> Option<SetKey> {
+    named(edit, line).map(|(owner, rtype)| (key_of(owner), rtype))
+}
+
+/// Whether `line` is of one of the four lists of records, which name a record of a replaced set
+/// so that the replace keeps it.
+fn names_a_record(line: EditLine) -> bool {
+    matches!(
+        line.list(),
+        EditList::Add | EditList::Remove | EditList::TurnOff | EditList::TurnOn
+    )
 }
 
 /// Plan `edit` against `zone`, with `lifetimes` for a new set that no line gives a lifetime.
@@ -199,17 +198,26 @@ fn set_of(edit: &Edit, line: EditLine) -> SetKey {
 /// Each line is judged against the zone before the request, never against a part of it applied.
 /// The rules run in this order, and among the lines that break one, the line of the lowest rank
 /// answers: a name outside the zone; the table of each list (`turned-off`, `absent`); a `set_ttl`
-/// item whose set ends empty; two lifetimes of a new set, and an add at another lifetime than its
-/// set; the NS set of the apex that the request leaves empty (`last-apex-ns`); and the NS set of
-/// the apex that it leaves with no record without an expiry time (`apex-ns-expiry`, ADR-334 point
-/// 5). The rules of the engine, a CNAME beside data, the zone after and the size of the change,
-/// come after them.
+/// item whose set ends empty, the records that a replace takes counted; two lifetimes of a new
+/// set, and an add at another lifetime than its set; an add that replaces a served record that
+/// stays (`replaces-record`); the NS set of the apex that the request leaves empty
+/// (`last-apex-ns`); and the NS set of the apex that it leaves with no record without an expiry
+/// time (`apex-ns-expiry`, ADR-334 point 5). The rules of the engine, a CNAME beside data, the
+/// zone after and the size of the change, come after them.
+///
+/// A replace (ADR-334 point 8) takes each served record of its set that no line of `add`,
+/// `remove`, `turn_off` or `turn_on` names, with the other removals. Its records turned off stay
+/// off. The lifetime of a replaced set is its `set_ttl` item, else the lifetime that its adds
+/// state, else the lifetime that the zone served it with, else the default of its type: a turn on
+/// states none there. Where a served record of a replaced set stays and the set takes another
+/// lifetime than the zone served it with, and no `set_ttl` item names it, the replace retimes it
+/// (decision 479). A replace acts where it takes a record or retimes its set, and is in effect
+/// otherwise.
 pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<Plan, EditRefusal> {
     let ranked = edit.ranked();
-    if let Some(line) = ranked
-        .iter()
-        .find(|line| !owner_of(edit, **line).is_subdomain_of(zone.apex()))
-    {
+    if let Some(line) = ranked.iter().find(|line| {
+        named(edit, **line).is_some_and(|(owner, _)| !owner.is_subdomain_of(zone.apex()))
+    }) {
         return Err(EditRefusal::OutsideZone { line: *line });
     }
     let before = Before::of(zone, edit);
@@ -220,7 +228,7 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
     for line in &ranked {
         let line = *line;
         let acting = match (line.list(), key(line)) {
-            (EditList::SetTtl, _) | (_, None) => continue,
+            (EditList::SetTtl | EditList::Replace, _) | (_, None) => continue,
             (list, Some(key)) => {
                 let served = before.served.contains(&key);
                 let off = before.off.contains_key(&key);
@@ -233,12 +241,40 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
                     EditList::TurnOff | EditList::TurnOn if !served && !off => {
                         return Err(EditRefusal::Absent { line });
                     }
-                    EditList::TurnOff | EditList::TurnOn | EditList::SetTtl => true,
+                    EditList::TurnOff | EditList::TurnOn | EditList::SetTtl | EditList::Replace => {
+                        true
+                    }
                 }
             }
         };
         acts.insert(line, acting);
     }
+
+    // The served records that each replace takes: those of its set that no record line names,
+    // whether that line acts or not (ADR-334 point 8).
+    let named_records: HashSet<RecordKey> = edit
+        .each()
+        .filter(|line| names_a_record(*line))
+        .filter_map(key)
+        .collect();
+    let mut replaced: HashMap<SetKey, EditLine> = HashMap::new();
+    let mut taken: Vec<(EditLine, &Record<'static>)> = Vec::new();
+    for line in ranked
+        .iter()
+        .filter(|line| line.list() == EditList::Replace)
+    {
+        let Some(set) = set_of(edit, *line) else {
+            continue;
+        };
+        let held = before.records.get(&set).into_iter().flatten();
+        taken.extend(
+            held.filter(|record| !named_records.contains(&record_key(record)))
+                .map(|record| (*line, *record)),
+        );
+        replaced.insert(set, *line);
+    }
+    let taken_keys: HashSet<RecordKey> =
+        taken.iter().map(|(_, record)| record_key(record)).collect();
 
     // How many records each named set holds after the request.
     let mut ends: HashMap<SetKey, usize> = before
@@ -247,10 +283,10 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         .map(|(set, (count, _))| (set.clone(), *count))
         .collect();
     for (line, acting) in &acts {
-        if !acting {
+        let Some(set) = set_of(edit, *line).filter(|_| *acting) else {
             continue;
-        }
-        let count = ends.entry(set_of(edit, *line)).or_insert(0);
+        };
+        let count = ends.entry(set).or_insert(0);
         match line.list() {
             EditList::Add | EditList::TurnOn => *count += 1,
             EditList::TurnOff => *count = count.saturating_sub(1),
@@ -260,6 +296,12 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
             _ => {}
         }
     }
+    for (_, record) in &taken {
+        let count = ends
+            .entry((key_of(&record.name), record.record_type()))
+            .or_insert(0);
+        *count = count.saturating_sub(1);
+    }
     let set_ttl: HashMap<SetKey, Ttl> = edit
         .lists()
         .set_ttl
@@ -267,11 +309,14 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         .map(|item| ((key_of(&item.owner), item.rtype), item.ttl))
         .collect();
     for line in ranked.iter().filter(|line| line.list() == EditList::SetTtl) {
-        let set = set_of(edit, *line);
+        let Some((set, ttl)) =
+            set_of(edit, *line).and_then(|set| set_ttl.get(&set).map(|ttl| (set, *ttl)))
+        else {
+            continue;
+        };
         if ends.get(&set).copied().unwrap_or(0) == 0 {
             return Err(EditRefusal::Absent { line: *line });
         }
-        let ttl = set_ttl[&set];
         let same = before
             .sets
             .get(&set)
@@ -279,13 +324,19 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         acts.insert(*line, !same);
     }
 
-    // The lifetime of each set that an add or a turn on names, as the request leaves it: a set_ttl
-    // item, else the lifetime that the zone served the set with, else the lifetimes of its adds
-    // and turns on, which must agree, else the default of its type (ADR-095 Decision 3, rules 1
-    // to 4, and ADR-334 point 9 for the type NS).
+    // The lifetime of each set that an add or a turn on names, as the request leaves it. A set
+    // that no replace names takes a set_ttl item, else the lifetime that the zone served the set
+    // with, else the lifetimes of its adds and turns on, which must agree, else the default of
+    // its type (ADR-095 Decision 3, rules 1 to 4, and ADR-334 point 9 for the type NS). A
+    // replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
+    // request alone made agree, else the lifetime served, else the default (ADR-334 point 8).
     let given = |line: EditLine| -> Option<Ttl> {
         match line.list() {
-            EditList::Add => edit.lists().add[line.index()].item.lifetime,
+            EditList::Add => edit
+                .lists()
+                .add
+                .get(line.index())
+                .and_then(|sent| sent.item.lifetime),
             EditList::TurnOn if acts.get(&line) == Some(&true) => key(line)
                 .and_then(|key| before.off.get(&key))
                 .map(|record| record.ttl),
@@ -293,11 +344,20 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         }
     };
     let mut stated: HashMap<SetKey, Ttl> = HashMap::new();
+    let mut stated_in_replaced: HashMap<SetKey, Ttl> = HashMap::new();
     for line in ranked
         .iter()
         .filter(|line| matches!(line.list(), EditList::Add | EditList::TurnOn))
     {
-        let set = set_of(edit, *line);
+        let Some(set) = set_of(edit, *line) else {
+            continue;
+        };
+        if replaced.contains_key(&set) {
+            if let Some(ttl) = given(*line).filter(|_| line.list() == EditList::Add) {
+                stated_in_replaced.entry(set).or_insert(ttl);
+            }
+            continue;
+        }
         if set_ttl.contains_key(&set) || before.sets.contains_key(&set) {
             continue;
         }
@@ -311,37 +371,73 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
     let lifetime = |set: &SetKey| -> Ttl {
         set_ttl
             .get(set)
+            .or_else(|| stated_in_replaced.get(set))
             .or_else(|| before.sets.get(set).map(|(_, ttl)| ttl))
             .or_else(|| stated.get(set))
             .copied()
             .unwrap_or_else(|| lifetimes.of(set.1))
     };
     for line in ranked.iter().filter(|line| line.list() == EditList::Add) {
-        if let Some(ttl) = given(*line)
-            && ttl != lifetime(&set_of(edit, *line))
+        if let (Some(ttl), Some(set)) = (given(*line), set_of(edit, *line))
+            && ttl != lifetime(&set)
         {
             return Err(EditRefusal::LifetimeDiffers { line: *line });
         }
     }
 
-    // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
-    // serves and that the request does not remove or turn off (ADR-095 Decision 3). Two lines of
-    // the request that replace each other are refused alone (ADR-158).
+    // What leaves the zone or goes off: the removals and the turns off that act, and the records
+    // that a replace takes.
     let gone: HashSet<RecordKey> = acts
         .iter()
         .filter(|(line, acting)| {
             **acting && matches!(line.list(), EditList::Remove | EditList::TurnOff)
         })
         .filter_map(|(line, _)| key(*line))
+        .chain(taken_keys.iter().cloned())
         .collect();
+
+    // The retime of a replaced set whose served record stays, at another lifetime than the zone
+    // served it with, where no set_ttl item names it (decision 479). Then each outcome of a
+    // replace: it acts where it takes a record or retimes its set.
+    let mut retimed: HashSet<EditLine> = HashSet::new();
+    for (set, line) in &replaced {
+        let Some((_, served)) = before.sets.get(set) else {
+            continue;
+        };
+        let stays = || {
+            before
+                .records
+                .get(set)
+                .into_iter()
+                .flatten()
+                .any(|record| !gone.contains(&record_key(record)))
+        };
+        if !set_ttl.contains_key(set) && lifetime(set) != *served && stays() {
+            retimed.insert(*line);
+        }
+    }
+    for line in ranked
+        .iter()
+        .filter(|line| line.list() == EditList::Replace)
+    {
+        let takes = taken.iter().any(|(taker, _)| taker == line);
+        acts.insert(*line, takes || retimed.contains(line));
+    }
+
+    // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
+    // serves and that the request does not remove, turn off or take by a replace (ADR-095
+    // Decision 3). Two lines of the request that replace each other are refused alone (ADR-158).
     for line in ranked.iter().filter(|line| {
         matches!(line.list(), EditList::Add | EditList::TurnOn) && acts.get(*line) == Some(&true)
     }) {
-        let Some(item) = edit.item(*line) else {
+        let Some(item) = edit
+            .item(*line)
+            .filter(|item| replaces_at_its_name(item.record_type()))
+        else {
             continue;
         };
         let record = item.record(Ttl::ZERO);
-        let Some(held) = before.replaceable.get(&set_of(edit, *line)) else {
+        let Some(held) = set_of(edit, *line).and_then(|set| before.records.get(&set)) else {
             continue;
         };
         if held
@@ -357,7 +453,7 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
     if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
         return Err(EditRefusal::LastApexNs);
     }
-    if !keeps_untimed_apex_ns(zone, edit, &before, &acts) {
+    if !keeps_untimed_apex_ns(zone, edit, &before, &acts, &taken_keys) {
         return Err(EditRefusal::ApexNsExpiry);
     }
 
@@ -366,23 +462,58 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         if acts.get(&line) != Some(&true) {
             continue;
         }
-        let act = match (line.list(), edit.item(line)) {
-            (EditList::Add, Some(item)) => Act::Add(item.record(lifetime(&set_of(edit, line)))),
-            (EditList::TurnOn, Some(item)) => {
-                Act::TurnOn(item.clone(), lifetime(&set_of(edit, line)))
-            }
-            (EditList::Remove, Some(item)) => Act::Remove(item.clone()),
-            (EditList::TurnOff, Some(item)) => Act::TurnOff(item.clone()),
-            _ => {
-                let item = &edit.lists().set_ttl[line.index()];
-                Act::SetTtl(item.owner.clone(), item.rtype, item.ttl)
-            }
+        let octets = || {
+            edit.octets(line.list())
+                .get(line.index())
+                .cloned()
+                .unwrap_or_default()
         };
-        steps.push(Step {
-            line,
-            octets: edit.octets(line.list())[line.index()].clone(),
-            act,
-        });
+        let set = set_of(edit, line);
+        match (line.list(), edit.item(line), set) {
+            (EditList::Add, Some(item), Some(set)) => steps.push(Step {
+                line,
+                octets: octets(),
+                act: Act::Add(item.record(lifetime(&set))),
+            }),
+            (EditList::TurnOn, Some(item), Some(set)) => steps.push(Step {
+                line,
+                octets: octets(),
+                act: Act::TurnOn(item.clone(), lifetime(&set)),
+            }),
+            (EditList::Remove, Some(item), _) => steps.push(Step {
+                line,
+                octets: octets(),
+                act: Act::Remove(item.clone()),
+            }),
+            (EditList::TurnOff, Some(item), _) => steps.push(Step {
+                line,
+                octets: octets(),
+                act: Act::TurnOff(item.clone()),
+            }),
+            (EditList::SetTtl | EditList::Replace, _, Some(set)) => {
+                let Some((owner, rtype)) = named(edit, line) else {
+                    continue;
+                };
+                // Each record that a replace takes is a removal of step 2, its octets those of the
+                // record as a removal writes it, which no line names, so the order stays total.
+                for (_, record) in taken.iter().filter(|(taker, _)| *taker == line) {
+                    let item = Item::new(record.name.clone(), record.rdata.clone());
+                    steps.push(Step {
+                        line,
+                        octets: record_octets(&item, None),
+                        act: Act::Remove(item),
+                    });
+                }
+                if line.list() == EditList::SetTtl || retimed.contains(&line) {
+                    steps.push(Step {
+                        line,
+                        octets: octets(),
+                        act: Act::SetTtl(owner.clone(), rtype, lifetime(&set)),
+                    });
+                }
+            }
+            _ => {}
+        }
     }
     let outcomes = Outcomes(
         edit.each()

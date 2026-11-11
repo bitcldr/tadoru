@@ -5,8 +5,8 @@ use std::time::SystemTime;
 use dns_proto::{Name, RData, Record, RecordType, Ttl};
 
 use super::{
-    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Sent,
-    SetTtl,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Replace,
+    Sent, SetTtl,
 };
 use crate::journal::Transaction;
 use crate::testing::{Draw, drawn_zone_with_aliases, sets_in_order};
@@ -53,8 +53,10 @@ fn record(line: &str) -> Record<'static> {
 /// read from the request and the zone before alone (ADR-095 Decision 3, ADR-334 point 9): the
 /// `set_ttl` item of the set, else the lifetime that `before` serves it with, else the lifetime
 /// that an add of the set states, else 600 for an NS set and 300 for any other. A set that a turn
-/// on names is passed over, because the `;off` line gives its lifetime. The answer counts the NS
-/// sets checked by the rule that gave each: `set_ttl`, served, stated, and the lifetime of NS.
+/// on names is passed over, because the `;off` line gives its lifetime. A replaced set takes the
+/// lifetime that an add states before the lifetime served, and a turn on states none there
+/// (ADR-334 point 8). The answer counts the NS sets checked by the rule that gave each:
+/// `set_ttl`, served, stated, and the lifetime of NS.
 fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [usize; 4] {
     let mut counted = [0; 4];
     let same = |record: &Record<'_>, owner: &Name<'_>, rtype: RecordType| {
@@ -78,7 +80,14 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [us
                 .eq_ignore_ascii_case(&owner.to_string())
                 && line.item.record_type() == rtype
         });
-        if set.is_empty() || turned_on {
+        let replaced = lists.replace.iter().any(|item| {
+            item.rtype == rtype
+                && item
+                    .owner
+                    .to_string()
+                    .eq_ignore_ascii_case(&owner.to_string())
+        });
+        if set.is_empty() || (turned_on && !replaced) {
             continue;
         }
         let named = lists.set_ttl.iter().find(|item| {
@@ -104,6 +113,7 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [us
             .find_map(|other| other.item.lifetime);
         let (rule, wanted) = match (named, served, stated) {
             (Some(item), _, _) => (0, item.ttl.seconds()),
+            (None, _, Some(ttl)) if replaced => (2, ttl.seconds()),
             (None, Some(record), _) => (1, record.ttl.seconds()),
             (None, None, Some(ttl)) => (2, ttl.seconds()),
             (None, None, None) if rtype == RecordType::NS => (3, 600),
@@ -118,6 +128,81 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) -> [us
         );
     }
     counted
+}
+
+/// Each replaced set of `lists`, applied: the zone after serves exactly the records that the adds
+/// and the turns on of the set name, and holds off the records of the set that `before` held off,
+/// less those that a removal or a turn on names, with those that a turn off names (ADR-334 point
+/// 8). By identity, from the request and the zone before alone.
+fn check_replaced(before: &Zone, lists: &Lists, after: &Zone, seed: u64) {
+    let of = |owner: &Name<'_>, rtype: RecordType, record: &Record<'_>| {
+        record.record_type() == rtype
+            && record
+                .name
+                .to_string()
+                .eq_ignore_ascii_case(&owner.to_string())
+    };
+    for item in &lists.replace {
+        let in_set = |line: &Item| {
+            line.record_type() == item.rtype
+                && line
+                    .owner()
+                    .to_string()
+                    .eq_ignore_ascii_case(&item.owner.to_string())
+        };
+        let mut wanted: Vec<crate::RecordKey> = lists
+            .add
+            .iter()
+            .map(|sent| &sent.item.item)
+            .chain(lists.turn_on.iter().map(|sent| &sent.item))
+            .filter(|line| in_set(line))
+            .map(Item::key)
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        let mut served: Vec<crate::RecordKey> = after
+            .holds()
+            .filter(|record| of(&item.owner, item.rtype, record))
+            .map(crate::record_key)
+            .collect();
+        served.sort();
+        assert_eq!(
+            served, wanted,
+            "seed {seed}: the replaced set {}",
+            item.owner
+        );
+        let named = |list: &[Sent<Item>], key: &crate::RecordKey| {
+            list.iter().any(|sent| sent.item.key() == *key)
+        };
+        let mut off: Vec<crate::RecordKey> = before
+            .turned_off()
+            .iter()
+            .filter(|record| of(&item.owner, item.rtype, record))
+            .map(crate::record_key)
+            .filter(|key| !named(&lists.remove, key) && !named(&lists.turn_on, key))
+            .chain(
+                lists
+                    .turn_off
+                    .iter()
+                    .filter(|sent| in_set(&sent.item))
+                    .map(|sent| sent.item.key()),
+            )
+            .collect();
+        off.sort();
+        off.dedup();
+        let mut held_off: Vec<crate::RecordKey> = after
+            .turned_off()
+            .iter()
+            .filter(|record| of(&item.owner, item.rtype, record))
+            .map(crate::record_key)
+            .collect();
+        held_off.sort();
+        assert_eq!(
+            held_off, off,
+            "seed {seed}: the records off of {}",
+            item.owner
+        );
+    }
 }
 
 fn item_of(record: &Record<'static>) -> Item {
@@ -194,6 +279,32 @@ fn drawn_lists(draw: &mut Draw, zone: &Zone) -> Lists {
             }),
         }
     }
+    // A replace of the set of a line, of a served record, or now and then of the NS set of the
+    // apex, in about a third of the requests (ADR-334 point 8).
+    if draw.below(3) == 0 {
+        let apex = zone.apex().clone();
+        let named: Vec<(Name<'static>, RecordType)> = lists
+            .add
+            .iter()
+            .map(|sent| &sent.item.item)
+            .chain(lists.turn_on.iter().map(|sent| &sent.item))
+            .chain(lists.remove.iter().map(|sent| &sent.item))
+            .map(|item| (item.owner().clone(), item.record_type()))
+            .chain(
+                served
+                    .iter()
+                    .map(|record| (record.name.clone(), record.record_type())),
+            )
+            .chain((draw.below(4) == 0).then_some((apex, RecordType::NS)))
+            .collect();
+        if named.is_empty() {
+            return lists;
+        }
+        for _ in 0..=draw.below(2) {
+            let (owner, rtype) = named[draw.below(named.len())].clone();
+            lists.replace.push(Replace { owner, rtype });
+        }
+    }
     lists
 }
 
@@ -212,6 +323,7 @@ fn shuffled(draw: &mut Draw, lists: &Lists) -> Lists {
         turn_off: shuffle(draw, &lists.turn_off),
         turn_on: shuffle(draw, &lists.turn_on),
         set_ttl: shuffle(draw, &lists.set_ttl),
+        replace: shuffle(draw, &lists.replace),
     }
 }
 
@@ -318,7 +430,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
     )
 }
 
-/// A drawn request, over 800 seeds, gives one result in four orders: the same refusal naming the same line, or the
+/// A drawn request, over 1,200 seeds, gives one result in four orders: the same refusal naming the same line, or the
 /// same change, zone and outcome of each line. Where it changes nothing, every outcome is in
 /// effect and the serial stays; where it changes the zone, the change is not empty, the serial
 /// moves once, the replay of the change gives the zone after, and the same request again on the
@@ -327,7 +439,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
 fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     let (mut applied_count, mut unchanged_count, mut refused_count) = (0, 0, 0);
     let mut ns_sets = [0; 4];
-    for seed in 1..=800u64 {
+    for seed in 1..=1200u64 {
         let mut draw = Draw(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
         // An ANAME, which no line of a request touches, and which the change and its replay keep,
         // and two records with a time, which a request can touch (ADR-156).
@@ -370,6 +482,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 assert_eq!(outcomes.lines().len(), edit.len());
                 assert!(!outcomes.unchanged() && !applied.change.is_empty());
                 let counted = check_lifetimes(&before, &lists, &applied.zone, seed);
+                check_replaced(&before, &lists, &applied.zone, seed);
                 for (sum, count) in ns_sets.iter_mut().zip(counted) {
                     *sum += count;
                 }
@@ -455,6 +568,27 @@ fn left_untimed(timed: &Zone, lists: &Lists) -> bool {
         .filter(|record| record.name == *apex && record.record_type() == RecordType::NS)
         .map(crate::record_key)
         .collect();
+    // A replace of the NS set of the apex keeps only the records that a record line names.
+    if lists
+        .replace
+        .iter()
+        .any(|item| item.owner == *apex && item.rtype == RecordType::NS)
+    {
+        let named: std::collections::HashSet<crate::RecordKey> = lists
+            .add
+            .iter()
+            .map(|sent| sent.item.item.key())
+            .chain(
+                lists
+                    .remove
+                    .iter()
+                    .chain(&lists.turn_off)
+                    .chain(&lists.turn_on)
+                    .map(|sent| sent.item.key()),
+            )
+            .collect();
+        left.retain(|key| named.contains(key));
+    }
     for sent in lists.remove.iter().chain(&lists.turn_off) {
         left.remove(&sent.item.key());
     }
@@ -616,6 +750,37 @@ fn seeds_for_the_zone_edit_target() {
             "acut IN NS ns1.example.net.\ntcut 7200 IN NS ns1.example.net.\n",
             "applied",
         ),
+        // A replace, led by `p`, of the set of the owner and the type of its record (ADR-334
+        // point 8): one that takes a record, one in effect, one that retimes a set whose records
+        // stay, one of the NS set of the apex, one of a set held off alone, one of a CNAME, and one
+        // that leaves the apex with no NS.
+        (
+            "replace-takes",
+            "awww IN A 192.0.2.11\npwww IN A 192.0.2.10\n",
+            "applied",
+        ),
+        (
+            "replace-in-effect",
+            "awww IN A 192.0.2.10\npwww IN A 192.0.2.10\n",
+            "unchanged",
+        ),
+        (
+            "replace-retimes",
+            "Awww 60 IN A 192.0.2.10\npwww IN A 192.0.2.10\n",
+            "applied",
+        ),
+        (
+            "replace-apex-ns",
+            "a@ IN NS ns2.example.net.\np@ IN NS ns\n",
+            "applied",
+        ),
+        ("replace-off", "pnas IN A 192.0.2.5\n", "unchanged"),
+        (
+            "replace-cname",
+            "aalias IN CNAME ns\npalias IN CNAME www\n",
+            "applied",
+        ),
+        ("replace-last-ns", "p@ IN NS ns\n", "last-apex-ns"),
     ];
     // A zone with `record_expiry`, as the target reads a text with the line `;record_expiry`: its
     // NS `ns` and the NS `ns3` turned off have an expiry time, so `ns2` is the last NS of the
@@ -650,6 +815,12 @@ fn seeds_for_the_zone_edit_target() {
             "expiry-cname-kept-ns",
             "ans IN CNAME ns2\n",
             "cname-beside-data",
+        ),
+        // A replace of the NS set of the apex that keeps only the NS with a time.
+        (
+            "expiry-replace",
+            "a@ IN NS ns\np@ IN NS ns\n",
+            "apex-ns-expiry",
         ),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_edit");
@@ -691,6 +862,10 @@ fn seeds_for_the_zone_edit_target() {
                 "r" => lists.remove.push(Sent { item, text }),
                 "f" => lists.turn_off.push(Sent { item, text }),
                 "n" => lists.turn_on.push(Sent { item, text }),
+                "p" => lists.replace.push(Replace {
+                    owner: record.name.clone(),
+                    rtype: record.record_type(),
+                }),
                 _ => lists.set_ttl.push(SetTtl {
                     owner: record.name.clone(),
                     rtype: record.record_type(),

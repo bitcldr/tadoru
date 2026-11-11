@@ -333,7 +333,8 @@ no line of `add`, `remove`, `turn_off` or `turn_on` of the request names it. So 
 of the same set is "Replace the records" of the console. A `replace` with no add of its set removes
 the served records of the set.
 
-- A replace is in effect where the set holds no such record, and acts otherwise.
+- A replace acts where the set holds such a record, or where the request gives the set another
+  lifetime while a served record of it stays (decision 479). It is in effect otherwise.
 - The records of the set that the zone holds off stay off. An operator turned them off on purpose,
   and only `remove` deletes one.
 - The lifetime of a replaced set, as the request leaves it, is the first of these that gives one:
@@ -342,10 +343,14 @@ the served records of the set.
   3. the lifetime that the zone served the set with
   4. the default lifetime of an add (below, "The lifetime of an NS set")
 
-  So in a replaced set, an add with a lifetime sets the lifetime of the set. In a set that no
-  replace names, the rules of ADR-095 Decision 3 stand, and such an add is `lifetime-differs`.
+  So in a replaced set, an add with a lifetime sets the lifetime of the set. A turn on states no
+  lifetime there, and comes on at the lifetime of the set. In a set that no replace names, the
+  rules of ADR-095 Decision 3 stand, and such an add is `lifetime-differs`.
 - The engine takes the removals of a replace with the other removals, in step 2 of ADR-095
-  Decision 3.
+  Decision 3. Take a replaced set that no `set_ttl` item names, with a served record that stays.
+  Where the request gives it another lifetime than the zone served it with, the replace retimes it
+  in step 5, beside the `set_ttl` items. The add of a record that the zone serves stays in effect,
+  and the replace acts (decision 479).
 - Refusals: a set named twice in `replace` is `named-twice`. A replace of the type SOA is `soa`, of
   ANAME is `aname`, and of a type that a signer makes is `signer-type`. `last-apex-ns`,
   `apex-ns-expiry` and `replaces-record` hold as for any removal and add.
@@ -1056,11 +1061,33 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       a line `;record_expiry`.
 - [ ] 12. `zone`: `zone::Edit` gains `replace` and `notes`, with the rules of "The record change
       gains `replace` and `notes`": the planner, the lifetime of a replaced set, the order of the
-      steps and each refusal. The fuzz target `zone_edit` covers both lists. Tests:
-      - a replace that acts, and one in effect
-      - a replaced set with records turned off
-      - each level of the lifetime of a replaced set
-      - each refusal with its index, and a note on a record that the same request adds
+      steps and each refusal. The fuzz target `zone_edit` covers both lists. In two commits (the
+      plan pass of task 12):
+      - [x] 12a. `replace`. Tests:
+            - a replace that acts, and one in effect
+            - a replaced set with records turned off
+            - each level of the lifetime of a replaced set, and a turn on that states none there
+            - each refusal of a replace with its index
+
+            What it built: `EditList::Replace`, `zone::Replace` and `Lists::replace`.
+            `EditList::ALL` holds every list in the order of fingerprint v4, and `EditList::V3` the
+            five of v3, which `config` hashes. The request alone refuses a replace of a SOA, of a
+            type that a signer makes or of a type that no zone holds. It refuses one set twice in
+            `replace`, and the sets of `set_ttl` are apart. The text of a replace item is `<owner>
+            <TYPE>`. Its octets are its owner in lowercase wire form, then its type as a `u16`
+            little-endian. After the table of the lists, the planner takes each served record of a
+            replaced set that no record line names. The rules `absent` of `set_ttl`,
+            `replaces-record`, `last-apex-ns` and `apex-ns-expiry` count those records. The retime
+            of decision 479 is an `Act::SetTtl` of step 5. `config` and `api` name no list `replace`
+            yet: `record_list` and `RecordList::of` give `None` for it until tasks 13 and 14, so a
+            request of today keeps its fingerprint, its answer and its row. The fuzz target
+            `zone_edit` reads a replace from the tag `p`. It holds each replaced set to the records
+            that its adds and its turns on name.
+      - [ ] 12b. `notes`. Tests:
+            - a note on a record that the same request adds, and on one that it turns off
+            - each refusal of a note with its index, `apex-ns-expiry` that a note causes included
+            - an expiry time that a note keeps in the past, against another time in the past, on a
+              served record and on one turned off
 - [ ] 13. `state`: the migration of `record_changes` (reviews ZE-A-004, ZE-C-001 and ZE-C-002).
       SQLite changes no `CHECK` in place, so the migration builds the table again in one
       transaction. It takes the next free number. No table names `record_changes` by a foreign key,

@@ -161,14 +161,18 @@ pub enum RecordList {
     SetTtl,
 }
 
-impl From<zone::EditList> for RecordList {
-    fn from(list: zone::EditList) -> Self {
+impl RecordList {
+    /// The list of the body of `list`, or `None` for a list that the route does not take yet:
+    /// `replace` comes in task 14 of `11-console-parity/01-zone-editing.md`, so no refusal names it
+    /// before that.
+    pub fn of(list: zone::EditList) -> Option<Self> {
         match list {
-            zone::EditList::Add => Self::Add,
-            zone::EditList::Remove => Self::Remove,
-            zone::EditList::TurnOff => Self::TurnOff,
-            zone::EditList::TurnOn => Self::TurnOn,
-            zone::EditList::SetTtl => Self::SetTtl,
+            zone::EditList::Add => Some(Self::Add),
+            zone::EditList::Remove => Some(Self::Remove),
+            zone::EditList::TurnOff => Some(Self::TurnOff),
+            zone::EditList::TurnOn => Some(Self::TurnOn),
+            zone::EditList::SetTtl => Some(Self::SetTtl),
+            zone::EditList::Replace => None,
         }
     }
 }
@@ -517,7 +521,7 @@ impl RecordProblem {
     /// This problem, caused by line `index` of `list`, whose text was `excerpt`.
     pub fn with_line(self, list: zone::EditList, index: usize, excerpt: String) -> Self {
         Self {
-            list: Some(RecordList::from(list)),
+            list: RecordList::of(list),
             index: Some(index),
             excerpt: Some(excerpt),
             ..self

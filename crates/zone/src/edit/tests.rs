@@ -174,8 +174,12 @@ fn a_soa_is_refused_in_every_list() {
         turn_off: vec![sent("b.example.com. IN A 192.0.2.3")],
         turn_on: vec![sent("c.example.com. IN A 192.0.2.4")],
         set_ttl: vec![set_ttl("d.example.com", RecordType::A, 60)],
+        replace: vec![Replace {
+            owner: name("e.example.com"),
+            rtype: RecordType::A,
+        }],
     };
-    assert_eq!(Edit::new(fine).unwrap().len(), 5);
+    assert_eq!(Edit::new(fine).unwrap().len(), 6);
 }
 
 #[test]
@@ -626,6 +630,99 @@ fn the_rules_of_one_line_run_in_their_order() {
         Edit::new(two),
         Err(RequestError::Soa {
             line: line(EditList::SetTtl, 1)
+        })
+    );
+}
+
+fn replace(owner: &str, rtype: RecordType) -> Replace {
+    Replace {
+        owner: name(owner),
+        rtype,
+    }
+}
+
+/// A replace item is its owner in lowercase wire form, then its type as a `u16` little-endian, and
+/// its text is `<owner> <TYPE>` as sent (ADR-334 point 8). Break: write the type big-endian.
+#[test]
+fn a_replace_item_has_the_octets_of_v4_and_its_text() {
+    let lists = Lists {
+        replace: vec![replace("WWW.Example.COM", RecordType::AAAA)],
+        ..Lists::default()
+    };
+    let edit = Edit::new(lists).unwrap();
+    let mut octets = b"\x03www\x07example\x03com\x00".to_vec();
+    octets.extend_from_slice(&[28, 0]);
+    assert_eq!(edit.octets(EditList::Replace), [octets]);
+    assert_eq!(
+        edit.text(line(EditList::Replace, 0)).as_deref(),
+        Some("WWW.Example.COM. AAAA")
+    );
+    assert_eq!(
+        edit.each().collect::<Vec<_>>(),
+        [line(EditList::Replace, 0)]
+    );
+}
+
+/// The request alone refuses a replace of a SOA, of a type that a signer makes and of a type that
+/// no zone holds, and one set named twice in `replace`, whatever the case of its owner. A replace
+/// and a `set_ttl` item of one set stand together. Break: share one set of names across `set_ttl`
+/// and `replace`.
+#[test]
+fn the_request_alone_refuses_a_replace_as_any_line() {
+    let alone = |rtype| {
+        Edit::new(Lists {
+            replace: vec![replace("example.com", rtype)],
+            ..Lists::default()
+        })
+    };
+    let first = line(EditList::Replace, 0);
+    assert_eq!(
+        alone(RecordType::SOA),
+        Err(RequestError::Soa { line: first })
+    );
+    assert_eq!(
+        alone(RecordType::RRSIG),
+        Err(RequestError::SignerType { line: first })
+    );
+    assert_eq!(
+        alone(RecordType::OPT),
+        Err(RequestError::NotZoneData { line: first })
+    );
+    let twice = Lists {
+        replace: vec![
+            replace("www.example.com", RecordType::A),
+            replace("WWW.example.com", RecordType::A),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(twice),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::Replace, 1)
+        })
+    );
+    let both = Lists {
+        set_ttl: vec![set_ttl("www.example.com", RecordType::A, 60)],
+        replace: vec![
+            replace("www.example.com", RecordType::A),
+            replace("www.example.com", RecordType::AAAA),
+        ],
+        ..Lists::default()
+    };
+    assert_eq!(Edit::new(both).map(|edit| edit.len()), Ok(3));
+    // The items of `replace` count toward the 1,000 of a request.
+    let many = Lists {
+        add: (0..1000)
+            .map(|at| add(&format!("h{at}.example.com. IN A 192.0.2.1"), None))
+            .collect(),
+        replace: vec![replace("www.example.com", RecordType::A)],
+        ..Lists::default()
+    };
+    assert_eq!(
+        Edit::new(many),
+        Err(RequestError::TooManyLines {
+            lines: 1001,
+            limit: MAX_UPDATE_RECORDS
         })
     );
 }

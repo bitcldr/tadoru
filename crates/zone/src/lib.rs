@@ -74,8 +74,8 @@ pub use document::{Document, Rewrite};
 pub use document::{MarksSeen, entries_for_fuzzing, marks_for_fuzzing};
 pub use edit::{
     Add, AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Edited, Item, Lists,
-    MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, RequestError, Sent,
-    SetTtl,
+    MAX_CHANGE_OCTETS, MAX_CHANGE_RECORDS, NotEditable, Outcome, Outcomes, Replace, RequestError,
+    Sent, SetTtl,
 };
 pub use expire::{Kept, NotSwept, Sweep, SweepOutcome};
 pub use learned_stub::{

@@ -8,6 +8,7 @@ use crate::journal::Transaction;
 use crate::update::{Identity, identity};
 
 mod apex_ns;
+mod replace;
 
 const ZONE: &str = "$TTL 300
 @ IN SOA ns admin 1 3600 600 604800 300
@@ -316,6 +317,7 @@ fn each_line_acts_or_is_in_effect_by_the_zone_before() {
         turn_on: vec![sent(item("m", 21)), sent(item("ns", 1))],
         // In effect (the same lifetime), acts (another).
         set_ttl: vec![set_ttl("ns2", 300), set_ttl("www", 60)],
+        replace: Vec::new(),
     };
     let (after, outcomes_of) = applied(lists, 3600);
     use EditList::{Add as A, Remove as R, SetTtl as S, TurnOff as F, TurnOn as N};
