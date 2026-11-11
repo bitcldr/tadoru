@@ -1313,7 +1313,7 @@ top. The estimate of each is in brackets.
       - a write broken in the middle: the waiting queries fail, and the next query reconnects
       - an idle connection closed, and a connection that the server closed, opened again
       - a DoT and a `tcp://` connection to one address: two keys [about 400]
-- [ ] 15. `resolver`: the QUIC endpoint opens each connection with the client configuration of its
+- [x] 15. `resolver`: the QUIC endpoint opens each connection with the client configuration of its
       protocol, so DoQ and a second protocol share it. No change of behavior. Tests: the tests of
       DoQ pass, and one endpoint holds one socket of the budget. [about 200]
 - [ ] 16. `core` and `config`: `h3://`, the form of the entry and `Encryption::Http3`, with no
@@ -1363,12 +1363,20 @@ top. The estimate of each is in brackets.
 - [ ] 21. `resolver` and `tadoru`: the DNS client of feature 03 takes `tcp://` and `h3://` as forms
       of its target, and `tcp` and `h3` as transports. `manual/dns-client.md` and `manual/cli.md`.
       Tests: a query over each, and `tadoru dig --transport h3`. [about 250]
+- [ ] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
+      alert 51 (`decrypt_error`) is a failure of the certificate, not of the handshake. rustls sends
+      that alert where a root has the name of the issuer but did not sign the certificate
+      (`BadSignature`), and `CERTIFICATE_ALERTS` of `quic.rs` leaves it out, so the attempt reads
+      `handshake`. Find which other refusals of the client send alert 51 before the change. Test: a
+      server whose certificate names the issuer of a root that did not sign it fails with
+      `certificate`. [about 40]
 
 Notes for Zeus:
 
-- 21 tasks: 2 of docs, 19 of code and tests. Of high risk: 2 (an ADR), 3 to 15, 17, 18 and 21. Each
+- 22 tasks: 2 of docs, 20 of code and tests. Of high risk: 2 (an ADR), 3 to 15, 17, 18 and 21. Each
   changes one of these: the queries that leave the server, the judgement of answers, the cache of
-  denials, the QUIC endpoint, or the option of a client's address. Of medium risk: 1, 16, 19 and 20.
+  denials, the QUIC endpoint, or the option of a client's address. Of medium risk: 1, 16, 19, 20
+  and 22.
 - Tasks land in groups where one adds a part and the next calls it: 4 and 5, then 7 and 8 turn the
   race on. 9 and 10, 11 to 13, and 15 to 17 follow the same pattern.
 - Task 14 reads entries through the reader that `03-dns-client.md` task 3 moves into `core`. Where

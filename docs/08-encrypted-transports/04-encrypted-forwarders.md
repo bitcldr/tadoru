@@ -626,18 +626,18 @@ driver and each connection state keep an `Arc` of the socket. A dropped `Endpoin
 wakes the driver, and `wait_idle` waits for an empty connection table, not for the socket. So no
 step of the `Endpoint` API proves that the socket closed.
 
-So the permit rides on the socket itself. `doq.rs` wraps the bound `std::net::UdpSocket` in
+So the permit rides on the socket itself. `quic.rs` wraps the bound `std::net::UdpSocket` in
 `BudgetSocket`, which holds the permit and implements `quinn::AsyncUdpSocket`. The endpoint comes
 from `Endpoint::new_with_abstract_socket` with that wrapper. The drop of `BudgetSocket` closes the
 inner socket first and then drops the permit. So the permit goes back only after the last clone of
 the socket is gone, whoever held it. The use of `new_with_abstract_socket` and `AsyncUdpSocket` is
 also the review's reading of `quinn` 0.11.9, and the task holds it with a test.
 
-The retire task calls `close`, awaits `Endpoint::wait_idle`, and drops its `Endpoint` handle. The
-pool keeps no `Connection` or stream handle of a retired endpoint past its last query. `wait_idle`
-lasts the draining period of each connection, three probe timeouts (RFC 9000 section 10.2). With a
-budget of one, a new DoQ connection fails with `NoSocketsLeft` for one attempt deadline plus that
-period at most. The new endpoint binds once the permit is free.
+The retire task awaits `Endpoint::wait_idle`, then calls `close`, and drops its `Endpoint`
+handle. The pool keeps no `Connection` or stream handle of a retired endpoint past its last query.
+`wait_idle` lasts the draining period of each connection, three probe timeouts (RFC 9000 section
+10.2). With a budget of one, a new DoQ connection fails with `NoSocketsLeft` for one attempt
+deadline plus that period at most. The new endpoint binds once the permit is free.
 
 `Resolution::resolve` stops at `NoSocketsLeft` today, because each attempt needed a socket of its
 own. With the pool, that is no longer true: another upstream can have an open connection that

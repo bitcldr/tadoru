@@ -1,6 +1,7 @@
 //! DNS over QUIC to an upstream (RFC 9250): one QUIC connection per key, and one stream per query.
 //!
-//! One `quinn` endpoint per address family serves every DoQ upstream. A query opens a
+//! The QUIC endpoint of each address family (`quic.rs`) serves every DoQ upstream, and each DoQ
+//! connection opens on it with the client config of DoQ. A query opens a
 //! bidirectional stream, writes the length and the message with ID 0, and ends the stream with
 //! FIN. The answer is the whole stream: one length-prefixed message and then FIN, with nothing
 //! after it. Anything else is a protocol error, which closes the connection with
@@ -12,28 +13,24 @@
 //! with the same checks that a TCP answer passes.
 
 use std::net::SocketAddr;
-use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll};
 
 use dns_proto::ProtoError;
 use metrics::counter;
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{
-    AsyncUdpSocket, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
-    ReadToEndError, RecvStream, Runtime, SendStream, TokioRuntime, TransportConfig, UdpPoller,
-    VarInt,
+    ClientConfig, Connection, ReadToEndError, RecvStream, SendStream, TransportConfig, VarInt,
 };
 use rustls::pki_types::ServerName;
 use tokio::time::Instant;
 
 use crate::UpstreamError;
 use crate::allowance::BoundStep;
-use crate::budget::{Permit, SocketBudget};
+use crate::budget::SocketBudget;
 use crate::client::{SendPermit, Sends};
-use crate::client::{bind_ephemeral, socket_error};
 use crate::connections::{IDLE_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
+use crate::quic::Endpoints;
 use crate::telemetry::UPSTREAM_HANDSHAKES;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
@@ -46,129 +43,13 @@ const DOQ_REQUEST_CANCELLED: VarInt = VarInt::from_u32(0x3);
 /// The largest stream an answer can be: the length field and the largest DNS message.
 const MOST_STREAM: usize = 2 + 65535;
 
-/// The TLS alerts that a refused certificate raises: bad, unsupported, revoked, expired or unknown
-/// certificate, and unknown CA. quinn reports the alert, not the error of rustls.
-const CERTIFICATE_ALERTS: [u8; 6] = [42, 43, 44, 45, 46, 48];
-
 /// DNS over QUIC to every upstream: the QUIC client, the endpoint of each address family, and the
 /// pool of the connections.
 #[derive(Clone)]
 pub(crate) struct Doq {
     client: ClientConfig,
-    endpoints: Arc<Mutex<Endpoints>>,
+    endpoints: Endpoints,
     pool: Pool<DoqConnection>,
-}
-
-/// The endpoint of each address family, made by the first connection of the family.
-#[derive(Default)]
-struct Endpoints {
-    v4: Option<Endpoint>,
-    v6: Option<Endpoint>,
-}
-
-impl Endpoints {
-    fn of(&mut self, target: SocketAddr) -> &mut Option<Endpoint> {
-        match target {
-            SocketAddr::V4(_) => &mut self.v4,
-            SocketAddr::V6(_) => &mut self.v6,
-        }
-    }
-}
-
-/// The UDP socket of an endpoint, with the place in the socket budget that it holds.
-///
-/// quinn keeps the socket in the endpoint driver and in the state of each connection, so no step
-/// of the `Endpoint` API proves that the socket closed. The permit rides on the socket instead:
-/// it goes back when the last handle of this wrapper drops, whoever held it. Each poller that
-/// quinn asks for holds a handle too. The socket is the first field, so it closes before the
-/// permit goes back.
-#[derive(Debug)]
-pub(crate) struct BudgetSocket {
-    socket: Arc<dyn AsyncUdpSocket>,
-    _permit: Permit,
-}
-
-impl BudgetSocket {
-    /// Wrap `socket`, which holds `permit`, for quinn on tokio.
-    pub(crate) fn new(socket: std::net::UdpSocket, permit: Permit) -> std::io::Result<Self> {
-        Ok(Self {
-            socket: TokioRuntime.wrap_udp_socket(socket)?,
-            _permit: permit,
-        })
-    }
-}
-
-impl AsyncUdpSocket for BudgetSocket {
-    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        let inner = Arc::clone(&self.socket).create_io_poller();
-        Box::pin(Polling {
-            inner,
-            _socket: self,
-        })
-    }
-
-    fn try_send(&self, transmit: &quinn::udp::Transmit<'_>) -> std::io::Result<()> {
-        self.socket.try_send(transmit)
-    }
-
-    fn poll_recv(
-        &self,
-        context: &mut Context<'_>,
-        buffers: &mut [std::io::IoSliceMut<'_>],
-        meta: &mut [quinn::udp::RecvMeta],
-    ) -> Poll<std::io::Result<usize>> {
-        self.socket.poll_recv(context, buffers, meta)
-    }
-
-    fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        self.socket.local_addr()
-    }
-
-    fn max_transmit_segments(&self) -> usize {
-        self.socket.max_transmit_segments()
-    }
-
-    fn max_receive_segments(&self) -> usize {
-        self.socket.max_receive_segments()
-    }
-
-    fn may_fragment(&self) -> bool {
-        self.socket.may_fragment()
-    }
-}
-
-/// A poller of the inner socket that keeps the [`BudgetSocket`] alive while it exists. The inner
-/// poller is the first field, so its handle of the socket drops before the wrapper can return the
-/// place.
-#[derive(Debug)]
-struct Polling {
-    inner: Pin<Box<dyn UdpPoller>>,
-    _socket: Arc<BudgetSocket>,
-}
-
-impl UdpPoller for Polling {
-    fn poll_writable(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        self.inner.as_mut().poll_writable(context)
-    }
-}
-
-/// Whether the socket of `endpoint` fits `rules`.
-fn fits(endpoint: &Endpoint, rules: &Outbound) -> bool {
-    endpoint.local_addr().is_ok_and(|local| rules.allows(local))
-}
-
-/// Wait until every connection of `endpoint` ended, close it, and drop it. A connection ends once
-/// the last query on it drops its handle, and then it drains for three probe timeouts (RFC 9000
-/// section 10.2). The socket closes once the last handle of it drops, which can come later, and
-/// its place in the budget comes back then.
-fn retire(endpoint: Endpoint) {
-    tokio::spawn(async move {
-        endpoint.wait_idle().await;
-        endpoint.close(VarInt::from_u32(0), b"");
-    });
 }
 
 impl Doq {
@@ -191,7 +72,7 @@ impl Doq {
         pool.sweep_every(SWEEP_EVERY);
         Self {
             client,
-            endpoints: Arc::default(),
+            endpoints: Endpoints::default(),
             pool,
         }
     }
@@ -202,19 +83,9 @@ impl Doq {
     /// query on it drops its handle. An endpoint that breaks them retires: it keeps its
     /// connections until they end, and the next connect of its family binds a new one.
     pub(crate) fn set_rules(&self, rules: Outbound) {
-        // The endpoints first, then the pool, the order of `endpoint`.
-        let mut guard = self.lock();
-        drop(self.pool.set_rules(rules.clone()));
-        let endpoints = &mut *guard;
-        for slot in [&mut endpoints.v4, &mut endpoints.v6] {
-            if slot
-                .as_ref()
-                .is_some_and(|endpoint| !fits(endpoint, &rules))
-                && let Some(old) = slot.take()
-            {
-                retire(old);
-            }
-        }
+        self.endpoints.set_rules(&rules, |rules| {
+            drop(self.pool.set_rules(rules.clone()));
+        });
     }
 
     /// Whether this and `other` share one pool of connections.
@@ -342,19 +213,10 @@ impl Doq {
         name: ServerName<'static>,
         budget: SocketBudget,
     ) -> Result<(DoqConnection, SocketAddr), UpstreamError> {
-        let endpoint = self.endpoint(target, &budget).await?;
-        let local = endpoint
-            .local_addr()
-            .map_err(|error| socket_error(target, error))?;
-        let connecting = endpoint
-            .connect_with(self.client.clone(), target, &name.to_str())
-            .map_err(|error| UpstreamError::Handshake {
-                address: target,
-                source: std::io::Error::other(error),
-            })?;
-        let connection = connecting
-            .await
-            .map_err(|error| connect_error(target, error))?;
+        let (connection, local) = self
+            .endpoints
+            .connect(&self.client, target, &name, &budget, &self.pool)
+            .await?;
         // quinn does not say whether the handshake resumed a session, so the label says so.
         counter!(
             UPSTREAM_HANDSHAKES,
@@ -370,95 +232,6 @@ impl Doq {
             },
             local,
         ))
-    }
-
-    /// The endpoint of the family of `target`, bound now where there is none yet, or where the
-    /// one there no longer fits the outbound rules of the pool. The connections of a replaced
-    /// endpoint keep it until they close. The drain of that endpoint is the task of a revision.
-    ///
-    /// The lock of the endpoints is taken before the lock of the pool, here and in
-    /// [`Self::set_rules`], so the rules read under it are the rules in force.
-    async fn endpoint(
-        &self,
-        target: SocketAddr,
-        budget: &SocketBudget,
-    ) -> Result<Endpoint, UpstreamError> {
-        {
-            let mut endpoints = self.lock();
-            let rules = self.pool.rules();
-            let slot = endpoints.of(target);
-            if let Some(endpoint) = slot.as_ref().filter(|endpoint| fits(endpoint, &rules)) {
-                return Ok(endpoint.clone());
-            }
-            // The endpoint there no longer fits the rules. It retires now, so its place in the
-            // budget comes back once its socket closed, and the new one can take it.
-            if let Some(old) = slot.take() {
-                retire(old);
-            }
-        }
-        // The socket of the endpoint holds this place in the budget.
-        let permit = budget.acquire()?;
-        let socket = bind_ephemeral(target, self.pool.rules().local())
-            .await?
-            .into_std()
-            .map_err(|error| socket_error(target, error))?;
-        let socket =
-            BudgetSocket::new(socket, permit).map_err(|error| socket_error(target, error))?;
-        let made = Endpoint::new_with_abstract_socket(
-            EndpointConfig::default(),
-            None,
-            Arc::new(socket),
-            Arc::new(TokioRuntime),
-        )
-        .map_err(|error| socket_error(target, error))?;
-        let mut endpoints = self.lock();
-        // The rules now. A revision can have changed them while this socket was bound, and then
-        // the new endpoint is refused rather than kept.
-        let rules = self.pool.rules();
-        let slot = endpoints.of(target);
-        // Two connects of one family can bind at once. The first to get here keeps its endpoint,
-        // and the other one closes with its socket.
-        if let Some(endpoint) = slot.as_ref().filter(|endpoint| fits(endpoint, &rules)) {
-            return Ok(endpoint.clone());
-        }
-        if !fits(&made, &rules) {
-            return Err(UpstreamError::ConnectionLost { address: target });
-        }
-        if let Some(old) = slot.take() {
-            retire(old);
-        }
-        Ok(slot.insert(made).clone())
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Endpoints> {
-        match self.endpoints.lock() {
-            Ok(endpoints) => endpoints,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-}
-
-/// The error of a failed QUIC handshake: `Certificate` where the TLS alert says this client
-/// refused the certificate, and `Handshake` for the rest.
-fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
-    if let ConnectionError::TransportError(transport) = &error {
-        let code = u64::from(transport.code);
-        let refused = code & !0xff == 0x100
-            && u8::try_from(code & 0xff).is_ok_and(|alert| CERTIFICATE_ALERTS.contains(&alert));
-        if refused {
-            let reason = rustls::OtherError(Arc::new(error.clone()));
-            return UpstreamError::Certificate {
-                address,
-                source: rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
-            };
-        }
-    }
-    if matches!(error, ConnectionError::TimedOut) {
-        return UpstreamError::TimedOut { address };
-    }
-    UpstreamError::Handshake {
-        address,
-        source: std::io::Error::other(error),
     }
 }
 
@@ -576,15 +349,19 @@ impl Drop for Stream {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     use quinn::crypto::rustls::QuicServerConfig;
+    use quinn::{AsyncUdpSocket, ConnectionError, Endpoint};
     use rustls::RootCertStore;
     use tokio::net::UdpSocket;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::budget::Permit;
+    use crate::quic::BudgetSocket;
 
     /// A count of its own for each query of a test, so no test spends from another's allowance.
     /// Leaked, because a query can outlive the statement that asked it, and a test is short.
@@ -608,6 +385,20 @@ pub(crate) mod tests {
     /// A server whose streams take `window` octets before the client has to wait, or the quinn
     /// default.
     pub(crate) async fn server(window: Option<u32>) -> Server {
+        server_offering(b"doq", window).await
+    }
+
+    /// A server like [`server`] that offers `alpn` alone.
+    pub(crate) async fn server_offering(alpn: &[u8], window: Option<u32>) -> Server {
+        server_storing(alpn, window, None).await
+    }
+
+    /// A server like [`server_offering`] that keeps its sessions in `sessions`, where it is given.
+    async fn server_storing(
+        alpn: &[u8],
+        window: Option<u32>,
+        sessions: Option<Arc<dyn rustls::server::StoresServerSessions>>,
+    ) -> Server {
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(vec![NAME.to_owned()]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();
@@ -623,7 +414,10 @@ pub(crate) mod tests {
                 rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
             )
             .unwrap();
-        tls.alpn_protocols = vec![b"doq".to_vec()];
+        tls.alpn_protocols = vec![alpn.to_vec()];
+        if let Some(sessions) = sessions {
+            tls.session_storage = sessions;
+        }
         let crypto = Arc::new(QuicServerConfig::try_from(Arc::new(tls)).unwrap());
         let mut transport = TransportConfig::default();
         transport.max_concurrent_bidi_streams(VarInt::from_u32(100));
@@ -773,7 +567,7 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let old = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        let old = doq.endpoints.v4().unwrap();
         first.close(VarInt::from_u32(0), b"");
 
         // The new rules leave out the port of the old endpoint.
@@ -792,7 +586,7 @@ pub(crate) mod tests {
             within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
                 .await;
         assert_eq!(answer.unwrap(), query(0));
-        let new = doq.lock().v4.as_ref().unwrap().local_addr().unwrap();
+        let new = doq.endpoints.v4().unwrap();
         assert_ne!(new.port(), old.port());
     }
 
@@ -827,7 +621,7 @@ pub(crate) mod tests {
             sources: Vec::new(),
         };
         doq.set_rules(rules);
-        assert!(doq.lock().v4.is_none(), "the endpoint did not retire");
+        assert!(doq.endpoints.v4().is_none(), "the endpoint did not retire");
         let asked = recv.read_to_end(MOST_STREAM).await.unwrap();
         send.write_all(&asked).await.unwrap();
         send.finish().unwrap();
@@ -859,7 +653,7 @@ pub(crate) mod tests {
 
     /// The local address of the endpoint of the IPv4 family.
     fn endpoint_address(doq: &Doq) -> SocketAddr {
-        doq.lock().v4.as_ref().unwrap().local_addr().unwrap()
+        doq.endpoints.v4().unwrap()
     }
 
     /// New rules that leave out the port of `old`.
@@ -924,7 +718,11 @@ pub(crate) mod tests {
         let _stream = within(connection.accept_bi()).await.unwrap();
 
         without_port_of(&doq, old);
-        let refused = doq.endpoint(address.socket(), &budget).await.unwrap_err();
+        let refused = doq
+            .endpoints
+            .endpoint(address.socket(), &budget, &doq.pool)
+            .await
+            .unwrap_err();
         assert_eq!(refused.label(), "no_sockets_left", "{refused}");
         let permit = freed(&budget).await;
         std::net::UdpSocket::bind(old).expect("the place came back before the socket closed");
@@ -970,7 +768,12 @@ pub(crate) mod tests {
         drop(pooled);
 
         without_port_of(&doq, old);
-        assert!(doq.endpoint(address.socket(), &budget).await.is_err());
+        assert!(
+            doq.endpoints
+                .endpoint(address.socket(), &budget, &doq.pool)
+                .await
+                .is_err()
+        );
         // Past the draining period of the closed connection, the clone still holds the socket.
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(
@@ -1252,5 +1055,448 @@ pub(crate) mod tests {
                 .await;
         assert_eq!(answer.unwrap(), query(0));
         assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+    }
+
+    /// The ALPN token that `connection` negotiated.
+    pub(crate) fn alpn_of(connection: &Connection) -> Vec<u8> {
+        let data = connection.handshake_data().unwrap();
+        let data = data
+            .downcast::<quinn::crypto::rustls::HandshakeData>()
+            .unwrap();
+        data.protocol.unwrap()
+    }
+
+    /// The handle of the open connection of `address` in the pool of `doq`.
+    async fn pooled(doq: &Doq, address: &UpstreamAddress) -> Connection {
+        let key = Key::of(UpstreamProtocol::Quic, address);
+        let pooled = doq
+            .pool
+            .get(&key, soon(), || async {
+                unreachable!("the connection is in the pool")
+            })
+            .await
+            .unwrap();
+        pooled.connection.connection.clone()
+    }
+
+    /// A DoQ connection negotiates the token `doq`.
+    #[tokio::test]
+    async fn a_doq_connection_negotiates_doq() {
+        let mut server = server(None).await;
+        let doq = doq(server.roots.clone());
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, connection) = within(async {
+            tokio::join!(
+                ask(&doq, address_of(server.socket), query(0), soon()),
+                serving
+            )
+        })
+        .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(alpn_of(&connection), b"doq");
+    }
+
+    /// A server that does not offer `doq` fails the handshake, and the client tries nothing else.
+    #[tokio::test]
+    async fn a_server_without_doq_fails_the_handshake() {
+        let server = server_offering(b"h3", None).await;
+        let doq = doq(server.roots.clone());
+        let error = within(ask(&doq, address_of(server.socket), query(0), soon()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.label(), "handshake", "{error}");
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// The client refuses a certificate that its roots do not hold, and a certificate for
+    /// another name.
+    #[tokio::test]
+    async fn a_certificate_that_the_client_cannot_trust_is_refused() {
+        let server = server(None).await;
+        // Roots with one certificate of another subject, so no root can have signed the one of
+        // the server.
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec![NAME.to_owned()]).unwrap();
+        let mut other = RootCertStore::empty();
+        other
+            .add(params.self_signed(&key).unwrap().der().clone())
+            .unwrap();
+        let error = within(ask(
+            &doq(other),
+            address_of(server.socket),
+            query(0),
+            soon(),
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(error.label(), "certificate", "unknown roots: {error}");
+
+        let elsewhere = Upstream::quic(
+            ServerName::try_from("other.example.test").unwrap(),
+            [server.socket],
+        );
+        let address = elsewhere.addresses()[0].clone();
+        let error = within(ask(&doq(server.roots.clone()), address, query(0), soon()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.label(), "certificate", "another name: {error}");
+    }
+
+    /// A verifier that counts the certificates it checks, and hands each to the WebPKI verifier.
+    #[derive(Debug)]
+    struct Counting {
+        inner: Arc<rustls::client::WebPkiServerVerifier>,
+        checked: AtomicUsize,
+    }
+
+    impl rustls::client::danger::ServerCertVerifier for Counting {
+        fn verify_server_cert(
+            &self,
+            end_entity: &rustls::pki_types::CertificateDer<'_>,
+            intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp_response: &[u8],
+            now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            self.checked.fetch_add(1, Ordering::SeqCst);
+            self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    /// The session cache of rustls, which says when a ticket arrives.
+    #[derive(Debug)]
+    struct Watched {
+        inner: rustls::client::ClientSessionMemoryCache,
+        ticket: tokio::sync::Notify,
+    }
+
+    impl rustls::client::ClientSessionStore for Watched {
+        fn set_kx_hint(&self, name: ServerName<'static>, group: rustls::NamedGroup) {
+            self.inner.set_kx_hint(name, group);
+        }
+
+        fn kx_hint(&self, name: &ServerName<'_>) -> Option<rustls::NamedGroup> {
+            self.inner.kx_hint(name)
+        }
+
+        fn set_tls12_session(
+            &self,
+            name: ServerName<'static>,
+            value: rustls::client::Tls12ClientSessionValue,
+        ) {
+            self.inner.set_tls12_session(name, value);
+        }
+
+        fn tls12_session(
+            &self,
+            name: &ServerName<'_>,
+        ) -> Option<rustls::client::Tls12ClientSessionValue> {
+            self.inner.tls12_session(name)
+        }
+
+        fn remove_tls12_session(&self, name: &ServerName<'static>) {
+            self.inner.remove_tls12_session(name);
+        }
+
+        fn insert_tls13_ticket(
+            &self,
+            name: ServerName<'static>,
+            value: rustls::client::Tls13ClientSessionValue,
+        ) {
+            self.inner.insert_tls13_ticket(name, value);
+            self.ticket.notify_one();
+        }
+
+        fn take_tls13_ticket(
+            &self,
+            name: &ServerName<'static>,
+        ) -> Option<rustls::client::Tls13ClientSessionValue> {
+            self.inner.take_tls13_ticket(name)
+        }
+    }
+
+    /// A DoQ client on `roots` as `TlsClients` builds it, with a [`Counting`] verifier and a
+    /// [`Watched`] session cache.
+    fn watched(roots: RootCertStore) -> (Doq, Arc<Counting>, Arc<Watched>) {
+        let provider = crate::crypto::tls_provider();
+        let verifier = Arc::new(Counting {
+            inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots),
+                Arc::clone(&provider),
+            )
+            .build()
+            .unwrap(),
+            checked: AtomicUsize::new(0),
+        });
+        let store = Arc::new(Watched {
+            inner: rustls::client::ClientSessionMemoryCache::new(256),
+            ticket: tokio::sync::Notify::new(),
+        });
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::clone(&verifier) as _)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"doq".to_vec()];
+        config.resumption = rustls::client::Resumption::store(Arc::clone(&store) as _);
+        let quic = QuicClientConfig::try_from(Arc::new(config)).unwrap();
+        (Doq::new(Arc::new(quic)), verifier, store)
+    }
+
+    /// Each connect takes the one client config, so a second connection resumes the session of
+    /// the first with its ticket. The resumed handshake checks no certificate.
+    #[tokio::test]
+    async fn a_second_connection_resumes_the_session_of_the_first() {
+        let mut server = server(None).await;
+        let (doq, verifier, store) = watched(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, first) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        // The ticket comes after the handshake, so wait for it before the connection ends.
+        within(store.ticket.notified()).await;
+        first.close(VarInt::from_u32(0), b"");
+        within(pooled(&doq, &address).await.closed()).await;
+
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, second) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+        assert_ne!(first.stable_id(), second.stable_id());
+        assert!(
+            first.close_reason().is_some(),
+            "the first connection is open"
+        );
+        assert!(
+            second.close_reason().is_none(),
+            "the second connection closed"
+        );
+        assert_eq!(
+            verifier.checked.load(Ordering::SeqCst),
+            1,
+            "the second handshake did not resume"
+        );
+    }
+
+    /// DoQ and a second protocol share one endpoint and its one place in the budget. Each
+    /// connection opens with the config of its own protocol: its ALPN token, and its transport,
+    /// which lets the peer of the second protocol open one unidirectional stream and the DoQ peer
+    /// none.
+    #[tokio::test]
+    async fn one_endpoint_holds_one_socket_for_two_protocols() {
+        let mut doq_server = server(None).await;
+        let mut other_server = server_offering(b"x-test", None).await;
+        let mut roots = doq_server.roots.clone();
+        roots.roots.extend(other_server.roots.roots.iter().cloned());
+        let doq = doq(roots.clone());
+        let mut tls = rustls::ClientConfig::builder_with_provider(crate::crypto::tls_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"x-test".to_vec()];
+        let mut transport = TransportConfig::default();
+        transport.max_concurrent_uni_streams(VarInt::from_u32(1));
+        let mut other =
+            ClientConfig::new(Arc::new(QuicClientConfig::try_from(Arc::new(tls)).unwrap()));
+        other.transport_config(Arc::new(transport));
+        let other_pool = Pool::<()>::default();
+        let budget = SocketBudget::new(1);
+        let name = ServerName::try_from(NAME).unwrap();
+
+        let (mine, theirs) = within(async {
+            tokio::join!(
+                doq.endpoints
+                    .connect(&doq.client, doq_server.socket, &name, &budget, &doq.pool),
+                doq_server.connections.recv()
+            )
+        })
+        .await;
+        let ((doq_connection, doq_local), doq_peer) = (mine.unwrap(), theirs.unwrap());
+        let (mine, theirs) = within(async {
+            tokio::join!(
+                doq.endpoints
+                    .connect(&other, other_server.socket, &name, &budget, &other_pool),
+                other_server.connections.recv()
+            )
+        })
+        .await;
+        let ((other_connection, other_local), other_peer) = (mine.unwrap(), theirs.unwrap());
+
+        assert_eq!(alpn_of(&doq_peer), b"doq");
+        assert_eq!(alpn_of(&other_peer), b"x-test");
+        let one_way = tokio::time::timeout(Duration::from_millis(300), other_peer.open_uni());
+        assert!(
+            matches!(one_way.await, Ok(Ok(_))),
+            "the peer of the second protocol could not open its stream"
+        );
+        let one_way = tokio::time::timeout(Duration::from_millis(300), doq_peer.open_uni());
+        assert!(
+            one_way.await.is_err(),
+            "the DoQ peer opened a one-way stream"
+        );
+
+        // Both connections are open while the checks of the socket run.
+        assert!(doq_connection.close_reason().is_none());
+        assert!(other_connection.close_reason().is_none());
+        assert_eq!(doq_local, other_local, "two sockets for two protocols");
+        assert_eq!(doq.endpoints.v4(), Some(doq_local));
+        assert!(
+            budget.acquire().is_err(),
+            "the two connections hold more than one place"
+        );
+        drop((doq_connection, other_connection, doq_peer, other_peer));
+    }
+
+    /// The session store of a test server: the cache of rustls, which says when the server
+    /// issues a ticket and counts the tickets that a client hands back.
+    #[derive(Debug)]
+    struct Sessions {
+        inner: Arc<rustls::server::ServerSessionMemoryCache>,
+        issued: tokio::sync::Notify,
+        found: AtomicUsize,
+    }
+
+    impl rustls::server::StoresServerSessions for Sessions {
+        fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+            let stored = self.inner.put(key, value);
+            self.issued.notify_one();
+            stored
+        }
+
+        fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+            self.inner.get(key)
+        }
+
+        fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+            let taken = self.inner.take(key);
+            if taken.is_some() {
+                self.found.fetch_add(1, Ordering::SeqCst);
+            }
+            taken
+        }
+
+        fn can_cache(&self) -> bool {
+            self.inner.can_cache()
+        }
+    }
+
+    /// The DoQ client of `TlsClients` keeps the ticket of its first connection, and its second
+    /// connection hands it back to the server. The test above shows that such a ticket resumes.
+    #[tokio::test]
+    async fn the_doq_client_of_tls_clients_hands_its_ticket_back() {
+        let sessions = Arc::new(Sessions {
+            inner: rustls::server::ServerSessionMemoryCache::new(256),
+            issued: tokio::sync::Notify::new(),
+            found: AtomicUsize::new(0),
+        });
+        let mut server = server_storing(b"doq", None, Some(Arc::clone(&sessions) as _)).await;
+        let doq = doq(server.roots.clone());
+        let address = address_of(server.socket);
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, first) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        within(sessions.issued.notified()).await;
+        // One more answer on the connection, which comes after the ticket.
+        let (answer, _) = within(async {
+            tokio::join!(ask(&doq, address.clone(), query(0), soon()), echo(&first))
+        })
+        .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(sessions.found.load(Ordering::SeqCst), 0);
+        first.close(VarInt::from_u32(0), b"");
+        within(pooled(&doq, &address).await.closed()).await;
+
+        let serving = async {
+            let connection = within(server.connections.recv()).await.unwrap();
+            echo(&connection).await;
+            connection
+        };
+        let (answer, _second) =
+            within(async { tokio::join!(ask(&doq, address.clone(), query(0), soon()), serving) })
+                .await;
+        assert_eq!(answer.unwrap(), query(0));
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            sessions.found.load(Ordering::SeqCst),
+            1,
+            "the second connection did not hand the ticket back"
+        );
+    }
+
+    /// `Doq::set_rules` gives the rules to its pool under the lock of the endpoints, so no
+    /// connect sees the endpoints of the new rules with the pool of the old ones.
+    #[tokio::test]
+    async fn the_pool_takes_new_rules_under_the_lock_of_the_endpoints() {
+        let doq = doq(RootCertStore::empty());
+        let probe = SocketAddr::from(([127, 0, 0, 1], 53));
+        let seen = Arc::new(Mutex::new(None));
+        doq.endpoints.after_pools({
+            let (endpoints, pool, seen) =
+                (doq.endpoints.clone(), doq.pool.clone(), Arc::clone(&seen));
+            move || {
+                *seen.lock().unwrap() = Some((endpoints.is_locked(), pool.rules().allows(probe)));
+            }
+        });
+        doq.set_rules(crate::connections::Outbound {
+            ports: crate::ports::PortSet::excluding(std::slice::from_ref(&(53..=53))).map(Arc::new),
+            sources: Vec::new(),
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some((true, false)),
+            "(the endpoints locked, the pool allows the old port)"
+        );
     }
 }
