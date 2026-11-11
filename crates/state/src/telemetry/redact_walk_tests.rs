@@ -605,6 +605,9 @@ fn measure_the_quick_figure_of_a_redaction() {
     for pass in ["cold", "warm"] {
         if pass == "cold" {
             file.sync_all().unwrap();
+            // rustix has no fadvise on macOS, so the cold pass there reads what the page cache
+            // holds.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
         }
         let began = std::time::Instant::now();
