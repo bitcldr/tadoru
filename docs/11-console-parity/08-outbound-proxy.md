@@ -275,8 +275,7 @@ What task 5 built (the module `outbound::socks`):
   OB-P-001).
 - The rows of the RFC index (review OC-A-001), after task 6a:
   - RFC 1928 stays `partial`. The deviations below stay open: no GSSAPI, no `BIND` and no
-    `UDP ASSOCIATE`, and no scope of an IPv6 address on the wire. The fuzz target of the replies,
-    `proxy_reply`, waits for task 7.
+    `UDP ASSOCIATE`, and no scope of an IPv6 address on the wire.
   - RFC 1929 is `done`. It is the client side alone, and the client side is whole: the request of
     section 2, the reply and its status, and the end of the connection where the status is not
     0, which `connect` does by its refusal. The server side is not a part of this server.
@@ -285,6 +284,18 @@ What task 5 built (the module `outbound::socks`):
     refuses a proxy that chooses it.
   - `CONNECT` alone. The client sends no `BIND` and no `UDP ASSOCIATE`.
   - The wire has no place for the scope of an IPv6 address, so the codec drops it.
+
+What task 7 built (the fuzz target `proxy_reply`):
+
+- `socks::properties::holds` holds the properties of the oracle: no panic, the same end fed whole,
+  byte by byte or in the counts that the reader asks for, no ask past the reply, and a length that
+  is a reply. The unit tests of `oracle.rs`, the replay of the regressions in
+  `tests/regressions.rs` and the fuzz target are its three users.
+- The first byte of the input is a choice, taken modulo 4, of the reply to read (`reply_of`). The
+  rest is the input, cut at 300 bytes, for the longest reply is 262.
+- The property that a reader takes only its own length stays in the unit tests, for it needs the
+  length that a generator wrote.
+- The seeds and the regressions are written by hand.
 
 What task 6a built (the function `outbound::connect`, plan review OC-P-001 to OC-P-006):
 
@@ -775,7 +786,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       without a password, a 101, a 407 with and without a user, a 403, a head past 8 KiB, a cut
       head, a credential that Basic cannot carry, the markers in no output, and a proxy that stops
       answering. [about 300]
-- [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
+- [x] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]
 - [ ] 8. `blocklist-sources`: the fetch takes the `Routes` and a credential, selects for each hop,
