@@ -1,0 +1,16 @@
+[package]
+name = "outbound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Writes the requests of a SOCKS5 client and reads the replies of the proxy. It does no input or output and looks up no name."
+
+# Rule: of the workspace, `tadoru-core` alone, where the pure types of a route live
+# (`docs/00-project/01-architecture.md`). The connector of task 6 of
+# `11-console-parity/08-outbound-proxy.md` adds `tokio`, `hyper` and `hyper-util`.
+[dependencies]
+tadoru-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
