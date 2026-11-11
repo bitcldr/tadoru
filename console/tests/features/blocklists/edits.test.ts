@@ -4,6 +4,7 @@ import { test } from "node:test"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import {
   aboutDevices,
+  addedUploads,
   initialSources,
   joinRows,
   readEntry,
@@ -104,4 +105,20 @@ test("removalAction takes the read, else the report, and the draft only for an a
   const added = draftOf(state, "source").added[0]
   assert.ok(added)
   assert.equal(removalAction(state, added, { id: "d", action: "block" } as SourceReport), "allow")
+})
+
+// Another session uploaded a list while this page held a change (ADR-069.5).
+test("the uploaded lists that a newer read adds over the read before it and the draft", () => {
+  const ours = { id: "ours", path: "blocklists/ours.txt" }
+  const tiny = { id: "tiny", path: "./blocklists/tiny.txt" }
+  // No new upload: the newer read changed a list at a web address alone.
+  assert.deepEqual(addedUploads([A, B, ours], [A, ours], [A, ours]), [])
+  assert.deepEqual(addedUploads([A, C], [A], [A]), [])
+  // A new upload, and a new version of a list that the base and the draft hold.
+  assert.deepEqual(addedUploads([A, ours, tiny], [A, ours], [A, { ...ours, action: "allow" }]), ["tiny"])
+  // The base holds ours and the draft removes it: the newer read does not add it.
+  assert.deepEqual(addedUploads([A, ours], [A, ours], [A]), [])
+  // The draft holds the id at a web address, so "Keep your list" drops the upload.
+  const web = { id: "ours", url: "https://o.example/l" }
+  assert.deepEqual(addedUploads([ours, tiny], [web], [web]), ["ours", "tiny"])
 })

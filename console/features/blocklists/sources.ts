@@ -90,6 +90,27 @@ export function actionWords(action: Action): ActionWords {
   }
 }
 
+// The file that an upload of the list `id` writes, in the configuration
+// folder of the server.
+export function uploadPlace(id: string): string {
+  return `blocklists/${id}.txt`
+}
+
+// True where the entry reads the file that an upload of its id writes, so it
+// is an uploaded list. That is also true for a source that a person wrote by
+// hand at that place. The path compares as list_path() of the server reads
+// it: after a trim, with each empty step and each "." step taken out, as the
+// steps of a path of Rust are. A path that starts with "/" is no path that
+// the server takes. The rule needs no report of the source.
+export function isUploaded(entry: Entry): boolean {
+  const { id, path } = entry
+  if (typeof id !== "string" || typeof path !== "string") return false
+  const trimmed = path.trim()
+  if (trimmed.startsWith("/")) return false
+  const steps = trimmed.split("/").filter((step) => step !== "" && step !== ".")
+  return steps.join("/") === uploadPlace(id)
+}
+
 // The inputs of the dialog: `where` and `origin` for the url or the path,
 // a boolean for a switch, and text for every other member.
 export type SourceInputs = Record<string, string | boolean>
