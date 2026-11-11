@@ -17,7 +17,7 @@ import {
   type Row,
   rowsOf,
 } from "../../lib/drafts/lists-draft.ts"
-import { type Action, actionOf } from "./sources.ts"
+import { type Action, actionOf, isUploaded } from "./sources.ts"
 
 export type { Mark }
 
@@ -56,6 +56,18 @@ export function takenIds(state: ListsState, key: string | null): string[] {
 // removed source. The page then links to the Devices page.
 export function aboutDevices(refusal: SourceRefusal | null): boolean {
   return refusal?.problem.file?.split("/").pop() === "clients.toml"
+}
+
+// The ids of the uploaded lists that a newer read (`theirs`) adds: uploaded
+// in it, not uploaded in the base of the draft (the read before), and not
+// kept as uploaded lists by the draft. Another session uploaded them while
+// this page held a change, so "Keep your list" would remove them and leave
+// their files in the configuration folder (ADR-069.5). A list of the base
+// that the draft removed is no list that the revision adds. A draft entry of
+// the same id that reads another place does not keep the upload.
+export function addedUploads(theirs: readonly Entry[], base: readonly Entry[], draft: readonly Entry[]): string[] {
+  const known = new Set([...base, ...draft].filter(isUploaded).map((entry) => String(entry.id)))
+  return theirs.filter((entry) => isUploaded(entry) && !known.has(String(entry.id))).map((entry) => String(entry.id))
 }
 
 // The entry of the read for the row `key`, or none for a source that the

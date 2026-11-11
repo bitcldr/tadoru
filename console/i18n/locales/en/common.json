@@ -2024,6 +2024,10 @@
     "refreshBusy": "No list was refreshed. Try again in a moment.",
     "refreshNone": "No list was refreshed.",
     "saveWaits": "The save waits until \"Refresh all\" ends.",
+    "waitsRefresh": "This waits until \"Refresh all\" ends.",
+    "waitsSave": "This waits until the save ends.",
+    "changesFirst": "Save or discard the changes of the list first.",
+    "deleteGone": "{{id}} is gone already.",
     "emptyViewer": "An operator can add a list.",
     "add": "Add a list",
     "known": {
@@ -2082,6 +2086,27 @@
     "askRemoveDetailAllow": "After the save, the server stops allowing the names of this list, so other lists can block them.",
     "askRemoveGroups_one": "The group {{groups}} names this list. The server refuses the save until it stops naming it.",
     "askRemoveGroups": "The groups {{groups}} name this list. The server refuses the save until they stop naming it.",
+    "review": {
+      "list": "List",
+      "file": "File",
+      "fileValue": "{{file}}, {{size}}",
+      "where": "Where",
+      "fileMember": "file",
+      "actionChange": "{{new}}, in place of {{old}}",
+      "removed": "Removed"
+    },
+    "upload": {
+      "saved": "{{id}} is saved as revision {{revision}}. The server reads it in a moment.",
+      "stale": "Another change of blocking.toml came first. Upload again to send the file over it.",
+      "notUploaded": "The list {{id}} reads a web address or another file, so it takes no upload. Pick another name.",
+      "shared": "The list {{other}} reads blocklists/{{id}}.txt too. Pick another name.",
+      "sharedPlain": "Another list reads the file of this name. Pick another name.",
+      "sharedPath": "Change the path of {{other}} first.",
+      "sharedPathPlain": "Change the path of the other list first.",
+      "unknown": "The server did not say whether the upload landed. Read the list again before you upload again.",
+      "conflictAdds": "Revision {{revision}} adds the uploaded list {{id}}. \"Keep your list\" removes it, and its file stays in the configuration folder.",
+      "busy": "The server takes one large file at a time. Try again in a moment."
+    },
     "mark": {
       "new": "new",
       "changed": "changed",
@@ -2123,6 +2148,17 @@
       "refresh": "Read every",
       "checks": "Checks of a new copy",
       "idTaken": "Another list has this name.",
+      "idInvalid": "Use lower case letters, digits and hyphens, 40 at most.",
+      "upload": "A file from this computer",
+      "uploadFile": "File",
+      "uploadAbout": "After you click \"Upload and save\" in the review, the upload saves as a new revision. It does not wait for Save changes.",
+      "uploadWaits": "An upload saves at once. Save or discard the changes of the list first.",
+      "uploadButton": "Upload and save",
+      "fileNeeded": "Choose a file.",
+      "fileTooLarge": "This file is larger than 16 MiB, the most that the server takes.",
+      "fileNotText": "This file is not text in UTF-8.",
+      "fileEmpty": "This file is empty.",
+      "fileUnread": "The browser cannot read this file. Choose it again.",
       "gate": {
         "max_source_bytes": "Largest copy, in bytes",
         "max_invalid_percent": "Most unreadable lines, in percent",
@@ -2147,7 +2183,8 @@
         "min_share_percent": "How much of the rules of the old copy a new copy must still hold. Empty takes \"Least share of the old copy\" of the Blocking settings, 50 percent by default, and 0 turns the check off. For example, with 50, a copy that lost more than half of its names overnight is refused.",
         "max_compiled_bytes": "The most memory that the rules of this list can take, after the server builds them from the copy. Empty takes \"Largest compiled set\" of the Blocking settings, 256 MiB by default, which is also the highest value. For example, a list of 2.4 million names takes about 50 MiB.",
         "max_count_drift_percent": "How far a copy can fall short of the count of rules that its own header gives. Empty takes \"Most rules short of the count\" of the Blocking settings, 5 percent by default, and 100 turns the check off. For example, a download that stopped half way falls short, so the server refuses it.",
-        "min_rules_path": "The fewest rules of its action that a copy must hold. Empty means 1 for a file."
+        "min_rules_path": "The fewest rules of its action that a copy must hold. Empty means 1 for a file.",
+        "upload": "A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its configuration folder as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself."
       }
     }
   },

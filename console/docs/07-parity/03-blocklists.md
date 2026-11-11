@@ -5,10 +5,10 @@ the Blocking settings page and the top bar. The source writes of server feature 
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
 adds. Server 11.02 tasks 1 to 15 are on the server main, apart from 10c and 12b. Tasks 0, 1, 2, 3,
-4a, 4b, 5a, 8 and 9 of this file are done. Each other task names the server task that it waits for.
-ADR-069 gives the rules of the three writes that use their own routes after a review in the drawer.
-ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the maintainer
-decided.
+4a, 4b, 5a, 5b, 8 and 9 of this file are done. Each other task names the server task that it waits
+for. ADR-069 gives the rules of the three writes that use their own routes after a review in the
+drawer. ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the
+maintainer decided.
 
 ## What
 
@@ -450,7 +450,8 @@ write" below gives it.
       list. Only "Upload a new version" of a row sends the name of a list that exists (decision
       367).
 - "File" is the file field of the zone import, moved to the core in task 2. It shows the name and
-  the size of the chosen file. The field refuses four files, and none of them sends a request:
+  the size of the chosen file. With no file, it says "Choose a file.". The field refuses four
+  files, and none of them sends a request:
   - A file past 16 MiB: "This file is larger than 16 MiB, the most that the server takes.".
   - A file that is not UTF-8: "This file is not text in UTF-8.".
   - An empty file: "This file is empty.".
@@ -508,6 +509,11 @@ write" below gives it.
     "The list tiny reads blocklists/ours.txt too. Pick another name.". Else it is "Another list
     reads the file of this name. Pick another name.", with the words of the server under it. The
     console reads no name from `detail` (ADR-040.6).
+  - In "Upload a new version", the name is fixed, so no refusal shows under "Name". A
+    `409 list-shared` shows under the review: "Change the path of tiny first." where the problem
+    has `source`, else "Change the path of the other list first.", with the words of the server
+    under it. A `409 source-not-uploaded` and a `404` there show the words of the server under the
+    review.
   - `404 not-found`: under "Name", with the words of the server.
   - `422 list-unusable`: under "File", the words of the server, and the counts of the problem as
     lines, with the keys `blocklists.counts` of the "Details" of a row.
@@ -609,8 +615,10 @@ Server task 19 adds it.
 Server task 20 adds the read and the delete of the file. Task 18 adds `uploaded`.
 
 - An uploaded list is an entry of `GET /api/blocking` whose `path` is `blocklists/<id>.txt`, after
-  each `./` step is taken out, as `list_path()` of the server does. An empty step stays, so
-  `blocklists//ours.txt` is not an uploaded list. `isUploaded(entry)` of
+  a trim and after each `.` step and each empty step is taken out, as `list_path()` of the server
+  does. So `./blocklists/ours.txt` and `blocklists//ours.txt` are uploaded lists. The steps of a
+  path of Rust drop an empty step, so the server takes `blocklists//ours.txt` for the place of the
+  upload too (task 5b found this). `isUploaded(entry)` of
   `features/blocklists/sources.ts` gives it. The rule needs no report, so a failed read of
   `GET /api/blocking/sources` changes nothing. Where the report has `uploaded`, the two agree, and
   the entry decides where they differ.
@@ -814,10 +822,11 @@ list while this page holds a change.
 
 - The read after the save of the other session then gives a newer revision, and the merge of ADR-042
   shows the conflict of the list.
-- Where the newer list holds an uploaded source that the draft does not hold, the conflict adds the
-  line "Revision 12 adds the uploaded list ours. "Keep your list" removes it, and its file stays in
-  the configuration folder." (ADR-069.5). `addedUploads(theirs, draft)` of
-  `features/blocklists/edits.ts` gives the ids.
+- Where the newer list holds an uploaded source that the read before it and the draft do not hold
+  as uploaded sources, the conflict adds the line "Revision 12 adds the uploaded list ours. "Keep
+  your list" removes it, and its file stays in the configuration folder." (ADR-069.5).
+  `addedUploads(theirs, base, draft)` of `features/blocklists/edits.ts` gives the ids. A list of
+  the read before that the draft removed is no list that the revision adds.
 - A file that no source reads blocks nothing. `DELETE /api/blocking/sources/{id}/list` removes it,
   and the manual says so with `curl`, because the page lists no such file.
 - `manual/blocklists.md` says this under "Change the lists".
@@ -894,6 +903,7 @@ list while this page holds a change.
 | `blocklists.dialog.fileNotText`     | This file is not text in UTF-8.                                                                                                                                           | 5b   |
 | `blocklists.dialog.fileEmpty`       | This file is empty.                                                                                                                                                       | 5b   |
 | `blocklists.dialog.fileUnread`      | The browser cannot read this file. Choose it again.                                                                                                                       | 5b   |
+| `blocklists.dialog.fileNeeded`      | Choose a file.                                                                                                                                                            | 5b   |
 | `blocklists.dialog.idInvalid`       | Use lower case letters, digits and hyphens, 40 at most.                                                                                                                   | 5b   |
 | `blocklists.upload.saved`           | {{id}} is saved as revision {{revision}}. The server reads it in a moment.                                                                                                | 5b   |
 | `blocklists.upload.accepted`        | {{id}} is saved as revision {{revision}}, and the server serves the shorter list.                                                                                         | 6    |
@@ -902,6 +912,8 @@ list while this page holds a change.
 | `blocklists.upload.notUploaded`     | The list {{id}} reads a web address or another file, so it takes no upload. Pick another name.                                                                            | 5b   |
 | `blocklists.upload.shared`          | The list {{other}} reads blocklists/{{id}}.txt too. Pick another name.                                                                                                    | 5b   |
 | `blocklists.upload.sharedPlain`     | Another list reads the file of this name. Pick another name.                                                                                                              | 5b   |
+| `blocklists.upload.sharedPath`      | Change the path of {{other}} first.                                                                                                                                       | 5b   |
+| `blocklists.upload.sharedPathPlain` | Change the path of the other list first.                                                                                                                                  | 5b   |
 | `blocklists.upload.unknown`         | The server did not say whether the upload landed. Read the list again before you upload again.                                                                            | 5b   |
 | `blocklists.upload.conflictAdds`    | Revision {{revision}} adds the uploaded list {{id}}. "Keep your list" removes it, and its file stays in the configuration folder.                                         | 5b   |
 | `blocklists.upload.busy`            | The server takes one large file at a time. Try again in a moment.                                                                                                         | 5b   |
@@ -1014,7 +1026,7 @@ old file to the table below. So each key has one table, and each words test hold
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ---- |
 | `blocklists.dialog.help.min_rules`      | The fewest rules of its action that a copy of this list must give: block rules for a list that blocks, and allow rules for a list that allows. Empty takes "Fewest rules" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here. | `03-filter/02-blocklists.md` | 1    |
 | `blocklists.dialog.help.min_rules_path` | The fewest rules of its action that a copy must hold. Empty means 1 for a file.                                                                                                                                                                                                  | `03-filter/02-blocklists.md` | 1    |
-| `blocklists.dialog.help.path`           | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. "A file from this computer" uploads one.                                                                                                                               | `03-filter/02-blocklists.md` | 5b   |
+| `blocklists.dialog.help.path`           | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. "A file from this computer" uploads one.                                                                                                                               | `03-filter/02-blocklists.md` | 5c   |
 | `blocklists.dialog.about`               | A list that the server reads and blocks from.                                                                                                                                                                                                                                    | `03-filter/02-blocklists.md` | 1    |
 | `search.policy.disabled`                | Group {{group}}. Blocking is off                                                                                                                                                                                                                                                 | `07-parity/04-tools.md`      | 9    |
 
@@ -1022,9 +1034,9 @@ The manual names each control by these words.
 
 ## Tasks
 
-Tasks 0, 1, 2, 3, 4a, 4b, 5a, 8 and 9 are done. Each other task waits for the server task that it
-names, and lands after the commit of that server task is on the server main. Each task that changes
-a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
+Tasks 0, 1, 2, 3, 4a, 4b, 5a, 5b, 8 and 9 are done. Each other task waits for the server task that
+it names, and lands after the commit of that server task is on the server main. Each task that
+changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
 - [x] 0. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types` against
       the server main, as a commit of its own before task 1 (decision 371). Lane C4 made it from
@@ -1183,7 +1195,7 @@ a type of the OpenAPI document starts with a regeneration of its own, as task 0 
     `onBack`, and Escape still closes the drawer, until task 5c gives `onBack` to the footer. Task
     5c waits for task 3a of `02-forwarders.md`, which is now done, and for its server task, 11.02
     task 18 (console-lead, 2026-11-07).
-- [ ] 5b. The pure rules of the upload (11.02 task 18). About 300 lines.
+- [x] 5b. The pure rules of the upload (11.02 task 18). About 300 lines.
   - `uploadCheck`, `writeWaits`, `addedUploads`, `uploadReview`, `uploadProblem` and `uploadPhrase`,
     with their words. No entry point shows yet.
   - Tests of `tests/features/blocklists/upload.test.ts`:
@@ -1202,6 +1214,35 @@ a type of the OpenAPI document starts with a regeneration of its own, as task 0 
       list that the new read does not hold gives `deleteGone`.
     - Each toast, the line of the unknown outcome, and `addedUploads` of a newer list with and
       without a new upload.
+  - As built: lane C39 wrote the rules before server task 18 landed (decision 486), so no type of
+    the route is generated yet. `UploadedAnswer` and `UploadProblem` of `upload.ts` are narrow
+    local types that name only what the rules read: `revision` of `ListUploaded`, and `source` and
+    `counts` of the problems. Task 5c replaces them. `ListUploaded` and the `counts` of
+    `ListUnusable` come generated through `lib/api/blocklists.ts`, after task 18 and
+    `pnpm api:types`. `source` of `409 list-shared` is in no task of the server (its row in
+    `server-requests.md`), and `Problem` is written by hand, so `source` goes into `Problem` and
+    `readProblem` of `lib/api/problem.ts`, and stays there until the server sends it. Until then
+    the page shows `blocklists.upload.sharedPlain` or `blocklists.upload.sharedPathPlain`.
+  - As built: `uploadCheck(form, held, pending)` takes the inputs (`kind` `add` or `version`, the
+    id, the action and the outcome of `fileText`), the entries of the read and of the draft, and
+    the pending key. It gives `ready` with the request, `errors` under "Name" and "File", or `gone`
+    for a new version of a list that the read no longer holds as an uploaded list. No file gives
+    `blocklists.dialog.fileNeeded`, as the zone import says "Choose a zone file.".
+    `writeWaits(draft, running, saving, from)`
+    gives a `Phrase`, the `blocked` of `WriteReview`, and `from` `row` gives
+    `blocklists.changesFirst`. `uploadReview(request, file, before, lang, t)` takes `t` for the
+    member "file" and the words of `blocklists.review.actionChange`.
+    `uploadProblem(problem, id, kind)` gives the field, the phrase and the lines of the counts, as
+    those of "Details" of a row. The `kind` of the form puts a refusal of the fixed name of a new
+    version under the review.
+    `staleLine(check)` gives the line of a stale read where the check of the new read is `ready`.
+    `UNKNOWN_LINE` is the line of the unknown outcome.
+  - As built: `isUploaded` and `uploadPlace` are in `sources.ts`. `addedUploads` takes the entries
+    of the newer read, of the read before it (the base of the draft) and of the draft. A draft
+    entry of the same id that reads another place does not keep the upload, so its id counts too.
+    The row of
+    `blocklists.dialog.help.path` moved to task 5c, because its new text names "A file from this
+    computer", which shows only from task 5c on.
 - [ ] 5c. Upload a list from this computer (11.02 task 18). About 400 lines.
   - The third place of the form, which shows from this task on, its review through `WriteReview`,
     `uploadList`, and the pending key on the page.
@@ -1210,6 +1251,9 @@ a type of the OpenAPI document starts with a regeneration of its own, as task 0 
     the text body with its type, `If-Match` and the key. A `200`, a replay, and each refusal.
   - Tests of `upload.test.ts`: an unknown outcome, then a read that holds the id, then the same
     request gives the kept key and no `idTaken`. The pending key stays after a close of the drawer.
+  - Replace `UploadedAnswer` and `UploadProblem` of task 5b. `readProblem` keeps `source` and
+    `counts`. A test of `blocklists.test.ts`: a body of `409 list-shared` with `source` reaches
+    `uploadProblem`, which gives `blocklists.upload.shared` with that name.
 - [ ] 6. A list shrinks (11.02 task 19). About 150 lines.
   - The query `accept`, "Upload it anyway", the `202`, and their words.
   - Update `manual/blocklists.md`. Remove the row of the accept.
@@ -1219,13 +1263,12 @@ a type of the OpenAPI document starts with a regeneration of its own, as task 0 
     (decision 383).
 
 - [ ] 7a. The row of an uploaded list (11.02 tasks 18 and 20). About 250 lines.
-  - `isUploaded`, `rowMenu`, the label "Uploaded", "Download the file", and "Upload a new version",
-    which opens the form and the review of task 5c. Such a row has no "Remove", and its form keeps
-    "Where the list is" and the path read-only.
+  - `rowMenu`, the label "Uploaded", "Download the file", and "Upload a new version", which opens
+    the form and the review of task 5c. Such a row has no "Remove", and its form keeps "Where the
+    list is" and the path read-only.
   - Update `manual/blocklists.md` and the page map.
-  - Tests of `sources.test.ts`: `isUploaded` of `blocklists/ours.txt` and `./blocklists/ours.txt`
-    gives true. `blocklists//ours.txt`, another path, another id and a web address give false.
-    `sourceInputs` of an uploaded entry gives `fixedOrigin`, and `sourceOf` keeps its `path`
+  - Task 5b added `isUploaded` and its tests, because `addedUploads` and the check of a new version
+    use it. `sourceInputs` of an uploaded entry gives `fixedOrigin`, and `sourceOf` keeps its `path`
     whatever the inputs hold.
   - Tests of `view.test.ts`: `rowMenu` of an uploaded row, a row with another path and a row at a
     web address, for a viewer and an operator. An uploaded row with no report has no "Remove". A

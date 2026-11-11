@@ -7,12 +7,14 @@ import {
   gateHelp,
   GATES,
   groupsNaming,
+  isUploaded,
   offersAction,
   shownGroups,
   SOURCE_MEMBERS,
   type SourceKind,
   sourceInputs,
   sourceOf,
+  uploadPlace,
 } from "../../../features/blocklists/sources.ts"
 import { readFixture } from "../../helpers.ts"
 
@@ -317,4 +319,32 @@ test("shownGroups names the groups only for an open question whose read worked a
   assert.deepEqual(shownGroups("ours", { ...read, isFetching: true }), [])
   assert.deepEqual(shownGroups("ours", { ...read, isSuccess: false }), [])
   assert.deepEqual(shownGroups("ours", { data: undefined, isSuccess: false, isFetching: true }), [])
+})
+
+// The place of an upload, as list_path() of the server compares it: an empty
+// step and a "." step are taken out, as Rust takes them out of a path.
+test("a list that reads the place of an upload of its id is an uploaded list", () => {
+  assert.equal(uploadPlace("ours"), "blocklists/ours.txt")
+  for (const path of [
+    "blocklists/ours.txt",
+    "./blocklists/ours.txt",
+    "blocklists/./ours.txt",
+    "blocklists//ours.txt",
+    " blocklists/ours.txt ",
+  ]) {
+    assert.equal(isUploaded({ id: "ours", path }), true, path)
+  }
+  for (const entry of [
+    { id: "ours", path: "lists/ours.txt" },
+    { id: "ours", path: "blocklists/ours.txt.bak" },
+    { id: "ours", path: "blocklists/tiny.txt" },
+    { id: "tiny", path: "blocklists/ours.txt" },
+    { id: "ours", path: "/blocklists/ours.txt" },
+    { id: "ours", path: "blocklists/Ours.txt" },
+    { id: "ours", url: "https://example.org/blocklists/ours.txt" },
+    { id: "ours", url: "https://example.org/ours.txt", path: null },
+    { path: "blocklists/ours.txt" },
+  ]) {
+    assert.equal(isUploaded(entry), false, JSON.stringify(entry))
+  }
 })
