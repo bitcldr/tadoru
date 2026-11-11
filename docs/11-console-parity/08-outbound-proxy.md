@@ -220,7 +220,9 @@ where
 **The request.** The client writes the method offer, the user and the password, and `CONNECT`. A
 domain of a name destination is 1 to 255 bytes. A longer one, such as the host of a URL past 255
 bytes, is refused before any write. The refusal says "the name is longer than SOCKS5 carries". A
-user or a password past 255 bytes is refused the same way.
+user or a password past 255 bytes is refused the same way. A host name of `core` stops at 253
+bytes (`PeerName::parse`), so a `Destination` never reaches the bound of 255 bytes of the codec.
+Only `Address::Domain` with a host of its own reaches it, and the tests do so.
 
 **The replies.** The codec reads three replies, and checks each field before it reads the next:
 
@@ -249,6 +251,33 @@ The property tests hold:
 
 A test of each assertion changes the codec in a known way and finds that the assertion fails, so no
 assertion can pass in silence.
+
+What task 5 built (the module `outbound::socks`):
+
+- `Request::new(Address, Option<Login>)` checks the domain, the user and the password before it
+  gives the bytes of the offer, of the login and of `CONNECT`. The client offers one method. With a
+  user, it offers the user and the password. With no user, it offers no authentication. So a proxy
+  cannot skip a credential that the operator wrote.
+- With a configured user, task 6 refuses a missing or unreadable password before it builds a
+  `Request` or writes a byte. It never calls `Request::new` with no `Login` while a user is set
+  (review OB-001).
+- `read(input, Reply)` gives `Read::Incomplete { more }`, `Read::Complete { length }` or a
+  `SocksProblem`, in the shape of the reader of the PROXY header in `server`. It reads the reply of
+  `CONNECT` in three steps: VER and REP, then RSV and ATYP, then the address. So a reply code that
+  is not 0 refuses after 2 bytes (review OB-P-002). `LONGEST` is 262.
+- X'FF' names the offer that the proxy refused: "the proxy does not accept a connection without
+  authentication", or "the proxy refused user and password authentication" (review OB-P-003).
+- `SocksProblem` is the one error enum of the crate, for the request and the replies. No variant
+  holds a byte of the user or the password, and the `Debug` of `Login` and of `Request` prints
+  neither.
+- The oracle tests each property on its own, and a mutant of the reader breaks each one (review
+  OB-P-001). The rows of RFC 1928 and RFC 1929 in the RFC index are `partial`: the codec landed,
+  and the connection, its reads and its deadline wait for task 6.
+- The deviations from RFC 1928 (review OB-A-002):
+  - No GSSAPI. Section 3 says that a client must support it. The client never offers X'01', and it
+    refuses a proxy that chooses it.
+  - `CONNECT` alone. The client sends no `BIND` and no `UDP ASSOCIATE`.
+  - The wire has no place for the scope of an IPv6 address, so the codec drops it.
 
 ### HTTP
 
@@ -604,7 +633,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
 - [x] 4. `core`: `Addresses::ByProxy` of an encrypted forwarder, its count in the limit of 8, and
       its display. `Forwarder::parse` still refuses an entry with no address. Tests: the count and
       the display of a named entry. [about 200]
-- [ ] 5. `outbound`: the crate, its `description`, its row in `manual/crates.md`, and the codec of
+- [x] 5. `outbound`: the crate, its `description`, its row in `manual/crates.md`, and the codec of
       SOCKS5, with no IO. Tests:
       - each reply code, codes 9 to 255 by number, each address type, a domain of length 0, a
         reserved byte that is not 0, and a version that is not 5 or 1
@@ -620,7 +649,9 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
         proxy and the destination
       - no output holds the marker of the user or the password, or the base64 of `user:password`
       - a `Direct` route with a name destination: refused, with no lookup
-      - a proxy that stops answering: the deadline holds [about 400]
+      - a proxy that stops answering: the deadline holds
+      - a user set, the password cleared, and a fake SOCKS5 proxy that accepts X'00': the request
+        fails, and the proxy never sees `CONNECT` (review OB-001) [about 400]
 - [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]
