@@ -426,6 +426,19 @@ fn directory_url(file: &Path, text: &str) -> Result<String, ConfigError> {
     match text {
         "letsencrypt" => Ok(LETSENCRYPT.to_owned()),
         "letsencrypt-staging" => Ok(LETSENCRYPT_STAGING.to_owned()),
+        url if url.starts_with("https://")
+            && url
+                .trim_start_matches("https://")
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|authority| authority.contains('@')) =>
+        {
+            Err(ConfigError::invalid(
+                file,
+                "acme_directory",
+                "names a URL with a user or a password in it, and configuration holds no secrets",
+            ))
+        }
         url if url.len() > "https://".len()
             && url.starts_with("https://")
             && !url.contains(char::is_whitespace) =>
@@ -436,8 +449,9 @@ fn directory_url(file: &Path, text: &str) -> Result<String, ConfigError> {
             file,
             "acme_directory",
             format!(
-                "{other:?} is not \"letsencrypt\", \"letsencrypt-staging\" or an https:// URL. An \
-                 ACME authority speaks HTTPS alone"
+                "names {}, which is not \"letsencrypt\", \"letsencrypt-staging\" or an https:// \
+                 URL. An ACME authority speaks HTTPS alone",
+                crate::url::shown(other)
             ),
         )),
     }
@@ -500,4 +514,32 @@ fn http_addresses(
         addresses.push(address);
     }
     Ok(addresses)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod url_tests {
+    use super::*;
+
+    /// `acme_directory` refuses a URL with a user or a password, and a refused directory shows
+    /// its scheme and host alone (decision 478, review LR-8S-004). A directory with a query reads,
+    /// as before. Breaks: a userinfo read; the refused value quoted whole.
+    #[test]
+    fn a_directory_shows_its_scheme_and_host_alone() {
+        let file = Path::new("/etc/tadoru/node.toml");
+        let refused = directory_url(file, "https://user:hunter2@acme.example/dir")
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("a user or a password"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+        let refused = directory_url(file, "ftp://acme.example/hunter2?k=hunter2")
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("names ftp://acme.example,"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+        assert_eq!(
+            directory_url(file, "https://acme.example/dir?k=v").unwrap(),
+            "https://acme.example/dir?k=v"
+        );
+    }
 }

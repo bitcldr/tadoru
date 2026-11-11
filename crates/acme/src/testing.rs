@@ -566,6 +566,11 @@ pub(crate) fn dns01_answers(authority: &Authority) -> Vec<Canned> {
 /// The log of this thread from here on, at the info level and above, kept in memory, until the
 /// guard drops. A test on the runtime of one thread sees the log of every task it spawns.
 pub(crate) fn captured() -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8>>>) {
+    captured_as(false)
+}
+
+/// [`captured`] in the text form or the JSON form of the log.
+pub(crate) fn captured_as(json: bool) -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8>>>) {
     #[derive(Clone, Default)]
     struct Kept(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {
@@ -590,12 +595,15 @@ pub(crate) fn captured() -> (tracing::subscriber::DefaultGuard, Arc<Mutex<Vec<u8
     });
     std::sync::LazyLock::force(&SECOND);
     let kept = Kept::default();
-    let subscriber = tracing_subscriber::fmt()
+    let builder = tracing_subscriber::fmt()
         .with_writer(kept.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
-        .finish();
-    (tracing::subscriber::set_default(subscriber), kept.0)
+        .with_max_level(tracing::Level::INFO);
+    let guard = match json {
+        true => tracing::subscriber::set_default(builder.json().finish()),
+        false => tracing::subscriber::set_default(builder.finish()),
+    };
+    (guard, kept.0)
 }
 
 /// The generation of the fixture, read as the renewal task reads it with the source.

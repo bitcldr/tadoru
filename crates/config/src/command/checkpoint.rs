@@ -2074,9 +2074,9 @@ impl ConfigManager {
                     .insert(zone.clone(), failed)
                     .is_some_and(|before| before.place == place);
                 if again {
-                    tracing::debug!(%zone, %error, "the zone took no checkpoint again");
+                    tracing::debug!(%zone, error = %error.logged(), "the zone took no checkpoint again");
                 } else {
-                    tracing::warn!(%zone, %error, "the zone took no checkpoint");
+                    tracing::warn!(%zone, error = %error.logged(), "the zone took no checkpoint");
                 }
             }
         }

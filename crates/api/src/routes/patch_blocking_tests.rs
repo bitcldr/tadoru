@@ -462,7 +462,7 @@ async fn a_body_that_blocking_cannot_take_is_refused() {
         (
             r#"{"source": [{"id": "ours", "url": "https://lists.example/o.txt", "nosuch": 1}]}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "source[0].nosuch",
+            "source[0]",
         ),
         (
             r#"{"mode": "loud"}"#,

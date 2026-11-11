@@ -1629,6 +1629,20 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
         Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
         None => (String::new(), ""),
     };
+    // The authority, which is everything up to the path. A userinfo is refused first, before
+    // any refusal that shows the URL, so a password never reaches the text of a refusal.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(ConfigError::invalid(
+            file,
+            "url",
+            format!(
+                "{id} names a url with a user or a password in it. A credential in a \
+                 configuration file replicates and goes into every backup, and \
+                 configuration holds no secrets"
+            ),
+        ));
+    }
     if scheme == "http" {
         let _ = rest;
         return Err(ConfigError::invalid(
@@ -1644,7 +1658,10 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
         return Err(ConfigError::invalid(
             file,
             "url",
-            format!("{id} names {text}, and a source url starts with https://"),
+            format!(
+                "{id} names {}, and a source url starts with https://",
+                crate::url::shown(text)
+            ),
         ));
     }
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -1679,26 +1696,11 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
         ));
     }
 
-    // The authority, which is everything up to the path. The fetch itself is
-    // `02-atomic-list-compilation.md`, and this is the part a file can be wrong about.
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-
-    // A password in a URL is a secret in configuration, and configuration replicates and
-    // goes into every backup. Secrets are never in configuration (ADR-012), so this is
-    // refused rather than carried. A private list behind a credential waits for a setting
-    // that keeps it somewhere else. Found by review.
-    if let Some((userinfo, _)) = authority.rsplit_once('@') {
-        let _ = userinfo;
-        return Err(ConfigError::invalid(
-            file,
-            "url",
-            format!(
-                "{id} names a url with a user or a password in it. A credential in a \
-                 configuration file replicates and goes into every backup, and \
-                 configuration holds no secrets"
-            ),
-        ));
-    }
+    // The fetch itself is `02-atomic-list-compilation.md`, and the authority is the part a file
+    // can be wrong about. A password in a URL is a secret in configuration, which replicates and
+    // goes into every backup, and secrets are never in configuration (ADR-012), so the userinfo
+    // was refused above. A private list behind a credential waits for a setting that keeps it
+    // somewhere else. Found by review.
 
     // A host, and a port that is a number if it has one. An IPv6 literal is in brackets
     // (RFC 3986 section 3.2.2), so inside them a colon is part of the address and the port is
@@ -1709,14 +1711,14 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
             Some((address, after)) => match after.strip_prefix(':') {
                 Some(port) => (address, Some(port)),
                 None if after.is_empty() => (address, None),
-                None => return Err(bad_authority(file, id, authority)),
+                None => return Err(bad_authority(file, id)),
             },
-            None => return Err(bad_authority(file, id, authority)),
+            None => return Err(bad_authority(file, id)),
         },
         None => match authority.split_once(':') {
             // One colon is a port. Two means a bare IPv6 address, which needs its brackets.
             Some((host, port)) if !port.contains(':') => (host, Some(port)),
-            Some(_) => return Err(bad_authority(file, id, authority)),
+            Some(_) => return Err(bad_authority(file, id)),
             None => (authority, None),
         },
     };
@@ -1733,7 +1735,7 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
         return Err(ConfigError::invalid(
             file,
             "url",
-            format!("{id} names the port {port}, and a port is a number up to 65535"),
+            format!("{id} names a port that does not read, and a port is a number up to 65535"),
         ));
     }
     // A host is a name or an address, so a dot on its own is neither.
@@ -1749,13 +1751,13 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
 }
 
 /// What to say about an authority this cannot read.
-fn bad_authority(file: &Path, id: &SourceId, authority: &str) -> ConfigError {
+fn bad_authority(file: &Path, id: &SourceId) -> ConfigError {
     ConfigError::invalid(
         file,
         "url",
         format!(
-            "{id} names {authority} as the host and port, and this reads a name or an \
-             address, with an IPv6 address in square brackets"
+            "{id} names a host and port that do not read. Write a name or an address, with an \
+             IPv6 address in square brackets"
         ),
     )
 }
@@ -2139,6 +2141,50 @@ mod tests {
 
     fn key(text: &str) -> Key {
         Key::from(&Name::new(text.as_bytes()).expect("a name"))
+    }
+
+    /// A refused source URL never shows a user, a password, a path or a query, plain or
+    /// percent-encoded, and names the source (decision 478, review LR-8S-002). A URL with a
+    /// userinfo is refused for it before any refusal that shows the URL. Breaks: the scheme
+    /// checked before the userinfo, and the refusal of `ftp://user:...` shows the whole URL; the
+    /// URL of a refusal shown whole.
+    #[test]
+    fn a_refused_source_url_shows_its_scheme_and_host_alone() {
+        let cases = [
+            (
+                "ftp://user:hunter2@example.test/list",
+                "a user or a password",
+            ),
+            (
+                "ftp://example.test/hunter2/list?token=hunter2",
+                "names ftp://example.test,",
+            ),
+            (
+                "gopher://exa%6Dple.test/%68unter2",
+                "names a URL that does not read,",
+            ),
+            (
+                "https://us%65r:hunter2@example.test/",
+                "a user or a password",
+            ),
+            (
+                "http://user:hunter2@example.test/list",
+                "a user or a password",
+            ),
+            (
+                "https://example.test:hunter2/list",
+                "a port that does not read",
+            ),
+        ];
+        for (url, said) in cases {
+            let text = format!("[[source]]\nid = \"home\"\nurl = \"{url}\"\n");
+            let refused = checked(&text).unwrap_err().to_string();
+            assert!(
+                refused.contains(said) && refused.contains("home"),
+                "{url}: {refused}"
+            );
+            assert!(!refused.contains("hunter2"), "{url}: {refused}");
+        }
     }
 
     /// The bound of a url counts its bytes after the blanks at its ends are trimmed, so a file

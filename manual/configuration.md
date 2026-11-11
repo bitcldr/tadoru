@@ -359,7 +359,8 @@ The server refuses these values:
   443. The authority asks on port 443, and a door of the API answers no challenge.
 - An entry of `acme_http_listen` that breaks a rule of `tls_listen`, or that another TCP listener,
   `metrics_listen`, `console_listen` or `api_listen` names. A port left out defaults to 80.
-- An `acme_directory` that is not one of the two names and not an `https://` URL.
+- An `acme_directory` that is not one of the two names and not an `https://` URL, or a URL with a
+  user or a password in it.
 - An entry of `acme_contact` that is not a `mailto:` address.
 
 The server checks every entry even while `acme_names` is empty, so a typo shows at once.

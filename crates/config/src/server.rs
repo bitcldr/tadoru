@@ -2300,7 +2300,9 @@ fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigErr
 }
 
 /// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
-/// follows the entry it refuses, and a plain one starts with its own words.
+/// follows the entry it refuses, and a plain one starts with its own words. An encrypted entry is
+/// shown by the scheme and the host of its part before the list of addresses, because it can hold
+/// a user, a password, a path token and a query (decision 478, review LS1-A-003).
 fn forwarder(
     file: &Path,
     setting: &str,
@@ -2308,7 +2310,8 @@ fn forwarder(
 ) -> Result<tadoru_core::Forwarder, ConfigError> {
     tadoru_core::Forwarder::parse(text).map_err(|error| {
         let problem = if error.follows_entry() {
-            format!("{text} {error}")
+            let entry = text.rsplit_once('(').map_or(text, |(entry, _)| entry);
+            format!("{} {error}", crate::url::shown(entry))
         } else {
             error.to_string()
         };
@@ -3839,7 +3842,7 @@ mod tests {
         // 1. A scheme that is not tls, https or quic.
         refused(
             "udp://dns.example.net (192.0.2.1)",
-            "takes tls, https or quic",
+            "other than tls, https and quic",
         );
         // 2. A name with no parentheses after it.
         refused("tls://dns.example.net", "never looks a forwarder up");
@@ -3893,8 +3896,8 @@ mod tests {
         let encrypted = message("udp://x (192.0.2.1)");
         assert!(
             encrypted.ends_with(
-                "udp://x (192.0.2.1) has the scheme udp, and an encrypted forwarder takes tls, \
-                 https or quic"
+                "udp://x has a scheme other than tls, https and quic, and an encrypted \
+                 forwarder takes one of them"
             ),
             "{encrypted}"
         );
@@ -3915,6 +3918,68 @@ mod tests {
             ),
             "{zero}"
         );
+    }
+
+    /// A refused encrypted entry of `forwarders` and of `[[forward]] to` shows its scheme and its
+    /// host alone, never a user, a password, a path token, a query or a percent-encoded form of
+    /// one, each with its own sentinel, whatever the rule that refuses it, a scheme that does not
+    /// read included (decision 478, reviews LS1-A-003 and LS1F-002). Breaks: the entry quoted
+    /// whole before the rule; the scheme, the name, the port or the path quoted in the rule.
+    #[test]
+    fn a_refused_forwarder_shows_its_scheme_and_host_alone() {
+        let entries = [
+            (
+                "tls://user:hunter2-a@dns.example (192.0.2.1)",
+                "tls://dns.example",
+            ),
+            (
+                "tls://user:hunter2-b@dns.example:x (192.0.2.1)",
+                "a URL that does not read",
+            ),
+            (
+                "https://dns.example/hunter2-c?t=hunter2-d (192.0.2.1)",
+                "https://dns.example",
+            ),
+            (
+                "https://dns.example:0/%68unter2-e (192.0.2.1)",
+                "https://dns.example:0",
+            ),
+            (
+                "https://dns.example/hunter2-f (hunter2-g)",
+                "https://dns.example",
+            ),
+            (
+                "tls://hunter2-h_bad (192.0.2.1)",
+                "a URL that does not read",
+            ),
+            (
+                "https://dns.example/a b%68unter2-i (192.0.2.1)",
+                "https://dns.example",
+            ),
+            // A scheme that holds a credential or a control character (review LS1F-002).
+            (
+                "user:hunter2-j@://dns.example (192.0.2.1)",
+                "a URL that does not read",
+            ),
+            (
+                "hunter2-k\t://dns.example (192.0.2.1)",
+                "a URL that does not read",
+            ),
+            (
+                "hunter2-l\nINFO forged://dns.example (192.0.2.1)",
+                "a URL that does not read",
+            ),
+        ];
+        let forward_of =
+            |to: &str| format!("[[forward]]\nsuffix = \"corp.example\"\nto = [{to:?}]\n");
+        for (entry, shown) in entries {
+            for text in [format!("forwarders = [{entry:?}]"), forward_of(entry)] {
+                let refused = parse(&text).expect_err(entry).to_string();
+                assert!(refused.contains(&format!("{shown} ")), "{entry}: {refused}");
+                assert!(!refused.contains("hunter2"), "{entry}: {refused}");
+                assert!(!refused.contains("%68"), "{entry}: {refused}");
+            }
+        }
     }
 
     /// A `[[forward]]` reads every form of `forwarders` in `to`, and a revision writes each back as

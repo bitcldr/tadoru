@@ -300,7 +300,8 @@ pub enum ForwarderError {
     )]
     DnsPort(&'static str),
     /// An HTTPS path that does not start with `/`, or that holds a query, a fragment or a space.
-    #[error("has the path {0:?}, and a path starts with / and holds no ?, # or space")]
+    /// The text names no part of the path, which can hold a token (task 8s, review LS1-A-003).
+    #[error("has a path that does not read, and a path starts with / and holds no ?, # or space")]
     BadPath(String),
     /// A plain entry that is not an IP address, with a port or without.
     #[error(
@@ -321,7 +322,11 @@ pub enum ForwarderError {
     )]
     PlainPortZero(SocketAddr, u16),
     /// The scheme is not `tls`, `https` or `quic`.
-    #[error("has the scheme {0}, and an encrypted forwarder takes tls, https or quic")]
+    /// The text names no part of it: the text before `://` can hold a user and a password
+    /// (review LS1F-002).
+    #[error(
+        "has a scheme other than tls, https and quic, and an encrypted forwarder takes one of them"
+    )]
     BadScheme(String),
     /// The entry has no list of addresses in parentheses.
     #[error(
@@ -333,8 +338,11 @@ pub enum ForwarderError {
     /// The list of addresses is not closed.
     #[error("opens a list of addresses and does not close it. End the entry with )")]
     UnclosedList,
-    /// An item of the list is not an IP address with no port.
-    #[error("names {0:?} in its addresses, and each one is an IP address with no port")]
+    /// An item of the list is not an IP address with no port. The text names no part of it.
+    #[error(
+        "names something in its addresses that is not an IP address with no port, and each one \
+         is an IP address with no port"
+    )]
     BadAddress(String),
     /// An item of the list is the wildcard address.
     #[error("names {0}, which is every address rather than one. Name the address of the resolver")]
@@ -354,18 +362,19 @@ pub enum ForwarderError {
          the path alone"
     )]
     QueryInPath,
-    /// The port is not a number from 1 to 65535.
-    #[error("names the port of {0:?}, and a port is a number from 1 to 65535")]
+    /// The port is not a number from 1 to 65535. The text names no part of the entry, which can
+    /// hold a user and a password before its host (review LS1-A-003).
+    #[error("names a port that does not read, and a port is a number from 1 to 65535")]
     BadPort(String),
     /// An entry with no addresses, through a SOCKS5 proxy, whose HTTPS path holds a `(`.
     #[error(
-        "has the path {0:?}, which holds a (. An entry with no addresses takes no ( in its path, \
-         because the last ( of an entry starts its list of addresses"
+        "has a path that holds a (. An entry with no addresses takes no ( in its path, because \
+         the last ( of an entry starts its list of addresses"
     )]
     ParenthesisInPath(String),
     /// The name is neither a host name nor an IP address.
     #[error(
-        "names {0:?}, which is neither a host name nor an IP address. A host name holds letters, \
+        "names a host that is neither a host name nor an IP address. A host name holds letters, \
          digits and hyphens, and its last label is not digits alone"
     )]
     BadName(String),

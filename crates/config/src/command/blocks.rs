@@ -182,11 +182,15 @@ fn blocks_in_text(
             .find(|(key, _)| !array.keys.iter().any(|rule| rule.setting == *key))
         {
             let names: Vec<&str> = array.keys.iter().map(|rule| rule.setting).collect();
+            // The key is text of the request, so it goes in the problem, which the caller who
+            // sent it reads, and the setting names the place alone: the summary of a log line
+            // names the setting (review LS1-A-009).
             return Err(ConfigError::invalid(
                 file,
-                &format!("{setting}[{at}].{key}"),
+                &format!("{setting}[{at}]"),
                 format!(
-                    "is not a key of a [[{setting}]] block, which takes {}",
+                    "holds the key {key:?}, which is not a key of a [[{setting}]] block. A block \
+                     takes {}",
                     names.join(", ")
                 ),
             )
@@ -679,7 +683,10 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("regex[0].nosuch"), "{error}");
+        assert!(
+            error.contains("regex[0]: holds the key \"nosuch\""),
+            "{error}"
+        );
     }
 
     /// A change of `block`, of `allow` or of `regex` alone is written as blocks of that array,
@@ -752,6 +759,25 @@ mod tests {
             Some(applied.revision)
         );
         assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), before);
+    }
+
+    /// A key that no rule of a block names is refused with the key in the problem, which the
+    /// caller who sent it reads, and the place alone in the setting, so the summary of a log line
+    /// names no key of the request (review LS1-A-009). Break: the key in the setting.
+    #[test]
+    fn a_key_of_a_request_stays_out_of_the_summary() {
+        let sent = r#"[{ id = "ads", url = "https://lists.example/ads.txt", hunter2 = 1 }]"#;
+        let Err(CommandError::Invalid(error)) = blocking("", "source", Some(sent)) else {
+            panic!("the key is refused");
+        };
+        assert_eq!(error.setting.as_deref(), Some("source[0]"), "{error}");
+        assert!(
+            error.to_string().contains("holds the key \"hunter2\""),
+            "{error}"
+        );
+        let logged = error.logged().to_string();
+        assert!(logged.contains("setting source[0]: refused"), "{logged}");
+        assert!(!logged.contains("hunter2"), "{logged}");
     }
 
     /// `exceptions` on an allow source is refused through the write path whatever the file held

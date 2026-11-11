@@ -164,7 +164,7 @@ async fn the_check_says_what_its_save_says() {
         (
             JSON,
             r#"{"client": [{"name": "tv", "addresses": ["192.0.2.30"], "nosuch": 1}]}"#.into(),
-            Some("client[0].nosuch"),
+            Some("client[0]"),
             "clients.toml",
         ),
         (

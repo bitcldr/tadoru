@@ -1132,13 +1132,17 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
                 let setting = format!("primaries[{at}]");
                 // A primary answers the plain questions of a refresh, as the destination of a
                 // `[[forward]]` does.
-                if let Some((scheme @ ("tls" | "https" | "quic"), _)) = text.split_once("://") {
+                // Any text with a scheme is a URL, which can carry a credential, so it is shown
+                // by its scheme and host alone, whatever the scheme and its case (decision 478,
+                // review LS1-002).
+                if text.contains("://") {
                     return Err(ConfigError::invalid(
                         meta,
                         &setting,
                         format!(
-                            "{text} is a {scheme} address, and a stub asks its primaries over \
-                             plain DNS. Write the address of the server"
+                            "{} is a URL, and a stub asks its primaries over plain DNS. Write the \
+                             address of the server",
+                            crate::url::shown(text)
                         ),
                     ));
                 }
@@ -1801,7 +1805,10 @@ pub fn checkpoint_text(
         let (marks, spaced) = respaced_words(at_head, record);
         tracing::warn!(
             zone = %id,
-            record = %Zone::master_line(record),
+            // The owner and the type, and not the data of the record, which is text of the
+            // file that no check bounds, as in a TXT record (task 8s).
+            owner = %record.name,
+            rtype = %record.record_type(),
             "the comment of the record holds a word that starts {marks}, which would read as a \
              second mark after the marks of the record, so the checkpoint writes the word as \
              {spaced} and keeps the rest of the comment"
@@ -2244,6 +2251,47 @@ pub(crate) mod tests {
             assert_eq!(setting.as_deref(), Some(key), "{lines}: {said}");
             assert!(said.contains(words), "{lines}: {said}");
         }
+    }
+
+    /// A primary of a stub written as a URL is refused with its scheme and host alone, never a
+    /// user, a password, a path or a query, whatever its scheme and the case of it (decision 478,
+    /// reviews LR-8S-002 and LS1-002). A plain address that does not read keeps its text, which
+    /// is no URL. Break: a URL of another scheme than tls, https and quic left to the check of an
+    /// address, which quotes it whole.
+    #[test]
+    fn a_stub_primary_url_shows_its_scheme_and_host_alone() {
+        for (url, shown) in [
+            (
+                "tls://user:hunter2@192.0.2.1/hunter2?k=hunter2",
+                "tls://192.0.2.1",
+            ),
+            ("TLS://user:hunter2@192.0.2.1/x", "tls://192.0.2.1"),
+            (
+                "HTTPS://user:hunter2@ns.example/hunter2",
+                "https://ns.example",
+            ),
+            (
+                "http://user:hunter2@example.test/private?token=hunter2",
+                "http://example.test",
+            ),
+            ("ftp://example.test/hunter2", "ftp://example.test"),
+            (
+                "quic://[2001:db8::53]:853/%68unter2",
+                "quic://[2001:db8::53]:853",
+            ),
+            (
+                "gopher://exa%6Dple.test/hunter2",
+                "a URL that does not read",
+            ),
+        ] {
+            let (setting, said) =
+                refusal_of(&format!("kind = \"stub\"\nprimaries = [\"{url}\"]\n"));
+            assert_eq!(setting.as_deref(), Some("primaries[0]"), "{said}");
+            assert!(said.contains(&format!("{shown} is a URL")), "{url}: {said}");
+            assert!(!said.contains("hunter2"), "{url}: {said}");
+        }
+        let (_, said) = refusal_of("kind = \"stub\"\nprimaries = [\"192.0.2.999\"]\n");
+        assert!(said.contains("192.0.2.999"), "{said}");
     }
 
     /// A key of a stub on a primary is refused, because nothing reads it there.
@@ -4760,6 +4808,10 @@ pub(crate) mod tests {
             "{log}"
         );
         assert!(log.contains("www.example.test."), "{log}");
+        // The line names the owner and the type, and no data of the record (task 8s). Break: the
+        // whole line of the record logged, as it was.
+        assert!(log.contains("rtype"), "{log}");
+        assert!(!log.contains("192.0.2.80"), "{log}");
     }
 
     /// The same case in a zone with `record_expiry`, with a word that starts `;expires=` alone: the

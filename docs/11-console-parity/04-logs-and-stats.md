@@ -810,6 +810,41 @@ the next start begins again.
 `retention_days`, `stats_retention_days` and the switches of privacy keep their meaning in both
 places.
 
+### What a log line holds (task 8s, decisions 469 and 478, ADR-353)
+
+The ring shows each log line to an operator of the console, so a line holds no text from outside
+the code of the server that no check bounded. Outside text is a value of a file of the
+configuration or of the state root, a part of a request, a URL past its scheme and host, text that
+a remote server sent, the message of a parser, the payload of a panic, and an event of a library.
+8s1 built the side of the configuration:
+
+- **The boundary is the log line, not the rule.** A refusal of the configuration keeps its whole
+  text in the answer to the person who asked: the answer of the API, and the output of
+  `tadoru config validate` or `tadoru config apply`. Its log line holds a summary,
+  `config::error::Logged`, of the form `<file>, setting <setting>, line <line>: refused by the rule
+  <token>`, with each part that the refusal has. A refusal with none of the three says `<file>: the
+  file could not be used`. `CommandError::logged` gives the summary for a refusal of a file, and
+  the code's own words for the rest. A rule can quote what it refused, and a new rule can do so
+  again, so rewriting each text would not hold.
+- **A refusal that the ledger answers** logs `refused before, as the ledger says`, because the
+  ledger keeps the text alone.
+- **A refusal by a hook** of the binary, such as a port in use, logs the summary alone. Its text
+  can hold the text of a refusal across the files or of a certificate.
+- **A failed read of TOML** of a file of the state root names its line (`line N does not read`),
+  through `config::error::unread_at`, and never the message of the parser. The `toml` crate gives
+  no kind of error apart from its message, so the summary does not tell a syntax error from a value
+  of the wrong type.
+- **A URL in an error or a log line shows its scheme and its host alone** (decision 478),
+  through `config::url::shown`: `https://lists.example`, or "a URL that does not read" where the
+  scheme or the host does not read. The userinfo, the path, the query and the fragment never show,
+  plain or percent-encoded. A source of `blocking.toml`, a primary of a stub, a target of NOTIFY,
+  an encrypted forwarder and `acme_directory` refuse through it. `acme_directory` also refuses a
+  user or a password in its URL, as a source does.
+- **A command id** is letters, digits and `- _ . :`, up to 128 bytes, with `#` and digits at the end
+  of an attempt (decision 490). Every id is built by the server, and a log line names it as it is.
+- **The environment:** a `TADORU_LOG` or a `TADORU_LOG_FORMAT` that does not read is warned about
+  by its name and its rule, never its value.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |

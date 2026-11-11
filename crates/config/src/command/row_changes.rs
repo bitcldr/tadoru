@@ -62,7 +62,7 @@ impl ConfigManager {
         if let Err(error) = written {
             tracing::warn!(
                 command = %id,
-                %error,
+                error = %error.logged(),
                 "what this change changes could not be written down, so its row in the history \
                  does not say"
             );
@@ -106,7 +106,7 @@ impl ConfigManager {
             Err(error) => {
                 tracing::warn!(
                     revision,
-                    %error,
+                    error = %error.logged(),
                     "the record of the running generation cannot be read, so the row of this \
                      change does not say what it changes"
                 );

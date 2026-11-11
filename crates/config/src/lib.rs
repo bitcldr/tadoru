@@ -34,6 +34,7 @@ pub mod server;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
+pub mod url;
 mod walk;
 pub mod watcher;
 pub mod zone_defaults;

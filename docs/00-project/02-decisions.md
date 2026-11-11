@@ -11282,3 +11282,38 @@ OC-P-004). The rules of the credential follow decision 484. The landing fixes th
   - `outbound` depends on `tokio`, `base64` and `tadoru-core`, and no longer plans `hyper`,
     `hyper-util` or `http-body-util`.
   - RFC 9112 gains a row in the RFC index, `partial`, with the deviations of point 3.
+||||||| parent of 67a64ee85 (tmp: 8s1 v2 (lane F57, undone before hand-back))
+
+## ADR-353: A log line holds no unchecked text from outside the server, and a URL shows its scheme and host alone
+
+Decided 2026-11-10 by the maintainer (decisions 469 and 478, which supersedes 476), with
+`11-console-parity/04-logs-and-stats.md`, task 8s.
+
+- **Context:**
+  - `GET /api/logs` shows the recent lines of the log to an operator, who is not the person who
+    wrote each file or sent each request. A log line quoted what a refused file held, the message of
+    a parser, a whole URL with its user and password, the text of an ACME authority and the payload
+    of a panic.
+  - Decision 469: the route ships only after an audit of every log line.
+- **Decision:**
+  1. A log line holds no text from outside the code of the server that no check bounded: a value of
+     a file of the configuration or of the state root, a part of a request, a URL past its scheme and
+     host, text that a remote server sent, the message of a parser, the payload of a panic, and an
+     event of a library. Each such text is turned into the code's own words at its source: the
+     setting, the line, the rule, the step, the status, a known category or the id of a task.
+  2. A refusal of the configuration keeps its whole text in the answer to the person who asked.
+     Its log line holds a summary of the file, the setting, the line and the token of the rule.
+  3. A URL in an error or a log line shows its scheme and its host alone, and names the setting or
+     the source (decision 478). No userinfo, path, query or fragment shows, plain or
+     percent-encoded.
+  4. A fatal error of the start on standard error is an exception, as the panic hook is (ADR-327).
+     Events of libraries stay out of the ring, and standard output keeps them where `TADORU_LOG`
+     names a library.
+- **Consequences:**
+  - The log tells the operator that a file was refused and where, and `tadoru config validate`
+    gives the reason. A refusal that comes from the machine, such as a port in use, shows only in
+    the answer of `tadoru config apply`.
+  - A new rule of the configuration can quote what it refused, and the log stays clean, because the
+    boundary is the log line.
+  - The four commits of task 8s classify every call of an event or a span of the workspace.
+

@@ -426,7 +426,10 @@ fn the_payloads_of_bytes_write_a_list_and_refuse_a_file_read_as_text() {
         for create in [true, false] {
             for content in [&b"\xff"[..], b"# text\n"] {
                 let said = manager
-                    .submit(command(path, bytes(path, create, content)), 500)
+                    .submit(
+                        command(&path.replace('/', ":"), bytes(path, create, content)),
+                        500,
+                    )
                     .expect_err(path)
                     .to_string();
                 assert!(said.contains("reads as text"), "{path} {create}: {said}");

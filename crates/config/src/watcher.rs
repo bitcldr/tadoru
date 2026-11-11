@@ -169,8 +169,8 @@ impl Reconciler {
     fn first_seen<'d>(
         &self,
         revision: u64,
-        damaged: &'d [(PathBuf, String)],
-    ) -> Vec<&'d (PathBuf, String)> {
+        damaged: &'d [(PathBuf, crate::error::Logged)],
+    ) -> Vec<&'d (PathBuf, crate::error::Logged)> {
         let mut logged = self
             .logged
             .lock()
@@ -188,7 +188,7 @@ impl Reconciler {
     fn report_damaged(
         &self,
         revision: u64,
-        damaged: Vec<(PathBuf, String)>,
+        damaged: Vec<(PathBuf, crate::error::Logged)>,
         reconciled: &mut Reconciled,
     ) {
         for (path, problem) in self.first_seen(revision, &damaged) {
@@ -379,13 +379,13 @@ impl Reconciler {
                     self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
-                    %error,
+                    error = %error.logged(),
                     "could not put back what this server wrote"
                 ),
             }
         }
         for outcome in outcomes {
-            let (id, reason, answered) = match outcome {
+            let (id, reason, logged) = match outcome {
                 CommandOutcome::Applied(applied) => {
                     tracing::info!(
                         command = %applied.id,
@@ -397,15 +397,22 @@ impl Reconciler {
                     continue;
                 }
                 CommandOutcome::Unchanged(_) => continue,
-                CommandOutcome::Refused(id, reason) => (id, reason, false),
-                CommandOutcome::RefusedBefore(id, reason) => (id, reason, true),
+                CommandOutcome::Refused(id, reason, logged) => (id, reason, Some(logged)),
+                // The ledger keeps the text of the refusal alone, which can quote a value, so
+                // its line names the command and no reason (task 8s).
+                CommandOutcome::RefusedBefore(id, reason) => (id, reason, None),
             };
+            let answered = logged.is_none();
+            let logged = logged.map_or_else(
+                || String::from("refused before, as the ledger says"),
+                |logged| logged.to_string(),
+            );
             // A refusal that the ledger answered under a bound is one that reached that bound,
             // the one this pass used, which says so with the way out (review DI-K02).
             if let (true, Again::Below(bound)) = (answered, again) {
                 tracing::warn!(
                     command = %id,
-                    %reason,
+                    reason = %logged,
                     files = %files_of(&touched, &id),
                     refused = bound,
                     "an edit was refused {bound} times, so a start no longer judges it again. \
@@ -414,10 +421,10 @@ impl Reconciler {
             } else {
                 tracing::warn!(
                     command = %id,
-                    %reason,
+                    reason = %logged,
                     files = %files_of(&touched, &id),
                     "an edit was refused; the configuration that was running \
-                     keeps running"
+                     keeps running. `tadoru config validate` of the file gives the reason"
                 );
             }
             // Only a refused **deletion** leaves the config root without a file. A refused edit
@@ -444,7 +451,7 @@ impl Reconciler {
                     self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
                 Err(error) => tracing::error!(
-                    %error,
+                    error = %error.logged(),
                     "could not put back a file whose deletion was refused"
                 ),
             }
@@ -540,7 +547,9 @@ fn decide(
                 manager,
                 root,
                 &running,
-                Unjudged::RecordUnusable(error.to_string()),
+                // The summary, which names the file and the line: the text of the parser can
+                // quote a value of the record (review LS1-A-001).
+                Unjudged::RecordUnusable(error.logged().to_string()),
             );
         }
     };
@@ -1261,7 +1270,9 @@ fn reconcile_once(reconciler: &Reconciler, clock: fn() -> i64) {
             "the configuration files changed"
         ),
         Ok(_) => {}
-        Err(error) => tracing::error!(%error, "could not compare the configuration files"),
+        Err(error) => {
+            tracing::error!(error = %error.logged(), "could not compare the configuration files")
+        }
     }
 }
 
@@ -3073,6 +3084,11 @@ mod tests {
 
     /// The text of the log under `f`, at the info level and above.
     fn logged(f: impl FnOnce()) -> String {
+        logged_as(false, f)
+    }
+
+    /// The log under `f`, at the info level and above, in the text form or the JSON form.
+    fn logged_as(json: bool, f: impl FnOnce()) -> String {
         #[derive(Clone, Default)]
         struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Kept {
@@ -3097,12 +3113,76 @@ mod tests {
         });
         std::sync::LazyLock::force(&SECOND);
         let kept = Kept::default();
-        let subscriber = tracing_subscriber::fmt()
+        let builder = tracing_subscriber::fmt()
             .with_writer(kept.clone())
-            .with_max_level(tracing::Level::INFO)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
+            .with_max_level(tracing::Level::INFO);
+        match json {
+            true => tracing::subscriber::with_default(builder.json().finish(), f),
+            false => tracing::subscriber::with_default(builder.finish(), f),
+        }
         String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// A refused edit is logged by its file, its setting and its rule, never by a value of the
+    /// file (task 8s, review LR-8S-001): a level that is no level, a string where a boolean goes,
+    /// and a source URL with a user, a password, a path and a query, each with its own sentinel.
+    /// In both forms of the log the line of the refusal is there and names the file, and no
+    /// sentinel is in the log. The reason that the pass gives back quotes the level and the string,
+    /// so a line that logged it would show them; the reason of the URL quotes none of its parts
+    /// (decision 478). Break: the reason logged in place of the summary.
+    #[test]
+    fn a_refused_edit_logs_no_value_of_the_file() {
+        let edits = [
+            (
+                "node.toml",
+                "log_level = \"hunter2-level\"\n",
+                "hunter2-level",
+                true,
+                "node.toml, setting log_level: refused",
+            ),
+            (
+                "node.toml",
+                "acme_terms_agreed = \"hunter2-type\"\n",
+                "hunter2-type",
+                true,
+                "node.toml, line 1: refused",
+            ),
+            (
+                "blocking.toml",
+                "[[source]]\nid = \"home\"\n\
+                 url = \"ftp://user:hunter2-user@example.test/hunter2-path?t=hunter2-query\"\n",
+                "hunter2",
+                false,
+                "blocking.toml, setting url: refused",
+            ),
+        ];
+        for json in [false, true] {
+            for (at, (file, text, sentinel, quoted, summary)) in edits.iter().enumerate() {
+                let (dir, manager, reconciler) = setup();
+                first_revision(&manager);
+                std::fs::write(config(&dir).join(file), text).unwrap();
+                let mut done = None;
+                let said = logged_as(json, || {
+                    done = Some(reconciler.reconcile(200 + i64::try_from(at).unwrap()));
+                });
+                let done = done.unwrap().unwrap();
+                assert_eq!(done.refused.len(), 1, "{file}: {done:?}");
+                assert_eq!(
+                    done.refused[0].1.contains(sentinel),
+                    *quoted,
+                    "{file}: the reason is {:?}",
+                    done.refused[0].1
+                );
+                assert!(
+                    said.contains("an edit was refused"),
+                    "{json} {file}: {said}"
+                );
+                assert!(said.contains(file), "{json} {file}: {said}");
+                // The summary itself, in both forms (review LS1-A-006).
+                assert!(said.contains(summary), "{json} {file}: {said}");
+                assert!(!said.contains("hunter2"), "{json} {file}: {said}");
+            }
+        }
     }
 
     /// A save of `records.zone` of a zone with an update policy is refused, with the freeze in the
@@ -3304,7 +3384,10 @@ mod tests {
             let pass = reconciler.reconcile(300).unwrap();
             assert!(pass.applied.is_empty(), "{pass:?}");
         });
-        assert!(refused.contains("refused for a test"), "{refused}");
+        // The line names the refusal, and not the problem of the hook, which can quote a value of
+        // a file that the server read (task 8s). The pass gives the problem back.
+        assert!(refused.contains("an edit was refused"), "{refused}");
+        assert!(!refused.contains("refused for a test"), "{refused}");
         assert!(!refused.contains("serial did not move"), "{refused}");
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         // The watcher does not take a refused edit again, so another edit at the same serial.
@@ -4135,10 +4218,13 @@ mod tests {
             let done = reconciler.reconcile(now).unwrap();
             assert_eq!(done.damaged, [PathBuf::from("server.toml")], "{done:?}");
         }
-        let damaged = [(PathBuf::from("server.toml"), String::new())];
+        let damaged = [(
+            PathBuf::from("server.toml"),
+            crate::error::Logged::new(String::new()),
+        )];
         assert_eq!(
             reconciler.first_seen(1, &damaged),
-            Vec::<&(PathBuf, String)>::new(),
+            Vec::<&(PathBuf, crate::error::Logged)>::new(),
             "the passes did not note it as logged"
         );
         assert_eq!(
@@ -4258,6 +4344,40 @@ mod tests {
         };
         assert!(problem.contains(crate::projected::FILE), "{problem}");
         assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A record whose value is of the wrong type is named by its file and its line in the
+    /// lines of the pass, in both forms of the log, and the value stays out, though the
+    /// message of the parser quotes it (review LS1-A-001). Break: the text of the error kept
+    /// in `Unjudged::RecordUnusable`.
+    #[test]
+    fn an_unusable_record_is_logged_with_no_value_of_it() {
+        let text = "files = \"hunter2-files\"\n";
+        let parsed = toml::from_str::<crate::projected::Projection>(text).unwrap_err();
+        assert!(parsed.to_string().contains("hunter2"), "{parsed}");
+        for json in [false, true] {
+            let (dir, manager, reconciler) = setup();
+            first_revision(&manager);
+            std::fs::write(config(&dir).join("server.toml"), "# somebody typed this\n").unwrap();
+            std::fs::write(
+                manager.roots().state.path.join(crate::projected::FILE),
+                text,
+            )
+            .unwrap();
+            let mut done = None;
+            let said = logged_as(json, || done = Some(reconciler.reconcile(200).unwrap()));
+            let Some(Unjudged::RecordUnusable(problem)) = &done.unwrap().unjudged else {
+                panic!("an unusable record was not reported as one");
+            };
+            assert!(problem.contains("line 1"), "{problem}");
+            assert!(!problem.contains("hunter2"), "{problem}");
+            assert!(
+                said.contains("the record of what this server wrote cannot be read"),
+                "{said}"
+            );
+            assert!(said.contains(crate::projected::FILE), "{said}");
+            assert!(!said.contains("hunter2"), "{json}: {said}");
+        }
     }
 
     /// One command puts the two in step and the record comes back with it.

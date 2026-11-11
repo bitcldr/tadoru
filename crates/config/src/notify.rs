@@ -126,13 +126,15 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
 /// ([`NotifyTargets::canonical`]).
 fn target_of(file: &Path, place: &str, text: &str) -> Result<SocketAddr, ConfigError> {
     // A NOTIFY goes over plain DNS on UDP (RFC 1996 section 3.4), so a scheme names no target.
-    if let Some((scheme, _)) = text.split_once("://") {
+    // A URL can carry a credential, so it is shown by its scheme and host alone (decision 478).
+    if text.contains("://") {
         return Err(ConfigError::invalid(
             file,
             place,
             format!(
-                "{text} is a {scheme} address, and a NOTIFY goes to a secondary over plain DNS. \
-                 Write the address of the secondary, such as 192.0.2.53"
+                "{} is a URL, and a NOTIFY goes to a secondary over plain DNS. Write the address \
+                 of the secondary, such as 192.0.2.53",
+                crate::url::shown(text)
             ),
         ));
     }

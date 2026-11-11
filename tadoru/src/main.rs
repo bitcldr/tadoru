@@ -1117,7 +1117,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             }
         }
         Err(error) => {
-            tracing::error!(%error, "could not read the configuration files at startup");
+            // The summary, which quotes no value of a file (review LS1-A-010).
+            tracing::error!(
+                error = %error.logged(),
+                "could not read the configuration files at startup"
+            );
         }
     }
     start_step("reconciled");

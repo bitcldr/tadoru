@@ -154,7 +154,10 @@ fn the_rules_are_named_by_a_key_path() {
     )
     .unwrap_err()
     .to_string();
-    assert!(refused.contains("zones.transfer.allow[0].key"), "{refused}");
+    assert!(
+        refused.contains("zones.transfer.allow[0]: holds the key \"key\""),
+        "{refused}"
+    );
     // The table that holds the rules is a table, and is not put back whole.
     assert!(edit(ZONE, "name = \"home.arpa\"\n[transfer]\n", "transfer", None).is_err());
 }

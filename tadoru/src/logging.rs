@@ -43,10 +43,12 @@ pub(crate) fn env_filter(value: Option<&str>) -> (Option<EnvFilter>, Option<Stri
     };
     match EnvFilter::try_new(value) {
         Ok(filter) => (Some(filter), None),
-        Err(error) => (
+        // The value and the text of the parser stay out of the warning: an environment can hold
+        // anything, and a log line holds no outside text (task 8s, review LR-8S3-005).
+        Err(_) => (
             None,
             Some(format!(
-                "{LEVEL_ENV} is {value:?}, which does not read ({error}), so log_level in \
+                "{LEVEL_ENV} does not read as a level or a list of directives, so log_level in \
                  node.toml chooses what is logged"
             )),
         ),
@@ -175,8 +177,8 @@ pub(crate) fn env_format(value: Option<&str>) -> (Option<LogFormat>, Option<Stri
         None => (
             None,
             Some(format!(
-                "{FORMAT_ENV} is {value:?}, which is not a format, so log_format in node.toml \
-                 chooses how the log is written. The formats are \"text\" and \"json\""
+                "{FORMAT_ENV} is not a format, so log_format in node.toml chooses how the log is \
+                 written. The formats are \"text\" and \"json\""
             )),
         ),
     }
@@ -484,6 +486,46 @@ impl Log {
             }
         }
     }
+}
+
+/// The log under `run`, at `info`, through the real forms of this binary in `format`, for a test
+/// of another module that holds a line of its own to the rule of task 8s: no value from outside
+/// the code in a log line.
+#[cfg(test)]
+pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // A second dispatcher for the whole binary, so a callsite that another thread met first still
+    // reads as wanted here.
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = Kept::default();
+    let writer = {
+        let kept = kept.clone();
+        move || kept.clone()
+    };
+    let (subscriber, _log) = build_from(None, None, (LogLevel::Info, format), writer);
+    tracing::subscriber::with_default(subscriber, run);
+    let bytes = kept
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -1169,7 +1211,7 @@ mod tests {
     }
 
     /// The server logs by `TADORU_LOG` where it reads, and a value that does not read gives no
-    /// filter and a warning that names the value, so that the file chooses.
+    /// filter and a warning that names the variable and not its value, so that the file chooses.
     #[test]
     fn the_log_follows_its_own_variable() {
         assert_eq!(LEVEL_ENV, "TADORU_LOG");
@@ -1184,12 +1226,15 @@ mod tests {
         assert_eq!(env_filter(Some("debug")).1, None);
         assert_eq!(filter(Some("resolver=loud")), None);
         let warning = env_filter(Some("resolver=loud")).1.unwrap();
-        assert!(warning.contains("resolver=loud"), "{warning}");
+        // The warning names the variable and its rule, and never the value (task 8s).
+        assert!(!warning.contains("resolver=loud"), "{warning}");
+        assert!(warning.contains("TADORU_LOG"), "{warning}");
         assert!(warning.contains("log_level"), "{warning}");
     }
 
     /// `TADORU_LOG_FORMAT` fixes the format where it says `text` or `json`. A value that is
-    /// neither gives no format and one warning that names the value and both choices.
+    /// neither gives no format and one warning that names the variable and both choices, and not
+    /// the value.
     #[test]
     fn the_log_format_follows_its_variable() {
         assert_eq!(FORMAT_ENV, "TADORU_LOG_FORMAT");
@@ -1199,7 +1244,9 @@ mod tests {
         let (format, warning) = env_format(Some("yaml"));
         assert_eq!(format, None);
         let warning = warning.unwrap();
-        assert!(warning.contains("yaml"), "{warning}");
+        // The warning names the variable and its rule, and never the value (task 8s).
+        assert!(!warning.contains("yaml"), "{warning}");
+        assert!(warning.contains("TADORU_LOG_FORMAT"), "{warning}");
         assert!(
             warning.contains("text") && warning.contains("json"),
             "{warning}"

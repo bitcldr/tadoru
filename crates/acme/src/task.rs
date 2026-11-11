@@ -1610,6 +1610,84 @@ mod tests {
         assert_eq!(fake.lock().unwrap().requests.len(), 5);
     }
 
+    /// A store whose files do not read gives its warning through the real lines of the task, in
+    /// the text form and the JSON form, and the warning quotes no value of the files (reviews
+    /// LS1-001, LS1-A-007, LS1F-001). Each case has its own sentinel: a pointer `current` at no
+    /// certificate, an `order.toml` with a string where a list goes, an `account.toml` of
+    /// another directory with a user, a password, a path and a query, and an `order.toml` that
+    /// reads and names other names than the leaf. The line of each is there,
+    /// so the capture reads it. Breaks: the text of the pointer in the path of its error;
+    /// `unread_at` with the message of the parser; the stored directory shown whole.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_store_that_does_not_read_is_logged_with_no_value_of_it() {
+        for json in [false, true] {
+            for case in 0..4 {
+                let authority = Authority::start(Vec::new()).await;
+                let dir = tempfile::tempdir().unwrap();
+                let wall = Arc::new(AtomicI64::new(JANUARY + 14 * DAY));
+                let (task, _fixture) = task(&authority, dir.path(), &wall);
+                let directory = authority.url("/dir");
+                let acme = dir.path().join("pki").join("acme");
+                let said = match case {
+                    0 => {
+                        std::fs::create_dir_all(&acme).unwrap();
+                        std::fs::write(acme.join("current"), "hunter2-pointer\n").unwrap();
+                        "the ACME certificate that serves could not be read"
+                    }
+                    1 => {
+                        let current = serve_certificate(&task.store, &directory);
+                        let order = acme
+                            .join("certificates")
+                            .join(&current.serial)
+                            .join("order.toml");
+                        std::fs::write(order, "names = \"hunter2-names\"\n").unwrap();
+                        "the ACME certificate that serves could not be read"
+                    }
+                    // An `order.toml` that reads, whose names are not those of the leaf, so the
+                    // check of the leaf refuses it (review LS1F-001).
+                    3 => {
+                        let current = serve_certificate(&task.store, &directory);
+                        let order = acme
+                            .join("certificates")
+                            .join(&current.serial)
+                            .join("order.toml");
+                        std::fs::write(
+                            order,
+                            format!(
+                                "names = [\"hunter2-secret.example\"]\ndirectory = {directory:?}\n\
+                                 order = \"https://ca.test/order/0\"\n"
+                            ),
+                        )
+                        .unwrap();
+                        "the leaf names other names than the order"
+                    }
+                    _ => {
+                        let (_, pkcs8) = crate::jws::AccountKey::generate().unwrap();
+                        task.store.save_account_key(&directory, &pkcs8).unwrap();
+                        std::fs::write(
+                            task.store.account_dir(&directory).join("account.toml"),
+                            "directory = \"https://user:hunter2-user@other.test/hunter2-path?\
+                             t=hunter2-query\"\naccount = \"https://ca.test/acct/1\"\n\
+                             created = 0\n",
+                        )
+                        .unwrap();
+                        "an ACME order failed"
+                    }
+                };
+                let (guard, log) = crate::testing::captured_as(json);
+                task.turn(&mut State::default()).await;
+                drop(guard);
+                let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+                assert!(log.contains(said), "{json} {case}: {log}");
+                assert!(
+                    log.contains("does not read") || log.contains("names no"),
+                    "{log}"
+                );
+                assert!(!log.contains("hunter2"), "{json} {case}: {log}");
+            }
+        }
+    }
+
     /// A removal that never ends holds the sweep for its limit alone: the line stays, and the
     /// order of the same turn runs and serves.
     #[tokio::test]

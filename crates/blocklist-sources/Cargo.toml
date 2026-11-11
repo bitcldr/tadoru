@@ -66,6 +66,8 @@ test-support = []
 # handshake rather than mocked away.
 rcgen.workspace = true
 tempfile.workspace = true
+# The log of a test, in both forms, to hold that a line quotes no value of a file (task 8s).
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

@@ -24,17 +24,31 @@ impl CommandId {
     /// bounded here rather than trusted.
     pub const MAX_LEN: usize = 128;
 
-    /// Take an identifier a submitter chose.
+    /// Take an identifier, or `None` where it is not one.
     ///
-    /// Empty is refused, because an empty identifier makes every command look
-    /// like a retry of every other. The rest is whatever the submitter wants, with one exception:
-    /// `#` followed by digits ends the name of a later attempt of a command
-    /// ([`CommandId::attempt`], ADR-200). So the ledger refuses to record a chosen identifier that
-    /// holds `#`, and [`CommandId::is_attempt_of`] is the one place that reads that suffix. This
-    /// server compares identifiers and parses nothing else in them.
+    /// Empty is refused, because an empty identifier makes every command look like a retry of
+    /// every other. An identifier is letters, digits and `-`, `_`, `.` and `:`, so a log line that
+    /// names it holds no space, no control character and no other text (decision 490). One
+    /// suffix is the exception: `#` followed by digits ends the name of a later attempt of a
+    /// command ([`CommandId::attempt`], ADR-200). So the ledger refuses to record a chosen
+    /// identifier that holds `#`, and [`CommandId::is_attempt_of`] is the one place that reads
+    /// that suffix. This server compares identifiers and parses nothing else in them.
     pub fn new(text: impl Into<String>) -> Option<Self> {
         let text = text.into();
-        if text.is_empty() || text.len() > Self::MAX_LEN {
+        if text.len() > Self::MAX_LEN {
+            return None;
+        }
+        let (base, attempt) = match text.split_once('#') {
+            Some((base, revision)) => (base, Some(revision)),
+            None => (text.as_str(), None),
+        };
+        let named = |octet: u8| octet.is_ascii_alphanumeric() || b"-_.:".contains(&octet);
+        if base.is_empty() || !base.bytes().all(named) {
+            return None;
+        }
+        if let Some(revision) = attempt
+            && (revision.is_empty() || !revision.bytes().all(|octet| octet.is_ascii_digit()))
+        {
             return None;
         }
         Some(Self(text))
@@ -243,17 +257,15 @@ mod tests {
         assert_eq!(attempt.as_str(), "api:0a1b#57");
         assert!(attempt.is_attempt_of(&base));
         assert!(base.is_attempt_of(&base));
-        for other in [
-            "api:0a1b#",
-            "api:0a1b#5x",
-            "api:0a1bc",
-            "api:0a1b#57#2",
-            "api:0a",
-        ] {
+        for other in ["api:0a1bc", "api:0a"] {
             assert!(
                 !CommandId::new(other).unwrap().is_attempt_of(&base),
                 "{other} reads as an attempt"
             );
+        }
+        // A suffix that is not `#` and digits is no identifier at all.
+        for other in ["api:0a1b#", "api:0a1b#5x", "api:0a1b#57#2", "#57"] {
+            assert!(CommandId::new(other).is_none(), "{other}");
         }
         let long = CommandId::new("x".repeat(CommandId::MAX_LEN - 2)).unwrap();
         assert!(long.attempt(7).is_some());
@@ -266,6 +278,39 @@ mod tests {
         assert!(CommandId::new("a").is_some());
         assert!(CommandId::new("x".repeat(CommandId::MAX_LEN)).is_some());
         assert!(CommandId::new("x".repeat(CommandId::MAX_LEN + 1)).is_none());
+    }
+
+    /// An identifier holds letters, digits and `- _ . :` alone, with one `#` and digits at its
+    /// end for an attempt, so no log line that names one holds a line break or a space (decision
+    /// 490). Every form the server builds passes. Break: the rule of length alone, as it was.
+    #[test]
+    fn an_identifier_holds_the_marks_of_its_rule_alone() {
+        for kept in [
+            "api:0a1b2c",
+            "update:00ff",
+            "records:ab:cd",
+            "checkpoint:home-arpa:7:1790000000.000000001:42",
+            "zone-freeze:home-arpa:1790000000.000000001",
+            "restore:1790000000",
+            "write-blocking-3",
+            "acme:0a1b#12",
+            "a_b.c",
+        ] {
+            assert!(CommandId::new(kept).is_some(), "{kept}");
+        }
+        for refused in [
+            "hunter2\nINFO forged line",
+            "a b",
+            "a\tb",
+            "a/b",
+            "user@host",
+            "a\u{7f}b",
+            "caf\u{e9}",
+            "a#",
+            "a##1",
+        ] {
+            assert!(CommandId::new(refused).is_none(), "{refused:?}");
+        }
     }
 
     /// Every origin survives being stored and read back, which is what an audit

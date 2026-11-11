@@ -3529,11 +3529,13 @@ mod tests {
     #[test]
     fn a_chosen_identifier_holds_no_hash() {
         let (_dir, store) = store();
-        for chosen in ["api:a#2", "plain#", "#"] {
-            assert!(
-                store.record(&id(chosen), &api(), "x", 100).is_err(),
-                "{chosen} was recorded"
-            );
+        assert!(
+            store.record(&id("api:a#2"), &api(), "x", 100).is_err(),
+            "the name of an attempt was recorded as chosen"
+        );
+        // A `#` that no digits follow is no identifier at all (decision 490).
+        for chosen in ["plain#", "#"] {
+            assert!(CommandId::new(chosen).is_none(), "{chosen}");
         }
         assert_eq!(store.next_revision().unwrap(), 1, "something was written");
     }

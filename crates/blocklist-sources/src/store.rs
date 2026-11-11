@@ -495,7 +495,7 @@ pub fn attempts(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
         Err(error) => {
             tracing::warn!(
                 path = %path.display(),
-                reason = %error,
+                reason = %config::error::unread_at(&text, &error),
                 "the record of blocklist attempts is not TOML, so the next pass writes it again"
             );
             return BTreeMap::new();
@@ -521,11 +521,10 @@ pub fn attempts(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
     for row in rows {
         let attempt: Attempt = match row.clone().try_into() {
             Ok(attempt) => attempt,
-            Err(error) => {
-                tracing::warn!(
-                    reason = %error,
-                    "one blocklist attempt record does not read, and the rest are kept"
-                );
+            // The error of a record has no span in the file, and its text can quote a value, so
+            // the line names no reason (task 8s).
+            Err(_) => {
+                tracing::warn!("one blocklist attempt record does not read, and the rest are kept");
                 continue;
             }
         };
@@ -898,6 +897,93 @@ mod tests {
             missing.to_string().contains("names the source theirs"),
             "{missing}"
         );
+    }
+
+    /// The log under `f`, in the text form or the JSON form.
+    fn logged_as(json: bool, f: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Kept {
+            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buffer);
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        let kept = Kept::default();
+        let builder = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_max_level(tracing::Level::INFO);
+        match json {
+            true => tracing::subscriber::with_default(builder.json().finish(), f),
+            false => tracing::subscriber::with_default(builder.finish(), f),
+        }
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// A record of attempts that does not read is logged by its line, and a record of one source
+    /// that does not read with no reason, never by a value of the file, in both forms (review
+    /// LR-8S-006). The line of each is there, so the capture reads it. Break: the error of the
+    /// parser logged as the reason.
+    #[test]
+    fn a_damaged_record_of_attempts_quotes_no_value() {
+        // A record that this build wrote, with its state changed to a word that no build knows,
+        // so the error of the record quotes the word.
+        let dir = tempfile::tempdir().unwrap();
+        let id = SourceId::new("home").unwrap();
+        let mut records = BTreeMap::new();
+        records.insert(
+            id.clone(),
+            Attempt::worked(id, blocklist::record::State::Read, 1_789_000_000),
+        );
+        write_attempts(dir.path(), &records).unwrap();
+        let written = std::fs::read_to_string(dir.path().join(DIRECTORY).join(ATTEMPTS)).unwrap();
+        let unknown: String = written
+            .lines()
+            .map(|line| match line.split_once("state = ") {
+                Some((key, _)) => format!("{key}state = \"hunter2-state\"\n"),
+                None => format!("{line}\n"),
+            })
+            .collect();
+        assert!(unknown.contains("hunter2-state"), "{written}");
+        let typed: toml::Value = toml::from_str(&unknown).unwrap();
+        let row = typed["source"][0].clone();
+        let error = row.try_into::<Attempt>().unwrap_err().to_string();
+        assert!(
+            error.contains("hunter2"),
+            "the error quotes the word: {error}"
+        );
+        // A line of TOML that does not read, whose error quotes the line.
+        let broken = "[[source]]\nid = hunter2\n";
+        let error = toml::from_str::<toml::Value>(broken)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("hunter2"),
+            "the error quotes the line: {error}"
+        );
+        let cases = [
+            (broken.to_owned(), "is not TOML"),
+            (unknown, "does not read, and the rest are kept"),
+        ];
+        for json in [false, true] {
+            for (text, line) in &cases {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::create_dir_all(dir.path().join(DIRECTORY)).unwrap();
+                std::fs::write(dir.path().join(DIRECTORY).join(ATTEMPTS), text).unwrap();
+                let said = logged_as(json, || assert!(attempts(dir.path()).is_empty()));
+                assert!(said.contains(line), "{json}: {said}");
+                assert!(!said.contains("hunter2"), "{json}: {said}");
+            }
+        }
     }
 
     /// The record of every source reads back as what was written.
