@@ -1,4 +1,4 @@
-//! The files of the web console, as `just console` built them in `console/out/` (ADR-351).
+//! The files of the web console, as `just build-console` built them in `console/out/` (ADR-351).
 //!
 //! `check.rs` holds the rules of a name, the bounds, the table of types, the files that every
 //! console has, the digest of the set and the content security policy. `walk.rs` walks the built

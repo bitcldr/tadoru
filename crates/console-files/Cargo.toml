@@ -3,7 +3,7 @@ name = "console-files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Checks the web console that `just console` built in console/out/, and writes its content security policy. It holds the table of the embedded files, and says which file the path of a request names. The library is pure: it opens no file and reads no socket. Only with the feature `embed` does its build script read the console and put its files into the build. It never builds the console."
+description = "Checks the web console that `just build-console` built in console/out/, and writes its content security policy. It holds the table of the embedded files, and says which file the path of a request names. The library is pure: it opens no file and reads no socket. Only with the feature `embed` does its build script read the console and put its files into the build. It never builds the console."
 
 # Rule: pure, and depends on nothing in the workspace (`docs/00-project/01-architecture.md`).
 # `build.rs` takes `src/check.rs` and `src/walk.rs` with `#[path]`, so the build and the tests run

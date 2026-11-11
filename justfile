@@ -2,7 +2,7 @@
 # console is in console/. Run `just` for the list. manual/building.md says what each one needs.
 #
 # `cargo build` never builds the console. `--features console` embeds what console/out/ holds at
-# that moment, so after a pull `just all` is the way to a server with the console of the checkout.
+# that moment, so after a pull `just build-all` is the way to a server with the console of the checkout.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -14,16 +14,16 @@ default:
     @just --list
 
 # Build the web console into console/out/.
-console:
+build-console:
     cd console && {{pnpm}} install --frozen-lockfile
     cd console && {{pnpm}} build
 
 # Build the server, with no console in it.
-server:
+build-server:
     cargo build --release
 
 # Build the console, then the server that embeds it.
-all: console
+build-all: build-console
     cargo build --release -p tadoru --features console
 
 # The checks of the console: types, lint, format, tests and the build.
@@ -42,4 +42,4 @@ check-server:
     cargo fmt --all -- --check
 
 # Every check of the repository.
-check: check-server check-console
+check-all: check-server check-console

@@ -3,7 +3,7 @@
 //! (`docs/10-web-console/01-console-listener.md`).
 //!
 //! Pure: the caller hands over each file with its bytes. `build.rs` walks the directory that
-//! `just console` built and calls these, so nothing here may panic, whatever that directory holds.
+//! `just build-console` built and calls these, so nothing here may panic, whatever that directory holds.
 //! A refusal prints each value from the directory with `{:?}`, so a message is one line with its
 //! control characters escaped.
 //!
@@ -42,7 +42,7 @@ pub enum Refusal {
     Twice { path: String },
     #[error(
         "the console lacks {path:?}, which each console build writes. Build it again with \
-         `just console`"
+         `just build-console`"
     )]
     Required { path: String },
     #[error("{count} files, and a console holds at most 4096")]
@@ -64,7 +64,7 @@ pub enum Refusal {
     )]
     PolicyTooLong { at: usize, bytes: usize },
     #[error(
-        "{path:?} holds no console. Build it with `just console`, or name a built console in \
+        "{path:?} holds no console. Build it with `just build-console`, or name a built console in \
          TADORU_CONSOLE_DIR"
     )]
     NoDirectory { path: String },
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(
             text,
             "the console lacks \"csp-hashes.json\", which each console build writes. Build it \
-             again with `just console`"
+             again with `just build-console`"
         );
     }
 
