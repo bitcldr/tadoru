@@ -1,0 +1,102 @@
+//! Who owns the list file of an upload (`11-console-parity/02-allow-and-block-lists.md`, "Who owns
+//! the file", reviews AB-P-012 and AB-A-014).
+//!
+//! Source ids are unique and paths are not, so another source can read `blocklists/<id>.txt`. An
+//! upload never changes the input of another source. Each rule compares `list_path()`, so
+//! `./blocklists/<id>.txt` is the same file.
+
+use axum::http::StatusCode;
+use blocklist::SourceId;
+use config::blocking::{Blocking, Origin, Source};
+
+use super::identity::place_of;
+use crate::problem::Problem;
+
+/// Who reads the place of the list, in the revision that the route read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner<'a> {
+    /// No source has the id, and no other source reads the place, so the upload adds the source. A
+    /// file at the place that no source reads, an orphan, is replaced.
+    New,
+    /// The source of the id reads the place.
+    Uploaded(&'a Source),
+}
+
+/// Why an upload cannot write the place of its list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unowned {
+    /// The source of the id reads a URL, or a path other than the place.
+    NotUploaded { origin: Origin },
+    /// Another source reads the place: the first one in the order of the file.
+    Shared { by: SourceId },
+}
+
+/// Who owns the place of the list of source `id` in `blocking`.
+///
+/// A source of the id that reads elsewhere is refused before a shared file: the request names the
+/// wrong source first. A path in another case, such as `Blocklists/a.txt`, is not the place.
+pub fn owner_of<'a>(blocking: &'a Blocking, id: &SourceId) -> Result<Owner<'a>, Unowned> {
+    let place = place_of(id);
+    let own = blocking.sources().iter().find(|source| source.id() == id);
+    if let Some(source) = own
+        && source.list_path().as_ref() != Some(&place)
+    {
+        return Err(Unowned::NotUploaded {
+            origin: source.origin().clone(),
+        });
+    }
+    let shared = blocking
+        .sources()
+        .iter()
+        .find(|source| source.id() != id && source.list_path().as_ref() == Some(&place));
+    if let Some(other) = shared {
+        return Err(Unowned::Shared {
+            by: other.id().clone(),
+        });
+    }
+    Ok(own.map_or(Owner::New, Owner::Uploaded))
+}
+
+impl Unowned {
+    /// The `409` of this refusal of an upload of source `id`, with `file` the place of its list.
+    pub fn problem(&self, id: &SourceId) -> Problem {
+        let place = place_of(id);
+        let problem = match self {
+            Self::NotUploaded { origin } => {
+                let reads = match origin {
+                    Origin::Url(url) => url.clone(),
+                    Origin::Path(path) => path.display().to_string(),
+                };
+                Problem::new(
+                    StatusCode::CONFLICT,
+                    "source-not-uploaded",
+                    "The source reads its list from somewhere else",
+                    format!(
+                        "source {id} reads {reads}, and an upload writes only the list of a \
+                         source that reads {}. Upload it under another id, or change the source \
+                         with PATCH /api/blocking",
+                        place.display()
+                    ),
+                )
+            }
+            Self::Shared { by } => Problem::new(
+                StatusCode::CONFLICT,
+                "list-shared",
+                "Another source reads this list",
+                format!(
+                    "source {by} reads {} too, and an upload never changes the list of another \
+                     source. Upload it under another id, or change path of source {by} first",
+                    place.display()
+                ),
+            ),
+        };
+        Problem {
+            file: Some(place.display().to_string()),
+            ..problem
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "owner_tests.rs"]
+mod tests;
