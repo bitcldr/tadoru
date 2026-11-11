@@ -164,7 +164,7 @@ pub enum Problem {
     /// A user is set, and the password could not be read.
     #[error("the password of the proxy is unreadable")]
     PasswordUnreadable,
-    /// An HTTP proxy: its `CONNECT` comes with task 6b of `08-outbound-proxy.md`.
+    /// An HTTP proxy: its `CONNECT` comes with task 6c of `08-outbound-proxy.md`.
     #[error("HTTP CONNECT is not built yet")]
     HttpNotBuilt,
     /// The deadline passed before `stage` ended.
@@ -188,6 +188,15 @@ pub enum Problem {
         stage: Stage,
         /// The bytes of the reply that came before the end.
         read: usize,
+    },
+    /// The heads of the answer of an HTTP proxy do not end within 8 KiB.
+    #[error("the head of the answer of the proxy is longer than 8 KiB")]
+    HeadTooLarge,
+    /// The answer of an HTTP proxy breaks the rules of a head at byte `at`.
+    #[error("the answer of the proxy is not an HTTP head that the client reads, at byte {at}")]
+    HeadUnreadable {
+        /// The offset of the first byte after which no valid head can follow.
+        at: usize,
     },
     /// The reader of a reply asked for no byte, or for a byte past the longest reply. The codec
     /// never does, so this names a defect of the code, not of the proxy.

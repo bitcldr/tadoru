@@ -130,6 +130,7 @@ jobs:
           - { crate: blocklist, target: list_compile }
           - { crate: cache, target: snapshot_decode }
           - { crate: state, target: bands_decode }
+          - { crate: outbound, target: proxy_head }
           - { crate: zone, target: zone_read }
           - { crate: zone, target: zone_update }
           - { crate: zone, target: journal_read }
