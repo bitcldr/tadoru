@@ -144,6 +144,8 @@ impl Tally {
     }
 
     /// How many series `name` has, one for each set of labels, whether or not any is above 0.
+    /// Only the Linux tests of the socket drops read it.
+    #[cfg(target_os = "linux")]
     pub(crate) fn series(&self, name: &str) -> usize {
         let counts = match self.counts.lock() {
             Ok(counts) => counts,
