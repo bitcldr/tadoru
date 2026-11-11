@@ -217,10 +217,6 @@ impl Budget {
     /// member spends the room of another on a retry (review WG-07). The guard it answers gives
     /// back, at its drop, each query that no `Sends` took from it
     /// ([`crate::client::Sends::holding`]).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
-    )]
     pub(crate) fn reserve(&self, wanted: u32) -> Reserved {
         let limit = self.0.limit;
         let mut taken = 0;
@@ -261,10 +257,6 @@ pub(crate) struct Reserved {
 
 impl Reserved {
     /// How many queries it holds now.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
-    )]
     pub(crate) const fn count(&self) -> u32 {
         self.count
     }

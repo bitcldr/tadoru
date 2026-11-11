@@ -110,6 +110,21 @@ pub struct ServerHealth {
 /// which is the period RFC 7871 section 12.1 suggests for probing again.
 pub const SUBNET_MEMORY: Duration = Duration::from_secs(24 * 3600);
 
+/// Why the lead of an order leads ([`ServerHealth::order_led`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Led {
+    /// An address whose rest ended, asked once to see whether it answers again.
+    Probe,
+    /// A name with no sample, which leads so that it gets one.
+    Unknown,
+    /// The fastest name, as in 90 turns of a hundred.
+    Fastest,
+    /// A slower name, or one with no address known, in the 10 turns of a hundred that explore.
+    Explore,
+    /// Every address is lame or down, so the lame ones are asked anyway.
+    Fallback,
+}
+
 /// Which server leads an order.
 enum Lead {
     /// A server with an address, by its position among those.
@@ -297,6 +312,21 @@ impl ServerHealth {
         interval: Duration,
         family: Family,
     ) -> Vec<Server<'d>> {
+        self.order_led(zone, turn, now, interval, family).0
+    }
+
+    /// [`ServerHealth::order_in`], with why its lead leads, from the same reading of the table and
+    /// of `turn`. The group of the walk sends a turn of exploration alone, so the explored server
+    /// gets a sample (`11-console-parity/05-resolver-and-forwarders.md`, decision 455). A second
+    /// call for the reason could read another turn.
+    pub(crate) fn order_led<'d>(
+        &self,
+        zone: &'d Delegation,
+        turn: u64,
+        now: Instant,
+        interval: Duration,
+        family: Family,
+    ) -> (Vec<Server<'d>>, Led) {
         let mut servers = servers_of(zone);
         // A server outside the zone that had IPv6 glue alone stays, with no address, so the walk
         // looks up its IPv4 one. Sibling glue made that case, and dropping the server lost an
@@ -321,7 +351,8 @@ impl ServerHealth {
         let awake = self.without_down(&not_lame);
         // Asked after the servers with no address known, which are not known to be lame.
         let mut last = Vec::new();
-        match awake.is_empty() && probe.is_none() && !named.is_empty() {
+        let fallback = awake.is_empty() && probe.is_none() && !named.is_empty();
+        match fallback {
             // Every address is lame or down. The lame ones are up, so they are asked anyway
             // (RFC 4697 section 2.2.1). Where every one is down and none is due a probe, the zone
             // gets no query until one is.
@@ -395,6 +426,7 @@ impl ServerHealth {
                 })
                 .collect()
         };
+        let mut led = Led::Unknown;
         let lead = match unmeasured.is_empty() {
             false => unmeasured
                 .get(nth(turn, unmeasured.len()))
@@ -414,6 +446,7 @@ impl ServerHealth {
                         // stopped, so a zone with more than ten slower servers still reaches
                         // every one. The first version started each block at the same place,
                         // and the eleventh server never led. Found by review.
+                        led = Led::Explore;
                         let explore = (turn / 100)
                             .saturating_mul(u64::from(100 - FASTEST_PERCENT))
                             .saturating_add(u64::from(percent - FASTEST_PERCENT));
@@ -427,9 +460,17 @@ impl ServerHealth {
                                 .map(Lead::Named),
                         }
                     }
-                    fastest => fastest.map(Lead::Named),
+                    fastest => {
+                        led = Led::Fastest;
+                        fastest.map(Lead::Named)
+                    }
                 }
             }
+        };
+        let led = match (probe.is_some(), fallback) {
+            (true, _) => Led::Probe,
+            (false, true) => Led::Fallback,
+            (false, false) => led,
         };
 
         let mut ordered = Vec::with_capacity(named.len() + unaddressed.len() + 1);
@@ -443,7 +484,7 @@ impl ServerHealth {
         ordered.extend(named);
         ordered.extend(unaddressed);
         ordered.extend(last);
-        ordered
+        (ordered, led)
     }
 
     /// Record that a lookup of the name server `name` found no address. The name is left out of

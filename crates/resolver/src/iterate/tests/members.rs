@@ -7,13 +7,27 @@
 
 use super::*;
 use crate::budget::SocketBudget;
-use crate::client::StreamGate;
+use crate::client::{Refusals, StreamGate};
 use std::net::Ipv6Addr;
 use tokio::sync::Semaphore;
 
 /// One permit for each event: a query that came, a reply that left, or a stream that opened.
+/// It waits 10 s at most, and panics past that, so a test whose event never comes fails rather
+/// than hangs.
 async fn one(events: &Semaphore) {
-    events.acquire().await.unwrap().forget();
+    tokio::time::timeout(Duration::from_secs(10), events.acquire())
+        .await
+        .expect("an event that must come within 10 s")
+        .unwrap()
+        .forget();
+}
+
+/// `future`, which must end within 30 s: a walk, or a walk joined with the test that drives its
+/// servers. Past that the test fails, rather than hangs (review WG-9D2-005).
+async fn within<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(30), future)
+        .await
+        .expect("the walk ends within 30 s")
 }
 
 /// A name server on loopback that answers from a table, over UDP and over TCP on the same port.
@@ -67,7 +81,10 @@ impl Gated {
                 let (socket, left, held) =
                     (Arc::clone(&socket), Arc::clone(&left), Arc::clone(&held));
                 tokio::spawn(async move {
-                    one(&held).await;
+                    // A gate kept shut on purpose holds its reply for good, so no deadline here.
+                    if let Ok(permit) = held.acquire().await {
+                        permit.forget();
+                    }
                     let mut wire = Vec::new();
                     reply.write(&mut wire).unwrap();
                     let _ = socket.send_to(&wire, from).await;
@@ -237,7 +254,7 @@ async fn a_read_that_both_members_fail_is_refused_once() {
     let walk = tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
     one(&second.sent).await;
     first.open();
-    let error = walk.await.unwrap().unwrap_err();
+    let error = within(walk).await.unwrap().unwrap_err();
     assert!(
         matches!(error, IterationError::Spent(Bound::Refused)),
         "{error:?}"
@@ -271,7 +288,7 @@ async fn a_rejected_reply_before_the_read_is_refused() {
         // The walk saw the exchange of the lead end before the second may reply (review 9B-02).
         one(&ends).await;
         second.open();
-        let walked = walk.await.unwrap();
+        let walked = within(walk).await.unwrap();
         match refused {
             true => assert!(
                 matches!(walked, Err(IterationError::Spent(Bound::Refused))),
@@ -288,6 +305,14 @@ fn watch_ends(namespace: &mut Namespace) -> Arc<Semaphore> {
     let ends = Arc::new(Semaphore::new(0));
     namespace.iteration.member_ends = Some(Arc::clone(&ends));
     ends
+}
+
+/// A gate in place of the deadline of the grace of each group: one permit ends one grace, so a
+/// test ends a grace when it says, and not at a moment of the clock (review WG-9D2F-002).
+fn gate_grace(namespace: &mut Namespace) -> Arc<Semaphore> {
+    let gate = Arc::new(Semaphore::new(0));
+    namespace.iteration.grace_gate = Some(Arc::clone(&gate));
+    gate
 }
 
 /// The walk itself, so a test reads what it holds after.
@@ -335,7 +360,7 @@ async fn a_member_that_sent_nothing_is_not_asked() {
             true => one(&second.got).await,
         }
         first.open();
-        let (resolved, walk) = walk.await.unwrap();
+        let (resolved, walk) = within(walk).await.unwrap();
         assert!(resolved, "sockets {sockets}");
         let question = question().question;
         assert!(walk.asked(first.socket, &question));
@@ -429,11 +454,15 @@ async fn a_drop_of_the_walk_stops_every_member() {
         let first = Gated::serve(Box::new(truncated), true).await;
         let second = Gated::serve(Box::new(formerr), true).await;
         let third = Gated::serve(Box::new(servfail), false).await;
-        let namespace = Arc::new(namespace(
-            &top,
-            [&first, &second, &third],
-            Limits::default(),
-        ));
+        let mut namespace = namespace(&top, [&first, &second, &third], Limits::default());
+        // A timeout of 5 s, so the datagram of the lead, held at its gate while the test waits
+        // up to 2 s for the second, does not time out and ask the lead again at 1232.
+        namespace.iteration.client = namespace
+            .iteration
+            .client
+            .clone()
+            .with_timeout(Duration::from_secs(5));
+        let namespace = Arc::new(namespace);
         let walking = Arc::clone(&namespace);
         let walk =
             tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
@@ -557,7 +586,7 @@ async fn a_member_of_the_grace_still_opens_its_stream() {
     four.open();
     one(&four.sent).await;
     six.open();
-    let reply = walk.await.unwrap().unwrap();
+    let reply = within(walk).await.unwrap().unwrap();
     assert_eq!(address_in(&reply), Some(ANSWER));
     assert_eq!(six.streams(), 1);
 }
@@ -590,7 +619,7 @@ async fn the_arrival_of_a_reply_is_the_end_of_its_exchange() {
     one(&four.got).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     four.open();
-    let (walked, ended) = walk.await.unwrap();
+    let (walked, ended) = within(walk).await.unwrap();
     let arrived = walked.unwrap().arrived.expect("the answer arrived");
     assert!(
         ended.duration_since(arrived) >= Duration::from_millis(250),
@@ -630,7 +659,7 @@ async fn a_stream_that_failed_after_tc_is_no_refused_reply() {
             one(&ends).await;
             second.open();
         }
-        let walked = walk.await.unwrap();
+        let walked = within(walk).await.unwrap();
         assert_eq!(
             walked.as_ref().ok().and_then(address_in),
             Some(ANSWER),
@@ -684,7 +713,7 @@ async fn judge_reads_the_end_of_the_exchange() {
     one(&four.got).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     four.open();
-    let (walked, ended) = walk.await.unwrap();
+    let (walked, ended) = within(walk).await.unwrap();
     assert_eq!(address_in(&walked.unwrap()), Some(ANSWER));
     let cut = namespace
         .iteration
@@ -1052,5 +1081,1566 @@ async fn a_hedge_that_the_deadline_cut_marks_no_silence() {
                 assert!(after > before, "{after:?} after {before:?}");
             }
         }
+    }
+}
+
+// The group of the walk (task 9d): `recursion_parallel` with no setting yet, through
+// `Iteration::with_parallel`.
+
+/// The A record each test server answers with, by its test address, so a test sees whose answer
+/// the walk read.
+fn record_of(last: u8) -> Ipv4Addr {
+    Ipv4Addr::new(203, 0, 113, last)
+}
+
+fn answering(last: u8) -> Box<Table> {
+    Box::new(move |query| Some(answer(query, vec![a("www.example.com", record_of(last))])))
+}
+
+/// A referral to `apex`, with the glue of each name server: its name and its addresses.
+fn referred(query: &Message<'_>, apex: &str, servers: &[(&str, &[Ipv4Addr])]) -> Message<'static> {
+    let mut message = reply(query, false);
+    for (server, glue) in servers {
+        message.authorities.push(ns(apex, server));
+        for address in *glue {
+            message.additionals.push(a(server, *address));
+        }
+    }
+    message
+}
+
+/// A root that refers `example.com` to `servers`.
+async fn root_of(servers: &'static [(&'static str, &'static [Ipv4Addr])]) -> FakeServer {
+    FakeServer::serve(Box::new(move |query| {
+        Some(referred(query, "example.com", servers))
+    }))
+    .await
+}
+
+/// A walk from `root` with `parallel`, each test address behind its server, and no samples.
+fn grouped(
+    root: &FakeServer,
+    routes: &[(u8, &Gated)],
+    parallel: Parallel,
+    limits: Limits,
+) -> Namespace {
+    let mut namespace = Namespace::new(&[(ip(1), root)], limits);
+    namespace.iteration = namespace.iteration.clone().with_parallel(parallel);
+    for (last, server) in routes {
+        namespace
+            .iteration
+            .routes
+            .push((IpAddr::V4(ip(*last)), server.socket));
+    }
+    namespace
+}
+
+const THREE: &[(&str, &[Ipv4Addr])] = &[
+    ("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 6)]),
+    ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 3)]),
+    ("ns3.example.com", &[Ipv4Addr::new(192, 0, 2, 7)]),
+];
+
+/// Three servers of a zone, with no samples: with `Three`, each hears one query at once, and the
+/// walk reads the first useful reply, that of `ns2`, while the other two wait at their gates.
+/// Control: with `One`, the lead alone is asked. Breaks: read member 0 always (the answer is that of
+/// `ns1`). A group of one (the others hear nothing).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_members_read_the_first_useful_reply() {
+    assert_eq!(ip(6), Ipv4Addr::new(192, 0, 2, 6), "the addresses of THREE");
+    for parallel in [Parallel::Three, Parallel::One] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(answering(6), parallel == Parallel::Three).await;
+        let second = Gated::serve(answering(3), true).await;
+        let third = Gated::serve(answering(7), true).await;
+        let namespace = Arc::new(grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            parallel,
+            Limits::default(),
+        ));
+        let walking = Arc::clone(&namespace);
+        let walk =
+            tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
+        let expected = match parallel {
+            Parallel::Three => {
+                for server in [&first, &second, &third] {
+                    one(&server.got).await;
+                }
+                second.open();
+                record_of(3)
+            }
+            _ => record_of(6),
+        };
+        let reply = within(walk).await.unwrap().unwrap();
+        assert_eq!(address_in(&reply), Some(expected), "{parallel:?}");
+        let heard = (first.udp(), second.udp(), third.udp());
+        match parallel {
+            Parallel::Three => assert_eq!(heard, (1, 1, 1)),
+            _ => assert_eq!(heard, (1, 0, 0)),
+        }
+    }
+}
+
+/// A lame first reply and a useful second: the second is read, and the lame reply counts as one
+/// refused reply, so a bound of one ends the walk and a bound of two answers. Break: read the first
+/// reply that ended (the lame one, so the walk asks on).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lame_first_reply_and_a_useful_second_read_the_second() {
+    for (bound, answers) in [(2, true), (1, false)] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(Box::new(lame), true).await;
+        let second = Gated::serve(answering(3), true).await;
+        let third = Gated::serve(answering(7), true).await;
+        let limits = Limits {
+            refused: bound,
+            ..Limits::default()
+        };
+        let mut namespace = grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            Parallel::Three,
+            limits,
+        );
+        let ends = watch_ends(&mut namespace);
+        let namespace = Arc::new(namespace);
+        let walking = Arc::clone(&namespace);
+        let walk =
+            tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
+        one(&third.got).await;
+        first.open();
+        one(&ends).await;
+        second.open();
+        let walked = within(walk).await.unwrap();
+        match answers {
+            true => assert_eq!(address_in(&walked.unwrap()), Some(record_of(3))),
+            false => assert!(
+                matches!(walked, Err(IterationError::Spent(Bound::Refused))),
+                "{walked:?}"
+            ),
+        }
+    }
+}
+
+/// With room for two queries at the zone, the group has two members: two servers hear one query,
+/// and the third is neither asked nor held as asked, and no first query of a member was withheld.
+/// Control: with room for three, all three hear one. Break: start the members without the
+/// reservation (the third starts and is withheld at once, so it is a step of the path).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_with_room_for_two_sends_a_group_of_two() {
+    for (queries, members) in [(3, 2), (4, 3)] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(answering(6), true).await;
+        let second = Gated::serve(answering(3), true).await;
+        let third = Gated::serve(answering(7), true).await;
+        let limits = Limits {
+            queries,
+            ..Limits::default()
+        };
+        let namespace = grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            Parallel::Three,
+            limits,
+        );
+        let request = question();
+        let mut walk = Walk::new(limits).tracing(Path::new());
+        let walking = namespace.iteration.walk(
+            &mut walk,
+            &request,
+            Instant::now() + Duration::from_secs(3),
+            None,
+        );
+        // The lead answers once every member sent its query, so each member left before the read.
+        let opening = async {
+            one(&first.got).await;
+            one(&second.got).await;
+            if members == 3 {
+                one(&third.got).await;
+            }
+            first.open();
+        };
+        let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
+        assert!(resolved.is_ok(), "queries {queries}");
+        // The third, where it was no member, hears nothing.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let heard = first.udp() + second.udp() + third.udp();
+        assert_eq!(heard, members, "queries {queries}");
+        assert_eq!(
+            walk.asked(third.socket, &request.question),
+            members == 3,
+            "queries {queries}"
+        );
+        let steps = walk
+            .take_path()
+            .steps()
+            .iter()
+            .filter(|step| {
+                step.zone
+                    .as_ref()
+                    .is_some_and(|zone| *zone == name("example.com"))
+            })
+            .count();
+        assert_eq!(steps, members, "queries {queries}");
+    }
+}
+
+/// With room for two queries at the zone and three servers, the third is no member. The two
+/// members answer SERVFAIL, and the walk then asks the third alone, which the bound refuses: the
+/// walk ends with its bound spent, and the third hears nothing. Break: start every candidate, cut
+/// or not by the reservation (the third starts with no query of its own, is refused at once, and
+/// the walk passes it as asked).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_past_the_reservation_is_no_member() {
+    let top = root_of(THREE).await;
+    let first = Gated::serve(Box::new(servfail), true).await;
+    let second = Gated::serve(Box::new(servfail), true).await;
+    let third = Gated::serve(answering(7), false).await;
+    let limits = Limits {
+        queries: 3,
+        ..Limits::default()
+    };
+    let namespace = grouped(
+        &top,
+        &[(6, &first), (3, &second), (7, &third)],
+        Parallel::Three,
+        limits,
+    );
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    let opening = async {
+        one(&first.got).await;
+        one(&second.got).await;
+        first.open();
+        second.open();
+    };
+    let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert!(
+        matches!(walked, Err(IterationError::Spent(Bound::Queries))),
+        "{walked:?}"
+    );
+    assert_eq!(third.udp(), 0);
+}
+
+/// Two names on one address are one member: with `Three`, the shared address hears one query and
+/// the third name's address one. Break: drop the rule of each address once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_names_on_one_address_are_one_member() {
+    const SHARED: &[(&str, &[Ipv4Addr])] = &[
+        ("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 6)]),
+        ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 6)]),
+        ("ns3.example.com", &[Ipv4Addr::new(192, 0, 2, 3)]),
+    ];
+    let top = root_of(SHARED).await;
+    let shared = Gated::serve(answering(6), true).await;
+    let other = Gated::serve(answering(3), true).await;
+    let namespace = grouped(
+        &top,
+        &[(6, &shared), (3, &other)],
+        Parallel::Three,
+        Limits::default(),
+    );
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    let opening = async {
+        one(&shared.got).await;
+        one(&other.got).await;
+        other.open();
+    };
+    let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&reply.unwrap()), Some(record_of(3)));
+    // No second query to the shared address.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((shared.udp(), other.udp()), (1, 1));
+}
+
+/// Three addresses of one name server can be the three members, and no second server is asked
+/// (review WG-16). Break: one member for each name server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_addresses_of_one_name_server_are_a_group() {
+    const ONE: &[(&str, &[Ipv4Addr])] = &[
+        (
+            "ns1.example.com",
+            &[
+                Ipv4Addr::new(192, 0, 2, 6),
+                Ipv4Addr::new(192, 0, 2, 3),
+                Ipv4Addr::new(192, 0, 2, 7),
+            ],
+        ),
+        ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 8)]),
+    ];
+    let top = root_of(ONE).await;
+    let servers = [
+        Gated::serve(answering(6), true).await,
+        Gated::serve(answering(3), true).await,
+        Gated::serve(answering(7), true).await,
+    ];
+    let elsewhere = Gated::serve(answering(8), false).await;
+    let namespace = Arc::new(grouped(
+        &top,
+        &[
+            (6, &servers[0]),
+            (3, &servers[1]),
+            (7, &servers[2]),
+            (8, &elsewhere),
+        ],
+        Parallel::Three,
+        Limits::default(),
+    ));
+    let walking = Arc::clone(&namespace);
+    let walk = tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
+    for server in &servers {
+        one(&server.got).await;
+    }
+    servers[2].open();
+    let reply = within(walk).await.unwrap().unwrap();
+    assert_eq!(address_in(&reply), Some(record_of(7)));
+    assert_eq!(elsewhere.udp(), 0);
+}
+
+/// Every member silent: the zone is silent, so it is failing, and the error is one of the
+/// network. Control of the refusal below.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_member_silent_fails_the_zone() {
+    let top = root_of(THREE).await;
+    let servers = [
+        Gated::serve(answering(6), true).await,
+        Gated::serve(answering(3), true).await,
+        Gated::serve(answering(7), true).await,
+    ];
+    let namespace = grouped(
+        &top,
+        &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+        Parallel::Three,
+        Limits::default(),
+    );
+    let error = namespace
+        .resolve("www.example.com", RecordType::A)
+        .await
+        .unwrap_err();
+    assert!(error.is_network(), "{error:?}");
+    assert_eq!(
+        servers.iter().map(Gated::udp).collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+    assert!(
+        namespace
+            .iteration
+            .delegations
+            .failing(&name("example.com"), std::time::Instant::now())
+    );
+}
+
+/// A walk from `root` with `Three`, and a client that refuses the sockets that `refusals` names.
+fn refusing(root: &FakeServer, routes: &[(u8, &Gated)], refusals: &Arc<Refusals>) -> Namespace {
+    let mut namespace = grouped(root, routes, Parallel::Three, Limits::default());
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_refusals(Arc::clone(refusals));
+    namespace
+}
+
+const FOUR: &[(&str, &[Ipv4Addr])] = &[
+    ("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 6)]),
+    ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 3)]),
+    ("ns3.example.com", &[Ipv4Addr::new(192, 0, 2, 7)]),
+    ("ns4.example.com", &[Ipv4Addr::new(192, 0, 2, 8)]),
+];
+
+/// Two members answer SERVFAIL, and the third is refused its socket before it sends anything. The
+/// replies of the two wait until the refusal was made. The walk asks the third again alone, and
+/// its answer is read: with three servers, and with three addresses of one server, where the read
+/// of the lead leaves that server (review WG2-03). Where it stays silent on its retry, a fourth
+/// server answers. The refusal was made, and the retry sent its query (review WG-9D2-003). Breaks:
+/// end the walk at the refusal. Hold the refused member as lost (the loop passes it). Drop the
+/// queue (the address of one server is never asked again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_refused_its_socket_is_asked_again_alone() {
+    const ONE: &[(&str, &[Ipv4Addr])] = &[
+        (
+            "ns1.example.com",
+            &[
+                Ipv4Addr::new(192, 0, 2, 6),
+                Ipv4Addr::new(192, 0, 2, 3),
+                Ipv4Addr::new(192, 0, 2, 7),
+            ],
+        ),
+        ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 8)]),
+    ];
+    for (servers_of, third_answers, expected) in [
+        (THREE, true, record_of(7)),
+        (ONE, true, record_of(7)),
+        (FOUR, false, record_of(8)),
+    ] {
+        let top = root_of(servers_of).await;
+        let first = Gated::serve(Box::new(servfail), true).await;
+        let second = Gated::serve(Box::new(servfail), true).await;
+        let third = Gated::serve(answering(7), !third_answers).await;
+        let fourth = Gated::serve(answering(8), false).await;
+        let refusals = Arc::new(Refusals::new().datagrams(third.socket, 1));
+        let namespace = refusing(
+            &top,
+            &[(6, &first), (3, &second), (7, &third), (8, &fourth)],
+            &refusals,
+        );
+        let walking = namespace.resolve("www.example.com", RecordType::A);
+        let opening = async {
+            one(&refusals.made).await;
+            one(&first.got).await;
+            one(&second.got).await;
+            first.open();
+            second.open();
+        };
+        let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+        assert_eq!(
+            address_in(&reply.unwrap()),
+            Some(expected),
+            "{servers_of:?}"
+        );
+        assert_eq!(
+            (first.udp(), second.udp(), third.udp()),
+            (1, 1, 1),
+            "{servers_of:?}"
+        );
+    }
+}
+
+/// The lead of a group is refused its socket, and the others answer SERVFAIL, so no member is
+/// useful and the walk reads the lead. It sent nothing, so the walk asks it again alone, and its
+/// answer is read (reviews WG-9D2-001, 9D2-A-002). Break: leave a read that sent nothing out of
+/// the queue (the walk ends with no socket).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_lead_is_asked_again_alone() {
+    let top = root_of(THREE).await;
+    let first = Gated::serve(answering(6), false).await;
+    let second = Gated::serve(Box::new(servfail), false).await;
+    let third = Gated::serve(Box::new(servfail), false).await;
+    let refusals = Arc::new(Refusals::new().datagrams(first.socket, 1));
+    let namespace = refusing(&top, &[(6, &first), (3, &second), (7, &third)], &refusals);
+    let reply = within(namespace.resolve("www.example.com", RecordType::A))
+        .await
+        .unwrap();
+    assert_eq!(address_in(&reply), Some(record_of(6)));
+    one(&refusals.made).await;
+    assert_eq!((first.udp(), second.udp(), third.udp()), (1, 1, 1));
+}
+
+/// A member refused its socket in the group and again on its retry stays marked, and the walk
+/// goes on: a fourth server answers. Where nothing answers, the mark ends the walk with no socket,
+/// which is no failure of the network, and the zone is not marked failing (reviews WG-9D2-002,
+/// plan 9d test 6). Breaks: end the walk at the refusal of a retry (no answer from the fourth).
+/// End the zone as unresolvable whatever the marks (a failure of the network).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_refused_again_is_marked_and_the_walk_goes_on() {
+    for (servers_of, answers) in [(FOUR, true), (THREE, false)] {
+        let top = root_of(servers_of).await;
+        let first = Gated::serve(Box::new(servfail), false).await;
+        let second = Gated::serve(Box::new(servfail), false).await;
+        let third = Gated::serve(answering(7), false).await;
+        let fourth = Gated::serve(answering(8), false).await;
+        let refusals = Arc::new(Refusals::new().datagrams(third.socket, 2));
+        let namespace = refusing(
+            &top,
+            &[(6, &first), (3, &second), (7, &third), (8, &fourth)],
+            &refusals,
+        );
+        let walked = within(namespace.resolve("www.example.com", RecordType::A)).await;
+        match answers {
+            true => assert_eq!(address_in(&walked.unwrap()), Some(record_of(8))),
+            false => {
+                let error = walked.unwrap_err();
+                assert!(
+                    matches!(error, IterationError::NoSocketsLeft { .. }),
+                    "{error:?}"
+                );
+                assert!(!error.is_network());
+                assert!(
+                    !namespace
+                        .iteration
+                        .delegations
+                        .failing(&name("example.com"), std::time::Instant::now())
+                );
+            }
+        }
+        one(&refusals.made).await;
+        one(&refusals.made).await;
+        assert_eq!(third.udp(), 0, "answers {answers}");
+    }
+}
+
+/// A member that sent its datagram, got TC, and was refused the socket of its stream was asked,
+/// and is marked. With every other member at SERVFAIL, the walk ends with no socket, which is no
+/// failure of the network, and the zone is not marked failing (review 9D2-A-001). Break: book such
+/// a member as a heard loser with no mark (the zone ends as the network's failure).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_refused_after_tc_ends_the_zone_with_no_socket() {
+    let top = root_of(THREE).await;
+    let first = Gated::serve(Box::new(servfail), false).await;
+    let second = Gated::serve(Box::new(truncated), false).await;
+    let third = Gated::serve(Box::new(servfail), false).await;
+    let refusals = Arc::new(Refusals::new().streams());
+    let namespace = refusing(&top, &[(6, &first), (3, &second), (7, &third)], &refusals);
+    let error = within(namespace.resolve("www.example.com", RecordType::A))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, IterationError::NoSocketsLeft { .. }),
+        "{error:?}"
+    );
+    assert!(!error.is_network());
+    assert!(
+        !namespace
+            .iteration
+            .delegations
+            .failing(&name("example.com"), std::time::Instant::now())
+    );
+    one(&refusals.made).await;
+    assert_eq!(
+        (first.udp(), second.udp(), third.udp(), second.streams()),
+        (1, 1, 1, 0)
+    );
+}
+
+/// The third member is refused its socket, asked again alone over UDP, and replies in another
+/// case, so the walk escalates to it over TCP at the end of the zone. Where the socket of that
+/// stream is refused too, the address stays marked: the walk ends with no socket, which is no
+/// failure of the network. Control: where the stream gets its socket and its reply is SERVFAIL,
+/// the zone ends as the network's failure (review WG-9D2F-001). Break: let the escalation leave
+/// its refusal unmarked (the zone ends as the network's failure).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_escalation_refused_its_socket_ends_the_zone_with_no_socket() {
+    use crate::scripted::{Act, Over, Scripted};
+    for refused in [true, false] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(Box::new(servfail), false).await;
+        let second = Gated::serve(Box::new(servfail), false).await;
+        let third = Scripted::serve(Box::new(|over, _, _| match over {
+            Over::Udp => Act::Flipped([203, 0, 113, 7]),
+            Over::Tcp => Act::Code(Rcode::SERVFAIL),
+        }))
+        .await;
+        let refusals = Refusals::new().datagrams(third.address, 1);
+        let refusals = Arc::new(match refused {
+            true => refusals.streams(),
+            false => refusals,
+        });
+        let mut namespace = refusing(&top, &[(6, &first), (3, &second)], &refusals);
+        namespace
+            .iteration
+            .routes
+            .push((IpAddr::V4(ip(7)), third.address));
+        namespace.iteration.client = namespace
+            .iteration
+            .client
+            .clone()
+            .with_case_randomisation(true);
+        let error = within(namespace.resolve("www.example.com", RecordType::A))
+            .await
+            .unwrap_err();
+        match refused {
+            true => {
+                assert!(
+                    matches!(error, IterationError::NoSocketsLeft { .. }),
+                    "{error:?}"
+                );
+                assert!(!error.is_network());
+                assert_eq!(third.counts(), (1, 0));
+            }
+            false => {
+                assert!(error.is_network(), "{error:?}");
+                assert_eq!(third.counts(), (1, 1));
+            }
+        }
+    }
+}
+
+/// The third member, the first address of `ns3`, is refused its socket and asked again alone,
+/// and answers SERVFAIL. Its server replied, so where the loop meets `ns3` later, it goes on to the
+/// next server and does not ask the second address of `ns3` (review 9D2-A-004). Break: always go
+/// on to the next address after a member asked again alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_asked_again_that_replied_ends_its_server() {
+    const SPLIT: &[(&str, &[Ipv4Addr])] = &[
+        ("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 6)]),
+        ("ns2.example.com", &[Ipv4Addr::new(192, 0, 2, 3)]),
+        (
+            "ns3.example.com",
+            &[Ipv4Addr::new(192, 0, 2, 7), Ipv4Addr::new(192, 0, 2, 8)],
+        ),
+    ];
+    let top = root_of(SPLIT).await;
+    let first = Gated::serve(Box::new(servfail), false).await;
+    let second = Gated::serve(Box::new(servfail), false).await;
+    let third = Gated::serve(Box::new(servfail), false).await;
+    let fourth = Gated::serve(answering(8), false).await;
+    let refusals = Arc::new(Refusals::new().datagrams(third.socket, 1));
+    let namespace = refusing(
+        &top,
+        &[(6, &first), (3, &second), (7, &third), (8, &fourth)],
+        &refusals,
+    );
+    let walked = within(namespace.resolve("www.example.com", RecordType::A)).await;
+    assert!(walked.is_err(), "{walked:?}");
+    one(&refusals.made).await;
+    assert_eq!(
+        (first.udp(), second.udp(), third.udp(), fourth.udp()),
+        (1, 1, 1, 0)
+    );
+}
+
+/// One name server with a silent IPv6 address with no sample, and an IPv4 address that answers.
+/// The mode `preferred` puts the IPv6 address first. With `Two`, the IPv4 answer is read, and the
+/// IPv6 address waits out its grace and takes it as a failure: it has a sample above the IPv4 one,
+/// and the next question asks the IPv4 address first. Break: drop a member with no sample at the
+/// read with no grace (it has no sample, and leads again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_member_with_no_sample_is_measured_and_does_not_lead_again() {
+    let top = dual_root().await;
+    let four = Gated::serve(Box::new(answered), false).await;
+    let six = Gated::serve(Box::new(answered), true).await;
+    let mut namespace = dual(&top, &four, &six);
+    namespace.iteration = namespace
+        .iteration
+        .clone()
+        .with_parallel(Parallel::Two)
+        .with_family(Family::Preferred);
+    let health = Arc::clone(&namespace.iteration.health);
+    let reply = namespace
+        .resolve("www.example.com", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(address_in(&reply), Some(ANSWER));
+    let v4 = health
+        .latency(IpAddr::V4(ip(6)))
+        .expect("the IPv4 answer is measured");
+    let v6 = health
+        .latency(IpAddr::V6(V6))
+        .expect("the grace measured the silent one");
+    assert!(v6 > v4, "{v6:?} against {v4:?}");
+    let (_, path) = traced(&namespace, "www.example.com").await;
+    let lead = path
+        .steps()
+        .iter()
+        .find(|step| {
+            step.zone
+                .as_ref()
+                .is_some_and(|zone| *zone == name("example.com"))
+        })
+        .map(|step| step.server);
+    assert_eq!(lead, Some(four.socket));
+}
+
+/// A walk with 60 queries spent and the default bound of 64: the root takes one, and a group of
+/// three at `example.com` takes the last three. Its referral to `sub.example.com` is then refused
+/// past the bound. Each member that lost is held as asked and charged one datagram, once, and the
+/// budget is spent to the last query and no further. Control: with 59 spent, the walk reaches
+/// `sub.example.com`. Break: charge a member that lost twice (its allowance is two datagrams
+/// down).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_near_the_bound_is_refused_past_it_and_charges_each_loser_once() {
+    for (spent, reaches) in [(60, false), (59, true)] {
+        let top = root_of(THREE).await;
+        let refer = |query: &Message<'_>| {
+            Some(referred(
+                query,
+                "sub.example.com",
+                &[("ns1.sub.example.com", &[Ipv4Addr::new(192, 0, 2, 8)])],
+            ))
+        };
+        let servers = [
+            Gated::serve(Box::new(refer), true).await,
+            Gated::serve(Box::new(refer), true).await,
+            Gated::serve(Box::new(refer), true).await,
+        ];
+        let below = Gated::serve(
+            Box::new(|query| Some(answer(query, vec![a("www.sub.example.com", ANSWER)]))),
+            false,
+        )
+        .await;
+        let namespace = grouped(
+            &top,
+            &[
+                (6, &servers[0]),
+                (3, &servers[1]),
+                (7, &servers[2]),
+                (8, &below),
+            ],
+            Parallel::Three,
+            Limits::default(),
+        );
+        let request = Request::new(Question {
+            name: name("www.sub.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let mut walk = Walk::new(Limits::default());
+        walk.spend(spent);
+        let walking = namespace.iteration.walk(
+            &mut walk,
+            &request,
+            Instant::now() + Duration::from_secs(3),
+            None,
+        );
+        // The servers reply once each member sent its query.
+        let opening = async {
+            for server in &servers {
+                one(&server.got).await;
+            }
+            for server in &servers {
+                server.open();
+            }
+        };
+        let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
+        assert_eq!(resolved.is_ok(), reaches, "spent {spent}");
+        if !reaches {
+            assert!(
+                matches!(resolved, Err(IterationError::Spent(Bound::Queries))),
+                "{:?}",
+                resolved.err()
+            );
+        }
+        assert_eq!(walk.budget().left(), 0, "spent {spent}");
+        for server in &servers {
+            assert_eq!(server.udp(), 1, "spent {spent}");
+            assert!(walk.asked(server.socket, &request.question));
+            let left = walk.allowance(server.socket, &request.question);
+            assert_eq!(
+                Allowance::FULL.left(UpstreamProtocol::Udp) - left.left(UpstreamProtocol::Udp),
+                1,
+                "spent {spent}"
+            );
+        }
+        assert_eq!(below.udp(), usize::from(reaches));
+    }
+}
+
+/// A query with a client subnet toward a zone that never hears a subnet, a top-level domain, goes
+/// to a group of three that ask at once, and no member sends the option (decision 455 Q3 (b)).
+/// Breaks: refuse a group for any query with a subnet (the members go one at a time). Send the
+/// request with its option (the servers see one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_toward_a_top_level_domain_sends_no_option() {
+    use dns_proto::{ClientSubnet, Edns};
+    let carried = Arc::new(AtomicUsize::new(0));
+    let tld = |carried: &Arc<AtomicUsize>| -> Box<Table> {
+        let carried = Arc::clone(carried);
+        Box::new(move |query| {
+            if query.edns.as_ref().and_then(Edns::client_subnet).is_some() {
+                carried.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(referred(
+                query,
+                "example.com",
+                &[("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 8)])],
+            ))
+        })
+    };
+    // The root refers `com` to three servers, and each refers `example.com` to two.
+    let top = FakeServer::serve(Box::new(|query| {
+        Some(referred(
+            query,
+            "com",
+            &[
+                ("a.gtld.test", &[Ipv4Addr::new(192, 0, 2, 6)]),
+                ("b.gtld.test", &[Ipv4Addr::new(192, 0, 2, 3)]),
+                ("c.gtld.test", &[Ipv4Addr::new(192, 0, 2, 7)]),
+            ],
+        ))
+    }))
+    .await;
+    let servers = [
+        Gated::serve(tld(&carried), true).await,
+        Gated::serve(tld(&carried), true).await,
+        Gated::serve(tld(&carried), true).await,
+    ];
+    let zone = Gated::serve(answering(8), false).await;
+    let mut namespace = grouped(
+        &top,
+        &[
+            (6, &servers[0]),
+            (3, &servers[1]),
+            (7, &servers[2]),
+            (8, &zone),
+        ],
+        Parallel::Three,
+        Limits::default(),
+    );
+    // A timeout of 5 s: one at a time, the second server would hear its query only after the
+    // first waited that long.
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_timeout(Duration::from_secs(5));
+    let request = Request {
+        client_subnet: Some(ClientSubnet::new("93.184.216.34".parse().unwrap(), 24)),
+        ..question()
+    };
+    let walking = namespace
+        .iteration
+        .resolve(&request, Instant::now() + Duration::from_secs(10));
+    // The servers of the top-level domain hear their queries at once, as a group, and reply
+    // once each member sent its query.
+    let opening = async {
+        one(&servers[0].got).await;
+        for server in &servers[1..] {
+            let together = tokio::time::timeout(Duration::from_secs(2), one(&server.got)).await;
+            assert!(together.is_ok(), "the members go at once");
+        }
+        for server in &servers {
+            server.open();
+        }
+    };
+    let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&walked.unwrap().reply), Some(record_of(8)));
+    assert_eq!(
+        servers.iter().map(Gated::udp).collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+    assert_eq!(carried.load(Ordering::SeqCst), 0);
+    assert_eq!(zone.udp(), 1);
+}
+
+/// A query with a client subnet toward a zone that can hear it, `example.com` with three servers,
+/// goes to the lead alone with `Three`, and carries the option. With no subnet, the same walk sends
+/// three at once (decision 455 Q3 (b), review 9D2-A-003). Break: plan a group whatever the zone
+/// (three servers hear the query with a subnet).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_query_with_a_client_subnet_goes_alone_where_its_zone_can_hear_it() {
+    use dns_proto::{ClientSubnet, Edns};
+    for subnet in [true, false] {
+        let top = root_of(THREE).await;
+        let carried = Arc::new(AtomicUsize::new(0));
+        let server = |last: u8| -> Box<Table> {
+            let carried = Arc::clone(&carried);
+            Box::new(move |query| {
+                if query.edns.as_ref().and_then(Edns::client_subnet).is_some() {
+                    carried.fetch_add(1, Ordering::SeqCst);
+                }
+                Some(answer(query, vec![a("www.example.com", record_of(last))]))
+            })
+        };
+        let servers = [
+            Gated::serve(server(6), true).await,
+            Gated::serve(server(3), true).await,
+            Gated::serve(server(7), true).await,
+        ];
+        let mut namespace = grouped(
+            &top,
+            &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+            Parallel::Three,
+            Limits::default(),
+        );
+        // A timeout of 2 s, past the wait of 200 ms before the lead answers.
+        namespace.iteration.client = namespace
+            .iteration
+            .client
+            .clone()
+            .with_timeout(Duration::from_secs(2));
+        let request = Request {
+            client_subnet: subnet.then(|| ClientSubnet::new("93.184.216.34".parse().unwrap(), 24)),
+            ..question()
+        };
+        let walking = namespace
+            .iteration
+            .resolve(&request, Instant::now() + Duration::from_secs(3));
+        let opening = async {
+            match subnet {
+                true => {
+                    one(&servers[0].got).await;
+                    // The others would hear their queries at once in a group.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                false => {
+                    for server in &servers {
+                        one(&server.got).await;
+                    }
+                }
+            }
+            servers[0].open();
+        };
+        let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+        assert_eq!(address_in(&walked.unwrap().reply), Some(record_of(6)));
+        let heard: Vec<usize> = servers.iter().map(Gated::udp).collect();
+        match subnet {
+            true => {
+                assert_eq!(heard, vec![1, 0, 0]);
+                assert_eq!(carried.load(Ordering::SeqCst), 1);
+            }
+            false => {
+                assert_eq!(heard, vec![1, 1, 1]);
+                assert_eq!(carried.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+}
+
+/// With `One`, the hedge keeps its rule of today for a query with a client subnet: a slow lead
+/// with a sample gets no hedge, toward a top-level domain and toward a zone of `ecs_exclude`, two
+/// zones that never hear the subnet. With no subnet, the same lead earns one (decision 455, review
+/// WG-15). The root has one server in these walks, so it holds no hedge either way. Break: give the
+/// hedge the rule of the zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hedge_keeps_its_rule_for_a_client_subnet() {
+    use dns_proto::ClientSubnet;
+    for excluded in [false, true] {
+        for subnet in [true, false] {
+            // The zone of the hedge: `com`, which refers on to `example.com`, or `example.com`
+            // itself, in `ecs_exclude`, which answers.
+            let apex = match excluded {
+                false => "com",
+                true => "example.com",
+            };
+            let top = FakeServer::serve(Box::new(move |query| {
+                Some(referred(
+                    query,
+                    apex,
+                    &[
+                        ("a.servers.test", &[Ipv4Addr::new(192, 0, 2, 6)]),
+                        ("b.servers.test", &[Ipv4Addr::new(192, 0, 2, 3)]),
+                    ],
+                ))
+            }))
+            .await;
+            let table = move || -> Box<Table> {
+                match excluded {
+                    false => Box::new(|query| {
+                        Some(referred(
+                            query,
+                            "example.com",
+                            &[("ns1.example.com", &[Ipv4Addr::new(192, 0, 2, 8)])],
+                        ))
+                    }),
+                    true => answering(8),
+                }
+            };
+            let lead = Gated::serve(table(), true).await;
+            let second = Gated::serve(table(), true).await;
+            let zone = Gated::serve(answering(8), false).await;
+            let mut namespace = grouped(
+                &top,
+                &[(6, &lead), (3, &second), (8, &zone)],
+                Parallel::One,
+                Limits::default(),
+            );
+            namespace.iteration = namespace
+                .iteration
+                .clone()
+                .with_subnet_exclusions(vec![name("example.com")]);
+            namespace.iteration.client = namespace
+                .iteration
+                .client
+                .clone()
+                .with_timeout(Duration::from_secs(2));
+            let now = std::time::Instant::now();
+            let health = &namespace.iteration.health;
+            health.record(IpAddr::V4(ip(6)), Duration::from_millis(10), now);
+            health.record(IpAddr::V4(ip(3)), Duration::from_millis(20), now);
+            let request = Request {
+                client_subnet: subnet
+                    .then(|| ClientSubnet::new("93.184.216.34".parse().unwrap(), 24)),
+                ..question()
+            };
+            let walking = namespace
+                .iteration
+                .resolve(&request, Instant::now() + Duration::from_secs(5));
+            let opening = async {
+                one(&lead.got).await;
+                match subnet {
+                    // Long past the 30 ms after which the hedge would send to the second.
+                    true => tokio::time::sleep(Duration::from_millis(200)).await,
+                    false => one(&second.got).await,
+                }
+                lead.open();
+            };
+            let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+            let what = format!("excluded {excluded}, subnet {subnet}");
+            assert_eq!(
+                address_in(&walked.unwrap().reply),
+                Some(record_of(8)),
+                "{what}"
+            );
+            assert_eq!(second.udp(), usize::from(!subnet), "{what}");
+        }
+    }
+}
+
+/// Two members with samples, and the first answers: the other drops with no sample, so its
+/// average stands (decision 455 Q2 (a)). Break: give it the wait as a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_with_a_sample_that_drops_records_nothing() {
+    let top = root().await;
+    let first = Gated::serve(answering(6), true).await;
+    let second = Gated::serve(answering(3), true).await;
+    let third = Gated::serve(answering(7), true).await;
+    let mut namespace = namespace(&top, [&first, &second, &third], Limits::default());
+    namespace.iteration = namespace.iteration.clone().with_parallel(Parallel::Two);
+    let before = namespace.iteration.health.latency(IpAddr::V4(ip(3)));
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    // The lead answers once the second sent its query, so the second drops while it waits.
+    let opening = async {
+        one(&first.got).await;
+        one(&second.got).await;
+        first.open();
+    };
+    let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&reply.unwrap()), Some(record_of(6)));
+    assert_eq!(
+        namespace.iteration.health.latency(IpAddr::V4(ip(3))),
+        before
+    );
+}
+
+/// A turn of exploration goes alone. `ns2` is measured at a second and now answers in 200 ms, and
+/// `ns1` is fast. A turn of the fastest asks both with `Two`. A turn of exploration, the 90th of a hundred,
+/// asks `ns2` alone, which gets its sample, so its average falls (decision 455, review WG-06).
+/// Breaks: let a turn of exploration form a group (`ns1` answers first, `ns2` drops with no
+/// sample).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_of_exploration_goes_alone() {
+    let top = root().await;
+    let fast = Gated::serve(answering(6), true).await;
+    let explored = Gated::serve(answering(3), true).await;
+    let third = Gated::serve(answering(7), true).await;
+    let mut namespace = namespace(&top, [&fast, &explored, &third], Limits::default());
+    namespace.iteration = namespace.iteration.clone().with_parallel(Parallel::Two);
+    // A timeout of 2 s, longer than the wait of 200 ms on the turn of exploration.
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_timeout(Duration::from_secs(2));
+    let health = Arc::clone(&namespace.iteration.health);
+    let now = std::time::Instant::now();
+    for _ in 0..20 {
+        health.record(IpAddr::V4(ip(3)), Duration::from_secs(1), now);
+        health.record(IpAddr::V4(ip(7)), Duration::from_secs(2), now);
+    }
+    let slow = health.latency(IpAddr::V4(ip(3))).unwrap();
+    // Turn 0, of the fastest: both. The fast one answers once both sent their query.
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    let opening = async {
+        one(&fast.got).await;
+        one(&explored.got).await;
+        fast.open();
+    };
+    let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&reply.unwrap()), Some(record_of(6)));
+    assert_eq!((fast.udp(), explored.udp()), (1, 1));
+    // Turns 1 to 89 pass, so the next is turn 90, which explores.
+    for _ in 1..90 {
+        let _ = namespace.iteration.delegations.turn(&name("example.com"));
+    }
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    // The explored server hears its query, and the fast one hears none beside it, before the
+    // explored one answers.
+    let opening = async {
+        one(&explored.got).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(fast.udp(), 1, "a turn of exploration goes alone");
+        // One permit for the reply of the first walk, which still waits at the gate, and one for
+        // this one.
+        explored.open();
+        explored.open();
+    };
+    let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&reply.unwrap()), Some(record_of(3)));
+    assert_eq!((fast.udp(), explored.udp()), (1, 2));
+    assert!(health.latency(IpAddr::V4(ip(3))).unwrap() < slow);
+}
+
+/// An address whose rest ended is the probe, and leads a group beside a live address that
+/// answers. The probe gets the grace: where it answers inside it, it is measured and up again.
+/// Where it stays silent, it stays down. The test ends the grace itself, through the gate of the
+/// grace, once the probe answered or at once, so no moment of the clock decides (reviews
+/// 9D2-A-006, WG-9D2F-002). Break: treat the probe as a member with a sample (it drops at the read
+/// and stays down).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_probe_of_a_group_gets_the_grace() {
+    for answers in [true, false] {
+        let top = root().await;
+        let live = Gated::serve(answering(6), true).await;
+        let probe = Gated::serve(answering(3), true).await;
+        let third = Gated::serve(answering(7), true).await;
+        let mut namespace = namespace(&top, [&live, &probe, &third], Limits::default());
+        // A timeout of 5 s, so the probe's own wait outlasts the test.
+        namespace.iteration.client = namespace
+            .iteration
+            .client
+            .clone()
+            .with_timeout(Duration::from_secs(5));
+        namespace.iteration = namespace.iteration.clone().with_parallel(Parallel::Two);
+        let ends = watch_ends(&mut namespace);
+        let grace = gate_grace(&mut namespace);
+        let health = Arc::clone(&namespace.iteration.health);
+        // Three silences a minute and more ago: the rest ended, so the address is due its probe.
+        let long_ago = std::time::Instant::now() - Duration::from_secs(70);
+        for _ in 0..3 {
+            let _ = health.record_silence(IpAddr::V4(ip(3)), Duration::from_millis(300), long_ago);
+        }
+        assert!(health.down(IpAddr::V4(ip(3))));
+        let namespace = Arc::new(namespace);
+        let walking = Arc::clone(&namespace);
+        let walk = tokio::spawn(async move {
+            walking
+                .resolve_within("www.example.com", RecordType::A, Duration::from_secs(10))
+                .await
+        });
+        one(&probe.got).await;
+        one(&live.got).await;
+        live.open();
+        // The walk saw the exchange of the live address end, so it read that reply, before the
+        // probe may reply. Before, the test waited only for the server to send it, and a probe
+        // that replied in the same poll was read first, as the lead.
+        one(&ends).await;
+        if answers {
+            probe.open();
+            // The probe ended inside its grace.
+            one(&ends).await;
+        }
+        grace.add_permits(1);
+        let reply = within(walk).await.unwrap().unwrap();
+        assert_eq!(address_in(&reply), Some(record_of(6)), "answers {answers}");
+        assert_eq!(
+            health.down(IpAddr::V4(ip(3))),
+            !answers,
+            "answers {answers}"
+        );
+    }
+}
+
+/// A probe that waits in its grace when the walk drops keeps its claim, as in the single path: a
+/// new walk in the same minute does not ask the address again (plan 9d test 13, review WG-11).
+/// Break: make no claim of a probe (the second walk probes it again).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_claim_of_a_probe_outlives_a_drop() {
+    let top = root().await;
+    let live = Gated::serve(answering(6), true).await;
+    let probe = Gated::serve(answering(3), true).await;
+    let third = Gated::serve(answering(7), true).await;
+    let mut namespace = namespace(&top, [&live, &probe, &third], Limits::default());
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_timeout(Duration::from_secs(5));
+    namespace.iteration = namespace.iteration.clone().with_parallel(Parallel::Two);
+    let ends = watch_ends(&mut namespace);
+    // A grace that only the test ends, and it never does: the probe waits in it at the drop.
+    let _grace = gate_grace(&mut namespace);
+    let health = Arc::clone(&namespace.iteration.health);
+    let long_ago = std::time::Instant::now() - Duration::from_secs(70);
+    for _ in 0..3 {
+        let _ = health.record_silence(IpAddr::V4(ip(3)), Duration::from_millis(300), long_ago);
+    }
+    let namespace = Arc::new(namespace);
+    let walking = Arc::clone(&namespace);
+    let walk = tokio::spawn(async move {
+        walking
+            .resolve_within("www.example.com", RecordType::A, Duration::from_secs(10))
+            .await
+    });
+    one(&probe.got).await;
+    one(&live.got).await;
+    live.open();
+    one(&ends).await;
+    walk.abort();
+    assert!(within(walk).await.unwrap_err().is_cancelled());
+    // The second walk: the live address answers, and the probe is not asked.
+    live.open();
+    live.open();
+    let reply =
+        within(namespace.resolve_within("www.example.com", RecordType::A, Duration::from_secs(10)))
+            .await
+            .unwrap();
+    assert_eq!(address_in(&reply), Some(record_of(6)));
+    assert_eq!(probe.udp(), 1);
+}
+
+/// A walk with room for exactly the first queries of three members. The first replies with TC,
+/// and its stream would need a fourth query of the zone: the bound withholds it, and each member
+/// still sent its first query, which the reservation held for it (plan 9d test 14, review WG-07).
+/// Break: start the members with no reservation (the members are refused their first queries).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reservation_holds_each_first_query_beside_a_stream() {
+    let top = root_of(THREE).await;
+    let first = Gated::serve(Box::new(truncated), true).await;
+    let second = Gated::serve(answering(3), true).await;
+    let third = Gated::serve(answering(7), true).await;
+    // The root takes one query, and the group three.
+    let limits = Limits {
+        queries: 4,
+        ..Limits::default()
+    };
+    let namespace = grouped(
+        &top,
+        &[(6, &first), (3, &second), (7, &third)],
+        Parallel::Three,
+        limits,
+    );
+    let walking = namespace.resolve("www.example.com", RecordType::A);
+    let opening = async {
+        for server in [&first, &second, &third] {
+            one(&server.got).await;
+        }
+        first.open();
+        one(&first.sent).await;
+        second.open();
+    };
+    let (reply, ()) = within(async { tokio::join!(walking, opening) }).await;
+    assert_eq!(address_in(&reply.unwrap()), Some(record_of(3)));
+    assert_eq!(
+        (first.udp(), second.udp(), third.udp(), first.streams()),
+        (1, 1, 1, 0)
+    );
+}
+
+/// A drop of the walk while two members of a group wait in their grace gives back each socket at
+/// once, and no server hears more (plan 9d test 16). The grace ends only through its gate, which
+/// the test keeps shut, so the two members are still out: the walk does not end by itself after
+/// the read, and the drop cancels it (review WG-9D2F-003). Breaks: drop the members of the grace
+/// at the read (the walk ends by itself). Keep a member of the grace alive past the walk (its
+/// socket stays taken).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drop_during_the_grace_ends_a_group() {
+    let top = root_of(THREE).await;
+    let servers = [
+        Gated::serve(answering(6), true).await,
+        Gated::serve(Box::new(formerr), true).await,
+        Gated::serve(Box::new(truncated), true).await,
+    ];
+    let mut namespace = grouped(
+        &top,
+        &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+        Parallel::Three,
+        Limits::default(),
+    );
+    let sockets = SocketBudget::new(3);
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_budget(sockets.clone())
+        .with_timeout(Duration::from_secs(5));
+    let ends = watch_ends(&mut namespace);
+    let _grace = gate_grace(&mut namespace);
+    let namespace = Arc::new(namespace);
+    let walking = Arc::clone(&namespace);
+    let walk = tokio::spawn(async move {
+        walking
+            .resolve_within("www.example.com", RecordType::A, Duration::from_secs(10))
+            .await
+    });
+    for server in &servers {
+        one(&server.got).await;
+    }
+    servers[0].open();
+    one(&ends).await;
+    // The two others are still out in their grace, so the walk does not end.
+    let ended = eventually(|| walk.is_finished()).await;
+    assert!(!ended, "the walk waits for its grace");
+    walk.abort();
+    assert!(within(walk).await.unwrap_err().is_cancelled());
+    let held: Vec<_> = (0..3).map(|_| sockets.acquire().unwrap()).collect();
+    assert_eq!(held.len(), 3);
+    drop(held);
+    for server in &servers[1..] {
+        server.open();
+        server.open();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        servers.iter().map(Gated::udp).collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+    assert_eq!(servers[2].streams(), 0);
+}
+
+/// A member dropped at the read with nothing sent, of `Grace` or `Waited`, asked nothing, so no
+/// sample moves, and an address that is down stays down (review 9D2-A-007). Break: record the
+/// wait of such a member as a failure (its latency moves).
+#[test]
+fn a_member_dropped_with_nothing_sent_records_no_sample() {
+    let namespace = Namespace::new(&[], Limits::default());
+    let request = question();
+    let zone = name("example.com");
+    let sent = Outgoing {
+        asking: &request,
+        asked: Asked {
+            name: &request.question.name,
+            qtype: RecordType::A,
+            zone: &zone,
+            query: Query::Whole,
+        },
+        query: Query::Whole,
+        on_mismatch: OnMismatch::MoveOn,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let health = &namespace.iteration.health;
+    let address = IpAddr::V4(ip(3));
+    let long_ago = std::time::Instant::now() - Duration::from_secs(70);
+    for _ in 0..3 {
+        let _ = health.record_silence(address, Duration::from_millis(300), long_ago);
+    }
+    let before = health.latency(address);
+    let mut walk = Walk::new(Limits::default());
+    let sends = Sends::within(Allowance::FULL);
+    let loser = Loser {
+        address,
+        socket: SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
+        sends: &sends,
+        elapsed: Duration::from_millis(5),
+        cut: false,
+    };
+    let _ = namespace.iteration.lose(
+        &mut walk,
+        &sent,
+        loser,
+        None,
+        Some(Duration::from_millis(5)),
+    );
+    assert_eq!(health.latency(address), before);
+    assert!(health.down(address));
+}
+
+/// The steps of a group of three, `ns2` read: three steps of `example.com` in member order, the
+/// two others `lost` or their error, and `Path::answered` names `ns2`. Break: record the read
+/// first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_steps_of_a_group_go_in_member_order() {
+    let top = root_of(THREE).await;
+    let first = Gated::serve(answering(6), true).await;
+    let second = Gated::serve(answering(3), true).await;
+    let third = Gated::serve(answering(7), true).await;
+    let namespace = Arc::new(grouped(
+        &top,
+        &[(6, &first), (3, &second), (7, &third)],
+        Parallel::Three,
+        Limits::default(),
+    ));
+    let walking = Arc::clone(&namespace);
+    let walk = tokio::spawn(async move { traced(&walking, "www.example.com").await });
+    for server in [&first, &second, &third] {
+        one(&server.got).await;
+    }
+    second.open();
+    let (walked, path) = within(walk).await.unwrap();
+    assert_eq!(address_in(&walked.unwrap().reply), Some(record_of(3)));
+    let zone: Vec<(SocketAddr, Outcome)> = path
+        .steps()
+        .iter()
+        .filter(|step| {
+            step.zone
+                .as_ref()
+                .is_some_and(|zone| *zone == name("example.com"))
+        })
+        .map(|step| (step.server, step.outcome))
+        .collect();
+    assert_eq!(
+        zone,
+        vec![
+            (first.socket, Outcome::Lost),
+            (second.socket, Outcome::Answer),
+            (third.socket, Outcome::Lost),
+        ]
+    );
+    assert_eq!(path.answered().map(|step| step.server), Some(second.socket));
+}
+
+/// A drop of the walk while a group of three waits gives back each socket at once, and no server
+/// hears more. Break: keep a member alive past the walk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drop_of_the_walk_ends_a_group() {
+    let top = root_of(THREE).await;
+    let servers = [
+        Gated::serve(Box::new(formerr), true).await,
+        Gated::serve(Box::new(truncated), true).await,
+        Gated::serve(answering(7), true).await,
+    ];
+    let mut namespace = grouped(
+        &top,
+        &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+        Parallel::Three,
+        Limits::default(),
+    );
+    let sockets = SocketBudget::new(3);
+    namespace.iteration.client = namespace
+        .iteration
+        .client
+        .clone()
+        .with_budget(sockets.clone());
+    let namespace = Arc::new(namespace);
+    let walking = Arc::clone(&namespace);
+    let walk = tokio::spawn(async move { walking.resolve("www.example.com", RecordType::A).await });
+    for server in &servers {
+        one(&server.got).await;
+    }
+    walk.abort();
+    let _ = walk.await;
+    let held: Vec<_> = (0..3).map(|_| sockets.acquire().unwrap()).collect();
+    assert_eq!(held.len(), 3);
+    drop(held);
+    for server in &servers {
+        server.open();
+        server.open();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        servers.iter().map(Gated::udp).collect::<Vec<_>>(),
+        vec![1, 1, 1]
+    );
+    assert_eq!(servers[1].streams(), 0);
+}
+
+/// With `Two` and a slow lead with a sample, two queries go out at once, and no hedge is counted.
+/// With `One`, the same walk hedges and counts one. Break: run the hedge with `Two`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_group_counts_no_hedge() {
+    for parallel in [Parallel::Two, Parallel::One] {
+        let top = root().await;
+        let first = Gated::serve(answering(6), true).await;
+        let second = Gated::serve(answering(3), false).await;
+        let third = Gated::serve(answering(7), false).await;
+        let mut namespace = namespace(&top, [&first, &second, &third], Limits::default());
+        namespace.iteration = namespace.iteration.clone().with_parallel(parallel);
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let reply = metrics::with_local_recorder(&recorder, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current()
+                    .block_on(namespace.resolve("www.example.com", RecordType::A))
+            })
+        })
+        .unwrap();
+        assert_eq!(address_in(&reply), Some(record_of(3)), "{parallel:?}");
+        let hedged = handle
+            .render()
+            .lines()
+            .any(|line| line.starts_with("dns_hedged_queries_total 1"));
+        assert_eq!(hedged, parallel == Parallel::One, "{parallel:?}");
+        assert_eq!(second.udp(), 1, "{parallel:?}");
+        drop(first);
+    }
+}
+
+/// Property: three servers of four kinds each, a useful answer, SERVFAIL, lame or silent, with
+/// `Two` and `Three`, and the replies let go in two orders, the first server first or the last
+/// first: 256 cases in all (plan 9d test 18, review 9D2-A-005). In each, every member hears one
+/// query and no server two, the budget counts the root and each query heard and no more, and the
+/// answer is that of the first useful member in the order of the replies, or else of a useful
+/// server after the group, or else the error. No server hears a query after the walk ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn property_each_member_asks_once_and_the_budget_holds() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Kind {
+        Useful,
+        Failure,
+        Lame,
+        Silent,
+    }
+    let kinds = [Kind::Useful, Kind::Failure, Kind::Lame, Kind::Silent];
+    let mut cases = Vec::new();
+    for parallel in [Parallel::Two, Parallel::Three] {
+        for reversed in [false, true] {
+            for a in kinds {
+                for b in kinds {
+                    for c in kinds {
+                        cases.push((parallel, reversed, [a, b, c]));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases.len(), 256);
+    let lasts = [6u8, 3, 7];
+    let mut runs = tokio::task::JoinSet::new();
+    for (parallel, reversed, case) in cases {
+        // Eight at once, so a loaded machine does not turn a reply into a timeout.
+        if runs.len() >= 8 {
+            within(runs.join_next()).await.unwrap().unwrap();
+        }
+        runs.spawn(async move {
+            let what = format!("{parallel:?}, reversed {reversed}, {case:?}");
+            let top = root_of(THREE).await;
+            let mut servers = Vec::new();
+            for (kind, last) in case.iter().zip(lasts) {
+                let table: Box<Table> = match kind {
+                    Kind::Useful | Kind::Silent => answering(last),
+                    Kind::Failure => Box::new(servfail),
+                    Kind::Lame => Box::new(lame),
+                };
+                servers.push(Gated::serve(table, true).await);
+            }
+            let mut namespace = grouped(
+                &top,
+                &[(6, &servers[0]), (3, &servers[1]), (7, &servers[2])],
+                parallel,
+                Limits::default(),
+            );
+            let ends = watch_ends(&mut namespace);
+            let members = parallel.count();
+            let order: Vec<usize> = match reversed {
+                false => vec![0, 1, 2],
+                true => vec![2, 1, 0],
+            };
+            let request = question();
+            let mut walk = Walk::new(Limits::default());
+            let walking = namespace.iteration.walk(
+                &mut walk,
+                &request,
+                Instant::now() + Duration::from_secs(5),
+                None,
+            );
+            // Every member gets its query. Then the replies go in the order, each member's after
+            // the walk saw the one before it end, until a useful one ended.
+            let opening = async {
+                for server in &servers[..members] {
+                    one(&server.got).await;
+                }
+                let mut read = false;
+                for at in &order {
+                    if case[*at] == Kind::Silent {
+                        continue;
+                    }
+                    servers[*at].open();
+                    if *at < members && !read {
+                        one(&ends).await;
+                        read = case[*at] == Kind::Useful;
+                    }
+                }
+            };
+            let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
+            let heard: Vec<usize> = servers.iter().map(Gated::udp).collect();
+            assert!(
+                heard[..members].iter().all(|heard| *heard == 1),
+                "{what}: {heard:?}"
+            );
+            assert!(heard.iter().all(|heard| *heard <= 1), "{what}: {heard:?}");
+            let total = u32::try_from(1 + heard.iter().sum::<usize>()).unwrap();
+            assert_eq!(walk.budget().spent(), total, "{what}");
+            let expected = order
+                .iter()
+                .copied()
+                .find(|at| *at < members && case[*at] == Kind::Useful)
+                .or_else(|| (members..3).find(|at| case[*at] == Kind::Useful))
+                .map(|at| record_of(lasts[at]));
+            match (resolved, expected) {
+                (Ok(Resolved::Answer { records, .. }), Some(expected)) => {
+                    let got = records.iter().find_map(|record| match record.rdata {
+                        RData::A(address) => Some(address),
+                        _ => None,
+                    });
+                    assert_eq!(got, Some(expected), "{what}");
+                }
+                (Err(_), None) => {}
+                (other, _) => panic!("{what}: {:?}", other.err()),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let after: Vec<usize> = servers.iter().map(Gated::udp).collect();
+            assert_eq!(after, heard, "{what}");
+        });
+    }
+    while let Some(run) = within(runs.join_next()).await {
+        run.unwrap();
     }
 }

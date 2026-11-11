@@ -30,6 +30,11 @@ impl Member {
     pub(super) const fn at(place: usize) -> Self {
         Self(place)
     }
+
+    /// Its place, from 0.
+    pub(super) const fn place(self) -> usize {
+        self.0
+    }
 }
 
 /// What a member that is still out at the read gets.
@@ -267,7 +272,7 @@ where
     /// Settle the group after the read: each other member still out drops, unless it is of
     /// [`Dropped::Grace`], and a member still to start never starts. Then the members of the grace
     /// stay out until `grace`, the deadline that the read gives them ([`grace_deadline`]).
-    async fn settle(&mut self, grace: Instant) {
+    async fn settle(&mut self, end: impl Future<Output = ()>) {
         self.timer = None;
         for place in 0..self.slots.len() {
             match &self.slots[place] {
@@ -286,12 +291,13 @@ where
         {
             return;
         }
-        self.hold(Box::pin(tokio::time::sleep_until(grace))).await;
+        self.hold(end).await;
     }
 
     /// Poll the members of the grace until each ended or `grace` fired, and drop those still out
     /// then.
-    async fn hold(&mut self, mut grace: Pin<Box<Sleep>>) {
+    async fn hold(&mut self, grace: impl Future<Output = ()>) {
+        let mut grace = std::pin::pin!(grace);
         std::future::poll_fn(|cx| {
             for place in 0..self.slots.len() {
                 if let Some(ended) = self.poll_member(place, cx, true) {
@@ -348,7 +354,14 @@ where
     /// deadline that the read gives them ([`grace_deadline`]).
     pub(super) async fn settle(&mut self) {
         let grace = grace_deadline(&self.ended);
-        self.rest.settle(grace).await;
+        self.rest.settle(tokio::time::sleep_until(grace)).await;
+    }
+
+    /// [`Read::settle`], with a grace that ends when `end` does, for tests alone: a test then ends
+    /// the grace when it says, and not at a moment of the clock.
+    #[cfg(test)]
+    pub(super) async fn settle_until(&mut self, end: impl Future<Output = ()>) {
+        self.rest.settle(end).await;
     }
 
     /// The members that ended, in the order their futures ended, the member read among them.

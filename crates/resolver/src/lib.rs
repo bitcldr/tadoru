@@ -79,7 +79,7 @@ pub use edns_marks::EdnsMarks;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
 pub use inflight::{Admitted, Answered, InFlight, Joined, Leader, Waiting};
-pub use iterate::{Iteration, IterationError, Walked};
+pub use iterate::{Iteration, IterationError, Parallel, Walked};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };
