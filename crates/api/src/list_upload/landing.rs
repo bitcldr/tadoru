@@ -97,14 +97,15 @@ pub async fn repeat(
             Some(Ok(Landed::Repeat(Repeated { first })))
         }
         Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => Some(Err(Problem::from(&error))),
-        Ok(Err(error)) => Some(Err(unjoined(&error))),
+        Ok(Err(error)) => Some(Err(unjoined(&error, "the read of the ledger"))),
     }
 }
 
-/// The `500` of a read of the ledger whose thread did not end: the task id and what became of it,
-/// never the payload of a panic, which can carry any text, a secret included, into the log
-/// (decision 469).
-fn unjoined(error: &tokio::task::JoinError) -> Problem {
+/// The `500` of a blocking thread of the upload before the write that did not end, where `what`
+/// names its work: the task id and what became of it, and never the `JoinError` itself, whose text
+/// holds the payload of a panic, which can carry any text, a secret included, into an answer or a
+/// log (decision 469). Nothing was submitted, so the request is safe to send again.
+pub fn unjoined(error: &tokio::task::JoinError, what: &str) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
         false => "panicked",
@@ -112,9 +113,28 @@ fn unjoined(error: &tokio::task::JoinError) -> Problem {
     Problem::new(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "The change could not be read",
+        "The upload did not finish",
+        format!("{what} did not end: task {} {became}", error.id()),
+    )
+}
+
+/// The `500` of the thread of the write of command `name`, or of the record of its refusal, that did
+/// not end. The write path can have recorded or applied it before the thread ended, so the answer
+/// names the command and says that its outcome is not known, as `still-writing` does (review
+/// UR-A-002). The `JoinError` itself is never formatted (decision 469).
+pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str) -> Problem {
+    let became = match error.is_cancelled() {
+        true => "was cancelled",
+        false => "panicked",
+    };
+    Problem::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "The upload did not finish",
         format!(
-            "the read of the ledger did not end: task {} {became}",
+            "{what} did not end: task {} {became}. It is command {name}, and its outcome is not \
+             known. Send it again with the same Idempotency-Key to get its outcome, or read \
+             /api/revisions and look for that identifier",
             error.id()
         ),
     )
@@ -144,26 +164,38 @@ pub fn applied(
     }
 }
 
+/// A refusal of an upload under the lock of the applier: the refusal that the route gave, or another
+/// answer of the write path.
+#[derive(Debug)]
+pub enum Refusal<R> {
+    /// The refusal stands, and the route answers it: a `Problem`, or the `ListProblem` of a list
+    /// that a gate refuses.
+    Stands(R),
+    /// The write path answers otherwise: the `409` of a moved base, a stale `If-Match`, or a
+    /// failure of the write path.
+    Problem(Problem),
+}
+
 /// What the record of `refusal` against revision `base` came to ([`ConfigManager::refuse_on`]):
 /// the refusal where it stands, a repeat where the command of the key landed first, and the `409`
 /// of a moved revision where `base` no longer runs.
-pub fn refused(
+pub fn refused<R>(
     result: Result<(), CommandError>,
-    refusal: Problem,
+    refusal: R,
     base: u64,
-) -> Result<Landed, Problem> {
+) -> Result<Landed, Refusal<R>> {
     match result {
-        Ok(()) => Err(refusal),
+        Ok(()) => Err(Refusal::Stands(refusal)),
         Err(CommandError::AlreadyApplied(first)) => Ok(Landed::Repeat(Repeated { first })),
-        Err(CommandError::Moved { .. }) => Err(moved(base)),
-        Err(error) => Err(Problem::from(&error)),
+        Err(CommandError::Moved { .. }) => Err(Refusal::Problem(moved(base))),
+        Err(error) => Err(Refusal::Problem(Problem::from(&error))),
     }
 }
 
 /// The `409` of an upload whose revision moved while the list was checked: the upload names the
 /// revision that the route read as its expected one, so it never writes over a change that landed
 /// after that read.
-fn moved(base: u64) -> Problem {
+pub fn moved(base: u64) -> Problem {
     Problem::conflict(
         None,
         format!(

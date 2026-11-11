@@ -200,13 +200,15 @@ async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     let refusal = command(id, identity("a.example\n"));
     let recorded = manager.refuse_on(Some(&refusal), None, None, "refused", base, 200);
     let unusable = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    assert_eq!(
-        landed_of(refused(recorded, unusable.clone(), base)),
-        Landed::Repeat(Repeated { first })
-    );
+    match refused(recorded, unusable.clone(), base) {
+        Ok(landed) => assert_eq!(landed, Landed::Repeat(Repeated { first })),
+        Err(other) => panic!("a repeat, and not {other:?}"),
+    }
     // The control: a refusal that stands is the answer.
-    let answer = problem_of(refused(Ok(()), unusable, base));
-    assert_eq!(answer.kind, "/problems/list-unusable");
+    match refused(Ok(()), unusable, base) {
+        Err(Refusal::Stands(answer)) => assert_eq!(answer.kind, "/problems/list-unusable"),
+        other => panic!("the refusal, and not {other:?}"),
+    }
 }
 
 /// A revision that moved after the route read `base` is the `409` of the upload, for the submit
@@ -235,7 +237,10 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     let keyed_refusal = command(keyed(&identity("a.example\n")), identity("a.example\n"));
     let recorded = manager.refuse_on(Some(&keyed_refusal), None, None, "refused", base, 200);
     let refusal = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    assert_eq!(problem_of(refused(recorded, refusal, base)).status, 409);
+    match refused(recorded, refusal, base) {
+        Err(Refusal::Problem(problem)) => assert_eq!(problem.status, 409),
+        other => panic!("the 409 of a moved base, and not {other:?}"),
+    }
 
     // A key that landed, then a revision after it: the old base answers the repeat.
     let landed_base = current(&manager);
@@ -361,7 +366,7 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
         .await
         .unwrap_err();
     let task = panicked.id();
-    let problem = unjoined(&panicked);
+    let problem = unjoined(&panicked, "the read of the ledger");
     assert_eq!(problem.status, 500);
     assert_eq!(
         problem.detail,
@@ -372,7 +377,7 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
     let cancelled = pending.await.unwrap_err();
     let task = cancelled.id();
     assert_eq!(
-        unjoined(&cancelled).detail,
+        unjoined(&cancelled, "the read of the ledger").detail,
         format!("the read of the ledger did not end: task {task} was cancelled")
     );
 }
