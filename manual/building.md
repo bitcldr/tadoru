@@ -48,20 +48,20 @@ A plain build holds no web console. The feature `console` puts the pages of the 
 so `console_listen` can serve them. Build the console first, then the server with the feature:
 
 ```bash
-just all
+just build-all
 ```
 
-`just all` runs `just console`, which installs the packages of the console and builds it into `console/out/`, and then
+`just build-all` runs `just build-console`, which installs the packages of the console and builds it into `console/out/`, and then
 `cargo build --release -p tadoru --features console`. The console needs Node and pnpm, at the versions of `mise.toml` at
 the root of the repository. Run `mise install` there first. You can run the two steps yourself:
 
 ```bash
-just console
+just build-console
 cargo build --release -p tadoru --features console
 ```
 
 `cargo build` never builds the console, and a build without the feature never reads it. A build with the feature
-embeds what `console/out/` holds at that moment. After a `git pull`, run `just console` again, or `just all`, or the
+embeds what `console/out/` holds at that moment. After a `git pull`, run `just build-console` again, or `just build-all`, or the
 server embeds the console of the old checkout.
 
 The build prints one line for the console it embeds: the directory, the count and the size of its files, the first
@@ -81,12 +81,12 @@ first and the third starts with `the console in "<directory>":`, so it says whic
 
 | The build says                                                         | What to do                                                                            |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `"…/console/out" holds no console`                                     | Run `just console`, or name a built console in `TADORU_CONSOLE_DIR`                   |
-| `the console lacks "csp-hashes.json", which each console build writes` | The build of the console stopped half way. Run `just console` again                   |
+| `"…/console/out" holds no console`                                     | Run `just build-console`, or name a built console in `TADORU_CONSOLE_DIR`                   |
+| `the console lacks "csp-hashes.json", which each console build writes` | The build of the console stopped half way. Run `just build-console` again                   |
 | `TADORU_CONSOLE_DIR is "out", and it takes an absolute directory`      | Name the directory with its full path                                                 |
 | `"…" is a link, and the build follows no link`                         | Name the real directory, or remove the link inside it                                 |
 | `"…" changed while the build read it`                                  | A build of the console ran at the same time. Wait for it, then build again            |
-| `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `just console` again |
+| `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `just build-console` again |
 | `csp-hashes.json: "script-src" is not empty, …`                        | A page holds an inline script, which the policy of the server refuses                 |
 
 `cargo test -p tadoru --features console` adds the tests that need the console: each style inside a page must have its
@@ -99,12 +99,12 @@ The file `justfile` at the root of the repository holds the commands of the serv
 
 | Recipe               | What it does                                                                     |
 | -------------------- | -------------------------------------------------------------------------------- |
-| `just console`       | Installs the packages of the console and builds it into `console/out/`           |
-| `just server`        | `cargo build --release`: the server, with no console in it                       |
-| `just all`           | Builds the console, then the server with it                                      |
+| `just build-console` | Installs the packages of the console and builds it into `console/out/`           |
+| `just build-server`  | `cargo build --release`: the server, with no console in it                       |
+| `just build-all`     | Builds the console, then the server with it                                      |
 | `just check-server`  | The three checks of the server, as below                                         |
 | `just check-console` | The five checks of the console                                                   |
-| `just check`         | Both                                                                             |
+| `just check-all`     | Both                                                                             |
 
 ## Test
 

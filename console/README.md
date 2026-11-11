@@ -40,7 +40,7 @@ says how to turn it on. To work on the console, you run it from its source again
 
 ## Installation
 
-The console comes with the Tadoru server, so you do not install it on its own. `just all` at the
+The console comes with the Tadoru server, so you do not install it on its own. `just build-all` at the
 root of the repository builds this folder, then a server that embeds `out/`. A build of the server
 alone never builds this folder: it embeds what `out/` holds.
 [Build and test from source](../manual/building.md#build-with-the-web-console) says how.

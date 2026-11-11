@@ -531,7 +531,7 @@ the route too. Each task compiles and passes the full checks on its own.
         the new route (console ADR-044). It still reads the devices without an edit, and it has no
         search page. Both console tasks landed on 2026-11-05 and 2026-11-06 (the edit of the
         devices, and the Search lists page), so this line waited only for a console release that
-        has them and for its pin. ADR-351 removed the pin, so a build from `just all` holds them.
+        has them and for its pin. ADR-351 removed the pin, so a build from `just build-all` holds them.
 
 ## Testing
 

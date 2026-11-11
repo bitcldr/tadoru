@@ -16,7 +16,7 @@ The management API gets two network listeners. Each one carries TLS (Transport L
   Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)). Neither one
   shares an address with DNS over HTTPS.
 - The console files are inside the binary, behind the Cargo feature `console`. They are the build
-  of `console/` in this repository, which `just console` writes to `console/out/` (ADR-351).
+  of `console/` in this repository, which `just build-console` writes to `console/out/` (ADR-351).
 - Each page has a strict content security policy (CSP). The policy carries the hashes that the
   console build writes to `csp-hashes.json`.
 - A request over TCP gets none of the trust of the socket. Every door checks the role of a route
@@ -205,7 +205,7 @@ The type of `api_listen` in `GET /api/node` changes from a string to a list. `in
 once for the phase, at the last task of the phase that changes a type, and not in this task. That is
 the rule of the phase, and no release is cut between the two. Before `console_listen` served a
 console, the pin named a console release that reads `api_listen` in both shapes (see Tasks). Since
-ADR-351, `just all` builds the console of the same checkout, then the server that embeds it. A
+ADR-351, `just build-all` builds the console of the same checkout, then the server that embeds it. A
 build with the feature alone embeds what `console/out/` holds, which can be an older build.
 
 `config::Node` keeps `console_listen: Vec<SocketAddr>`, `api_listen: Vec<SocketAddr>`,
@@ -766,12 +766,12 @@ proxy, and the manual says so beside both settings.
 The console is the build of `console/` in this repository. ADR-351 records the decision, and it
 supersedes the pinned release of ADR-090. A change of the console is a commit of `console/`. Cargo
 never builds the console: a build with the feature embeds what `console/out/` holds, and proves
-neither the revision of its source nor that it reads the fields of this server. `just all` builds
+neither the revision of its source nor that it reads the fields of this server. `just build-all` builds
 the console of the checkout, then a server that embeds it.
 
-The work splits in two. `just console` runs `pnpm install --frozen-lockfile` and `pnpm build` in
+The work splits in two. `just build-console` runs `pnpm install --frozen-lockfile` and `pnpm build` in
 `console/`, which write `console/out/`. Then `cargo build -p tadoru --features console` embeds what
-`console/out/` holds. `just all` runs both. `build.rs` starts no program, reaches no network and
+`console/out/` holds. `just build-all` runs both. `build.rs` starts no program, reaches no network and
 never builds the console (decision 462). A build script that runs a package manager needs Node on
 every machine that builds the server, and runs the install scripts of npm packages.
 
@@ -789,7 +789,7 @@ the crate. An empty one counts as unset. The script prints `rerun-if-changed` fo
 Vite empties `out/` before each build, so each build of the console is embedded again.
 
 - **No directory.** A build with the feature and no directory fails. The message names
-  `just console` and `TADORU_CONSOLE_DIR`. Each other refusal of the console starts with
+  `just build-console` and `TADORU_CONSOLE_DIR`. Each other refusal of the console starts with
   `the console in "<root>":`, so the line says which console it is about.
 - **The walk.** It follows no link at any step (ADR-030). It opens the root with `O_NOFOLLOW`, after
   it drops a `.` after the first segment and each trailing `/`, so `link/` and `link/.` fail too. A
@@ -818,7 +818,7 @@ Vite empties `out/` before each build, so each build of the console is embedded 
   so a rewrite of the same length fails too, before the open or during the read. A file system
   with coarse times can miss a rewrite within one tick of its clock.
 - **The files of a console.** `index.html`, `404.html` and `csp-hashes.json` must be there. The
-  message of a missing one names `just console`. Vite empties `out/` first, and `csp-hashes.ts`
+  message of a missing one names `just build-console`. Vite empties `out/` first, and `csp-hashes.ts`
   writes the hashes last, so a console build that stopped half way lacks `csp-hashes.json`. A
   path that comes twice fails, because `Files::new` refuses such a table as the crate compiles.
 - **The names.** A path is UTF-8 with no control character, no format character, no `\`, no `%`,
@@ -863,9 +863,9 @@ Vite empties `out/` before each build, so each build of the console is embedded 
 directory from reaching a file outside it, and from opening the policy. They do not prove that the
 directory is the build of this tree. They do not prove that it is one build: two builds that write
 into one `out/` at once, or a file copied in by hand, can give pages, scripts and hashes of two
-builds. `just all` and the image run the two steps one after the other. They do not prove that each
+builds. `just build-all` and the image run the two steps one after the other. They do not prove that each
 file that a page loads is there: a missing file breaks a page, and it opens no hole in the policy.
-After a pull, a build with the feature embeds the old `out/` until `just console` runs again. The
+After a pull, a build with the feature embeds the old `out/` until `just build-console` runs again. The
 digest in the output of the build shows which build went in.
 
 The checks of the build are pure functions in `crates/console-files/src/check.rs`: they take a list
@@ -1461,10 +1461,10 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `manual/building.md` says how to build with the feature. Exit criteria 1 and 2 need it.
       (#324, #328)
 - [x] The build from source (ADR-351, which supersedes ADR-090). `build.rs` embeds `console/out/`,
-      which `just console` builds, and reads nothing without the feature. The pin, the two scripts
+      which `just build-console` builds, and reads nothing without the feature. The pin, the two scripts
       and their tests go. The checks of the walk, the names, the types, the bounds, the hashes and
       the policy stay. `script-src` must be empty, the read refuses a file whose times of change
-      move, and the build prints a digest of the set. `just all` builds the console, then the
+      move, and the build prints a digest of the set. `just build-all` builds the console, then the
       server with it. One `mise.toml` at the root names Node and pnpm (decision 466). A test holds
       that a plain build prints only its own rerun line, and `doors_off` finds the console by its
       marks, with no pin.
