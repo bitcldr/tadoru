@@ -43,6 +43,7 @@ fn refusal(zone: &Zone, lists: Lists) -> EditRefusal {
         zone,
         &Edit::new(lists.clone()).unwrap(),
         AddLifetimes::new(ttl(3600)),
+        SystemTime::UNIX_EPOCH,
     );
     match edited(zone, lists) {
         Err(EditError::Refused(refusal)) => {
@@ -78,13 +79,16 @@ fn a_change_that_takes_the_last_ns_without_a_time_is_refused() {
         ..Lists::default()
     };
     let refused = refusal(&zone, removed);
-    assert_eq!(refused, EditRefusal::ApexNsExpiry);
+    assert_eq!(refused, EditRefusal::ApexNsExpiry { line: None });
     assert_eq!((refused.rule(), refused.line()), ("apex-ns-expiry", None));
     let off = Lists {
         turn_off: vec![sent(ns_item("ns2"))],
         ..Lists::default()
     };
-    assert_eq!(refusal(&zone, off), EditRefusal::ApexNsExpiry);
+    assert_eq!(
+        refusal(&zone, off),
+        EditRefusal::ApexNsExpiry { line: None }
+    );
 }
 
 /// The rule of the last NS of all comes first: a request that removes both NS records of the apex
@@ -138,7 +142,10 @@ fn a_ns_turned_on_with_a_time_does_not_keep_the_rule() {
         turn_on: vec![sent(ns_item("ns3"))],
         ..Lists::default()
     };
-    assert_eq!(refusal(&zone, turned_on), EditRefusal::ApexNsExpiry);
+    assert_eq!(
+        refusal(&zone, turned_on),
+        EditRefusal::ApexNsExpiry { line: None }
+    );
 }
 
 /// The control: the same zone read without the key holds no expiry time, so the removal of `ns2`
@@ -172,7 +179,7 @@ fn the_rule_answers_before_the_rules_of_the_engine() {
     };
     assert_eq!(
         refusal(&timed(true, false), lists()),
-        EditRefusal::ApexNsExpiry
+        EditRefusal::ApexNsExpiry { line: None }
     );
     let plain = edited(&timed(false, false), lists());
     assert!(
@@ -204,7 +211,8 @@ fn a_request_that_keeps_the_ns_meets_the_rules_of_the_engine() {
         plan(
             &zone,
             &Edit::new(lists.clone()).unwrap(),
-            AddLifetimes::new(ttl(3600))
+            AddLifetimes::new(ttl(3600)),
+            SystemTime::UNIX_EPOCH,
         )
         .is_ok()
     );

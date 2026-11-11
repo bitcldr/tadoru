@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use dns_proto::{Name, Record, RecordType, Ttl, UpdateRecord};
 
 use super::{EditError, EditLine, EditRefusal, Item, NotEditable};
-use crate::journal::Transaction;
+use crate::journal::{Noted, Transaction};
 use crate::replay::Off;
 use crate::update::{Applied, Change, Ignored, Replaying, Working};
 use crate::{Origin, SerialScheme, Zone, canonical_data};
@@ -104,7 +104,7 @@ impl Zone {
         Ok(())
     }
 
-    /// The zone after the lines of `steps`, and the change for the journal.
+    /// The zone after the lines of `steps` and the notes `noted`, and the change for the journal.
     ///
     /// Each step runs on the working sets of an update. An add and a turn on go through
     /// `Working::apply`, so every rule of a zone that an update has, the edit has: a CNAME beside
@@ -112,12 +112,14 @@ impl Zone {
     /// that the zone holds off deletes it from the list, and a turn off moves the record as the
     /// zone wrote it, in its case and with its lifetime, to the list. A turn on takes the record of
     /// the list as its `;off` line wrote it, and serves it at the lifetime given. The serial moves
-    /// once by `scheme` at `now`, also for a change of the list alone. The zone after is the change
-    /// replayed onto this zone, by the replay of the journal, so a start that replays the journal
-    /// serves the same zone.
+    /// once by `scheme` at `now`, also for a change of the list alone. Where no step acts, the
+    /// change holds `noted` alone and keeps the serial, as a frame of notes alone does (ADR-334
+    /// point 3). The zone after is the change replayed onto this zone, by the replay of the
+    /// journal, so a start that replays the journal serves the same zone.
     pub(crate) fn apply_steps(
         &self,
         steps: &Steps,
+        noted: Vec<Noted>,
         scheme: SerialScheme,
         now: SystemTime,
     ) -> Result<Applied, EditError> {
@@ -165,6 +167,7 @@ impl Zone {
             }
         }
         let listed = !off_removed.is_empty() || !off_added.is_empty();
+        // Where no step acts, nothing changed and the serial stays: a change of notes alone.
         working.move_serial(apex, scheme, now, listed);
         let mut change = Change {
             off_removed,
@@ -172,6 +175,14 @@ impl Zone {
             ..working.change()
         };
         change.carry_times(self);
+        // The planner gives each identity once and no SOA, so this is a guard.
+        let change = change.with_notes(noted).map_err(|error| match error {
+            crate::NotesError::Twice { name, rtype } => EditError::Unreplayable { name, rtype },
+            crate::NotesError::Soa => EditError::Unreplayable {
+                name: apex.clone(),
+                rtype: RecordType::SOA,
+            },
+        })?;
         if change.is_empty() {
             return Ok(Applied {
                 zone: self.clone(),
@@ -188,7 +199,8 @@ impl Zone {
     /// The zone after `change`: the change replayed onto this zone through the replay of the
     /// journal, after the checks of one transaction that a start runs (`Zone::alone`), so the
     /// zone after is the zone that a start serves. `replaying` holds the sets of this zone. A
-    /// change that holds anything moves the serial, or it is a defect (RZN1-003).
+    /// change that holds a record moves the serial, or it is a defect (RZN1-003). A change of notes
+    /// alone keeps it (ADR-334 point 3).
     pub(crate) fn replayed(
         &self,
         change: &Change,
@@ -208,7 +220,12 @@ impl Zone {
             name: apex.clone(),
             rtype: RecordType::SOA,
         };
-        if serial_after == serial_before {
+        let notes_alone = change.removed.is_empty()
+            && change.added.is_empty()
+            && change.off_removed.is_empty()
+            && change.off_added.is_empty()
+            && !change.notes().is_empty();
+        if (serial_after == serial_before) != notes_alone {
             return Err(unmoved);
         }
         // A time that the frame would drop is a defect of this build, at its record.
@@ -230,11 +247,12 @@ impl Zone {
         let (records, times) = replaying.into_parts();
         // The planner refuses a change that leaves no NS of the apex without an expiry time, so
         // the refusal of the builder for it is a guard with the same rule (ADR-334 point 5).
+        let notes = crate::notes::NotesAfter::Frame(&transaction.noted);
         let zone = self
-            .with_records_and_off(records, listed.into_records(), times)
+            .with_records_off_and_notes(records, listed.into_records(), times, notes)
             .map_err(|error| match error {
                 crate::ZoneError::ApexNsExpiry { .. } => {
-                    EditError::Refused(EditRefusal::ApexNsExpiry)
+                    EditError::Refused(EditRefusal::ApexNsExpiry { line: None })
                 }
                 error => EditError::Refused(EditRefusal::Broken(error)),
             })?;
@@ -286,7 +304,8 @@ fn replay_place(error: &crate::ReplayError) -> (Name<'static>, RecordType) {
         | E::NotOff { name, rtype, .. }
         | E::Held { name, rtype, .. }
         | E::Class { name, rtype, .. }
-        | E::NotZoneData { name, rtype, .. } => (name.clone(), *rtype),
+        | E::NotZoneData { name, rtype, .. }
+        | E::NotedNotHeld { name, rtype, .. } => (name.clone(), *rtype),
         _ => (Name::root(), RecordType::SOA),
     }
 }

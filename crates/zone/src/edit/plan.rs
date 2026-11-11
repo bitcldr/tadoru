@@ -2,18 +2,18 @@
 //! zone before the request (ADR-095 Decision 3), and `Zone::edit`, which plans and then applies.
 
 use std::collections::{HashMap, HashSet};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Name, Record, RecordType, Ttl};
 
 use super::engine::{Act, Step, Steps};
 use super::{
     AddLifetimes, Edit, EditError, EditLine, EditList, EditRefusal, Item, MAX_CHANGE_OCTETS,
-    MAX_CHANGE_RECORDS, record_octets,
+    MAX_CHANGE_RECORDS, NoteField, record_octets,
 };
-use crate::journal::{JournalError, Transaction};
+use crate::journal::{JournalError, Noted, Transaction};
 use crate::update::{Applied, WKS, wks_head};
-use crate::{RecordKey, SerialScheme, Zone, key_of, record_key};
+use crate::{Expiry, Notes, RecordKey, SerialScheme, Zone, key_of, record_key};
 
 /// Whether a line acted, or was in effect already (ADR-095 Decision 2, "applied" and "in_effect").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,8 @@ pub enum Edited {
     /// Every line was in effect already: nothing to journal, and the serial stays.
     Unchanged { outcomes: Outcomes, serial: u32 },
     /// One line at least acted: the zone after, and the change for the journal, which moves the
-    /// serial once. Boxed, because a zone is large beside the outcomes alone.
+    /// serial once. A change of notes alone keeps the serial, as a frame of notes alone does
+    /// (ADR-334 point 3). Boxed, because a zone is large beside the outcomes alone.
     Applied {
         applied: Box<Applied>,
         outcomes: Outcomes,
@@ -58,6 +59,9 @@ pub enum Edited {
 pub(crate) struct Plan {
     pub(crate) outcomes: Outcomes,
     pub(crate) steps: Vec<Step>,
+    /// The notes that act, each with the record as the zone after holds it and its notes after,
+    /// in the order of their octets, so two orders of one request make one frame.
+    pub(crate) noted: Vec<Noted>,
 }
 
 /// One set: the key of its owner and its type.
@@ -112,18 +116,21 @@ impl<'z> Before<'z> {
 /// Whether the NS records that the apex serves as the request leaves them, by their identity,
 /// hold one with no expiry time (ADR-334 point 5): those served before, less the removals and the
 /// turns off that act and the records that a replace takes (`taken`), with the adds and the turns
-/// on that act. An add is of an identity that the zone does not hold, so it has no notes, and a
-/// turn on keeps the notes of its record turned off. A zone with no note has no expiry time, and
-/// the rule of the last NS of the apex holds there.
-fn keeps_untimed_apex_ns(
+/// on that act. Each is judged with its expiry time after the request: that of its note in
+/// `expiry`, else its own. An add is of an identity that the zone does not hold, so it has no
+/// notes, and a turn on keeps the notes of its record turned off. A zone with no note, and a
+/// request that sets no time, keep the rule of the last NS of the apex alone. The answer is the
+/// apex NS records left, or `None` where one of them has no expiry time.
+fn untimed_apex_ns(
     zone: &Zone,
     edit: &Edit,
-    before: &Before<'_>,
-    acts: &HashMap<EditLine, bool>,
+    (before, acts): (&Before<'_>, &HashMap<EditLine, bool>),
     taken: &HashSet<RecordKey>,
-) -> bool {
-    if zone.notes.is_empty() {
-        return true;
+    expiry: &HashMap<RecordKey, Option<Expiry>>,
+) -> Option<HashSet<RecordKey>> {
+    let timed = expiry.values().any(Option::is_some);
+    if zone.notes.is_empty() && !timed {
+        return None;
     }
     let apex = key_of(zone.apex());
     let apex_ns = |key: &RecordKey| key.0 == apex && key.1 == RecordType::NS;
@@ -148,10 +155,17 @@ fn keeps_untimed_apex_ns(
             EditList::Remove | EditList::TurnOff => {
                 left.remove(&key);
             }
-            EditList::SetTtl | EditList::Replace => {}
+            EditList::SetTtl | EditList::Replace | EditList::Notes => {}
         }
     }
-    left.iter().any(|key| zone.expiry_of_key(key).is_none())
+    let after = |key: &RecordKey| match expiry.get(key) {
+        Some(noted) => *noted,
+        None => zone.expiry_of_key(key),
+    };
+    match left.iter().any(|key| after(key).is_none()) {
+        true => None,
+        false => Some(left),
+    }
 }
 
 /// Whether a record of `rtype` replaces another one of its set at its name: a CNAME and a WKS
@@ -213,7 +227,12 @@ fn names_a_record(line: EditLine) -> bool {
 /// lifetime than the zone served it with, and no `set_ttl` item names it, the replace retimes it
 /// (decision 479). A replace acts where it takes a record or retimes its set, and is in effect
 /// otherwise.
-pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<Plan, EditRefusal> {
+pub(crate) fn plan(
+    zone: &Zone,
+    edit: &Edit,
+    lifetimes: AddLifetimes,
+    now: SystemTime,
+) -> Result<Plan, EditRefusal> {
     let ranked = edit.ranked();
     if let Some(line) = ranked.iter().find(|line| {
         named(edit, **line).is_some_and(|(owner, _)| !owner.is_subdomain_of(zone.apex()))
@@ -228,7 +247,7 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
     for line in &ranked {
         let line = *line;
         let acting = match (line.list(), key(line)) {
-            (EditList::SetTtl | EditList::Replace, _) | (_, None) => continue,
+            (EditList::SetTtl | EditList::Replace | EditList::Notes, _) | (_, None) => continue,
             (list, Some(key)) => {
                 let served = before.served.contains(&key);
                 let off = before.off.contains_key(&key);
@@ -241,9 +260,11 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
                     EditList::TurnOff | EditList::TurnOn if !served && !off => {
                         return Err(EditRefusal::Absent { line });
                     }
-                    EditList::TurnOff | EditList::TurnOn | EditList::SetTtl | EditList::Replace => {
-                        true
-                    }
+                    EditList::TurnOff
+                    | EditList::TurnOn
+                    | EditList::SetTtl
+                    | EditList::Replace
+                    | EditList::Notes => true,
                 }
             }
         };
@@ -448,13 +469,85 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
         }
     }
 
+    // The notes (ADR-334 point 8), each rule over every note in rank order: a record that the
+    // request does not leave, served or off; a time in a zone without `record_expiry`; and a time
+    // that the note changes to one at or before `now` (decision 480).
+    let added: HashSet<RecordKey> = ranked
+        .iter()
+        .filter(|line| line.list() == EditList::Add)
+        .filter_map(|line| key(*line))
+        .collect();
+    let removed: HashSet<RecordKey> = acts
+        .iter()
+        .filter(|(line, acting)| **acting && line.list() == EditList::Remove)
+        .filter_map(|(line, _)| key(*line))
+        .chain(taken_keys.iter().cloned())
+        .collect();
+    let left = |key: &RecordKey| {
+        let held = before.served.contains(key) || before.off.contains_key(key);
+        (held && !removed.contains(key)) || added.contains(key)
+    };
+    let notes: Vec<EditLine> = ranked
+        .iter()
+        .copied()
+        .filter(|line| line.list() == EditList::Notes)
+        .collect();
+    let checked = |line: EditLine| edit.noted(line.index()).map(|noted| (line, noted));
+    if let Some(line) = notes
+        .iter()
+        .find(|line| key(**line).is_none_or(|key| !left(&key)))
+    {
+        return Err(EditRefusal::Absent { line: *line });
+    }
+    if !zone.record_expiry()
+        && let Some(line) = notes.iter().find(|line| {
+            checked(**line).is_some_and(|(_, (_, expiry))| matches!(expiry, NoteField::Set(_)))
+        })
+    {
+        return Err(EditRefusal::ExpiryOff { line: *line });
+    }
+    let seconds = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let mut after_notes: HashMap<EditLine, Option<Notes>> = HashMap::new();
+    let mut expiry_after: HashMap<RecordKey, Option<Expiry>> = HashMap::new();
+    // The notes that give a record a time where it had none, which `apex-ns-expiry` can name.
+    let mut first_timed: HashSet<EditLine> = HashSet::new();
+    for (line, (comment, expiry)) in notes.iter().filter_map(|line| checked(*line)) {
+        let Some(key) = key(line) else {
+            continue;
+        };
+        let had = zone.notes.get(&key);
+        let had_expiry = had.and_then(Notes::expiry);
+        let comment = comment.comment_after(had.and_then(Notes::comment));
+        let time = expiry.expiry_after(had_expiry);
+        let changed = time != had_expiry;
+        let notes_after = Notes::new(comment, time);
+        let acting = notes_after.as_ref() != had;
+        if acting && changed && time.is_some_and(|time| time.get() <= seconds) {
+            return Err(EditRefusal::ExpiryTime { line });
+        }
+        if had_expiry.is_none() && time.is_some() {
+            first_timed.insert(line);
+        }
+        expiry_after.insert(key, time);
+        acts.insert(line, acting);
+        after_notes.insert(line, notes_after);
+    }
+
     // The NS set of the apex, as the request leaves it.
     let apex_ns = (key_of(zone.apex()), RecordType::NS);
     if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
         return Err(EditRefusal::LastApexNs);
     }
-    if !keeps_untimed_apex_ns(zone, edit, &before, &acts, &taken_keys) {
-        return Err(EditRefusal::ApexNsExpiry);
+    if let Some(left) = untimed_apex_ns(zone, edit, (&before, &acts), &taken_keys, &expiry_after) {
+        // The note of the lowest rank that gives a time to an NS that the apex serves after the
+        // request and that had none, where one does (reviews ZR-P-001 and ZR-A-001). A note that
+        // keeps or moves a time takes no NS without a time away.
+        let line = notes.iter().copied().find(|line| {
+            first_timed.contains(line) && key(*line).is_some_and(|key| left.contains(&key))
+        });
+        return Err(EditRefusal::ApexNsExpiry { line });
     }
 
     let mut steps = Vec::new();
@@ -515,6 +608,64 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
             _ => {}
         }
     }
+    // Each note that acts, with its record as the zone after holds it: a served record at the
+    // lifetime of its set as the request leaves it, and a record off as the list holds it (review
+    // ZR-P-003). In the order of the octets of the notes.
+    let turned_on: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOn);
+    let added_items: HashMap<RecordKey, &Item> = ranked
+        .iter()
+        .filter(|line| line.list() == EditList::Add)
+        .filter_map(|line| edit.item(*line))
+        .map(|item| (item.key(), item))
+        .collect();
+    let turned_off: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOff);
+    let mut noted: Vec<(&[u8], Noted)> = Vec::new();
+    for line in notes.iter().filter(|line| acts.get(*line) == Some(&true)) {
+        let (Some(item), Some(set), Some(stated)) = (
+            edit.item(*line),
+            set_of(edit, *line),
+            after_notes.get(line).cloned(),
+        ) else {
+            continue;
+        };
+        let key = item.key();
+        let served = before
+            .records
+            .get(&set)
+            .and_then(|records| records.iter().find(|record| record_key(record) == key));
+        let off = before.off.get(&key);
+        let record = match (served, off) {
+            (Some(record), _) if turned_off.contains(&key) => (*record).clone(),
+            (Some(record), _) => Record {
+                ttl: lifetime(&set),
+                ..(*record).clone()
+            },
+            (None, Some(record)) if turned_on.contains(&key) => Record {
+                ttl: lifetime(&set),
+                ..(*record).clone()
+            },
+            (None, Some(record)) => (*record).clone(),
+            // A record that an add of the request brings: the record of the add, in its case, as
+            // the zone after holds it (reviews ZR-001 and ZR-A-002).
+            (None, None) => added_items
+                .get(&key)
+                .copied()
+                .unwrap_or(item)
+                .record(lifetime(&set)),
+        };
+        let octets = edit
+            .octets(EditList::Notes)
+            .get(line.index())
+            .map_or(&[][..], Vec::as_slice);
+        noted.push((
+            octets,
+            Noted {
+                record,
+                notes: stated,
+            },
+        ));
+    }
+    noted.sort_by(|left, right| left.0.cmp(right.0));
     let outcomes = Outcomes(
         edit.each()
             .map(|line| {
@@ -526,7 +677,19 @@ pub(crate) fn plan(zone: &Zone, edit: &Edit, lifetimes: AddLifetimes) -> Result<
             })
             .collect(),
     );
-    Ok(Plan { outcomes, steps })
+    Ok(Plan {
+        outcomes,
+        steps,
+        noted: noted.into_iter().map(|(_, noted)| noted).collect(),
+    })
+}
+
+/// The identities of the lines of `list` that act.
+fn acting_keys(acts: &HashMap<EditLine, bool>, edit: &Edit, list: EditList) -> HashSet<RecordKey> {
+    acts.iter()
+        .filter(|(line, acting)| **acting && line.list() == list)
+        .filter_map(|(line, _)| edit.item(*line).map(Item::key))
+        .collect()
 }
 
 impl Zone {
@@ -535,7 +698,9 @@ impl Zone {
     /// Each line acts where the zone is not yet as it says, and is in effect where it already
     /// is. Where every line is in effect, the result is [`Edited::Unchanged`], and the serial
     /// stays. Otherwise the lines that act apply together, in the six steps of the engine, and the
-    /// serial moves once by `scheme` at `now`. An add with no lifetime and a turn on take the
+    /// serial moves once by `scheme` at `now`. A change whose only lines that act are notes keeps
+    /// the serial, as a frame of notes alone does (ADR-334 point 3). `now` is also the time that
+    /// an expiry time of a note must pass. An add with no lifetime and a turn on take the
     /// lifetime of their set as the request leaves it, and a new set that no line gives one takes
     /// the lifetime of its type in `lifetimes`, from `zone.toml` or `[zones]`.
     pub fn edit(
@@ -546,7 +711,7 @@ impl Zone {
         now: SystemTime,
     ) -> Result<Edited, EditError> {
         self.editable()?;
-        let plan = plan(self, edit, lifetimes).map_err(EditError::Refused)?;
+        let plan = plan(self, edit, lifetimes, now).map_err(EditError::Refused)?;
         if plan.outcomes.unchanged() {
             return Ok(Edited::Unchanged {
                 outcomes: plan.outcomes,
@@ -554,7 +719,7 @@ impl Zone {
             });
         }
         let steps = Steps::new(plan.steps, &self.apex);
-        let applied = self.apply_steps(&steps, scheme, now)?;
+        let applied = self.apply_steps(&steps, plan.noted, scheme, now)?;
         self.capped(&applied)?;
         Ok(Edited::Applied {
             applied: Box::new(applied),
@@ -565,15 +730,17 @@ impl Zone {
 
 impl Zone {
     /// The cap of the change of a record change, after the zone after is built, in the order of
-    /// ADR-095 Decision 5 (steps 8 and 9): [`MAX_CHANGE_RECORDS`] records in its four lists, and
-    /// [`MAX_CHANGE_OCTETS`] octets in its frame of the journal. One `set_ttl` item retimes a whole
+    /// ADR-095 Decision 5 (steps 8 and 9): [`MAX_CHANGE_RECORDS`] records in its four lists and its
+    /// notes, and [`MAX_CHANGE_OCTETS`] octets in its frame of the journal, its notes included. One `set_ttl` item retimes a whole
     /// set, so the change is capped on its own.
     fn capped(&self, applied: &Applied) -> Result<(), EditError> {
         let change = &applied.change;
+        // Each note writes its record again in the section of notes, so it counts as a record.
         let records = change.removed.len()
             + change.added.len()
             + change.off_removed.len()
-            + change.off_added.len();
+            + change.off_added.len()
+            + change.notes().len();
         if records > MAX_CHANGE_RECORDS {
             return Err(EditError::Refused(EditRefusal::ChangeTooLarge {
                 records,

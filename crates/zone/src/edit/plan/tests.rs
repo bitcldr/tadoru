@@ -8,6 +8,7 @@ use crate::journal::Transaction;
 use crate::update::{Identity, identity};
 
 mod apex_ns;
+mod notes;
 mod replace;
 
 const ZONE: &str = "$TTL 300
@@ -318,6 +319,7 @@ fn each_line_acts_or_is_in_effect_by_the_zone_before() {
         // In effect (the same lifetime), acts (another).
         set_ttl: vec![set_ttl("ns2", 300), set_ttl("www", 60)],
         replace: Vec::new(),
+        notes: Vec::new(),
     };
     let (after, outcomes_of) = applied(lists, 3600);
     use EditList::{Add as A, Remove as R, SetTtl as S, TurnOff as F, TurnOn as N};
@@ -441,6 +443,7 @@ fn glue_counts_as_served() {
             &zone,
             &Edit::new(lists).unwrap(),
             AddLifetimes::new(ttl(3600)),
+            SystemTime::UNIX_EPOCH,
         )
         .unwrap()
     };
@@ -532,6 +535,7 @@ fn the_planner_keeps_one_ns_record_at_the_apex() {
             &zone,
             &Edit::new(lists).unwrap(),
             AddLifetimes::new(ttl(3600)),
+            SystemTime::UNIX_EPOCH,
         )
     };
     let removed = Lists {
@@ -570,6 +574,7 @@ fn the_apex_keeps_an_ns_record_turned_on_in_the_request() {
             &zone,
             &Edit::new(lists).unwrap(),
             AddLifetimes::new(ttl(3600)),
+            SystemTime::UNIX_EPOCH,
         )
     };
     let both = || vec![sent(ns_item("ns")), sent(ns_item("ns2"))];
@@ -699,6 +704,7 @@ fn the_records_of_a_cut_count_as_served() {
         })
         .unwrap(),
         AddLifetimes::new(ttl(3600)),
+        SystemTime::UNIX_EPOCH,
     )
     .unwrap();
     assert_eq!(
@@ -858,6 +864,7 @@ fn a_line_that_replaces_a_served_record_is_refused() {
             &zone,
             &Edit::new(lists).unwrap(),
             AddLifetimes::new(ttl(300)),
+            SystemTime::UNIX_EPOCH,
         )
     };
     let add0 = line(EditList::Add, 0);
@@ -1121,7 +1128,11 @@ fn each_refusal_gives_its_rule_and_its_line() {
             Some(at),
         ),
         (EditRefusal::LastApexNs, "last-apex-ns", None),
-        (EditRefusal::ApexNsExpiry, "apex-ns-expiry", None),
+        (
+            EditRefusal::ApexNsExpiry { line: None },
+            "apex-ns-expiry",
+            None,
+        ),
         (
             EditRefusal::CnameBesideData { line: at },
             "cname-beside-data",
@@ -1227,6 +1238,7 @@ fn a_turn_on_that_replaces_a_served_record_is_refused() {
             &zone,
             &Edit::new(lists).unwrap(),
             AddLifetimes::new(ttl(300)),
+            SystemTime::UNIX_EPOCH,
         )
     };
     let on = |item: Item| Lists {

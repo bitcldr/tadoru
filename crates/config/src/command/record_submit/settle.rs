@@ -2329,8 +2329,8 @@ mod landing {
                 turn_on: vec![sent(item())],
                 ..zone::Lists::default()
             },
-            zone::EditList::SetTtl | zone::EditList::Replace => {
-                panic!("no line of set_ttl or replace here")
+            zone::EditList::SetTtl | zone::EditList::Replace | zone::EditList::Notes => {
+                panic!("no line of set_ttl, replace or notes here")
             }
         }
     }

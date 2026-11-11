@@ -5,8 +5,8 @@ use std::time::SystemTime;
 use dns_proto::{Name, RData, Record, RecordType, Ttl};
 
 use super::{
-    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Outcome, Replace,
-    Sent, SetTtl,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Item, Lists, Note, NoteField,
+    Outcome, Replace, Sent, SetTtl,
 };
 use crate::journal::Transaction;
 use crate::testing::{Draw, drawn_zone_with_aliases, sets_in_order};
@@ -205,6 +205,62 @@ fn check_replaced(before: &Zone, lists: &Lists, after: &Zone, seed: u64) {
     }
 }
 
+/// The notes of `record` in `zone` as plain values: its comment and its expiry time.
+type Plain = (Option<String>, Option<u64>);
+
+/// A record of a zone by its identity, with its notes as plain values.
+type NotesOf = (Identity, Plain);
+
+fn plain(zone: &Zone, key: &crate::RecordKey) -> Option<Plain> {
+    zone.notes.get(key).map(|notes| {
+        (
+            notes.comment().map(|comment| comment.as_str().to_owned()),
+            notes.expiry().map(crate::Expiry::get),
+        )
+    })
+}
+
+/// The notes of each record of `lists`, applied, against a model of keep, clear and set over the
+/// notes before, which shares no code with the planner: a note gives its record the result, and a
+/// record that an add brings as new and no note names has none (ADR-334 point 8).
+fn check_notes(before: &Zone, lists: &Lists, after: &Zone, seed: u64) {
+    for note in &lists.notes {
+        let key = note.item.key();
+        let (comment, expiry) = plain(before, &key).unwrap_or_default();
+        let comment = match &note.comment {
+            NoteField::Keep => comment,
+            NoteField::Clear => None,
+            NoteField::Set(text) => Some(text.clone()),
+        };
+        let expiry = match note.expires_at {
+            NoteField::Keep => expiry,
+            NoteField::Clear => None,
+            NoteField::Set(seconds) => Some(seconds),
+        };
+        let wanted = (comment.is_some() || expiry.is_some()).then_some((comment, expiry));
+        assert_eq!(
+            plain(after, &key),
+            wanted,
+            "seed {seed}: the notes of {}",
+            note.item.owner()
+        );
+    }
+    for add in &lists.add {
+        let key = add.item.item.key();
+        let new = !before
+            .holds()
+            .chain(before.turned_off())
+            .any(|held| crate::record_key(held) == key);
+        if new && !lists.notes.iter().any(|note| note.item.key() == key) {
+            assert_eq!(
+                plain(after, &key),
+                None,
+                "seed {seed}: a new record with notes"
+            );
+        }
+    }
+}
+
 fn item_of(record: &Record<'static>) -> Item {
     Item::new(record.name.clone(), record.rdata.clone())
 }
@@ -279,6 +335,40 @@ fn drawn_lists(draw: &mut Draw, zone: &Zone) -> Lists {
             }),
         }
     }
+    // A note of a record of a line, of a served record or of a record off, in about a third of the
+    // requests: each field kept, cleared or set, with now and then a comment of another form.
+    if draw.below(3) == 0 {
+        let pool: Vec<Item> = lists
+            .add
+            .iter()
+            .map(|sent| sent.item.item.clone())
+            .chain(lists.turn_off.iter().map(|sent| sent.item.clone()))
+            .chain(served.iter().map(item_of))
+            .chain(off.iter().map(item_of))
+            .collect();
+        for at in 0..=draw.below(2) {
+            if pool.is_empty() {
+                break;
+            }
+            let item = pool[draw.below(pool.len())].clone();
+            let comment = match draw.below(4) {
+                0 => NoteField::Keep,
+                1 => NoteField::Clear,
+                2 if draw.below(8) == 0 => NoteField::Set(String::from(" bad")),
+                _ => NoteField::Set(format!("note {at}")),
+            };
+            let expires_at = match draw.below(10) {
+                0 => NoteField::Clear,
+                1 => NoteField::Set(2_000_000 + u64::try_from(at).unwrap_or(0)),
+                _ => NoteField::Keep,
+            };
+            lists.notes.push(Note {
+                item,
+                comment,
+                expires_at,
+            });
+        }
+    }
     // A replace of the set of a line, of a served record, or now and then of the NS set of the
     // apex, in about a third of the requests (ADR-334 point 8).
     if draw.below(3) == 0 {
@@ -324,6 +414,7 @@ fn shuffled(draw: &mut Draw, lists: &Lists) -> Lists {
         turn_on: shuffle(draw, &lists.turn_on),
         set_ttl: shuffle(draw, &lists.set_ttl),
         replace: shuffle(draw, &lists.replace),
+        notes: shuffle(draw, &lists.notes),
     }
 }
 
@@ -336,6 +427,8 @@ enum Said {
     Unchanged(Vec<(String, EditList, Outcome)>, u32),
     Applied {
         change: [Vec<Identity>; 4],
+        /// The notes of the change in its order, and the notes of the zone after.
+        notes: (Vec<(Identity, Option<Plain>)>, Vec<NotesOf>),
         sets: std::collections::BTreeMap<(Vec<u8>, u16), Vec<Identity>>,
         off: Vec<Identity>,
         serial: u32,
@@ -381,6 +474,33 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
                 ids(&applied.change.off_removed),
                 ids(&applied.change.off_added),
             ],
+            notes: (
+                applied
+                    .change
+                    .notes()
+                    .iter()
+                    .map(|noted| {
+                        let notes = noted.notes.as_ref().map(|notes| {
+                            (
+                                notes.comment().map(|comment| comment.as_str().to_owned()),
+                                notes.expiry().map(crate::Expiry::get),
+                            )
+                        });
+                        (identity(&noted.record), notes)
+                    })
+                    .collect(),
+                applied
+                    .zone
+                    .notes()
+                    .into_iter()
+                    .filter_map(|(record, _)| {
+                        Some((
+                            identity(record),
+                            plain(&applied.zone, &crate::record_key(record))?,
+                        ))
+                    })
+                    .collect(),
+            ),
             sets: sets_in_order(&applied.zone),
             off: ids(applied.zone.turned_off()),
             serial: applied.zone.soa().serial,
@@ -391,7 +511,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 
 /// The rule token of every refusal of a record change, a closed set: a new one is added here on
 /// purpose (RZ7-007).
-const REFUSALS: [&str; 13] = [
+const REFUSALS: [&str; 15] = [
     "kind",
     "outside-zone",
     "turned-off",
@@ -405,6 +525,8 @@ const REFUSALS: [&str; 13] = [
     "data-at-cname",
     "broken",
     "change-too-large",
+    "expiry-off",
+    "expiry-time",
 ];
 
 /// The serial of the zone of `seed`: 1, the serials at the turns of the space of serials, and one
@@ -421,12 +543,16 @@ fn serial_of(seed: u64) -> u32 {
     }
 }
 
+/// The time of the lock of these tests and of the fuzz target `zone_edit`, 1,000,000 seconds after
+/// 1970, so a note can set a time before it.
+const NOW: u64 = 1_000_000;
+
 fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
     zone.edit(
         edit,
         SerialScheme::Increment,
         AddLifetimes::new(ttl(300)).with_ns(ttl(600)),
-        SystemTime::UNIX_EPOCH,
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(NOW),
     )
 }
 
@@ -438,6 +564,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
 #[test]
 fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
     let (mut applied_count, mut unchanged_count, mut refused_count) = (0, 0, 0);
+    let mut notes_alone = 0;
     let mut ns_sets = [0; 4];
     for seed in 1..=1200u64 {
         let mut draw = Draw(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
@@ -483,15 +610,23 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                 assert!(!outcomes.unchanged() && !applied.change.is_empty());
                 let counted = check_lifetimes(&before, &lists, &applied.zone, seed);
                 check_replaced(&before, &lists, &applied.zone, seed);
+                check_notes(&before, &lists, &applied.zone, seed);
                 for (sum, count) in ns_sets.iter_mut().zip(counted) {
                     *sum += count;
                 }
-                // The serial moves once, by the scheme in use (RZ7-004).
-                assert_eq!(
-                    applied.zone.soa().serial,
-                    before.soa().serial.wrapping_add(1),
-                    "seed {seed}"
-                );
+                // The serial moves once, by the scheme in use (RZ7-004), and a change of notes
+                // alone keeps it (ADR-334 point 3).
+                let change = &applied.change;
+                let records = !(change.removed.is_empty()
+                    && change.added.is_empty()
+                    && change.off_removed.is_empty()
+                    && change.off_added.is_empty());
+                let moved = match records {
+                    true => before.soa().serial.wrapping_add(1),
+                    false => before.soa().serial,
+                };
+                assert_eq!(applied.zone.soa().serial, moved, "seed {seed}");
+                notes_alone += usize::from(!records);
                 let transaction = Transaction::change(
                     1,
                     (before.soa().serial, applied.zone.soa().serial),
@@ -541,10 +676,11 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
             }
         }
     }
-    // The draws reach each kind of result.
+    // The draws reach each kind of result, and a change of notes alone, which needs every other
+    // line in effect, a few times.
     assert!(
-        applied_count > 120 && unchanged_count > 20 && refused_count > 20,
-        "{applied_count} {unchanged_count} {refused_count}"
+        applied_count > 120 && unchanged_count > 20 && refused_count > 20 && notes_alone > 1,
+        "{applied_count} {unchanged_count} {refused_count} {notes_alone}"
     );
     // And the NS sets of the adds reach each rule of their lifetime: a set_ttl item, the
     // lifetime that the zone serves, the lifetime that an add states, and the lifetime of NS.
@@ -651,7 +787,10 @@ fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
             .collect();
         let mut timed = plain.clone();
         timed.keep_notes(notes, plain.soa_comment().cloned());
-        let lists = drawn_lists(&mut draw, &plain);
+        // The zone without the times is no oracle for a note, which clears a time in one zone and
+        // not in the other (review ZR-P-002), so this test sends none.
+        let mut lists = drawn_lists(&mut draw, &plain);
+        lists.notes.clear();
         let Ok(edit) = Edit::new(lists.clone()) else {
             continue;
         };
@@ -696,6 +835,38 @@ fn a_record_change_keeps_one_ns_of_the_apex_without_an_expiry_time() {
         }
     }
     assert!(reached > 3, "{reached}");
+}
+
+/// The note of the line `rest` at `at`, as the fuzz target `zone_edit` reads a line led by `N`: a
+/// letter for the comment and one for the time, each `k` to keep and `x` to clear, then the record.
+/// A comment set is the text after the last `;` of the line, unchecked, or `note <at>`. A time
+/// `s` is 2,000,000 plus `at`, after [`NOW`], `o` is 500,000, before it, and `z` is 0, which no
+/// mark holds. `None` where the record does not read.
+fn note_of(rest: &str, at: usize) -> Option<Note> {
+    let mut letters = rest.chars();
+    let (comment, time) = (letters.next()?, letters.next()?);
+    let line = rest.get(2..)?;
+    let read = record(line);
+    let comment = match comment {
+        'k' => NoteField::Keep,
+        'x' => NoteField::Clear,
+        _ => NoteField::Set(match line.rsplit_once(';') {
+            Some((_, text)) => text.trim().to_owned(),
+            None => format!("note {at}"),
+        }),
+    };
+    let expires_at = match time {
+        'k' => NoteField::Keep,
+        'x' => NoteField::Clear,
+        'o' => NoteField::Set(500_000),
+        'z' => NoteField::Set(0),
+        _ => NoteField::Set(2_000_000 + u64::try_from(at).ok()?),
+    };
+    Some(Note {
+        item: item_of(&read),
+        comment,
+        expires_at,
+    })
 }
 
 /// The seeds of the fuzz target `zone_edit`: a zone at home.arpa, a NUL, and the lines of a
@@ -781,6 +952,26 @@ fn seeds_for_the_zone_edit_target() {
             "applied",
         ),
         ("replace-last-ns", "p@ IN NS ns\n", "last-apex-ns"),
+        // A note, led by `N` and a letter for its comment and one for its time: `k` keeps, `x`
+        // clears, and a letter sets, `s` the comment after the last `;` and a time after now, `o`
+        // a time before now. The zone has no key, so a time is `expiry-off`.
+        (
+            "note-comment",
+            "Nskwww IN A 192.0.2.10 ; the web\n",
+            "applied",
+        ),
+        ("note-in-effect", "Nxkwww IN A 192.0.2.10\n", "unchanged"),
+        ("note-expiry-off", "Nkswww IN A 192.0.2.10\n", "expiry-off"),
+        (
+            "note-added",
+            "anew IN A 192.0.2.40\nNsknew IN A 192.0.2.40 ; fresh\n",
+            "applied",
+        ),
+        (
+            "note-taken",
+            "awww IN A 192.0.2.11\npwww IN A 192.0.2.10\nNskwww IN A 192.0.2.10 ; gone\n",
+            "absent",
+        ),
     ];
     // A zone with `record_expiry`, as the target reads a text with the line `;record_expiry`: its
     // NS `ns` and the NS `ns3` turned off have an expiry time, so `ns2` is the last NS of the
@@ -822,6 +1013,19 @@ fn seeds_for_the_zone_edit_target() {
             "a@ IN NS ns\np@ IN NS ns\n",
             "apex-ns-expiry",
         ),
+        // A note that times the last NS without one, a note that clears the time of the other,
+        // which acts with the key and is in effect without it (review ZR-P-002), and a time
+        // before now.
+        ("note-times-last-ns", "Nks@ IN NS ns2\n", "apex-ns-expiry"),
+        ("note-clears-ns", "Nkx@ IN NS ns\n", "applied"),
+        ("note-past", "Nko@ IN NS ns\n", "expiry-time"),
+        // A note that moves the time of `ns` beside the removal of `ns2`: the refusal names no
+        // note, because none gives an NS its first time (review ZR-A-001).
+        (
+            "note-moves-time",
+            "Nss@ IN NS ns ; moved\nr@ IN NS ns2\n",
+            "apex-ns-expiry",
+        ),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_edit");
     let read = |text: &str, expiry: bool| {
@@ -848,7 +1052,7 @@ fn seeds_for_the_zone_edit_target() {
         let mut lists = Lists::default();
         for (at, line) in request.lines().enumerate() {
             let (tag, rest) = line.split_at(1);
-            let record = record(rest);
+            let record = record(rest.get(usize::from(tag == "N") * 2..).unwrap_or_default());
             let item = item_of(&record);
             let text = format!("line {at}");
             match tag {
@@ -866,6 +1070,7 @@ fn seeds_for_the_zone_edit_target() {
                     owner: record.name.clone(),
                     rtype: record.record_type(),
                 }),
+                "N" => lists.notes.extend(note_of(rest, at)),
                 _ => lists.set_ttl.push(SetTtl {
                     owner: record.name.clone(),
                     rtype: record.record_type(),

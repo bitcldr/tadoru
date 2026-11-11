@@ -178,8 +178,13 @@ fn a_soa_is_refused_in_every_list() {
             owner: name("e.example.com"),
             rtype: RecordType::A,
         }],
+        notes: vec![Note {
+            item: item("f.example.com. IN A 192.0.2.6"),
+            comment: NoteField::Set(String::from("a note")),
+            expires_at: NoteField::Keep,
+        }],
     };
-    assert_eq!(Edit::new(fine).unwrap().len(), 6);
+    assert_eq!(Edit::new(fine).unwrap().len(), 7);
 }
 
 #[test]
@@ -725,4 +730,184 @@ fn the_request_alone_refuses_a_replace_as_any_line() {
             limit: MAX_UPDATE_RECORDS
         })
     );
+}
+
+fn note(line: &str, comment: NoteField<String>, expires_at: NoteField<u64>) -> Note {
+    Note {
+        item: item(line),
+        comment,
+        expires_at,
+    }
+}
+
+fn comment(text: &str) -> NoteField<String> {
+    NoteField::Set(String::from(text))
+}
+
+fn notes(notes: Vec<Note>) -> Lists {
+    Lists {
+        notes,
+        ..Lists::default()
+    }
+}
+
+/// A note is its record as a removal writes it, then the octet of its comment and `field` of the
+/// comment where it sets one, then the octet of its time and the time as a `u64` little-endian
+/// where it sets one. Its text quotes no comment (ADR-334 point 8, Q4). Break: write the length of
+/// the comment as a `u32`.
+#[test]
+fn a_note_has_the_octets_of_v4_and_its_text() {
+    let lists = notes(vec![
+        note(
+            "WWW.example.com. IN A 192.0.2.1",
+            comment("hi"),
+            NoteField::Set(258),
+        ),
+        note(
+            "a.example.com. IN A 192.0.2.2",
+            NoteField::Clear,
+            NoteField::Keep,
+        ),
+    ]);
+    let edit = Edit::new(lists).unwrap();
+    let mut set = b"\x03www\x07example\x03com\x00".to_vec();
+    set.extend_from_slice(&[0, 1, 0, 1, 0xff, 0xff, 0xff, 0xff, 0, 4, 192, 0, 2, 1]);
+    set.extend_from_slice(&[2, 2, 0, 0, 0, 0, 0, 0, 0, b'h', b'i']);
+    set.extend_from_slice(&[2, 2, 1, 0, 0, 0, 0, 0, 0]);
+    let mut cleared = b"\x01a\x07example\x03com\x00".to_vec();
+    cleared.extend_from_slice(&[0, 1, 0, 1, 0xff, 0xff, 0xff, 0xff, 0, 4, 192, 0, 2, 2]);
+    cleared.extend_from_slice(&[1, 0]);
+    assert_eq!(edit.octets(EditList::Notes), [set, cleared]);
+    assert_eq!(
+        edit.text(line(EditList::Notes, 0)).as_deref(),
+        Some("WWW.example.com. IN A 192.0.2.1 comment=set expires_at=258")
+    );
+    assert_eq!(
+        edit.text(line(EditList::Notes, 1)).as_deref(),
+        Some("a.example.com. IN A 192.0.2.2 comment=clear expires_at=keep")
+    );
+    let txt = item(r#"t.example.com. IN TXT "a\000b""#);
+    assert!(matches!(txt.rdata(), RData::Txt(_)));
+    let edit = Edit::new(notes(vec![Note {
+        item: txt,
+        comment: NoteField::Keep,
+        expires_at: NoteField::Clear,
+    }]))
+    .unwrap();
+    let text = edit.text(line(EditList::Notes, 0)).unwrap();
+    assert!(!text.contains('\0'), "{text}");
+    assert!(text.ends_with(" comment=keep expires_at=clear"), "{text}");
+}
+
+/// Each form of a comment that a note sets and that the API refuses, with the controls that pass:
+/// 1,024 octets, and 1,024 octets in characters of two octets. Break: count characters, not
+/// octets.
+#[test]
+fn a_comment_of_another_form_is_comment_form() {
+    let refused = |text: &str| {
+        Edit::new(notes(vec![note(
+            "www.example.com. IN A 192.0.2.1",
+            comment(text),
+            NoteField::Keep,
+        )]))
+    };
+    let first = line(EditList::Notes, 0);
+    let long = "x".repeat(1_025);
+    // 513 characters of two octets: 1,026 octets.
+    let wide = "é".repeat(513);
+    for text in [
+        "",
+        long.as_str(),
+        wide.as_str(),
+        "a\tb",
+        "a\u{7f}b",
+        "a\u{85}b",
+        " lead",
+        "trail ",
+        ";refreshed=2026-01-01T00:00:00Z",
+        "see ;expires=2026-01-01T00:00:00Z",
+    ] {
+        assert_eq!(
+            refused(text),
+            Err(RequestError::CommentForm { line: first }),
+            "{text:?}"
+        );
+    }
+    for text in [
+        "x".repeat(1_024),
+        "é".repeat(512),
+        String::from("a ; b"),
+        String::from("refreshed= is a word"),
+    ] {
+        assert!(refused(&text).is_ok(), "{text:?}");
+    }
+}
+
+/// The request alone refuses a time that no mark holds, 0 or past 9999-12-31T23:59:59Z, a note of
+/// a SOA and of a type that a signer makes, and one identity in two notes. A note and an add of one
+/// record stand together. Break: share one set of identities across the notes and the record
+/// lines.
+#[test]
+fn the_request_alone_refuses_a_note_as_any_line() {
+    let first = line(EditList::Notes, 0);
+    for seconds in [0, crate::Expiry::MAX + 1] {
+        assert_eq!(
+            Edit::new(notes(vec![note(
+                "www.example.com. IN A 192.0.2.1",
+                NoteField::Keep,
+                NoteField::Set(seconds)
+            )])),
+            Err(RequestError::ExpiryTime { line: first }),
+            "{seconds}"
+        );
+    }
+    assert!(
+        Edit::new(notes(vec![note(
+            "www.example.com. IN A 192.0.2.1",
+            NoteField::Keep,
+            NoteField::Set(crate::Expiry::MAX)
+        )]))
+        .is_ok()
+    );
+    let soa = Edit::new(notes(vec![Note {
+        item: soa_item(),
+        comment: comment("x"),
+        expires_at: NoteField::Keep,
+    }]));
+    assert_eq!(soa, Err(RequestError::Soa { line: first }));
+    let key = dns_proto::Dnskey::from_text("257 3 15 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        .unwrap();
+    let signed = Edit::new(notes(vec![Note {
+        item: Item::new(name("example.com"), RData::Dnskey(key)),
+        comment: comment("x"),
+        expires_at: NoteField::Keep,
+    }]));
+    assert_eq!(signed, Err(RequestError::SignerType { line: first }));
+    let twice = notes(vec![
+        note(
+            "www.example.com. IN A 192.0.2.1",
+            comment("a"),
+            NoteField::Keep,
+        ),
+        note(
+            "WWW.example.com. IN A 192.0.2.1",
+            comment("a"),
+            NoteField::Keep,
+        ),
+    ]);
+    assert_eq!(
+        Edit::new(twice),
+        Err(RequestError::NamedTwice {
+            line: line(EditList::Notes, 1)
+        })
+    );
+    let beside = Lists {
+        add: vec![add("www.example.com. IN A 192.0.2.1", None)],
+        ..notes(vec![note(
+            "www.example.com. IN A 192.0.2.1",
+            comment("a"),
+            NoteField::Keep,
+        )])
+    };
+    assert_eq!(Edit::new(beside).map(|edit| edit.len()), Ok(2));
 }

@@ -179,8 +179,9 @@ fn a_list_writes_the_word_of_its_body() {
             .unwrap_or_else(|| panic!("no list is {written}"));
         assert_eq!(word(RecordList::of(list)).as_deref(), Some(written));
     }
-    // The route takes no `replace` yet, so no problem names it (task 14).
+    // The route takes no `replace` and no `notes` yet, so no problem names them (task 14).
     assert_eq!(RecordList::of(EditList::Replace), None);
+    assert_eq!(RecordList::of(EditList::Notes), None);
 }
 
 /// A problem goes out as `application/problem+json` with its members and its `Retry-After`, and

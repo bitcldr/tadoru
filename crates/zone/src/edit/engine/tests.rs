@@ -99,6 +99,7 @@ fn steps(acts: Vec<Act>) -> Steps {
 fn apply(zone: &Zone, acts: Vec<Act>) -> Result<Applied, EditError> {
     zone.apply_steps(
         &steps(acts),
+        Vec::new(),
         SerialScheme::Increment,
         SystemTime::UNIX_EPOCH,
     )
@@ -399,7 +400,12 @@ fn the_first_step_runs_in_the_order_of_the_octets() {
         Act::TurnOn(ns_item("ns3"), ttl(300)),
     ]);
     let applied = before
-        .apply_steps(&steps, SerialScheme::Increment, SystemTime::UNIX_EPOCH)
+        .apply_steps(
+            &steps,
+            Vec::new(),
+            SerialScheme::Increment,
+            SystemTime::UNIX_EPOCH,
+        )
         .unwrap();
     let want = [identity(&apex_ns("ns3")), identity(&apex_ns("nsb"))];
     let ns_of = |records: &mut dyn Iterator<Item = &Record<'static>>| -> Vec<Identity> {
@@ -428,7 +434,12 @@ fn turned_off_records_join_the_list_in_the_order_of_their_octets() {
         Act::TurnOff(item("two IN A 192.0.2.10")),
     ]);
     let applied = before
-        .apply_steps(&steps, SerialScheme::Increment, SystemTime::UNIX_EPOCH)
+        .apply_steps(
+            &steps,
+            Vec::new(),
+            SerialScheme::Increment,
+            SystemTime::UNIX_EPOCH,
+        )
         .unwrap();
     let mut want: Vec<Identity> = before.turned_off().iter().map(identity).collect();
     want.push(identity(&record("two 600 IN A 192.0.2.10")));
@@ -459,6 +470,7 @@ fn two_adds_at_one_name_name_the_same_line_in_each_order() {
         let refused = zone()
             .apply_steps(
                 &sent_steps(acts),
+                Vec::new(),
                 SerialScheme::Increment,
                 SystemTime::UNIX_EPOCH,
             )
@@ -638,6 +650,7 @@ fn two_turns_on_at_one_name_name_the_alias_in_each_order() {
         let refused = zone
             .apply_steps(
                 &sent_steps(acts),
+                Vec::new(),
                 SerialScheme::Increment,
                 SystemTime::UNIX_EPOCH,
             )
@@ -689,7 +702,12 @@ fn every_order_of_one_request_gives_one_change_that_replays() {
         let before = drawn_zone_with_aliases(&mut draw, 1, "");
         let acts = drawn_acts(&mut draw, &before);
         let run = |acts: &[Act]| {
-            before.apply_steps(&sent(acts), SerialScheme::Increment, SystemTime::UNIX_EPOCH)
+            before.apply_steps(
+                &sent(acts),
+                Vec::new(),
+                SerialScheme::Increment,
+                SystemTime::UNIX_EPOCH,
+            )
         };
         let first = run(&acts);
         // The draws make lines that the planner would pass, so no guard of the engine answers.
