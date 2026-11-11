@@ -4,15 +4,15 @@ use super::*;
 
 const OFFERS: [Method; 2] = [Method::NoAuthentication, Method::UsernamePassword];
 
-fn connect_of(input: &[u8]) -> Result<Read, SocksProblem> {
+fn connect_of(input: &[u8]) -> Result<Read, Problem> {
     read(input, Reply::Connect)
 }
 
-fn complete(length: usize) -> Result<Read, SocksProblem> {
+fn complete(length: usize) -> Result<Read, Problem> {
     Ok(Read::Complete { length })
 }
 
-fn incomplete(more: usize) -> Result<Read, SocksProblem> {
+fn incomplete(more: usize) -> Result<Read, Problem> {
     Ok(Read::Incomplete { more })
 }
 
@@ -35,7 +35,7 @@ fn each_reply_code_from_1_to_8_refuses_with_its_name_of_rfc_1928() {
         let mut reply = BOUND_V4;
         reply[1] = code;
         let problem = connect_of(&reply).unwrap_err();
-        let SocksProblem::Refused(refused) = &problem else {
+        let Problem::Refused(refused) = &problem else {
             panic!("code {code}: {problem:?}");
         };
         assert_eq!(refused.value(), code);
@@ -52,7 +52,7 @@ fn reply_codes_from_9_to_255_refuse_by_their_number() {
         let mut reply = BOUND_V4;
         reply[1] = code;
         match connect_of(&reply) {
-            Err(SocksProblem::Refused(refused)) => assert_eq!(refused.value(), code),
+            Err(Problem::Refused(refused)) => assert_eq!(refused.value(), code),
             other => panic!("code {code}: {other:?}"),
         }
     }
@@ -72,7 +72,7 @@ fn reply_codes_from_9_to_255_refuse_by_their_number() {
 fn a_reply_code_refuses_after_two_bytes() {
     assert_eq!(
         connect_of(&[0x05, 0x05]),
-        Err(SocksProblem::Refused(ReplyCode::new(5).unwrap()))
+        Err(Problem::Refused(ReplyCode::new(5).unwrap()))
     );
     assert_eq!(connect_of(&[0x05, 0x00]), incomplete(2));
 }
@@ -107,7 +107,7 @@ fn only_address_types_1_3_and_4_pass_the_head() {
             1 => assert_eq!(result, incomplete(6)),
             3 => assert_eq!(result, incomplete(1)),
             4 => assert_eq!(result, incomplete(18)),
-            _ => assert_eq!(result, Err(SocksProblem::AddressType { found: atyp })),
+            _ => assert_eq!(result, Err(Problem::AddressType { found: atyp })),
         }
     }
 }
@@ -116,11 +116,11 @@ fn only_address_types_1_3_and_4_pass_the_head() {
 fn a_bound_domain_of_length_0_is_refused() {
     assert_eq!(
         connect_of(&[0x05, 0x00, 0x00, 0x03, 0x00, 0x00, 0x35]),
-        Err(SocksProblem::EmptyDomain)
+        Err(Problem::EmptyDomain)
     );
     assert_eq!(
         connect_of(&[0x05, 0x00, 0x00, 0x03, 0x00]),
-        Err(SocksProblem::EmptyDomain)
+        Err(Problem::EmptyDomain)
     );
 }
 
@@ -129,7 +129,7 @@ fn a_reserved_byte_that_is_not_0_is_refused() {
     for found in 1..=255u8 {
         let mut reply = BOUND_V4;
         reply[2] = found;
-        assert_eq!(connect_of(&reply), Err(SocksProblem::Reserved { found }));
+        assert_eq!(connect_of(&reply), Err(Problem::Reserved { found }));
     }
 }
 
@@ -140,25 +140,25 @@ fn a_version_that_is_not_5_or_1_is_refused() {
         reply[0] = found;
         let expected = match found {
             5 => complete(10),
-            _ => Err(SocksProblem::Version { expected: 5, found }),
+            _ => Err(Problem::Version { expected: 5, found }),
         };
         assert_eq!(connect_of(&reply), expected, "connect, version {found}");
         for offer in OFFERS {
             let expected = match found {
                 5 => complete(2),
-                _ => Err(SocksProblem::Version { expected: 5, found }),
+                _ => Err(Problem::Version { expected: 5, found }),
             };
             let reply = [found, offer.to_wire()];
             assert_eq!(read(&reply, Reply::Method(offer)), expected, "method");
         }
         let expected = match found {
             1 => complete(2),
-            _ => Err(SocksProblem::Version { expected: 1, found }),
+            _ => Err(Problem::Version { expected: 1, found }),
         };
         assert_eq!(read(&[found, 0x00], Reply::Login), expected, "login");
     }
     assert_eq!(
-        SocksProblem::Version {
+        Problem::Version {
             expected: 5,
             found: 0x48
         }
@@ -175,15 +175,15 @@ fn the_proxy_must_choose_the_method_that_was_offered() {
     assert_eq!(read(&[0x05, 0x02], login), complete(2));
     assert_eq!(
         read(&[0x05, 0x02], none),
-        Err(SocksProblem::MethodNotOffered { method: 0x02 })
+        Err(Problem::MethodNotOffered { method: 0x02 })
     );
     assert_eq!(
         read(&[0x05, 0x00], login),
-        Err(SocksProblem::MethodNotOffered { method: 0x00 })
+        Err(Problem::MethodNotOffered { method: 0x00 })
     );
     assert_eq!(
         read(&[0x05, 0x01], login),
-        Err(SocksProblem::MethodNotOffered { method: 0x01 })
+        Err(Problem::MethodNotOffered { method: 0x01 })
     );
     let refused = read(&[0x05, 0xFF], none).unwrap_err();
     assert_eq!(
@@ -202,7 +202,7 @@ fn a_login_status_that_is_not_0_is_refused() {
     for status in 1..=255u8 {
         assert_eq!(
             read(&[0x01, status], Reply::Login),
-            Err(SocksProblem::LoginRefused { status })
+            Err(Problem::LoginRefused { status })
         );
     }
 }
@@ -345,7 +345,7 @@ fn a_domain_a_user_and_a_password_of_255_bytes_are_taken_and_of_256_refused() {
             None
         )
         .unwrap_err(),
-        SocksProblem::NameTooLong
+        Problem::NameTooLong
     );
 
     let to = Address::Ip("192.0.2.1:9050".parse().unwrap());
@@ -367,7 +367,7 @@ fn a_domain_a_user_and_a_password_of_255_bytes_are_taken_and_of_256_refused() {
             })
         )
         .unwrap_err(),
-        SocksProblem::UserTooLong
+        Problem::UserTooLong
     );
 
     let long = secret(&at_most);
@@ -391,7 +391,7 @@ fn a_domain_a_user_and_a_password_of_255_bytes_are_taken_and_of_256_refused() {
             })
         )
         .unwrap_err(),
-        SocksProblem::PasswordTooLong
+        Problem::PasswordTooLong
     );
 }
 
@@ -420,7 +420,7 @@ fn the_bound_counts_bytes_of_utf8_and_never_cuts_a_character() {
             })
         )
         .unwrap_err(),
-        SocksProblem::UserTooLong
+        Problem::UserTooLong
     );
 }
 
@@ -431,7 +431,7 @@ fn empty_values_are_refused() {
     let empty = secret("");
     assert_eq!(
         Request::new(Address::Domain { host: "", port: 80 }, None).unwrap_err(),
-        SocksProblem::NameEmpty
+        Problem::NameEmpty
     );
     assert_eq!(
         Request::new(
@@ -442,7 +442,7 @@ fn empty_values_are_refused() {
             })
         )
         .unwrap_err(),
-        SocksProblem::UserEmpty
+        Problem::UserEmpty
     );
     assert_eq!(
         Request::new(
@@ -453,7 +453,7 @@ fn empty_values_are_refused() {
             })
         )
         .unwrap_err(),
-        SocksProblem::PasswordEmpty
+        Problem::PasswordEmpty
     );
 }
 

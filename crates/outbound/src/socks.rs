@@ -15,6 +15,8 @@ use tadoru_core::Destination;
 use tadoru_core::Secret;
 use tadoru_core::secret::REDACTED;
 
+use crate::Problem;
+
 /// The longest reply: 4 bytes of head, a length byte, 255 bytes of a domain, and 2 of port.
 pub const LONGEST: usize = 262;
 
@@ -133,7 +135,7 @@ impl Request {
     /// is set. It refuses a domain, a user or a password that is empty or longer than 255 bytes,
     /// so a value that SOCKS5 cannot carry fails before any byte is written. It never cuts a
     /// value.
-    pub fn new(address: Address<'_>, login: Option<Login<'_>>) -> Result<Self, SocksProblem> {
+    pub fn new(address: Address<'_>, login: Option<Login<'_>>) -> Result<Self, Problem> {
         let connect = connect(address)?;
         let login = login.map(login_bytes).transpose()?;
         let method = match login {
@@ -188,7 +190,7 @@ impl fmt::Debug for Request {
 }
 
 /// The length byte of a field of 1 to 255 bytes, or `empty` or `long`.
-fn length(value: &str, empty: SocksProblem, long: SocksProblem) -> Result<u8, SocksProblem> {
+fn length(value: &str, empty: Problem, long: Problem) -> Result<u8, Problem> {
     match u8::try_from(value.len()) {
         Ok(0) => Err(empty),
         Ok(length) => Ok(length),
@@ -196,7 +198,7 @@ fn length(value: &str, empty: SocksProblem, long: SocksProblem) -> Result<u8, So
     }
 }
 
-fn connect(address: Address<'_>) -> Result<Vec<u8>, SocksProblem> {
+fn connect(address: Address<'_>) -> Result<Vec<u8>, Problem> {
     let mut out = vec![wire::VERSION, wire::CONNECT, wire::RESERVED];
     let port = match address {
         Address::Ip(socket) => {
@@ -217,7 +219,7 @@ fn connect(address: Address<'_>) -> Result<Vec<u8>, SocksProblem> {
             socket.port()
         }
         Address::Domain { host, port } => {
-            let size = length(host, SocksProblem::NameEmpty, SocksProblem::NameTooLong)?;
+            let size = length(host, Problem::NameEmpty, Problem::NameTooLong)?;
             out.extend([wire::DOMAIN, size]);
             out.extend(host.as_bytes());
             port
@@ -227,18 +229,10 @@ fn connect(address: Address<'_>) -> Result<Vec<u8>, SocksProblem> {
     Ok(out)
 }
 
-fn login_bytes(login: Login<'_>) -> Result<Vec<u8>, SocksProblem> {
-    let user = length(
-        login.user,
-        SocksProblem::UserEmpty,
-        SocksProblem::UserTooLong,
-    )?;
+fn login_bytes(login: Login<'_>) -> Result<Vec<u8>, Problem> {
+    let user = length(login.user, Problem::UserEmpty, Problem::UserTooLong)?;
     let password = login.password.expose();
-    let size = length(
-        password,
-        SocksProblem::PasswordEmpty,
-        SocksProblem::PasswordTooLong,
-    )?;
+    let size = length(password, Problem::PasswordEmpty, Problem::PasswordTooLong)?;
     let mut out = Vec::with_capacity(3 + login.user.len() + password.len());
     out.extend([wire::LOGIN_VERSION, user]);
     out.extend(login.user.as_bytes());
@@ -281,7 +275,7 @@ pub enum Read {
 /// for the bytes up to the next field that it checks. The reply of `CONNECT` is read as VER and
 /// REP, then RSV and ATYP, then the address and the port, so a reply code that is not 0 refuses
 /// after 2 bytes. The bound address is thrown away. The reader allocates nothing.
-pub fn read(input: &[u8], reply: Reply) -> Result<Read, SocksProblem> {
+pub fn read(input: &[u8], reply: Reply) -> Result<Read, Problem> {
     match reply {
         Reply::Method(offered) => method(input, offered),
         Reply::Login => login(input),
@@ -296,12 +290,12 @@ fn ask(input: &[u8], point: usize) -> Read {
     }
 }
 
-fn method(input: &[u8], offered: Method) -> Result<Read, SocksProblem> {
+fn method(input: &[u8], offered: Method) -> Result<Read, Problem> {
     let Some(&version) = input.first() else {
         return Ok(ask(input, 2));
     };
     if version != wire::VERSION {
-        return Err(SocksProblem::Version {
+        return Err(Problem::Version {
             expected: wire::VERSION,
             found: version,
         });
@@ -310,20 +304,20 @@ fn method(input: &[u8], offered: Method) -> Result<Read, SocksProblem> {
         return Ok(ask(input, 2));
     };
     if chosen == wire::NO_ACCEPTABLE {
-        return Err(SocksProblem::NoAcceptableMethod { offered });
+        return Err(Problem::NoAcceptableMethod { offered });
     }
     if chosen != offered.to_wire() {
-        return Err(SocksProblem::MethodNotOffered { method: chosen });
+        return Err(Problem::MethodNotOffered { method: chosen });
     }
     Ok(Read::Complete { length: 2 })
 }
 
-fn login(input: &[u8]) -> Result<Read, SocksProblem> {
+fn login(input: &[u8]) -> Result<Read, Problem> {
     let Some(&version) = input.first() else {
         return Ok(ask(input, 2));
     };
     if version != wire::LOGIN_VERSION {
-        return Err(SocksProblem::Version {
+        return Err(Problem::Version {
             expected: wire::LOGIN_VERSION,
             found: version,
         });
@@ -332,17 +326,17 @@ fn login(input: &[u8]) -> Result<Read, SocksProblem> {
         return Ok(ask(input, 2));
     };
     if status != wire::LOGIN_TAKEN {
-        return Err(SocksProblem::LoginRefused { status });
+        return Err(Problem::LoginRefused { status });
     }
     Ok(Read::Complete { length: 2 })
 }
 
-fn connect_reply(input: &[u8]) -> Result<Read, SocksProblem> {
+fn connect_reply(input: &[u8]) -> Result<Read, Problem> {
     let Some(&version) = input.first() else {
         return Ok(ask(input, 2));
     };
     if version != wire::VERSION {
-        return Err(SocksProblem::Version {
+        return Err(Problem::Version {
             expected: wire::VERSION,
             found: version,
         });
@@ -351,13 +345,13 @@ fn connect_reply(input: &[u8]) -> Result<Read, SocksProblem> {
         return Ok(ask(input, 2));
     };
     if let Some(code) = ReplyCode::new(code) {
-        return Err(SocksProblem::Refused(code));
+        return Err(Problem::Refused(code));
     }
     let Some(&reserved) = input.get(2) else {
         return Ok(ask(input, wire::HEAD));
     };
     if reserved != wire::RESERVED {
-        return Err(SocksProblem::Reserved { found: reserved });
+        return Err(Problem::Reserved { found: reserved });
     }
     let Some(&atyp) = input.get(3) else {
         return Ok(ask(input, wire::HEAD));
@@ -370,11 +364,11 @@ fn connect_reply(input: &[u8]) -> Result<Read, SocksProblem> {
                 return Ok(ask(input, wire::HEAD + 1));
             };
             if size == 0 {
-                return Err(SocksProblem::EmptyDomain);
+                return Err(Problem::EmptyDomain);
             }
             wire::HEAD + 1 + usize::from(size) + wire::PORT
         }
-        found => return Err(SocksProblem::AddressType { found }),
+        found => return Err(Problem::AddressType { found }),
     };
     Ok(match input.len() < length {
         true => ask(input, length),
@@ -439,88 +433,6 @@ impl fmt::Display for ReplyCode {
             Self(code) => return write!(out, "reply code 0x{code:02X}"),
         };
         out.write_str(name)
-    }
-}
-
-/// Why a request cannot be written, or why a reply of the proxy is refused.
-///
-/// No variant holds a byte or a length of the user or the password, so no refusal prints a part of
-/// the credential. A reply variant holds one byte of the reply at most.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SocksProblem {
-    /// The host of `Address::Domain` is empty.
-    #[error("the name is empty, and SOCKS5 carries 1 to 255 bytes")]
-    NameEmpty,
-    /// The host of `Address::Domain` is longer than 255 bytes.
-    #[error("the name is longer than SOCKS5 carries, which is 255 bytes")]
-    NameTooLong,
-    /// The user is empty.
-    #[error("the user is empty, and SOCKS5 carries 1 to 255 bytes")]
-    UserEmpty,
-    /// The user is longer than 255 bytes.
-    #[error("the user is longer than SOCKS5 carries, which is 255 bytes")]
-    UserTooLong,
-    /// The password is empty: the method of RFC 1929 has no empty password.
-    #[error("the password is empty, and SOCKS5 carries 1 to 255 bytes")]
-    PasswordEmpty,
-    /// The password is longer than 255 bytes.
-    #[error("the password is longer than SOCKS5 carries, which is 255 bytes")]
-    PasswordTooLong,
-    /// VER of a reply is not the version of its message: 5, or 1 for the answer to a login.
-    #[error(
-        "the proxy answered version 0x{found:02X}, where version {expected} is due. Check that it \
-         is a SOCKS5 proxy"
-    )]
-    Version {
-        /// The version of the message.
-        expected: u8,
-        /// The version of the reply.
-        found: u8,
-    },
-    /// METHOD X'FF': the proxy refused the one method that the client offered.
-    #[error("{}", refused_offer(*.offered))]
-    NoAcceptableMethod {
-        /// The method that the client offered.
-        offered: Method,
-    },
-    /// METHOD is neither the offer nor X'FF'.
-    #[error("the proxy chose the method 0x{method:02X}, which the client did not offer")]
-    MethodNotOffered {
-        /// The method of the reply.
-        method: u8,
-    },
-    /// STATUS of the answer to the login is not 0.
-    #[error("the proxy refused the user and the password, with status 0x{status:02X}")]
-    LoginRefused {
-        /// STATUS of the reply.
-        status: u8,
-    },
-    /// REP of the reply of `CONNECT` is not 0.
-    #[error("the proxy refused the connection: {0}")]
-    Refused(ReplyCode),
-    /// RSV of the reply of `CONNECT` is not 0.
-    #[error("the reply holds 0x{found:02X} in its reserved byte, where 0 is due")]
-    Reserved {
-        /// RSV of the reply.
-        found: u8,
-    },
-    /// ATYP of the reply of `CONNECT` is not 1, 3 or 4.
-    #[error("the reply names an address of type {found}, which SOCKS5 does not define")]
-    AddressType {
-        /// ATYP of the reply.
-        found: u8,
-    },
-    /// The bound domain of the reply of `CONNECT` has a length of 0.
-    #[error("the reply names a bound domain of length 0")]
-    EmptyDomain,
-}
-
-/// The message of [`SocksProblem::NoAcceptableMethod`]: X'FF' says that the proxy refused the
-/// offer, not which method it wants.
-fn refused_offer(offered: Method) -> &'static str {
-    match offered {
-        Method::NoAuthentication => "the proxy does not accept a connection without authentication",
-        Method::UsernamePassword => "the proxy refused user and password authentication",
     }
 }
 
