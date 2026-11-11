@@ -34,6 +34,7 @@ pub mod path;
 pub mod payload_marks;
 pub mod ports;
 pub mod priming;
+mod quic;
 pub mod request;
 pub mod resolution;
 mod rest;
