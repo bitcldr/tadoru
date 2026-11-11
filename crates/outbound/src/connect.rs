@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 
+use crate::http;
 use crate::problem::{IoFact, Problem, Refusal, Stage};
 use crate::socks::{self, Address, LONGEST, Login, Read, Reply, Request};
 use crate::stream::Stream;
@@ -39,7 +40,8 @@ pub enum Credential {
 ///   refused, because the connector looks up no name.
 /// - Through a proxy, `open` gets the address of the proxy, and a name goes to the proxy as a name.
 /// - With a user on the route, `credential` holds its password. SOCKS5 refuses a missing or
-///   unreadable one before `open`. With no user, `credential` is never read.
+///   unreadable one before `open`. HTTP sends an empty password where none is stored, and refuses
+///   an unreadable one before `open`. With no user, `credential` is never read.
 /// - Where the deadline has passed at the call, the refusal is the deadline, before any other
 ///   check. After that, each check that needs no network runs before `open`.
 ///
@@ -91,7 +93,12 @@ where
                 handshake(&mut socket, &request, deadline).await?;
                 Ok(Stream::new(socket))
             }
-            ProxyKind::Http => Err(Problem::HttpNotBuilt),
+            ProxyKind::Http => {
+                let request = http_request(destination, user.as_deref(), credential)?;
+                let mut socket = open_within(deadline, open, proxy.address()).await?;
+                let early = tunnel(&mut socket, &request, user.is_some(), deadline).await?;
+                Ok(Stream::with_early(socket, early))
+            }
         },
     }
 }
@@ -110,6 +117,75 @@ fn socks_request(
         (Some(user), Some(Credential::Password(password))) => Some(Login { user, password }),
     };
     Request::new(Address::from(destination), login)
+}
+
+/// The request of `CONNECT` to an HTTP proxy, with Basic where `user` is set. No password stored
+/// is an empty one, as Basic has (RFC 7617). An unreadable one is refused, and never tried empty.
+fn http_request(
+    destination: &Destination,
+    user: Option<&str>,
+    credential: Option<&Credential>,
+) -> Result<http::Request, Problem> {
+    let empty = Secret::new("");
+    let login = match (user, credential) {
+        (None, _) => None,
+        (Some(_), Some(Credential::Unreadable)) => return Err(Problem::PasswordUnreadable),
+        (Some(user), None) => Some(http::Login {
+            user,
+            password: &empty,
+        }),
+        (Some(user), Some(Credential::Password(password))) => Some(http::Login { user, password }),
+    };
+    http::Request::new(destination, login)
+}
+
+/// The tunnel of an HTTP proxy on `socket`: the request, then the head of the answer, read into
+/// a buffer of [`http::LONGEST`] bytes and never past it. Gives the bytes of the tunnel that came
+/// after the head. `user` says whether the request sent a user, for the text of a 407.
+async fn tunnel(
+    socket: &mut TcpStream,
+    request: &http::Request,
+    user: bool,
+    deadline: Instant,
+) -> Result<Vec<u8>, Problem> {
+    let stage = Stage::Connect;
+    within(deadline, stage, socket.write_all(request.expose())).await?;
+    let mut buffer = vec![0u8; http::LONGEST];
+    let mut have = 0;
+    loop {
+        // `have` never passes the end of the buffer: each read fills at most the rest of it.
+        match http::read(&buffer[..have])? {
+            http::Read::Complete { length, status } => {
+                refuse_status(status, user)?;
+                buffer.truncate(have);
+                buffer.drain(..length);
+                return Ok(buffer);
+            }
+            http::Read::Incomplete => {
+                // The reader asks for more only below the bound, so the rest is never empty.
+                let rest = buffer.get_mut(have..).filter(|rest| !rest.is_empty());
+                let rest = rest.ok_or(Problem::HeadTooLarge)?;
+                let read = within(deadline, stage, socket.read(rest)).await?;
+                if read == 0 {
+                    return Err(Problem::Closed { stage, read: have });
+                }
+                have += read;
+            }
+        }
+    }
+}
+
+/// A final status that opens no tunnel. The refusal uses the status code alone. It never includes
+/// the reason phrase or the body (review OT-001).
+fn refuse_status(status: http::Status, user: bool) -> Result<(), Problem> {
+    match (status.value(), user) {
+        (200..=299, _) => Ok(()),
+        (101, _) => Err(Problem::Switching),
+        (403, _) => Err(Problem::PortRefused),
+        (407, false) => Err(Problem::AuthenticationAsked),
+        (407, true) => Err(Problem::UserRefused),
+        (code, _) => Err(Problem::TunnelRefused { code }),
+    }
 }
 
 /// The handshake of SOCKS5 on `socket`: the offer, the login where the request has one, and

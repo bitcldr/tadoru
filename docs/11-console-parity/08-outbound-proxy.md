@@ -196,11 +196,12 @@ where
 - **The proxy itself is reached direct.** `open` goes to the address of the proxy with no route of
   its own, and the selector never runs on it. A forwarder on the same machine as the proxy, on
   another port, takes the proxy like any other target.
-- **HTTP `CONNECT` through hyper (decision 335).** The connector sends the request
-  `CONNECT host:port` with the HTTP/1.1 client of `hyper`, over the socket to the proxy. It checks
-  that the status is 2xx before it calls `hyper::upgrade::on`, because hyper reads a 101 as an
-  upgrade too. A 2xx gives the stream, with every byte that hyper read past the head. So ADR-001
-  holds: the HTTP of a proxy comes from the stack of HTTP.
+- **HTTP `CONNECT` by a reader of our own (decision 483, ADR-352).** The connector writes the
+  request `CONNECT host:port` itself, over the socket to the proxy, and reads the head of the answer
+  with `outbound::http::read`, which has no IO. Decision 335 chose the client of `hyper` first. The
+  plan pass found that hyper cannot hold a strict bound on the head, and that it opens no tunnel on
+  a 204 (reviews OC-P-003 and OC-P-004). A 2xx gives the stream, with every byte that the read of
+  the head took past it.
 - **SOCKS5 by hand.** The protocol is small. `hyper-util` 0.1.20 ships `SocksV5` and `Tunnel` behind
   its feature `client-proxy`, and ADR-346 rejects both (review A346-001). Each drops the bytes of
   the tunnel that its read takes past the reply. `Tunnel` takes only a 200, `with_auth` takes the
@@ -208,10 +209,10 @@ where
   module, with property tests and a fuzz target, `proxy_reply`. The connector reads each reply of
   SOCKS5 to its exact length, which the codec gives from its first bytes. So it never reads a byte
   of the tunnel.
-- **`Stream`** is the stream that the caller speaks its TLS, HTTP or DNS over: a direct `TcpStream`,
-  the upgraded stream of an HTTP tunnel, or the `TcpStream` of a SOCKS5 tunnel. It implements the
-  traits of IO of `tokio`.
-- `outbound` depends on `tokio`, `hyper`, `hyper-util` and `tadoru-core`. `blocklist-sources`,
+- **`Stream`** is the stream that the caller speaks its TLS, HTTP or DNS over: one struct over the
+  `TcpStream` of a direct connection or of a tunnel. Through HTTP it holds the bytes of the tunnel
+  that came with the head, and gives them first. It implements the traits of IO of `tokio`.
+- `outbound` depends on `tokio`, `base64` and `tadoru-core`. `blocklist-sources`,
   `acme` and `resolver` depend on it. `docs/00-project/01-architecture.md` gets its row,
   `manual/crates.md` gets its row, and its `Cargo.toml` gets a `description`.
 
@@ -311,10 +312,9 @@ What task 6a built (the function `outbound::connect`, plan review OC-P-001 to OC
   bytes after each read, so a reply code that comes before the end of the stream is named. An end
   inside a reply says how many of its bytes came.
 - `connect` spawns no task, so a dropped future closes its socket.
-- An HTTP proxy is refused before `open`, with "HTTP CONNECT is not built yet". Decision 483
-  replaces `hyper` with a small reader of the head of the reply, of our own. Task 6b builds the
-  reader with its fuzz target, and task 6c the request, the wiring and the ADR, and rewrites the
-  parts of this file that name `hyper`. RFC 7617 stays `planned` until then.
+- In 6a, an HTTP proxy was refused before `open`. Decision 483 replaced `hyper` with a small
+  reader of the head of the reply, of our own: task 6b built the reader with its fuzz target, and
+  task 6c the request and the wiring, with ADR-352.
 
 What task 6b built (the module `outbound::http`, decision 483):
 
@@ -351,15 +351,46 @@ What task 6b built (the module `outbound::http`, decision 483):
   - A code from 600 to 999 is refused. RFC 9110 section 15 says that a client should take such a
     code as a 5xx. This client refuses it on purpose.
 
+What task 6c built (HTTP `CONNECT` in `connect`, ADR-352):
+
+- `http::Request::new(&Destination, Option<http::Login>)` writes the request, in the shape of
+  `socks::Request`. The authority of a name is `host:port`. An address is in its IPv4 form where it
+  is mapped, an IPv6 address is in brackets, and the scope of an IPv6 address is dropped, because
+  the authority has no place for it.
+- Basic is built from the user and `password.expose()` alone, in a `Secret` at each step: the pair
+  `user:password`, then its base64 (review OC-P-006). A user with a colon or a control character
+  and a password with a control character are refused before `open`.
+- With a user and no password stored, the request sends an empty password, `user:`, as the table
+  of "The user and the password" says. An unreadable password is refused before `open`, and never
+  tried empty. With no user, the credential is never read.
+- The head of the answer is read into a buffer of 8192 bytes, and each read takes at most the rest
+  of it. The bytes after the head go to `Stream`, which gives them before the bytes of the socket.
+- A final status other than 2xx refuses the request. The refusal uses the status code alone, and
+  never includes the reason phrase or the body (review OT-001): 101 "the proxy answered 101, which
+  opens no tunnel", 407 with and without a user, 403, and every other code "the proxy refused the
+  tunnel with status N".
+- The deadline and the cancel hold as for SOCKS5: each step under `within`, the clock before the
+  call of `open`, and no task spawned.
+- The row of RFC 7617 is `partial` (review OT-A-003). The client sends Basic at once with its
+  first request, and reads no challenge. It sends the stored user and password as their bytes of
+  UTF-8. Without `charset="UTF-8"` in a challenge, RFC 7617 leaves that encoding unset, so a proxy
+  can read other bytes than the ones meant. The preparation of section 2.1, the normal form NFC of
+  Unicode, is not applied.
+- `Stream` gives no access to its socket: only `peer_addr`, `local_addr` and the setters of
+  `TCP_NODELAY` and of the TTL. A read of the socket itself, such as `peek` or `try_read`, would
+  skip the early bytes of an HTTP tunnel (review OT-A-008).
+
 ### HTTP
 
 - The client sends `CONNECT host:port HTTP/1.1`, with `Host: host:port`, and with
-  `Proxy-Authorization: Basic` where a user is set. That header value is marked sensitive in
-  `hyper`, so no formatter of a header prints it.
-- hyper reads the head of the answer, which the connector bounds at 8 KiB. A 2xx opens the tunnel.
-  hyper takes an answer of 1xx before the final one, and a 101 is refused.
-- Any other status refuses the request, with its code alone. The reason phrase and the body of the
-  answer are never read into a message, because a proxy can repeat bytes of the request there. A 407
+  `Proxy-Authorization: Basic` where a user is set, and nothing else. `http::Request` holds the
+  bytes. Its `Debug` prints the authority and whether a login is set, and the bytes leave it by
+  `expose` alone.
+- The connector reads the head of the answer into a buffer of 8 KiB, and never past it, with
+  `http::read` after each read. A 2xx opens the tunnel, 204 too. An interim 1xx is passed over,
+  and a 101 is refused.
+- Any other status refuses the request. The refusal uses the status code alone. It never includes
+  the reason phrase or the body, because a proxy can repeat bytes of the request there. A 407
   names "the proxy asked for a user and a password" where none was set, and "the proxy refused the
   user" where one was. A 403 names "the proxy refused a tunnel to this port".
 
@@ -642,7 +673,8 @@ hand. It adds the refusal of `.onion` to the DNS client of ADR-338, and the name
 `outbound_proxy_password` to the closed set of ADR-343. Its points:
 
 1. A new crate `outbound` holds the connector. HTTP `CONNECT` goes through `hyper`, so ADR-001
-   holds. SOCKS5 is written by hand, with its fuzz target.
+   holds. SOCKS5 is written by hand, with its fuzz target. ADR-352 amends this point: HTTP
+   `CONNECT` goes through a reader of our own, with its fuzz target too.
 2. Four kinds of request can use the proxy, by the table of this file, and the forwarders are
    opt-in. The walk, the stub zones, the DS question under `recurse`, NOTIFY, the probes of DNS-01
    and the DNS client do not.
@@ -670,7 +702,7 @@ Zeus logged these on autopilot, for the review of the maintainer.
    forwarder. They are also HTTPS lists alone, an IP for the proxy, the bounds of each kind, and an
    onion entry of one upstream.
 3. 335: HTTP `CONNECT` goes through `hyper` and its upgrade. SOCKS5 stays written by hand, with its
-   fuzz target.
+   fuzz target. Decision 483 and ADR-352 replace the part of HTTP: a reader of our own.
 4. 336 (this file): the named form `Addresses::ByProxy` of an encrypted forwarder in `core`, made by
    the cross-file check, and `Peer` in `resolver`.
 5. 337: the default of `outbound_proxy_for` is `blocklists`, `acme` and `updates`. The forwarders
@@ -734,12 +766,15 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       the bytes after a head, an answer that is not HTTP, a code outside 100 to 599 at its first
       digit, each broken line, obs-text, and the properties of the fuzz target over seeded
       inputs and over the regressions. [about 300]
-- [ ] 6c. `outbound` and docs: HTTP `CONNECT` in `connect`: the request with `Host`, and
+- [x] 6c. `outbound` and docs: HTTP `CONNECT` in `connect`: the request with `Host`, and
       `Proxy-Authorization` where a user is set, alone, the reads of the head into a buffer of
-      8 KiB with no read past it, and the bytes after the head in `Stream`. The ADR of the reader,
+      8 KiB with no read past it, and the bytes after the head in `Stream`. ADR-352 of the reader,
       the Design of this file without `hyper`, and RFC 7617 `partial`. Tests against a fake HTTP
-      proxy: a tunnel, the reply and the first bytes in one write, a 204, a 101, a 407, a 403, a
-      head past 8 KiB, the markers in no output, and a proxy that stops answering. [about 300]
+      proxy: a tunnel, the reply and the first bytes in one write, a 204 after an interim answer,
+      the authority of each kind of address, the tunnel past the bound of the head, Basic with and
+      without a password, a 101, a 407 with and without a user, a 403, a head past 8 KiB, a cut
+      head, a credential that Basic cannot carry, the markers in no output, and a proxy that stops
+      answering. [about 300]
 - [ ] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]

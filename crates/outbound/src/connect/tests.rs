@@ -464,16 +464,355 @@ async fn a_direct_route_takes_an_address_and_refuses_a_name_with_no_lookup() {
     assert_eq!(calls, [target]);
 }
 
+fn http_proxy(address: SocketAddr, user: Option<&str>) -> Route {
+    Route::Proxy {
+        proxy: Proxy::new(ProxyKind::Http, address).unwrap(),
+        user: user.map(str::to_owned),
+    }
+}
+
+/// The request of `CONNECT` to `dns.invalid:853`, with the header of Basic where `basic` holds
+/// the base64.
+fn connect_head(basic: Option<&str>) -> Vec<u8> {
+    let mut head = b"CONNECT dns.invalid:853 HTTP/1.1\r\nHost: dns.invalid:853\r\n".to_vec();
+    if let Some(basic) = basic {
+        head.extend(format!("Proxy-Authorization: Basic {basic}\r\n").as_bytes());
+    }
+    head.extend(b"\r\n");
+    head
+}
+
+/// The head of a request, up to its empty line, read one byte at a time so that no byte after it
+/// is taken.
+async fn take_head(socket: &mut TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.extend(take(socket, 1).await);
+    }
+    head
+}
+
+/// The problem of a refusal of an HTTP proxy, with the check that its text names the proxy and
+/// the destination, and that no output holds the credential.
+fn http_problem_of(result: Result<Stream, Refusal>, proxy: SocketAddr) -> Problem {
+    let refusal = result.unwrap_err();
+    let named = format!("dns.invalid:853 through the proxy http://{proxy}: ");
+    assert!(refusal.to_string().starts_with(&named), "{refusal}");
+    assert_clean(&refusal);
+    refusal.problem().clone()
+}
+
+/// A tunnel through an HTTP proxy: the request holds `CONNECT`, `Host` and nothing else. The
+/// answer and the first bytes of the target come in one write, and no byte is lost.
 #[tokio::test]
-async fn a_route_through_an_http_proxy_is_refused_before_any_socket_opens() {
+async fn an_http_tunnel_sends_connect_and_host_alone_and_loses_no_byte() {
+    let (proxy, seen) = fake(|mut socket| async move {
+        let head = take_head(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\nhello")
+            .await
+            .unwrap();
+        answer_ping(&mut socket).await;
+        head
+    })
+    .await;
+    let (result, calls) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+    let mut stream = result.unwrap();
+    assert_eq!(take(&mut stream, 5).await, b"hello");
+    both_ways(&mut stream).await;
+    assert_eq!(within_bound(seen).await, connect_head(None));
+    assert_eq!(calls, [proxy]);
+}
+
+/// A 204 opens the tunnel too, after an interim 100, and the authority of an address has no
+/// scope, with IPv6 in brackets and a mapped address in its IPv4 form.
+#[tokio::test]
+async fn a_204_after_an_interim_answer_opens_the_tunnel_to_an_address() {
+    let cases = [
+        ("[fe80::1%2]:853", "[fe80::1]:853"),
+        ("[::ffff:192.0.2.1]:853", "192.0.2.1:853"),
+        ("192.0.2.1:853", "192.0.2.1:853"),
+    ];
+    for (address, authority) in cases {
+        let (proxy, seen) = fake(|mut socket| async move {
+            let head = take_head(&mut socket).await;
+            let answer = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 204\r\n\r\n!";
+            socket.write_all(answer).await.unwrap();
+            head
+        })
+        .await;
+        let destination = Destination::Address(address.parse().unwrap());
+        let (result, _) = attempt(&destination, &http_proxy(proxy, None), None, soon()).await;
+        assert_eq!(take(&mut result.unwrap(), 1).await, b"!");
+        let head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+        assert_eq!(within_bound(seen).await, head.as_bytes(), "{address}");
+    }
+}
+
+/// The bytes after a head of a 2xx, past the bound of the head, all reach the stream in order:
+/// those that the read of the head took, then the rest of the socket.
+#[tokio::test]
+async fn the_tunnel_bytes_past_the_bound_of_the_head_reach_the_stream_in_order() {
+    let tunnel: Vec<u8> = (0..20_000u32).map(|n| (n % 251) as u8).collect();
+    let sent = tunnel.clone();
+    let (proxy, _) = fake(|mut socket| async move {
+        take_head(&mut socket).await;
+        let mut write = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        write.extend(&sent);
+        socket.write_all(&write).await.unwrap();
+        socket
+    })
+    .await;
+    let (result, _) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+    let mut stream = result.unwrap();
+    // In pieces of 7 bytes, so that each read of the early bytes is a small one.
+    let mut got = Vec::new();
+    while got.len() < tunnel.len() {
+        let piece = 7.min(tunnel.len() - got.len());
+        got.extend(take(&mut stream, piece).await);
+    }
+    assert_eq!(got, tunnel);
+}
+
+/// Basic: the user and the password, and the user with an empty password where none is stored.
+/// The control of the markers: the proxy sees the base64.
+#[tokio::test]
+async fn basic_sends_the_user_and_the_password_or_an_empty_one() {
+    let cases = [(Some(password()), ENCODED[0]), (None, ENCODED[1])];
+    for (credential, encoded) in cases {
+        let (proxy, seen) = fake(|mut socket| async move {
+            let head = take_head(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            head
+        })
+        .await;
+        let route = http_proxy(proxy, Some(USER));
+        let (result, _) = attempt(&name(), &route, credential.as_ref(), soon()).await;
+        result.unwrap();
+        assert_eq!(within_bound(seen).await, connect_head(Some(encoded)));
+    }
+}
+
+/// Each final status that opens no tunnel refuses by its code alone. The proxy writes a marker
+/// and the credential in its reason phrase and its body, and no output holds either.
+#[tokio::test]
+async fn each_status_that_opens_no_tunnel_refuses_by_its_code_alone() {
+    let cases = [
+        (101, Some(USER), Problem::Switching),
+        (407, None, Problem::AuthenticationAsked),
+        (407, Some(USER), Problem::UserRefused),
+        (403, Some(USER), Problem::PortRefused),
+        (502, Some(USER), Problem::TunnelRefused { code: 502 }),
+        (300, None, Problem::TunnelRefused { code: 300 }),
+    ];
+    for (code, user, expected) in cases {
+        let (proxy, _) = fake(move |mut socket| async move {
+            take_head(&mut socket).await;
+            let answer = format!(
+                "HTTP/1.1 {code} MARKERREASON {USER} {}\r\nContent-Length: 30\r\n\r\n{PASSWORD} {}",
+                ENCODED[0], ENCODED[0]
+            );
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            socket
+        })
+        .await;
+        let route = http_proxy(proxy, user);
+        let (result, _) = attempt(&name(), &route, Some(&password()), soon()).await;
+        let refusal = result.as_ref().unwrap_err().to_string();
+        assert!(!refusal.contains("MARKERREASON"), "{refusal}");
+        assert_eq!(http_problem_of(result, proxy), expected, "{code}");
+    }
+    let refused = Problem::TunnelRefused { code: 502 }.to_string();
+    assert_eq!(refused, "the proxy refused the tunnel with status 502");
+}
+
+/// A head past 8 KiB is refused, and a head cut short is closed after the bytes that came.
+#[tokio::test]
+async fn a_head_past_8_kib_is_refused_and_a_cut_head_is_closed() {
+    let (proxy, _) = fake(|mut socket| async move {
+        take_head(&mut socket).await;
+        let mut answer = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
+        answer.resize(9000, b'a');
+        answer.extend(b"\r\n\r\n");
+        // The client stops reading at the bound and closes, so the write can fail.
+        socket.write_all(&answer).await.ok();
+        socket
+    })
+    .await;
+    let (result, _) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+    assert_eq!(http_problem_of(result, proxy), Problem::HeadTooLarge);
+
+    let (proxy, _) = fake(|mut socket| async move {
+        take_head(&mut socket).await;
+        socket.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
+    })
+    .await;
+    let (result, _) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+    let stage = Stage::Connect;
+    assert_eq!(
+        http_problem_of(result, proxy),
+        Problem::Closed { stage, read: 17 }
+    );
+}
+
+/// A user and a password that Basic cannot carry, and an unreadable password, are refused before
+/// any socket opens. An unreadable one is never tried empty.
+#[tokio::test]
+async fn a_credential_that_basic_cannot_carry_is_refused_before_any_socket_opens() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let route = Route::Proxy {
-        proxy: Proxy::new(ProxyKind::Http, listener.local_addr().unwrap()).unwrap(),
-        user: None,
+    let proxy = listener.local_addr().unwrap();
+    let control = Credential::Password(Secret::new("MARKER\u{7}PASS"));
+    let cases = [
+        ("MARKER:USER", Some(password()), Problem::BasicUser),
+        ("MARKER\u{1b}USER", Some(password()), Problem::BasicUser),
+        (USER, Some(control), Problem::BasicPassword),
+        (
+            USER,
+            Some(Credential::Unreadable),
+            Problem::PasswordUnreadable,
+        ),
+    ];
+    for (user, credential, expected) in cases {
+        let route = http_proxy(proxy, Some(user));
+        let (result, calls) = attempt(&name(), &route, credential.as_ref(), soon()).await;
+        let refusal = result.unwrap_err();
+        assert_clean(&refusal);
+        // The values of these cases hold "MARKER" with other bytes around it (review OT-A-007).
+        let outputs = [
+            refusal.to_string(),
+            format!("{refusal:?}"),
+            format!("{refusal:#?}"),
+        ];
+        for output in outputs {
+            assert!(!output.contains("MARKER"), "{output}");
+        }
+        assert_eq!(refusal.problem(), &expected);
+        assert_eq!(calls, []);
+    }
+    let reached = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(reached.is_err(), "the proxy was reached");
+}
+
+/// With no user, the credential is never read: an unreadable one, and a password that Basic
+/// could not carry, each open the tunnel and send no `Proxy-Authorization` (review OT-A-006).
+#[tokio::test]
+async fn with_no_user_an_http_proxy_never_reads_the_credential() {
+    let cases = [
+        Credential::Unreadable,
+        Credential::Password(Secret::new("MARKER\u{7}PASS")),
+    ];
+    for credential in cases {
+        let (proxy, seen) = fake(|mut socket| async move {
+            let head = take_head(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            head
+        })
+        .await;
+        let route = http_proxy(proxy, None);
+        let (result, _) = attempt(&name(), &route, Some(&credential), soon()).await;
+        result.unwrap();
+        assert_eq!(within_bound(seen).await, connect_head(None));
+    }
+}
+
+/// A head that comes in pieces, with a pause between them, opens the tunnel: the reader reads
+/// every byte that came, not the last read alone (review OT-A-004). The same for an interim head
+/// in one write and the final 204 in the next.
+#[tokio::test]
+async fn a_head_that_comes_in_pieces_opens_the_tunnel() {
+    let cases: [&[&[u8]]; 2] = [
+        &[b"HTTP/1.1 2", b"00 OK\r\n", b"\r\nhello"],
+        &[
+            b"HTTP/1.1 100 Continue\r\n\r\n",
+            b"HTTP/1.1 204\r\n\r\nhello",
+        ],
+    ];
+    for pieces in cases {
+        let pieces: Vec<Vec<u8>> = pieces.iter().map(|piece| piece.to_vec()).collect();
+        let (proxy, _) = fake(|mut socket| async move {
+            socket.set_nodelay(true).unwrap();
+            take_head(&mut socket).await;
+            for piece in pieces {
+                socket.write_all(&piece).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            socket
+        })
+        .await;
+        let (result, _) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+        assert_eq!(take(&mut result.unwrap(), 5).await, b"hello");
+    }
+}
+
+/// The bound of the connector: a head that ends at byte 8192, with tunnel bytes in the same write,
+/// opens the tunnel with those bytes in order. A head that ends at byte 8193 is too large (review
+/// OT-A-005).
+#[tokio::test]
+async fn a_head_of_8192_bytes_opens_the_tunnel_and_one_of_8193_does_not() {
+    for (length, opens) in [(8192, true), (8193, false)] {
+        let mut answer = b"HTTP/1.1 200 OK\r\nX: ".to_vec();
+        answer.resize(length - 4, b'a');
+        answer.extend(b"\r\n\r\n");
+        answer.extend(b"the first bytes of the target");
+        let (proxy, _) = fake(|mut socket| async move {
+            take_head(&mut socket).await;
+            // The client can stop at the bound and close, so the write can fail.
+            socket.write_all(&answer).await.ok();
+            socket
+        })
+        .await;
+        let (result, _) = attempt(&name(), &http_proxy(proxy, None), None, soon()).await;
+        match opens {
+            true => {
+                let mut stream = result.unwrap();
+                assert_eq!(
+                    take(&mut stream, 29).await,
+                    b"the first bytes of the target"
+                );
+            }
+            false => assert_eq!(http_problem_of(result, proxy), Problem::HeadTooLarge),
+        }
+    }
+}
+
+/// An HTTP proxy that stops in the middle of its head: the deadline holds.
+#[tokio::test]
+async fn an_http_proxy_that_stops_answering_runs_out_of_the_deadline() {
+    let (proxy, _) = fake(|mut socket| async move {
+        take_head(&mut socket).await;
+        socket.write_all(b"HTTP/1.1 200").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        socket
+    })
+    .await;
+    let started = Instant::now();
+    let route = http_proxy(proxy, Some(USER));
+    let (result, _) = attempt(&name(), &route, Some(&password()), later()).await;
+    let stage = Stage::Connect;
+    assert_eq!(http_problem_of(result, proxy), Problem::Deadline { stage });
+    assert!(started.elapsed() < BOUND);
+}
+
+/// The `Debug` of a request prints its authority and whether a login is set, never the
+/// credential.
+#[test]
+fn the_debug_of_an_http_request_prints_no_credential() {
+    let password = Secret::new(PASSWORD);
+    let login = http::Login {
+        user: USER,
+        password: &password,
     };
-    let (result, calls) = attempt(&name(), &route, None, soon()).await;
-    assert_eq!(result.unwrap_err().problem(), &Problem::HttpNotBuilt);
-    assert_eq!(calls, []);
+    let request = http::Request::new(&name(), Some(login)).unwrap();
+    let printed = format!("{request:?} {login:?}");
+    for marker in [USER, PASSWORD, ENCODED[0]] {
+        assert!(!printed.contains(marker), "{printed}");
+    }
+    assert!(
+        printed.starts_with("Request { authority: \"dns.invalid:853\", login: Some(\"set\") }")
+    );
+    // The control: the bytes hold the credential.
+    let bytes = String::from_utf8(request.expose().to_vec()).unwrap();
+    assert!(bytes.contains(ENCODED[0]));
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ pub enum Stage {
     Method,
     /// The user and the password of SOCKS5 and their answer.
     Login,
-    /// The request of `CONNECT` of SOCKS5 and its reply.
+    /// The request of `CONNECT`, of SOCKS5 or of HTTP, and its reply.
     Connect,
 }
 
@@ -164,9 +164,33 @@ pub enum Problem {
     /// A user is set, and the password could not be read.
     #[error("the password of the proxy is unreadable")]
     PasswordUnreadable,
-    /// An HTTP proxy: its `CONNECT` comes with task 6c of `08-outbound-proxy.md`.
-    #[error("HTTP CONNECT is not built yet")]
-    HttpNotBuilt,
+    /// The user holds a colon or a control character, which Basic does not carry (RFC 7617
+    /// section 2).
+    #[error("the user holds a character that Basic does not carry")]
+    BasicUser,
+    /// The password holds a control character, which Basic does not carry.
+    #[error("the password holds a character that Basic does not carry")]
+    BasicPassword,
+    /// An HTTP proxy answered 101, a switch of protocol, which is not a tunnel.
+    #[error("the proxy answered 101, which opens no tunnel")]
+    Switching,
+    /// An HTTP proxy answered 407 where no user is set.
+    #[error("the proxy asked for a user and a password")]
+    AuthenticationAsked,
+    /// An HTTP proxy answered 407 to the user that the request sent.
+    #[error("the proxy refused the user")]
+    UserRefused,
+    /// An HTTP proxy answered 403: many proxies tunnel to port 443 alone.
+    #[error("the proxy refused a tunnel to this port")]
+    PortRefused,
+    /// An HTTP proxy answered a final status that is not 2xx. The refusal uses the status code
+    /// alone. It never includes the reason phrase or the body, because a proxy can repeat bytes of
+    /// the request there (review OT-001).
+    #[error("the proxy refused the tunnel with status {code}")]
+    TunnelRefused {
+        /// The status code.
+        code: u16,
+    },
     /// The deadline passed before `stage` ended.
     #[error("the deadline passed during {stage}")]
     Deadline {

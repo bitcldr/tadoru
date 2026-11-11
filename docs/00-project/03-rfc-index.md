@@ -164,7 +164,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301)                     | TLS Application-Layer Protocol Negotiation (ALPN)   | 08, 10 | partial |
 | [RFC 9325](https://datatracker.ietf.org/doc/html/rfc9325)                     | Recommendations for Secure Use of TLS and DTLS      | 08, 10 | partial |
 | [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)                     | The Transport Layer Security (TLS) Protocol Version 1.3 | 08 | partial |
-| [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617)                     | The 'Basic' HTTP Authentication Scheme              | 11     | planned |
+| [RFC 7617](https://datatracker.ietf.org/doc/html/rfc7617)                     | The 'Basic' HTTP Authentication Scheme              | 11     | partial |
 | [RFC 6265](https://datatracker.ietf.org/doc/html/rfc6265)                     | HTTP State Management Mechanism (cookies)           | 03, 10 | partial |
 | [draft-ietf-httpbis-rfc6265bis](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis) | Cookies: HTTP State Management Mechanism (SameSite) | 03, 10 | partial |
 | [RFC 9113](https://datatracker.ietf.org/doc/html/rfc9113)                     | HTTP/2                                              | 08     | partial |

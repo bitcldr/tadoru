@@ -10850,6 +10850,9 @@ maintainer was away, and Zeus listed the decisions for the maintainer's review. 
 OP-P-001 to OP-P-015, OP-A-001 to OP-A-021 and OP-C-001 to OP-C-002 and A346-001 to A346-010. The
 landing fixes the number.
 
+**Point 1, and the choice of `hyper` in Rejected, are amended by ADR-352**: HTTP `CONNECT` is
+written and read by a reader of our own. Kept as written, because this log is append-only.
+
 - **Context:**
   - The console of the reference server sends its requests through a proxy, and through Tor. Today
     the server connects direct for each request that it makes for itself: the fetch of a list, the
@@ -11234,3 +11237,48 @@ Decided 2026-11-10 by the maintainer (decisions 461 to 467), with
     zip removed (decision 465), no gate shows that the console build is reproducible.
   - The tests with the feature run where somebody runs them, until the CI job of the console
     (decision 465).
+
+## ADR-352: The connector reads the answer of an HTTP proxy with a reader of its own (amends point 1 of ADR-346)
+
+Decided 2026-11-10 by the maintainer (decision 483), for task 6 of
+`11-console-parity/08-outbound-proxy.md`, after the plan pass of that task (reviews OC-P-002 to
+OC-P-004). The rules of the credential follow decision 484. The landing fixes the number.
+
+- **Context:**
+  - Point 1 of ADR-346 and decision 335 send HTTP `CONNECT` through the HTTP/1.1 client of `hyper`
+    and its upgrade, so that ADR-001 holds for HTTP.
+  - The connector must hold the head of the answer to 8 KiB, read no byte of the tunnel that it
+    then drops, take every 2xx as the tunnel, and refuse a 101.
+  - The plan pass read hyper 1.11. `max_buf_size(8192)` does not hold a strict bound: hyper hands
+    the whole spare capacity of its buffer to each read, and the buffer can grow after an interim
+    head (OC-P-003). hyper takes a 204 as an answer with no body before it looks at `CONNECT`, so a
+    204 opens no tunnel (OC-P-004). Its connection must be driven beside the request, and a
+    response that comes with the end of the connection can be lost (OC-P-002).
+- **Decision:**
+  1. The connector writes the request of `CONNECT` itself: the request line, `Host`, and
+     `Proxy-Authorization: Basic` where a user is set, and nothing else.
+  2. It reads the head of the answer into a buffer of 8 KiB, never past it, with
+     `outbound::http::read`, a reader with no IO in the shape of the codec of SOCKS5. Every head,
+     interim ones too, ends within 8 KiB, or the answer is refused.
+  3. The reader is narrow and strict. It finds the end of each head and gives its status. It reads
+     no field, because a 2xx answer to `CONNECT` has no content (RFC 9110 section 9.3.6). It
+     passes over an interim 1xx other than 101. Each line ends with CR LF, and it refuses the
+     obsolete folding, a version past 1.1 and a code past 599, which fail safe.
+  4. Any 2xx opens the tunnel, 204 too, and the bytes after the head go to the stream. Any other
+     final status refuses by its code alone.
+  5. The fuzz target `proxy_head` holds the reader, with the properties of its oracle: the bound,
+     the end of a head, and a refusal at the first byte after which no head can follow.
+- **What it changes of older rules:** point 1 of ADR-346 and decision 335, for HTTP. ADR-001
+  still takes the HTTP of the server and of its clients from `hyper`. The answer of a proxy to
+  `CONNECT` joins the protocol logic written by hand, as SOCKS5 did in ADR-346, because the reader
+  is a small parser of bytes from the network, and no crate of the stack meets its rules.
+- **Rejected:**
+  - The client of `hyper`, for the three reasons of the context. A fix of hyper would wait for a
+    release, and the reader needs the head alone.
+  - `httparse`, which hyper uses. It parses one head at a time and takes headers into a table, and
+    the connector still needs the bound, the interim heads and the bytes after the head. The
+    reader of its own is about 250 lines with its fuzz target.
+- **Consequences:**
+  - `outbound` depends on `tokio`, `base64` and `tadoru-core`, and no longer plans `hyper`,
+    `hyper-util` or `http-body-util`.
+  - RFC 9112 gains a row in the RFC index, `partial`, with the deviations of point 3.
