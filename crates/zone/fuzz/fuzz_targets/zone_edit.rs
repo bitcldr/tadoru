@@ -5,7 +5,11 @@
 //! of the request, one to a line of text. The first byte of a line names its list: `a` an add with
 //! no lifetime, `A` an add with the lifetime that its record states, `r` a removal, `f` a turn off,
 //! `n` a turn on, `t` a `set_ttl` item of the owner, the type and the lifetime of its record, and
-//! `p` a replace of the set of the owner and the type of its record (ADR-334 point 8).
+//! `p` a replace of the set of the owner and the type of its record (ADR-334 point 8). `N` is a
+//! note, followed by a letter for its comment and one for its expiry time, each `k` to keep and
+//! `x` to clear, then its record. A comment set is the text after the last `;` of the line,
+//! unchecked, or `note <line>`. A time `s` is 2,000,000 plus the number of the line, after the
+//! time of the lock of 1,000,000, `o` is 500,000, before it, and `z` is 0, which no mark holds.
 //! The rest of the line is one record, read as a line of a master file at `home.arpa`. A line
 //! that does not read is passed over. The seeds come from
 //! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
@@ -25,12 +29,16 @@
 //! - A replaced set serves exactly the records that its adds and its turns on name, and holds off
 //!   the records that it held off, less those that a removal or a turn on names, with those that a
 //!   turn off names.
+//! - The notes of each noted record after the change are the result of keep, clear and set over
+//!   its notes before, and a record that an add brings as new and no note names has none. A change
+//!   of notes alone keeps the serial.
 //! - A change that holds something moves the serial once by the scheme in use, its replay onto
 //!   the zone before gives the zone after whole, and the same request again on the zone after is
 //!   unchanged: one outcome per line, each in effect, and the serial of the zone after. The
 //!   change carries the bound of the text: from the zone before and its bound, the bound of the
 //!   zone after, with the mark of each timed record (ADR-094, ADR-156 point 5).
-//! - The NS record of the apex with no expiry time (ADR-334 point 5). Where the text holds a line
+//! - The NS record of the apex with no expiry time (ADR-334 point 5), for a request with no note,
+//!   which the zone without the key cannot judge (review ZR-P-002). Where the text holds a line
 //!   that starts `;record_expiry`, the zone is read with `record_expiry`, so its `;expires=` marks
 //!   are expiry times, and the same text read without the key is the oracle. Where the oracle
 //!   applies the request and the apex it leaves serves no NS that has no expiry time in the zone
@@ -47,8 +55,8 @@ use dns_proto::{Name, RData, Record, RecordType, Ttl};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
 use zone::{
-    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Files, Item, Lists, Outcome,
-    Replace, Sent, SerialScheme, SetTtl, Zone, ZoneId,
+    Add, AddLifetimes, Edit, EditError, EditLine, EditList, Edited, Files, Item, Lists, Note,
+    NoteField, Outcome, Replace, Sent, SerialScheme, SetTtl, Zone, ZoneId,
 };
 
 /// The apex of the zone and of every line.
@@ -56,7 +64,7 @@ const APEX: &str = "home.arpa";
 
 /// The rule token of every refusal of a record change, a closed set: a new one is added here on
 /// purpose.
-const REFUSALS: [&str; 13] = [
+const REFUSALS: [&str; 15] = [
     "kind",
     "outside-zone",
     "turned-off",
@@ -70,7 +78,12 @@ const REFUSALS: [&str; 13] = [
     "data-at-cname",
     "broken",
     "change-too-large",
+    "expiry-off",
+    "expiry-time",
 ];
+
+/// The time of the lock, in seconds since 1970, so a note can set a time before it.
+const NOW: u64 = 1_000_000;
 
 /// A record as a change counts it: its wire form, its owner as written and its lifetime included.
 fn wire(record: &Record<'_>) -> Vec<u8> {
@@ -134,6 +147,10 @@ fn lists_of(text: &str) -> Lists {
         let Some(tag) = line.chars().next() else {
             continue;
         };
+        if tag == 'N' {
+            lists.notes.extend(note_of(&line[tag.len_utf8()..], at));
+            continue;
+        }
         let Some(record) = read_line(&line[tag.len_utf8()..]) else {
             continue;
         };
@@ -163,6 +180,99 @@ fn lists_of(text: &str) -> Lists {
         }
     }
     lists
+}
+
+/// The note of `rest`, the line after its `N`: the letters of its comment and of its time, then
+/// its record. `None` where the record does not read.
+fn note_of(rest: &str, at: usize) -> Option<Note> {
+    let mut letters = rest.chars();
+    let (comment, time) = (letters.next()?, letters.next()?);
+    let line = letters.as_str();
+    let record = read_line(line)?;
+    let comment = match comment {
+        'k' => NoteField::Keep,
+        'x' => NoteField::Clear,
+        _ => NoteField::Set(match line.rsplit_once(';') {
+            Some((_, text)) => text.trim().to_owned(),
+            None => format!("note {at}"),
+        }),
+    };
+    let expires_at = match time {
+        'k' => NoteField::Keep,
+        'x' => NoteField::Clear,
+        'o' => NoteField::Set(500_000),
+        'z' => NoteField::Set(0),
+        _ => NoteField::Set(2_000_000 + u64::try_from(at).ok()?),
+    };
+    Some(Note {
+        item: Item::new(record.name.clone(), record.rdata.clone()),
+        comment,
+        expires_at,
+    })
+}
+
+/// The notes of the record of `item` in `zone` as plain values, by its identity.
+fn plain(zone: &Zone, item: &Item) -> Option<(Option<String>, Option<u64>)> {
+    let record = Record::new(
+        item.owner().clone(),
+        dns_proto::Class::IN,
+        Ttl::ZERO,
+        item.rdata().clone(),
+    );
+    zone.notes_of(&record).map(|notes| {
+        (
+            notes.comment().map(|comment| comment.as_str().to_owned()),
+            notes.expiry().map(zone::Expiry::get),
+        )
+    })
+}
+
+/// The notes of each noted record after the change, against keep, clear and set over its notes
+/// before, and no notes on a record that an add brings as new and no note names.
+fn check_notes(before: &Zone, lists: &Lists, after: &Zone) {
+    for note in &lists.notes {
+        let (comment, expiry) = plain(before, &note.item).unwrap_or_default();
+        let comment = match &note.comment {
+            NoteField::Keep => comment,
+            NoteField::Clear => None,
+            NoteField::Set(text) => Some(text.clone()),
+        };
+        let expiry = match note.expires_at {
+            NoteField::Keep => expiry,
+            NoteField::Clear => None,
+            NoteField::Set(seconds) => Some(seconds),
+        };
+        let wanted = (comment.is_some() || expiry.is_some()).then_some((comment, expiry));
+        assert_eq!(
+            plain(after, &note.item),
+            wanted,
+            "the notes of {}",
+            note.item.owner()
+        );
+    }
+    let same = |one: &Item, other: &Item| {
+        one.owner() == other.owner() && wire_data(one.rdata()) == wire_data(other.rdata())
+    };
+    for add in &lists.add {
+        let item = &add.item.item;
+        let held = before
+            .holds()
+            .chain(before.turned_off())
+            .any(|record| same(&Item::new(record.name.clone(), record.rdata.clone()), item));
+        if !held && !lists.notes.iter().any(|note| same(&note.item, item)) {
+            assert_eq!(plain(after, item), None, "a new record with notes");
+        }
+    }
+}
+
+/// The data of a record as a set tells it apart: its canonical form, else its octets.
+fn wire_data(rdata: &RData<'_>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if rdata.write_canonical(&mut bytes).is_err() {
+        bytes.clear();
+        rdata.write(&mut bytes);
+    }
+    bytes
 }
 
 /// The lifetime that the set of each add of `lists` has in `after`, from the request and the zone
@@ -227,16 +337,7 @@ fn check_lifetimes(before: &Zone, lists: &Lists, after: &Zone) {
 /// that a removal or a turn on names, with those that a turn off names. By owner and data.
 fn check_replaced(before: &Zone, lists: &Lists, after: &Zone) {
     let key = |owner: &Name<'_>| owner.to_string().to_ascii_lowercase();
-    // The data of a record as a set tells it apart: its canonical form, else its octets
-    // (RFC 4034 section 6.2), as `zone` holds it.
-    let data = |rdata: &RData<'_>| {
-        let mut bytes = Vec::new();
-        if rdata.write_canonical(&mut bytes).is_err() {
-            bytes.clear();
-            rdata.write(&mut bytes);
-        }
-        bytes
-    };
+    let data = wire_data;
     for replaced in &lists.replace {
         let (owner, rtype) = (key(&replaced.owner), replaced.rtype);
         let in_set = |item: &Item| item.record_type() == rtype && key(item.owner()) == owner;
@@ -301,6 +402,7 @@ fn reversed(lists: &Lists) -> Lists {
         turn_on: back(&lists.turn_on),
         set_ttl: back(&lists.set_ttl),
         replace: back(&lists.replace),
+        notes: back(&lists.notes),
     }
 }
 
@@ -311,6 +413,8 @@ enum Said {
     Unchanged(Vec<(String, EditList, Outcome)>, u32),
     Applied {
         change: [Vec<Vec<u8>>; 4],
+        /// The notes of the change in its order, and those of the zone after.
+        notes: (Vec<String>, Vec<String>),
         sets: BTreeMap<(Vec<u8>, u16), Vec<Vec<u8>>>,
         off: Vec<Vec<u8>>,
         serial: u32,
@@ -355,6 +459,20 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
                 wires(&applied.change.off_removed),
                 wires(&applied.change.off_added),
             ],
+            notes: (
+                applied
+                    .change
+                    .notes()
+                    .iter()
+                    .map(|noted| format!("{:?} {:?}", wire(&noted.record), noted.notes))
+                    .collect(),
+                applied
+                    .zone
+                    .notes()
+                    .into_iter()
+                    .map(|(record, notes)| format!("{:?} {notes:?}", wire(record)))
+                    .collect(),
+            ),
             sets: sets(&applied.zone),
             off: off(&applied.zone),
             serial: applied.zone.soa().serial,
@@ -369,6 +487,19 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
 /// not hold, served or off, is new and has none. The model of a request that the engine refused,
 /// which gives no zone after (review NE-C2-001).
 fn left_untimed(keyed: &Zone, lists: &Lists) -> bool {
+    apex_ns_left(keyed, lists).iter().any(|(owner, rdata)| {
+        keyed
+            .holds()
+            .chain(keyed.turned_off())
+            .find(|held| held.name == *owner && held.rdata == *rdata)
+            .is_none_or(|held| keyed.expiry_of(held).is_none())
+    })
+}
+
+/// The NS records that the apex of `keyed` serves after `lists`, read from the request alone, by
+/// owner and data: those served before, less what a replace takes, each removal and each turn off,
+/// with each add and turn on of an NS of the apex.
+fn apex_ns_left(keyed: &Zone, lists: &Lists) -> Vec<(Name<'static>, RData<'static>)> {
     let apex = keyed.apex();
     let same = |held: &(Name<'static>, RData<'static>), item: &Item| {
         held.0 == *item.owner() && held.1 == *item.rdata()
@@ -418,13 +549,79 @@ fn left_untimed(keyed: &Zone, lists: &Lists) -> bool {
             left.push((item.owner().clone(), item.rdata().clone()));
         }
     }
-    left.iter().any(|(owner, rdata)| {
+    left
+}
+
+/// The rule of the NS of the apex with no expiry time for a request with notes, in a zone with the
+/// key (review ZR-A-003), against a model that shares no code with the planner: the NS records
+/// that the apex keeps, each with its time after the request, that of its note by keep, clear and
+/// set over its time before, else its time before, and none for a new one. The request is
+/// `apex-ns-expiry` exactly where the model leaves no NS without a time, unless a rule before it
+/// refuses the request. The refusal names a note exactly where one gives a kept NS its first time,
+/// and then one of those.
+fn notes_explained(keyed: &Zone, lists: &Lists, judged: &Result<Edited, EditError>) {
+    let left = apex_ns_left(keyed, lists);
+    let before = |owner: &Name<'_>, rdata: &RData<'_>| {
         keyed
             .holds()
             .chain(keyed.turned_off())
             .find(|held| held.name == *owner && held.rdata == *rdata)
-            .is_none_or(|held| keyed.expiry_of(held).is_none())
-    })
+            .and_then(|held| keyed.expiry_of(held))
+            .map(zone::Expiry::get)
+    };
+    let noting = |owner: &Name<'_>, rdata: &RData<'_>| {
+        lists
+            .notes
+            .iter()
+            .position(|note| note.item.owner() == owner && note.item.rdata() == rdata)
+    };
+    let mut first_timed: Vec<usize> = Vec::new();
+    let mut untimed = false;
+    for (owner, rdata) in &left {
+        let had = before(owner, rdata);
+        let after = match noting(owner, rdata).map(|at| (at, &lists.notes[at].expires_at)) {
+            Some((at, NoteField::Set(seconds))) => {
+                if had.is_none() {
+                    first_timed.push(at);
+                }
+                Some(*seconds)
+            }
+            Some((_, NoteField::Clear)) => None,
+            Some((_, NoteField::Keep)) | None => had,
+        };
+        untimed |= after.is_none();
+    }
+    match judged {
+        Err(EditError::Refused(refusal)) if refusal.rule() == "apex-ns-expiry" => {
+            assert!(!untimed, "apex-ns-expiry where an NS without a time stays");
+            match refusal.line() {
+                Some(line) => {
+                    assert_eq!(line.list(), EditList::Notes, "the line of apex-ns-expiry");
+                    assert!(
+                        first_timed.contains(&line.index()),
+                        "a note named that gives no NS its first time"
+                    );
+                }
+                None => assert!(
+                    first_timed.is_empty(),
+                    "no note named, and one gives a time"
+                ),
+            }
+        }
+        Err(EditError::Refused(refusal))
+            if matches!(
+                refusal.rule(),
+                "cname-beside-data" | "data-at-cname" | "broken" | "change-too-large"
+            ) =>
+        {
+            assert!(
+                untimed,
+                "a rule after apex-ns-expiry, and no NS without a time stays"
+            );
+        }
+        Ok(_) => assert!(untimed, "a change that leaves no NS without a time"),
+        Err(_) => {}
+    }
 }
 
 /// The result `judged` of a request `lists` on `keyed`, a zone with expiry times, against
@@ -494,7 +691,7 @@ fn edit_of(zone: &Zone, edit: &Edit) -> Result<Edited, EditError> {
         edit,
         SerialScheme::Increment,
         AddLifetimes::new(default).with_ns(ns),
-        SystemTime::UNIX_EPOCH,
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(NOW),
     )
 }
 
@@ -524,9 +721,12 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let first = edit_of(&before, &edit);
-    if keyed {
+    if keyed && lists.notes.is_empty() {
         let plain = Zone::read(id, apex, zone_text).expect("a text that reads with the key");
         expiry_explained(&before, &lists, &edit_of(&plain, &edit), &first);
+    }
+    if keyed && !lists.notes.is_empty() {
+        notes_explained(&before, &lists, &first);
     }
     let other = Edit::new(reversed(&lists)).expect("the same lines in another order");
     assert_eq!(
@@ -550,8 +750,18 @@ fuzz_target!(|data: &[u8]| {
             assert!(!outcomes.unchanged() && !applied.change.is_empty());
             check_lifetimes(&before, &lists, &applied.zone);
             check_replaced(&before, &lists, &applied.zone);
+            check_notes(&before, &lists, &applied.zone);
             let serials = (before.soa().serial, applied.zone.soa().serial);
-            assert_eq!(serials.1, serials.0.wrapping_add(1), "the serial after");
+            let change = &applied.change;
+            let notes_alone = change.removed.is_empty()
+                && change.added.is_empty()
+                && change.off_removed.is_empty()
+                && change.off_added.is_empty();
+            let moved = match notes_alone {
+                true => serials.0,
+                false => serials.0.wrapping_add(1),
+            };
+            assert_eq!(serials.1, moved, "the serial after");
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)
                 .expect("a frame that writes every time of the change");
             let replayed = before.replay(&transaction).expect("the change replays");

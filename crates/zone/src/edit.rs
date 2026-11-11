@@ -11,9 +11,11 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::master::not_record_data;
+use crate::master::{EXPIRES, REFRESHED, comment_blank, not_record_data};
 use crate::update::{MAX_UPDATE_RECORDS, wks_head};
-use crate::{RecordKey, canonical_data, key_of, made_by_a_signer, record_key};
+use crate::{
+    Expiry, RecordComment, RecordKey, canonical_data, key_of, made_by_a_signer, record_key,
+};
 
 /// One of the lists of a request, in the order of the fingerprint (ADR-095 Decision 4, ADR-334
 /// point 8) and of the outcomes that a row keeps (Decision 6).
@@ -25,17 +27,19 @@ pub enum EditList {
     TurnOn,
     SetTtl,
     Replace,
+    Notes,
 }
 
 impl EditList {
     /// Every list, in the order of the fingerprint `v4`.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Add,
         Self::Remove,
         Self::TurnOff,
         Self::TurnOn,
         Self::SetTtl,
         Self::Replace,
+        Self::Notes,
     ];
 
     /// The five lists of the fingerprint `v3`, which a request with no `replace` and no `notes`
@@ -57,6 +61,7 @@ impl EditList {
             Self::TurnOn => "turn_on",
             Self::SetTtl => "set_ttl",
             Self::Replace => "replace",
+            Self::Notes => "notes",
         }
     }
 
@@ -68,6 +73,7 @@ impl EditList {
             Self::TurnOn => 3,
             Self::SetTtl => 4,
             Self::Replace => 5,
+            Self::Notes => 6,
         }
     }
 }
@@ -153,6 +159,71 @@ pub struct Replace {
     pub rtype: RecordType,
 }
 
+/// What a note does to one field of the notes of its record: an absent field keeps it, `null`
+/// clears it, and a value sets it (ADR-334 point 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteField<T> {
+    Keep,
+    Clear,
+    Set(T),
+}
+
+impl<T> NoteField<T> {
+    /// The field after the note, from the field before it.
+    fn after(&self, before: Option<T>) -> Option<T>
+    where
+        T: Clone,
+    {
+        match self {
+            Self::Keep => before,
+            Self::Clear => None,
+            Self::Set(value) => Some(value.clone()),
+        }
+    }
+
+    /// The octet of the fingerprint `v4` for the field: 0 keeps, 1 clears, 2 sets.
+    fn tag(&self) -> u8 {
+        match self {
+            Self::Keep => 0,
+            Self::Clear => 1,
+            Self::Set(_) => 2,
+        }
+    }
+}
+
+/// A note as the API reads it, unchecked: the record by its identity, which reads no lifetime, and
+/// what the note does to its comment and to its expiry time, in seconds since 1970 (ADR-334
+/// point 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub item: Item,
+    pub comment: NoteField<String>,
+    pub expires_at: NoteField<u64>,
+}
+
+/// The most octets of a comment that a note sets. A comment of a file can be longer, and a note that
+/// keeps it takes it whole (`11-console-parity/01-zone-editing.md`).
+const NOTE_COMMENT_OCTETS: usize = 1_024;
+
+/// The comment `text` of a note, or `None` where it has another form (`comment-form`): 1 to 1,024
+/// octets, no control character (U+0000 to U+001F and U+007F to U+009F), no space at either end,
+/// and no word that the reader of a file reads as a mark, `;refreshed=` or `;expires=`. Each one
+/// that passes is a comment that [`RecordComment::new`] takes, so the file writes it and reads it
+/// back.
+fn note_comment(text: &str) -> Option<RecordComment> {
+    let fits = (1..=NOTE_COMMENT_OCTETS).contains(&text.len());
+    let plain = !text.chars().any(char::is_control);
+    let ends = text.starts_with(' ') || text.ends_with(' ');
+    let marks = text
+        .as_bytes()
+        .split(comment_blank)
+        .any(|word| word.starts_with(REFRESHED.as_bytes()) || word.starts_with(EXPIRES.as_bytes()));
+    match fits && plain && !ends && !marks {
+        true => RecordComment::new(text),
+        false => None,
+    }
+}
+
 /// The lifetime of a set that the zone does not serve and that no line gives one: rule 4 of the
 /// lifetimes of ADR-095 Decision 3. An NS set takes `ns`, and a set of any other type takes the
 /// default (ADR-334 point 9). `config` finds each value in `zone.toml`, else in `[zones]`.
@@ -205,6 +276,7 @@ pub struct Lists {
     pub turn_on: Vec<Sent<Item>>,
     pub set_ttl: Vec<SetTtl>,
     pub replace: Vec<Replace>,
+    pub notes: Vec<Note>,
 }
 
 impl Lists {
@@ -216,11 +288,12 @@ impl Lists {
             EditList::TurnOn => self.turn_on.len(),
             EditList::SetTtl => self.set_ttl.len(),
             EditList::Replace => self.replace.len(),
+            EditList::Notes => self.notes.len(),
         }
     }
 
-    /// The item of a record line, or `None` for an item of `set_ttl` or `replace`, or past its
-    /// list.
+    /// The item of a record line or of a note, or `None` for an item of `set_ttl` or `replace`, or
+    /// past its list.
     fn item(&self, line: EditLine) -> Option<&Item> {
         let at = line.index;
         match line.list {
@@ -228,6 +301,7 @@ impl Lists {
             EditList::Remove => self.remove.get(at).map(|sent| &sent.item),
             EditList::TurnOff => self.turn_off.get(at).map(|sent| &sent.item),
             EditList::TurnOn => self.turn_on.get(at).map(|sent| &sent.item),
+            EditList::Notes => self.notes.get(at).map(|note| &note.item),
             EditList::SetTtl | EditList::Replace => None,
         }
     }
@@ -239,7 +313,48 @@ impl Lists {
             EditList::Remove => self.remove.get(at).map(|sent| sent.text.as_str()),
             EditList::TurnOff => self.turn_off.get(at).map(|sent| sent.text.as_str()),
             EditList::TurnOn => self.turn_on.get(at).map(|sent| sent.text.as_str()),
-            EditList::SetTtl | EditList::Replace => None,
+            EditList::SetTtl | EditList::Replace | EditList::Notes => None,
+        }
+    }
+
+    /// The text of a line, which a refusal quotes: a record line as sent, a set_ttl item as
+    /// `<owner> <TYPE> <ttl>`, such as `www.example.com. A 600`, a replace item as
+    /// `<owner> <TYPE>`, such as `www.example.com. A`, and a note as
+    /// `<owner> IN <TYPE> <data> comment=<keep|clear|set> expires_at=<keep|clear|seconds>`, which
+    /// quotes no comment. `None` past its list.
+    pub fn text(&self, line: EditLine) -> Option<Cow<'_, str>> {
+        match line.list {
+            EditList::SetTtl => self.set_ttl.get(line.index).map(|item| {
+                Cow::Owned(format!(
+                    "{} {} {}",
+                    item.owner,
+                    item.rtype,
+                    item.ttl.seconds()
+                ))
+            }),
+            EditList::Replace => self
+                .replace
+                .get(line.index)
+                .map(|item| Cow::Owned(format!("{} {}", item.owner, item.rtype))),
+            EditList::Notes => self.notes.get(line.index).map(|note| {
+                let comment = match note.comment {
+                    NoteField::Keep => "keep",
+                    NoteField::Clear => "clear",
+                    NoteField::Set(_) => "set",
+                };
+                let expires_at = match note.expires_at {
+                    NoteField::Keep => Cow::Borrowed("keep"),
+                    NoteField::Clear => Cow::Borrowed("clear"),
+                    NoteField::Set(seconds) => Cow::Owned(seconds.to_string()),
+                };
+                Cow::Owned(format!(
+                    "{} IN {} {} comment={comment} expires_at={expires_at}",
+                    note.item.owner(),
+                    note.item.record_type(),
+                    note.item.rdata()
+                ))
+            }),
+            _ => self.sent_text(line).map(Cow::Borrowed),
         }
     }
 
@@ -295,6 +410,16 @@ pub enum RequestError {
     Soa { line: EditLine },
     #[error("the line names a type that a signer makes")]
     SignerType { line: EditLine },
+    /// A comment that a note sets, of another form than 1 to 1,024 octets of text with no control
+    /// character, no space at either end and no word of a mark.
+    #[error(
+        "a comment holds 1 to 1024 octets, no control character, no space at either end, and no \
+         word that starts ;refreshed= or ;expires="
+    )]
+    CommentForm { line: EditLine },
+    /// An expiry time that a note sets, of 0 or past 9999-12-31T23:59:59Z, the range of a mark.
+    #[error("the expiry time is not after the time of the change, or is past 9999-12-31T23:59:59Z")]
+    ExpiryTime { line: EditLine },
     #[error("the request names one record or one set in two lines")]
     NamedTwice { line: EditLine },
     #[error("the request states two lifetimes for one set")]
@@ -315,6 +440,8 @@ impl RequestError {
             | Self::Nul { .. } => None,
             Self::Soa { .. } => Some("soa"),
             Self::SignerType { .. } => Some("signer-type"),
+            Self::CommentForm { .. } => Some("comment-form"),
+            Self::ExpiryTime { .. } => Some("expiry-time"),
             Self::NamedTwice { .. } => Some("named-twice"),
             Self::TwoLifetimes { .. } => Some("two-lifetimes"),
             Self::ReplacesItself { .. } => Some("replaces-itself"),
@@ -330,6 +457,8 @@ impl RequestError {
             | Self::Nul { line }
             | Self::Soa { line }
             | Self::SignerType { line }
+            | Self::CommentForm { line }
+            | Self::ExpiryTime { line }
             | Self::NamedTwice { line }
             | Self::TwoLifetimes { line }
             | Self::ReplacesItself { line } => Some(*line),
@@ -387,9 +516,19 @@ pub enum EditRefusal {
     #[error("the apex keeps one NS record at least")]
     LastApexNs,
     /// Every NS record that the apex serves in the zone that the change leaves has an expiry time
-    /// (ADR-334 point 5).
+    /// (ADR-334 point 5). `line` is the note of the lowest rank that gives an expiry time to an NS
+    /// record that had none and that the apex serves after the change, where one does, so a note
+    /// that causes the refusal is named whatever the order sent. A note that keeps or moves a
+    /// time, and a change of the other lists, name none (review ZR-A-001).
     #[error("the apex keeps one NS record with no expiry time")]
-    ApexNsExpiry,
+    ApexNsExpiry { line: Option<EditLine> },
+    /// A note that sets an expiry time in a zone without `record_expiry` (ADR-334 point 2).
+    #[error("the zone has no record_expiry, so a record takes no expiry time")]
+    ExpiryOff { line: EditLine },
+    /// A note that sets another expiry time than its record has, at or before the time of the
+    /// change (decision 480).
+    #[error("the expiry time is not after the time of the change")]
+    ExpiryTime { line: EditLine },
     /// A CNAME added or turned on at a name that holds other data.
     #[error("a CNAME and other data never share a name")]
     CnameBesideData { line: EditLine },
@@ -428,8 +567,9 @@ fn too_large(records: usize, octets: Option<usize>) -> String {
     )
 }
 
-/// The most records that the change of one record change holds, in its four lists together, the
-/// SOA records of its serial included (ADR-095 Decision 3).
+/// The most records that the change of one record change holds, in its four lists of records and
+/// its notes together, the SOA records of its serial included (ADR-095 Decision 3). Each note
+/// counts as a record, because the frame writes its record again (ADR-334 point 8).
 pub const MAX_CHANGE_RECORDS: usize = 10_000;
 
 /// The most octets of the frame of one record change in the journal, the cap of a body
@@ -448,7 +588,9 @@ impl EditRefusal {
             Self::LifetimeDiffers { .. } => "lifetime-differs",
             Self::ReplacesRecord { .. } => "replaces-record",
             Self::LastApexNs => "last-apex-ns",
-            Self::ApexNsExpiry => "apex-ns-expiry",
+            Self::ApexNsExpiry { .. } => "apex-ns-expiry",
+            Self::ExpiryOff { .. } => "expiry-off",
+            Self::ExpiryTime { .. } => "expiry-time",
             Self::CnameBesideData { .. } => "cname-beside-data",
             Self::DataAtCname { .. } => "data-at-cname",
             Self::Broken(_) => "broken",
@@ -466,12 +608,11 @@ impl EditRefusal {
             | Self::LifetimeDiffers { line }
             | Self::ReplacesRecord { line }
             | Self::CnameBesideData { line }
-            | Self::DataAtCname { line } => Some(*line),
-            Self::Kind
-            | Self::LastApexNs
-            | Self::ApexNsExpiry
-            | Self::Broken(_)
-            | Self::ChangeTooLarge { .. } => None,
+            | Self::DataAtCname { line }
+            | Self::ExpiryOff { line }
+            | Self::ExpiryTime { line } => Some(*line),
+            Self::ApexNsExpiry { line } => *line,
+            Self::Kind | Self::LastApexNs | Self::Broken(_) | Self::ChangeTooLarge { .. } => None,
         }
     }
 }
@@ -508,15 +649,20 @@ pub enum NotEditable {
 
 /// A request of the record route that passed every check of the request alone.
 ///
-/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and items. No identity is in two record lines, no
-/// set in two set_ttl items and no set in two replace items, no set gets two stated lifetimes, no
-/// line is a SOA, a type that a signer makes or a type that no zone holds, each record writes in
-/// wire form, no text holds a NUL, and no two adds or turns on replace each other (ADR-158).
+/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and items. No identity is in two record lines or in
+/// two notes, no set is in two set_ttl items or in two replace items, and no set gets two stated
+/// lifetimes. No line is a SOA, a type that a signer makes or a type that no zone holds, each
+/// record writes in wire form, no text holds a NUL, and no two adds or turns on replace each other
+/// (ADR-158). Each comment that a note sets has the form of `comment-form`, and each time that it
+/// sets is in the range of a mark, 1970-01-01T00:00:01Z to 9999-12-31T23:59:59Z.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
     lists: Lists,
-    /// The octets of Decision 4 of each line, list by list, in the order sent.
-    octets: [Vec<Vec<u8>>; EditList::ALL.len()],
+    /// The octets of Decision 4 of each line, list by list, in the order sent. Boxed, so an `Edit`
+    /// stays small inside the payload of a command.
+    octets: Box<[Vec<Vec<u8>>; EditList::ALL.len()]>,
+    /// The comment and the expiry time of each note, checked, in the order of `lists.notes`.
+    noted: Vec<(NoteField<RecordComment>, NoteField<Expiry>)>,
 }
 
 impl Edit {
@@ -534,12 +680,47 @@ impl Edit {
                 limit: MAX_UPDATE_RECORDS,
             });
         }
-        let octets = EditList::ALL.map(|list| octets_of(&lists, list));
-        let edit = Self { lists, octets };
+        let octets = Box::new(EditList::ALL.map(|list| octets_of(&lists, list)));
+        let mut edit = Self {
+            lists,
+            octets,
+            noted: Vec::new(),
+        };
         let ranked = edit.ranked();
         edit.check_each(&ranked)?;
         edit.check_pairs(&ranked)?;
+        // The checks above took each comment and each time, so neither falls back to a clear.
+        edit.noted = edit
+            .lists
+            .notes
+            .iter()
+            .map(|note| {
+                let comment = match &note.comment {
+                    NoteField::Keep => NoteField::Keep,
+                    NoteField::Clear => NoteField::Clear,
+                    NoteField::Set(text) => {
+                        note_comment(text).map_or(NoteField::Clear, NoteField::Set)
+                    }
+                };
+                let expiry = match note.expires_at {
+                    NoteField::Keep => NoteField::Keep,
+                    NoteField::Clear => NoteField::Clear,
+                    NoteField::Set(seconds) => {
+                        Expiry::new(seconds).map_or(NoteField::Clear, NoteField::Set)
+                    }
+                };
+                (comment, expiry)
+            })
+            .collect();
         Ok(edit)
+    }
+
+    /// The comment and the expiry time of note `index`, checked, or `None` past the list.
+    pub(crate) fn noted(
+        &self,
+        index: usize,
+    ) -> Option<&(NoteField<RecordComment>, NoteField<Expiry>)> {
+        self.noted.get(index)
     }
 
     pub fn lists(&self) -> &Lists {
@@ -561,7 +742,11 @@ impl Edit {
     /// (`0xFFFFFFFF` where the line gives none), RDLENGTH and the data in canonical form, each
     /// number big-endian. A set_ttl item is its owner in lowercase wire form, its type as a `u16`
     /// little-endian and its lifetime as a `u32` little-endian. A replace item is its owner in
-    /// lowercase wire form and its type as a `u16` little-endian (ADR-334 point 8).
+    /// lowercase wire form and its type as a `u16` little-endian. A note is its record as a removal
+    /// writes it, then an octet for its comment, 0 keeps, 1 clears and 2 sets, followed by `field`
+    /// of the octets of the comment (its length as a `u64` little-endian, then the octets), then an
+    /// octet for its expiry time in the same way, followed by the time as a `u64` little-endian
+    /// (ADR-334 point 8).
     pub fn octets(&self, list: EditList) -> &[Vec<u8>] {
         &self.octets[list.at()]
     }
@@ -573,26 +758,9 @@ impl Edit {
         })
     }
 
-    /// The text of a line, which a refusal quotes: a record line as sent, a set_ttl item as
-    /// `<owner> <TYPE> <ttl>`, such as `www.example.com. A 600`, and a replace item as
-    /// `<owner> <TYPE>`, such as `www.example.com. A`. `None` past its list.
+    /// The text of a line, which a refusal quotes, as [`Lists::text`] gives it.
     pub fn text(&self, line: EditLine) -> Option<Cow<'_, str>> {
-        match line.list {
-            EditList::SetTtl => self.lists.set_ttl.get(line.index).map(|item| {
-                Cow::Owned(format!(
-                    "{} {} {}",
-                    item.owner,
-                    item.rtype,
-                    item.ttl.seconds()
-                ))
-            }),
-            EditList::Replace => self
-                .lists
-                .replace
-                .get(line.index)
-                .map(|item| Cow::Owned(format!("{} {}", item.owner, item.rtype))),
-            _ => self.lists.sent_text(line).map(Cow::Borrowed),
-        }
+        self.lists.text(line)
     }
 
     /// The rank of a line: its list, then its octets, then its place in the order sent. Of two
@@ -648,18 +816,41 @@ impl Edit {
         if let Some(line) = first(&|line| rtype(line).is_some_and(made_by_a_signer)) {
             return Err(RequestError::SignerType { line });
         }
+        let note = |line: EditLine| match line.list {
+            EditList::Notes => self.lists.notes.get(line.index),
+            _ => None,
+        };
+        let bad_comment = |line: EditLine| {
+            note(line).is_some_and(|note| match &note.comment {
+                NoteField::Set(text) => note_comment(text).is_none(),
+                NoteField::Keep | NoteField::Clear => false,
+            })
+        };
+        if let Some(line) = first(&bad_comment) {
+            return Err(RequestError::CommentForm { line });
+        }
+        let bad_time = |line: EditLine| {
+            note(line).is_some_and(|note| match note.expires_at {
+                NoteField::Set(seconds) => Expiry::new(seconds).is_none(),
+                NoteField::Keep | NoteField::Clear => false,
+            })
+        };
+        if let Some(line) = first(&bad_time) {
+            return Err(RequestError::ExpiryTime { line });
+        }
         Ok(())
     }
 
     /// The rules of two lines, in rank order: the second line of the first pair answers.
     fn check_pairs(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
-        // One identity in two record lines, one set in two set_ttl items, and one set in two
-        // replace items. A replace and a set_ttl item of one set are two lists, so both stand.
-        let mut records: HashSet<RecordKey> = HashSet::new();
+        // One identity in two record lines, one identity in two notes, one set in two set_ttl
+        // items, and one set in two replace items. A note names the record of a record line, and a
+        // replace and a set_ttl item of one set are two lists, so each pair of them stands.
+        let mut records: HashSet<(bool, RecordKey)> = HashSet::new();
         let mut sets: HashSet<(EditList, Vec<u8>, RecordType)> = HashSet::new();
         for line in ranked {
             let fresh = match self.item(*line) {
-                Some(item) => records.insert(item.key()),
+                Some(item) => records.insert((line.list == EditList::Notes, item.key())),
                 None => self
                     .lists
                     .named(*line)
@@ -766,6 +957,23 @@ fn octets_of(lists: &Lists, list: EditList) -> Vec<Vec<u8>> {
                 out
             })
             .collect(),
+        EditList::Notes => lists
+            .notes
+            .iter()
+            .map(|note| {
+                let mut out = record_octets(&note.item, None);
+                out.push(note.comment.tag());
+                if let NoteField::Set(text) = &note.comment {
+                    out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+                    out.extend_from_slice(text.as_bytes());
+                }
+                out.push(note.expires_at.tag());
+                if let NoteField::Set(seconds) = note.expires_at {
+                    out.extend_from_slice(&seconds.to_le_bytes());
+                }
+                out
+            })
+            .collect(),
     }
 }
 
@@ -785,6 +993,20 @@ pub(crate) fn record_octets(item: &Item, lifetime: Option<Ttl>) -> Vec<u8> {
 mod plan;
 
 pub use plan::{Edited, Outcome, Outcomes};
+
+impl NoteField<RecordComment> {
+    /// The comment after the note, from the comment before it.
+    pub(crate) fn comment_after(&self, before: Option<&RecordComment>) -> Option<RecordComment> {
+        self.after(before.cloned())
+    }
+}
+
+impl NoteField<Expiry> {
+    /// The expiry time after the note, from the time before it.
+    pub(crate) fn expiry_after(&self, before: Option<Expiry>) -> Option<Expiry> {
+        self.after(before)
+    }
+}
 
 mod engine;
 #[cfg(test)]

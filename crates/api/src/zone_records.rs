@@ -163,7 +163,7 @@ pub enum RecordList {
 
 impl RecordList {
     /// The list of the body of `list`, or `None` for a list that the route does not take yet:
-    /// `replace` comes in task 14 of `11-console-parity/01-zone-editing.md`, so no refusal names it
+    /// `replace` and `notes` come in task 14 of `11-console-parity/01-zone-editing.md`, so no refusal names it
     /// before that.
     pub fn of(list: zone::EditList) -> Option<Self> {
         match list {
@@ -172,7 +172,7 @@ impl RecordList {
             zone::EditList::TurnOff => Some(Self::TurnOff),
             zone::EditList::TurnOn => Some(Self::TurnOn),
             zone::EditList::SetTtl => Some(Self::SetTtl),
-            zone::EditList::Replace => None,
+            zone::EditList::Replace | zone::EditList::Notes => None,
         }
     }
 }

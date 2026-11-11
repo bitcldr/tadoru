@@ -361,17 +361,27 @@ names it by its identity, as a removal does, with or without its lifetime.
 - `comment` absent keeps the comment, `null` clears it, and a string sets it. `expires_at` works the
   same way, in seconds since 1970.
 - A note is in effect where the record already has those notes, and acts otherwise. A note in
-  effect is never refused for its time.
+  effect is never refused for its time. Nor is an expiry time that the note does not change: a
+  note that keeps the time, or sets the time that the record has, can change the comment of a
+  record past its time (decision 480).
 - A record that the request adds and that no note names has no notes.
+- A change whose only lines that act are notes keeps the serial, as a frame of notes alone does.
 - Refusals: a record that the request does not leave in the zone is `absent`. One identity in two
-  notes is `named-twice`. A note of the SOA is `soa` and of an ANAME is `aname`. A comment of
-  another form is `comment-form`. An expiry time in a zone without `record_expiry` is
-  `expiry-off`. An expiry time that is not after the time read under the lock, or past
-  `9999-12-31T23:59:59Z`, is `expiry-time`. A change that leaves no NS record with no expiry time
-  at the apex is `apex-ns-expiry`. Each names its list, its index and its excerpt, as every line
-  refusal does.
-- The text of a note for a refusal is `<record> comment=<state> expires_at=<state>`, rendered from
-  the parsed item, as the text of a `set_ttl` item is.
+  notes is `named-twice`. A note of the SOA is `soa`, and a note of an ANAME is `aname`. As in
+  every list, a note of a type that a signer makes is `signer-type`. A comment of another form is
+  `comment-form`. An expiry time in a zone without `record_expiry` is `expiry-off`. An expiry
+  time past `9999-12-31T23:59:59Z` is `expiry-time`. So is a time that the note changes to one
+  that is not after the time read under the lock. A change that leaves no NS record with no expiry
+  time at the apex is `apex-ns-expiry`. Each names its list, its index and its excerpt, as every
+  line refusal does.
+- `apex-ns-expiry` names a note where one gives an expiry time to an NS record that had none and
+  that the apex serves after the change. It names the note of the lowest rank among them, so two
+  orders of one request name one note (reviews ZR-P-001 and ZR-A-001). A note that keeps or
+  moves a time names no line, and neither does a change of the other lists.
+- The text of a note for a refusal is
+  `<owner> IN <TYPE> <data> comment=<state> expires_at=<state>`, rendered from the parsed item,
+  as the text of a `set_ttl` item is. The state of the comment is `keep`, `clear` or `set`, so the
+  text quotes no comment. The state of the time is `keep`, `clear` or its seconds.
 
 The answer. `RecordOutcomes` gains `replace` and `notes`, one outcome for each item. Each is absent
 where the request holds no such list. So the answer of a request of today keeps its octets, and a
@@ -1059,7 +1069,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       zone alone until a cut. The fuzz targets `zone_update`, `zone_edit`, `zone_read` and
       `replay_fold` read the rule, and the first two read a zone with the key where its text holds
       a line `;record_expiry`.
-- [ ] 12. `zone`: `zone::Edit` gains `replace` and `notes`, with the rules of "The record change
+- [x] 12. `zone`: `zone::Edit` gains `replace` and `notes`, with the rules of "The record change
       gains `replace` and `notes`": the planner, the lifetime of a replaced set, the order of the
       steps and each refusal. The fuzz target `zone_edit` covers both lists. In two commits (the
       plan pass of task 12):
@@ -1083,11 +1093,31 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             request of today keeps its fingerprint, its answer and its row. The fuzz target
             `zone_edit` reads a replace from the tag `p`. It holds each replaced set to the records
             that its adds and its turns on name.
-      - [ ] 12b. `notes`. Tests:
+      - [x] 12b. `notes`. Tests:
             - a note on a record that the same request adds, and on one that it turns off
             - each refusal of a note with its index, `apex-ns-expiry` that a note causes included
             - an expiry time that a note keeps in the past, against another time in the past, on a
               served record and on one turned off
+
+            What it built: `EditList::Notes`, `zone::Note`, `zone::NoteField` (`Keep`, `Clear`,
+            `Set`) and `Lists::notes`. The request alone refuses a comment of another form
+            (`RequestError::CommentForm`) and a time that no mark holds
+            (`RequestError::ExpiryTime`). One identity in two notes is `named-twice`, and the
+            identities of the record lines are apart. The planner judges the notes after
+            `replaces-record` and before `last-apex-ns`: `absent`, then `expiry-off`, then
+            `expiry-time`, each over every note in rank order. `EditRefusal::ApexNsExpiry` holds the
+            line of a note that gives an NS of the apex its first time (review ZR-A-001). Each note
+            that acts becomes a `journal::Noted`, its record as the zone after holds it: at the
+            lifetime of its set (review ZR-P-003), and, for a record that an add brings, in the case
+            of the add (reviews ZR-001 and ZR-A-002). The notes go into the change in the order of
+            their octets. A change of notes alone keeps the serial, and the zone after takes the
+            notes of the frame. The cap counts each note as a record. `Lists::text` gives the text
+            of every line, and `config` reads it. The fuzz target `zone_edit` reads a note from the
+            tag `N`. It holds the notes after a change to a model of keep, clear and set. It
+            compares a zone with the key to the zone without it only for a request with no note
+            (review ZR-P-002). For a request with notes in a zone with the key, it models the NS
+            records that the apex keeps and their times. It holds `apex-ns-expiry` and its line to
+            that model (review ZR-A-003).
 - [ ] 13. `state`: the migration of `record_changes` (reviews ZE-A-004, ZE-C-001 and ZE-C-002).
       SQLite changes no `CHECK` in place, so the migration builds the table again in one
       transaction. It takes the next free number. No table names `record_changes` by a foreign key,

@@ -1431,7 +1431,7 @@ fn refusal_of_edit(
 }
 
 /// The list of a line as the row names it, or `None` for a list that no row keeps yet: the route
-/// takes `replace` from task 14 of `11-console-parity/01-zone-editing.md`, after the store keeps
+/// takes `replace` and `notes` from task 14 of `11-console-parity/01-zone-editing.md`, after the store keeps
 /// it (task 13), so a line of it here is a defect.
 fn record_list(list: zone::EditList) -> Option<state::RecordList> {
     match list {
@@ -1440,7 +1440,7 @@ fn record_list(list: zone::EditList) -> Option<state::RecordList> {
         zone::EditList::TurnOff => Some(state::RecordList::TurnOff),
         zone::EditList::TurnOn => Some(state::RecordList::TurnOn),
         zone::EditList::SetTtl => Some(state::RecordList::SetTtl),
-        zone::EditList::Replace => None,
+        zone::EditList::Replace | zone::EditList::Notes => None,
     }
 }
 

@@ -283,24 +283,9 @@ fn cut(mut text: String, limit: usize) -> String {
     text
 }
 
-/// The text of `line` of `lists`, as `zone::Edit::text` gives it: a record line as sent, a
-/// `set_ttl` item as `<owner> <TYPE> <ttl>`, and a `replace` item as `<owner> <TYPE>`.
+/// The text of `line` of `lists`, as `zone::Edit::text` gives it.
 fn text_of(lists: &zone::Lists, line: zone::EditLine) -> Option<String> {
-    let at = line.index();
-    match line.list() {
-        zone::EditList::Add => lists.add.get(at).map(|sent| sent.text.clone()),
-        zone::EditList::Remove => lists.remove.get(at).map(|sent| sent.text.clone()),
-        zone::EditList::TurnOff => lists.turn_off.get(at).map(|sent| sent.text.clone()),
-        zone::EditList::TurnOn => lists.turn_on.get(at).map(|sent| sent.text.clone()),
-        zone::EditList::SetTtl => lists
-            .set_ttl
-            .get(at)
-            .map(|item| format!("{} {} {}", item.owner, item.rtype, item.ttl.seconds())),
-        zone::EditList::Replace => lists
-            .replace
-            .get(at)
-            .map(|item| format!("{} {}", item.owner, item.rtype)),
-    }
+    lists.text(line).map(std::borrow::Cow::into_owned)
 }
 
 /// A change of records as the route submits it: the command, and what the request carries that
