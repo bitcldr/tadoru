@@ -481,6 +481,40 @@ timeout of a cut wait says nothing about its server. Before, it was read as a si
 such waits rested a server that answers. A deadline that falls on the end of a whole timeout leaves
 the wait whole, for the lead as for the second (review 9C-01).
 
+#### The group as built (task 9d2)
+
+- `resolver::Parallel` is `One`, `Two` or `Three`, and `Iteration::with_parallel` sets it. Task 10
+  maps `recursion_parallel` to it. With `One`, the walk is the walk of before, the hedge included.
+- With `Two` or `Three`, the first exchange with a zone is a group, never a hedge. Its members are
+  the first distinct addresses of the order, of servers whose address is known, that `admits` lets
+  in (decision 455, Q1 (a)). Three addresses of one name server can be the three members.
+- No group goes to a zone that can hear the subnet of a client. The members send no option.
+  The hedge of `One` keeps its rule: no hedge for any query with a client subnet (decision 455, Q3
+  (b)).
+- No group goes on a turn of exploration. `ServerHealth::order_led` answers why its lead leads,
+  from the same reading of the turn, and the explored lead goes alone, so it gets its sample
+  (decision 455).
+- At the send, `Iteration::admit` checks each member again, and takes the first query of each from
+  the budget at once with `Budget::reserve` (task 9d1). Each `Sends` of a member holds one query of
+  the guard. With fewer than two, the single path runs, and the drop of the guard gives back what
+  it took.
+- At the read, a member that did not yet send its query drops with nothing sent. It is not
+  held as asked, and the budget gets its query back.
+- A member with no sample, and the probe of an address whose rest ended, get the grace. A member
+  with a sample that is still out at the read drops with no sample (decision 455, Q2 (a)).
+- With `Two` or `Three`, a socket refusal marks its address, and the walk goes on (plan 1.9). A
+  member that a refusal stopped before it sent anything, the lead that the walk read too, is no
+  loser: `ask` keeps it in a queue, and asks it again alone before the next server. So a `break`
+  out of a server, and a lead already passed, skip none of them. The loop passes such an address
+  where it meets it later, and goes on to the next server where that retry heard a reply. A member
+  that sent its datagram and was then refused the socket of its stream was asked, and stays
+  marked, and so does an address whose escalation over TCP, after a reply in another case, is
+  refused its socket (review WG-9D2F-001). A mark goes where its address gets a socket. At the end of the zone, a mark still set
+  ends the walk with `NoSocketsLeft`. That is no failure of the network, so the zone is not marked
+  failing (reviews WG-05, WG2-03, WG-9D2-001, WG-9D2-002, 9D2-A-001, 9D2-A-004). With `One`, a
+  refusal ends the walk at once, as before.
+- A group counts nothing in `dns_hedged_queries_total`.
+
 ### A bare denial (decision 300)
 
 `denial_without_soa_ttl` in `server.toml`, 0 to 300 seconds, 0 by default. With a value above 0, a
@@ -1188,14 +1222,14 @@ top. The estimate of each is in brackets.
       caller yet. `Budget::reserve` takes up to the queries wanted at once, where the bound has
       room. It answers a guard, `Reserved`, whose drop gives back what no `Sends` took. A `Sends`
       built with `holding` takes one query of the guard for its first query. It gives the query
-      back where it drops unused (reviews WG-07, 9D1-02, 9D1-03). The plan of 9d split it off, because 9d passed 400
-      lines. Tests: a reservation takes what the budget holds and no more. The first query of a
+      back where it drops unused (reviews WG-07, 9D1-02, 9D1-03). The plan of 9d split it off,
+      because 9d passed 400 lines. Tests: a reservation takes what the budget holds and no more. The first query of a
       reserved `Sends` takes nothing more. A `Sends` with no reservation is refused where the
       reservation took the last room. A reserved query unused or cancelled goes back once. A guard
       gives back what no `Sends` took. A first take that the allowance refuses keeps its reserved
       query (review 9D1-01).
       [about 60]
-- [ ] 9d2. `resolver`: the group of the walk, with no setting: `Parallel` and
+- [x] 9d2. `resolver`: the group of the walk, with no setting: `Parallel` and
       `Iteration::with_parallel`, its members, its admission with a reservation of the first
       queries, and their states. `Iteration::lose` books each loser. An exploration turn goes alone.
       A member with no sample, and the probe, get the grace. A local refusal lets the walk go on. A
@@ -1203,17 +1237,29 @@ top. The estimate of each is in brackets.
       its rule. Tests:
       - 3 members to a zone of three servers: the first useful reply is read
       - a lame first reply and a useful second: the second is read
-      - a walk with room for 2: a group of 2
+      - a walk with room for 2: a group of 2, and the third candidate is no member
       - two names on one address: one member. Three addresses of one name server: a group of three
       - every member silent: the zone is silent. A local refusal of one member: not silent, and a
         fourth server answers
       - a silent member with no sample: measured as a failure after one group, and not the lead of
         the next
       - a walk near its 64 queries: refused past them, with each loser charged once
-      - a query with a client subnet: one query, as today, and the hedge of `One` keeps its rule
-        toward the root, a top-level domain and a zone of `ecs_exclude`
-      - an exploration turn goes alone, the probe gets the grace, and the reservation holds
-      - property: three servers of four kinds, in two orders, with `Two` and `Three` [about 360]
+      - a query with a client subnet: one query, as today, where the zone can hear it, and a group
+        that sends no option toward a top-level domain. The hedge of `One` keeps its rule toward a
+        top-level domain and a zone of `ecs_exclude`. The root of these walks has one server, so it
+        has no row
+      - an exploration turn goes alone, the probe gets the grace, the claim of a probe outlives a
+        drop, and the reservation holds each first query beside a stream that the bound withholds
+      - a member refused its socket is asked again alone, with three servers, with three addresses
+        of one server, and before a fourth server. A refused lead is asked again. A member refused
+        again stays marked, a fourth server answers, and with none the walk ends with no socket
+        and the zone is not failing. A stream refused after TC ends the zone the same way, and
+        so does an escalation refused its socket. A member asked again that replied ends its
+        server
+      - the steps of a group go in member order, a drop of the walk ends a group, also during the
+        grace, and a group counts no hedge
+      - property: 256 cases of three servers of four kinds, with `Two` and `Three`, in two orders
+        of the replies [about 400]
 - [ ] 10. `config`, `pipeline` and `tadoru`: `recursion_parallel`, its rule, the wiring, background
       work at 1, and the rows of `recursion_parallel` and `hedge`. `manual/configuration.md`. Tests:
       - with 2, two queries at the first exchange

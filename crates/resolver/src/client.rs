@@ -288,10 +288,6 @@ impl Sends {
     /// The same, holding one query of `reserved` as its first query, where `reserved` has one
     /// left. `reserved` is a reservation of the budget that [`Sends::spending`] gave this
     /// `Sends`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the group of the walk (task 9d2) reserves")
-    )]
     #[must_use]
     pub(crate) fn holding(self, reserved: &mut crate::allowance::Reserved) -> Self {
         if reserved.take_one() {
@@ -602,6 +598,70 @@ pub struct UpstreamClient {
     /// its permit and its socket, and before it connects (review WG2-07).
     #[cfg(test)]
     stream_gate: Option<std::sync::Arc<StreamGate>>,
+    /// Refusals of sockets for tests alone, at the point where the socket budget refuses one.
+    #[cfg(test)]
+    refusals: Option<std::sync::Arc<Refusals>>,
+}
+
+/// The refusals of [`UpstreamClient::with_refusals`]: sockets that a test makes the socket
+/// budget refuse, at the moment the budget does, so a refusal comes when the test says.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Refusals {
+    /// Each target, and how many more of its datagram sockets to refuse.
+    datagrams: std::sync::Mutex<Vec<(SocketAddr, usize)>>,
+    /// Whether to refuse the socket of every stream.
+    streams: AtomicBool,
+    /// One permit for each refusal made.
+    pub(crate) made: tokio::sync::Semaphore,
+}
+
+#[cfg(test)]
+impl Refusals {
+    pub(crate) fn new() -> Self {
+        Self {
+            datagrams: std::sync::Mutex::new(Vec::new()),
+            streams: AtomicBool::new(false),
+            made: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    /// Refuse the next `times` datagram sockets to `target`.
+    pub(crate) fn datagrams(self, target: SocketAddr, times: usize) -> Self {
+        if let Ok(mut held) = self.datagrams.lock() {
+            held.push((target, times));
+        }
+        self
+    }
+
+    /// Refuse the socket of every stream.
+    pub(crate) fn streams(self) -> Self {
+        self.streams.store(true, Ordering::Relaxed);
+        self
+    }
+
+    fn refuses_datagram(&self, target: SocketAddr) -> bool {
+        let Ok(mut held) = self.datagrams.lock() else {
+            return false;
+        };
+        let refuses = held
+            .iter_mut()
+            .find(|(at, left)| *at == target && *left > 0)
+            .map(|(_, left)| *left -= 1)
+            .is_some();
+        if refuses {
+            self.made.add_permits(1);
+        }
+        refuses
+    }
+
+    fn refuses_stream(&self) -> bool {
+        let refuses = self.streams.load(Ordering::Relaxed);
+        if refuses {
+            self.made.add_permits(1);
+        }
+        refuses
+    }
 }
 
 /// The gate of [`UpstreamClient::with_stream_gate`]. A stream that reaches it adds one permit to
@@ -669,7 +729,17 @@ impl UpstreamClient {
             payload_marks: None,
             #[cfg(test)]
             stream_gate: None,
+            #[cfg(test)]
+            refusals: None,
         }
+    }
+
+    /// The same, refusing the sockets that `refusals` names, as a full socket budget does.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_refusals(mut self, refusals: std::sync::Arc<Refusals>) -> Self {
+        self.refusals = Some(refusals);
+        self
     }
 
     /// The same, holding each stream after a truncated datagram at `gate`, with its permit and its
@@ -1599,6 +1669,16 @@ impl UpstreamClient {
         permit: &mut SendPermit<'_>,
     ) -> Result<(Message<'static>, usize), UpstreamError> {
         let target = address.socket();
+        #[cfg(test)]
+        if self
+            .refusals
+            .as_ref()
+            .is_some_and(|refusals| refusals.refuses_datagram(target))
+        {
+            return Err(UpstreamError::NoSocketsLeft {
+                limit: self.sockets.limit(),
+            });
+        }
         let _place = self.sockets.acquire()?;
         let socket = bind_ephemeral(target, self.local()).await?;
 
@@ -1677,6 +1757,16 @@ impl UpstreamClient {
         permit: &mut SendPermit<'_>,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
+        #[cfg(test)]
+        if self
+            .refusals
+            .as_ref()
+            .is_some_and(|refusals| refusals.refuses_stream())
+        {
+            return Err(UpstreamError::NoSocketsLeft {
+                limit: self.sockets.limit(),
+            });
+        }
         let _place = self.sockets.acquire()?;
         let id = transaction_id();
         let outbound = outbound_name(request, randomise);
