@@ -6,6 +6,7 @@ import {
   devicesHref,
   devicesSearch,
   deviceTabMarks,
+  groupDevicesHref,
   tabCounts,
   tabOfKey,
   viewOf,
@@ -54,23 +55,60 @@ function draft(): ListsState {
 
 const next = keyMaker("n")
 
-test("the page opens on the tab Devices", () => {
-  assert.deepEqual(viewOf({}), { tab: "devices" })
-  assert.deepEqual(viewOf({ tab: "groups" }), { tab: "groups" })
+test("the page opens on the tab Devices, with no search, on the first page of 50 rows", () => {
+  assert.deepEqual(viewOf({}), { tab: "devices", q: "", group: "", page: 0, size: 50 })
 })
 
-test("a tab that the page does not know gives the default", () => {
+test("the address gives the tab, the search, the page and the size", () => {
+  assert.deepEqual(viewOf({ tab: "groups", q: "kids", group: "iot", page: "3", size: "100" }), {
+    tab: "groups",
+    q: "kids",
+    group: "iot",
+    page: 2,
+    size: 100,
+  })
+  assert.equal(viewOf({ size: "25" }).size, 25)
+})
+
+test("a value that the page does not know gives the default", () => {
   for (const tab of ["bogus", "Groups", ""]) assert.equal(viewOf({ tab }).tab, "devices", tab)
+  for (const page of ["0", "-1", "abc", "1.5", "01", "", "1e3"]) assert.equal(viewOf({ page }).page, 0, page)
+  for (const size of ["10", "50.0", "abc", ""]) assert.equal(viewOf({ size }).size, 50, size)
 })
 
-test("devicesSearch keeps the tab as text, and nothing else", () => {
-  assert.deepEqual(devicesSearch({ tab: "groups", other: "x" }), { tab: "groups" })
-  assert.deepEqual(devicesSearch({ tab: 2 }), {}, "a number is not text, so the page applies its default")
+// pagePlace of search.ts shows the last page for a page past the end.
+test("any whole number from 1 is a page, however large", () => {
+  assert.equal(viewOf({ page: "9999999" }).page, 9999998)
+  assert.equal(viewOf({ page: "9".repeat(400) }).page, Number.MAX_SAFE_INTEGER - 1)
 })
 
-test("devicesHref leaves the default tab out of the address", () => {
-  assert.deepEqual(devicesHref({ tab: "devices" }), { to: "/devices/", search: {} })
-  assert.deepEqual(devicesHref({ tab: "groups" }), { to: "/devices/", search: { tab: "groups" } })
+test("devicesSearch keeps the five keys as text, and nothing else", () => {
+  assert.deepEqual(devicesSearch({ tab: "groups", q: "a", group: "kids", page: "2", size: "25", other: "x", n: 3 }), {
+    tab: "groups",
+    q: "a",
+    group: "kids",
+    page: "2",
+    size: "25",
+  })
+  assert.deepEqual(devicesSearch({ page: 2 }), {}, "a number is not text, so the page applies its default")
+})
+
+test("devicesHref leaves each default out of the address", () => {
+  assert.deepEqual(devicesHref({ tab: "devices", q: "", group: "", page: 0, size: 50 }), {
+    to: "/devices/",
+    search: {},
+  })
+  assert.deepEqual(devicesHref({ tab: "groups", q: "kids", group: "iot", page: 1, size: 25 }), {
+    to: "/devices/",
+    search: { tab: "groups", q: "kids", group: "iot", page: "2", size: "25" },
+  })
+  const view = viewOf(devicesHref({ tab: "groups", q: "x", group: "iot", page: 4, size: 100 }).search)
+  assert.deepEqual(view, { tab: "groups", q: "x", group: "iot", page: 4, size: 100 }, "the address gives back the view")
+})
+
+test("the count of devices of a group links to the tab Devices with that group, no search and the same size", () => {
+  assert.deepEqual(groupDevicesHref("kids", 50), { to: "/devices/", search: { group: "kids" } })
+  assert.deepEqual(groupDevicesHref("default", 100), { to: "/devices/", search: { group: "default", size: "100" } })
 })
 
 test("the counts leave out a removed entry and every other device, and count the built-in group", () => {

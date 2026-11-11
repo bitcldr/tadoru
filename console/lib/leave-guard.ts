@@ -7,11 +7,24 @@ export type Place = { pathname: string; search: Readonly<Record<string, unknown>
 
 // The keys of the query string that only change the view of a page: a tab, a
 // range, a filter, a name to look up, a marked revision, a setting that the
-// search box opens (ADR-064). Any other key names
+// search box opens (ADR-064), and the search, the group, the page and the rows
+// a page of a table (decision 487). Any other key names
 // what the page edits. A page about one object, such as a zone, takes it
 // from the path, /zones/<id>/ (ADR-047), so a move to another zone changes
 // the path.
-const VIEW_KEYS: ReadonlySet<string> = new Set(["tab", "range", "device", "name", "server", "revision", "setting"])
+const VIEW_KEYS: ReadonlySet<string> = new Set([
+  "tab",
+  "range",
+  "device",
+  "name",
+  "server",
+  "revision",
+  "setting",
+  "q",
+  "group",
+  "page",
+  "size",
+])
 
 // True when the two addresses show the same thing, maybe in another view.
 function sameObject(from: Place, to: Place): boolean {
