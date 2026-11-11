@@ -505,3 +505,94 @@ fn reads_follow_the_model() {
         }
     }
 }
+
+/// The text of a cursor reads back as the cursor, over 4096 seeds of epochs and seqs from 1 to
+/// `u64::MAX` (review LR-8P-006). Break: a text of upper-case hex, which the read refuses.
+#[test]
+fn a_cursor_reads_its_own_text() {
+    for seed in 1..=4096_u64 {
+        let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let epoch = Epoch::new(random.next());
+        let seq = match random.below(4) {
+            0 => [1, 9, 10, u64::MAX][usize::try_from(random.below(4)).unwrap()],
+            _ => random.next().max(1),
+        };
+        let cursor = Cursor::new(epoch, Seq::new(seq));
+        assert_eq!(Cursor::read(&cursor.text()), Some(cursor), "seed {seed}");
+    }
+}
+
+/// The text of a cursor is canonical: one text for each cursor, by hand-written cases (review
+/// LR-8P-006). Breaks: a leading zero read; a seq of 0 read; upper-case hex read.
+#[test]
+fn a_cursor_text_is_canonical() {
+    let good = [
+        ("0000000000000007-12", 7, 12),
+        ("ffffffffffffffff-18446744073709551615", u64::MAX, u64::MAX),
+        ("00000000000000a0-1", 160, 1),
+    ];
+    for (text, epoch, seq) in good {
+        let cursor = Cursor::read(text).unwrap();
+        assert_eq!(
+            (cursor.epoch().value(), cursor.seq().value()),
+            (epoch, seq),
+            "{text}"
+        );
+        assert_eq!(cursor.text(), text);
+    }
+    let bad = [
+        "0000000000000007-0",
+        "0000000000000007-012",
+        "0000000000000007-+12",
+        "0000000000000007- 12",
+        "0000000000000007-12-1",
+        "0000000000000007-12 ",
+        "0000000000000007-18446744073709551616",
+        "0000000000000007-",
+        "0000000000000007",
+        "000000000000007-12",
+        "00000000000000007-12",
+        "000000000000000A-12",
+        "0000000000000007_12",
+        "000000000000000é-1",
+        "0000000000000007-1é",
+        "",
+        "ffffffffffffffff-184467440737095516150",
+    ];
+    for text in bad {
+        assert_eq!(Cursor::read(text), None, "{text:?}");
+    }
+}
+
+/// A mangled text of a cursor never panics, and reads only where it is the text of the cursor it
+/// reads as, over 4096 seeds of cuts, insertions and replacements of octets (review LR-8P-006).
+/// Break: a read that indexes the text, and panics on a short one.
+#[test]
+fn a_mangled_cursor_never_panics() {
+    let pieces = ["-", "0", "9", "a", "f", "g", "A", "é", " ", "+", "\u{0}"];
+    for seed in 1..=4096_u64 {
+        let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut text =
+            Cursor::new(Epoch::new(random.next()), Seq::new(random.next().max(1))).text();
+        for _ in 0..1 + random.below(3) {
+            let at = usize::try_from(random.below(u64::try_from(text.len() + 1).unwrap())).unwrap();
+            let at = (0..=at)
+                .rev()
+                .find(|&at| text.is_char_boundary(at))
+                .unwrap();
+            let piece = pieces
+                [usize::try_from(random.below(u64::try_from(pieces.len()).unwrap())).unwrap()];
+            match random.below(3) {
+                0 => text.truncate(at),
+                1 => text.insert_str(at, piece),
+                _ => {
+                    let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+                    text.replace_range(at..end, piece);
+                }
+            }
+        }
+        if let Some(cursor) = Cursor::read(&text) {
+            assert_eq!(cursor.text(), text, "seed {seed}");
+        }
+    }
+}

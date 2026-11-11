@@ -428,6 +428,25 @@ The times are filters and the cursors are the order. Lines of one millisecond ke
 The console filters on the server and never in the browser (console ADR-015), and polls with
 `after` while its tab is visible (console ADR-009).
 
+As built in task 8a (`api/src/logs/page.rs`, reviews LR-8P-005 to LR-8P-008, decision 473):
+
+- A cursor is written `<epoch>-<seq>`: the epoch as 16 lower-case hex digits, and the seq in decimal
+  with no leading zero. So each cursor has one text, and any other text is a `400`.
+- `decode` reads the whole query. A key given twice is a refusal of the extractor. Each refusal
+  names its parameter. `since` and `until` are seconds in decimal digits alone, and turn into
+  milliseconds with no overflow. Property tests cover the whole decode in place of a fuzz target.
+- The page is built from the anchor that the read used, so a page after a cursor of another epoch
+  takes the rules of the newest page.
+- The bound of 1 MiB counts the whole JSON of the page, its envelope and cursors included. The page
+  stops at the first line that takes it to 1 MiB or past it, and that line is the last one
+  written. The JSON is counted first, then written once into a buffer of exactly its size, from
+  views that borrow the lines of the snapshot.
+- `older` and `newer` are absent where they have no value, never `null`. A read with no cursor gives
+  the newest page. `reset: true` means drop the loaded lines and start again from `newer`. A poll
+  gives no `older`, and one that the bound cut before its first line keeps its cursor in `newer`.
+  After a cursor, `newer` never falls below the cursor, so an empty ring keeps it. Before a
+  cursor, `newer` is the newest line of the page, and absent where the page is empty.
+
 **The characters of a line (reviews LG-P-020 and LG-A-023).** The text form is set with
 `with_ansi(false)`. So the formatter writes no colour codes of a terminal. Standard output shows
 colours today, because the feature `ansi` of `tracing-subscriber` is on by default. It shows none
@@ -1066,19 +1085,36 @@ top. The estimate of each is in brackets.
         backlog too (reviews LG-A-007 and LR-P-002)
       - each refusal counts once in `lost`, and a `Plain` item never (review LR-P-008)
       - a standard output that stops reading: the ring still takes each line [about 150]
-- [ ] 8. `api`: `GET /api/logs`, its parameters, `LogPage`, its cursors, `reset` and `gap`, its two
-      reads at a time, and its page of 1 MiB of JSON. `manual/api.md`, `manual/observability.md` and
-      `manual/accounts.md`. Tests:
-      - a page by level and by time, the pages of `before`, and the polls of `after`
-      - a cursor of another epoch: `reset`. A cursor that the ring dropped: `gap`
+- [x] 8a. `api`: the cursor text, the decode of the query and the page of JSON, with no route.
+      Task 8 is split into 8a, 8s and 8b (decisions 469 and 473, review LR-8P). Tests:
+      - each cursor reads its own text, the text is canonical, and a mangled one never panics
+      - the whole decode, through the extractor of axum, against a model (decision 473, Q4)
+      - a page counts its whole JSON at each bound, in each direction, with the longest metadata
+      - a page of long lines stops by its escapes, and a page is one buffer of its size
+      - a page after a cursor of another epoch takes the rules of the newest page
       - a poll with `level=warn` across 20,000 lines of `info`: no `gap` (review LG-A-002)
+        [about 300]
+- [ ] 8s. `config`, `acme`, `blocklist-sources`, `api`, `core` and `tadoru`: an audit, so that no
+      log line holds unchecked text from outside the server before the route serves the log
+      (decisions 469, 475 and 478, review LR-8S). A refusal of the configuration is logged by its
+      file, setting, line and rule. A failed read of a file of the state root names its line. A
+      URL shows its scheme and its host alone. An ACME problem shows its step, its status and a
+      known category. A panic is logged and answered with the id of its task. The ring takes the
+      events of the crates of the server alone. A failed login names an account that exists, or
+      "an unknown name". Four commits, 8s1 to 8s4. Each test goes through the real source, in the
+      text and the JSON form [about 1600]
+- [ ] 8b. `api` and `tadoru`: `GET /api/logs`, after 8s: its row in the role guard, its two reads at
+      a time with the permit in the owner of the bytes, the deadline of 30 seconds of a delivery,
+      the abort of queued work, and the wiring. `manual/api.md`, `manual/observability.md`,
+      `manual/troubleshooting.md` and `manual/accounts.md`. Tests:
+      - the guard refuses before the route, on each door, for `GET` and `HEAD`
+      - a page by level and by time, the pages of `before`, the polls of `after`, `reset` and `gap`
       - a distributor that panicked: `stopped`, and `lost` with `writer_gone`
-      - a page of long lines that stops at 1 MiB, with strings that grow in their JSON escapes
-      - two reads that hold their snapshots while the ring turns over twice: the octets of the
-        snapshots stay in their bounds, and the ring takes each line (review LG-C-005)
-      - a third read at once: `429`. A slow reader keeps its permit, and one that goes away frees it
-      - a viewer: `403`, and the socket with no token: `401`
-      - `since` past `until`, `before` with `after`, and a `limit` of 0: `400` [about 400]
+      - two snapshots held across the turn of the ring (review LR-8P-010), a third read `429`, and
+        the permit that lives with the last slice of a page (review LR-8P-003)
+      - a stalled delivery on the socket and a stalled stream of HTTP/2 end their connections
+      - a queued, a running and a panicking read give their permits back (review LR-8P-009)
+      - a viewer `403`, the socket with no token `401`, and each `400` [about 350]
 - [ ] 9. `tadoru`: the file sink, with no setting: the thread `log-file`, the directory and the file
       opened with their checks, the whole writes and the end of a cut line, and the line end added
       at an open. Tests with a directory of the test:

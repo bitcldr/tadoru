@@ -34,7 +34,50 @@ impl Cursor {
     pub const fn seq(self) -> Seq {
         self.seq
     }
+
+    /// The text of the cursor: the epoch as 16 lower-case hex digits, `-`, and the seq in decimal
+    /// with no leading zero. Each cursor has this one text.
+    #[must_use]
+    pub fn text(self) -> String {
+        format!("{:016x}-{}", self.epoch.value(), self.seq.value())
+    }
+
+    /// The cursor whose text is `text`, where it is one: exactly the form of [`Cursor::text`], with
+    /// a seq of 1 or more. It reads octets with `get`, allocates nothing and never panics.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let octets = text.as_bytes();
+        if octets.len() > CURSOR_TEXT {
+            return None;
+        }
+        let (epoch, rest) = (octets.get(..16)?, octets.get(16..)?);
+        let (&dash, digits) = rest.split_first()?;
+        // A seq has no leading zero, so `0` alone, which is no seq, is refused too.
+        if dash != b'-' || digits.is_empty() || digits.len() > 20 || digits.first() == Some(&b'0') {
+            return None;
+        }
+        let mut value = 0_u64;
+        for &octet in epoch {
+            let digit = match octet {
+                b'0'..=b'9' => octet - b'0',
+                b'a'..=b'f' => octet - b'a' + 10,
+                _ => return None,
+            };
+            value = (value << 4) | u64::from(digit);
+        }
+        let mut seq = 0_u64;
+        for &octet in digits {
+            if !octet.is_ascii_digit() {
+                return None;
+            }
+            seq = seq.checked_mul(10)?.checked_add(u64::from(octet - b'0'))?;
+        }
+        Some(Self::new(Epoch::new(value), Seq::new(seq)))
+    }
 }
+
+/// The longest text of a cursor: 16 hex digits, `-` and the 20 digits of `u64::MAX`.
+const CURSOR_TEXT: usize = 37;
 
 /// Where a read starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +224,13 @@ impl Snapshot {
     #[must_use]
     pub const fn epoch(&self) -> Epoch {
         self.epoch
+    }
+
+    /// The anchor that the read used: [`Anchor::Newest`] for a cursor of another epoch, whose
+    /// page takes the rules of the newest page.
+    #[must_use]
+    pub const fn anchor(&self) -> Anchor {
+        self.anchor
     }
 }
 
