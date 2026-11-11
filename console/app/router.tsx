@@ -7,6 +7,7 @@ import { Blocklists } from "@/features/blocklists/page"
 import { CacheBrowser } from "@/features/cache/page"
 import { cacheSearch } from "@/features/cache/view"
 import { Devices } from "@/features/devices/page"
+import { devicesSearch } from "@/features/devices/tabs"
 import { NotFoundPage } from "@/components/feedback/not-found"
 import { QueryLog } from "@/features/query-log/page"
 import { History } from "@/features/history/page"
@@ -85,7 +86,7 @@ const cache = createRoute({
 })
 const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Blocklists })
 const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
-const devices = createRoute({ ...inFrame, path: "devices", component: Devices })
+const devices = createRoute({ ...inFrame, path: "devices", validateSearch: devicesSearch, component: Devices })
 const zones = createRoute({ ...inFrame, path: "zones", component: Zones })
 // Search lists keeps its view in the query string, because a DNS name holds dots (ADR-047.2).
 const searchLists = createRoute({

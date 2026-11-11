@@ -15,12 +15,26 @@ change goes to `clients.toml` on the server when you save it.
 
 Under the title "Devices", one line says: "The devices that the server names, and the policy of
 each group." On the right is "Read again". Click it to read the devices again, for example after
-somebody changed `clients.toml`. An `operator` and an `admin` also see "Add a group" and "Add a
-device".
+somebody changed `clients.toml`.
+
+## The tabs
+
+Under the header are two tabs, "Devices" and "Groups". Each tab shows its count: the devices and
+the groups of your draft, with the changes that you have not saved. A removed device or group does
+not count, and "Every other device" does not count. The page opens on "Devices".
+
+The tab is in the address of the page, as `?tab=groups`, so a reload or a link opens the same tab.
+A click on a tab does not add a step to the history of the browser, so Back leaves the page.
+
+Your changes on both tabs go into one save. A tab that holds changes that you did not save shows a
+pencil next to its count. A tab with a row that the server refused shows a red mark, and a tab whose
+list waits for you to pick a revision shows a question mark. So a change on the other tab is never
+out of sight. A screen reader reads the mark as "Has changes", "Has an error" or "Has a conflict".
 
 ## The devices table
 
-The first table has one row for each device that `clients.toml` names, in the order of the file.
+The tab "Devices" shows "Add a device" for an `operator` and an `admin`, and the devices table. The
+table has one row for each device that `clients.toml` names, in the order of the file.
 
 - "Device": the name of the device in `clients.toml`.
 - "Group": the name of the group of the device.
@@ -38,7 +52,8 @@ does not name, and the column "Group" gives the group of those devices.
 
 ## The groups table
 
-The second table has one row for each group. The group `default` is first, then the other groups
+The tab "Groups" shows "Add a group" for an `operator` and an `admin`, and the groups table. The
+table has one row for each group. The group `default` is first, then the other groups
 come in the order of the file.
 
 - "Group": the name of the group.
@@ -197,28 +212,29 @@ first. Under it, each part has its title before it, for example "Blocking On".
 
 ## When there is nothing to show
 
-"No devices are named yet.": `clients.toml` names no device. The page shows this line in place of
-the devices table. The groups table still shows, because the group `default` applies to every
-device. An `operator` and an `admin` click "Add a device". A `viewer` sees "An operator or an
-admin can name them on this page."
+"No devices are named yet.": `clients.toml` names no device. The tab "Devices" shows this line in
+place of the devices table. The tab "Groups" still shows the groups, because the group `default`
+applies to every device. An `operator` and an `admin` click "Add a device" under the line. A
+`viewer` sees "An operator or an admin can name them on this page."
 
 ## Errors
 
 When the page cannot read the devices, it shows the error of the server in red, with "Try again".
 Click "Try again" to read the devices again. When the page already shows the devices, it keeps them
-on the screen and shows the error above the tables.
+on the screen and shows the error above the tabs.
 
 - The console cannot reach the server: check that the server runs and that your network works.
 - Your session ended: the console opens the login page. Log in again.
-- The server refuses the change: the review stays open and shows the words of the server. When
-  the words name one device, they also show under its row after you click "Back", with a red line
-  at its left edge. Words that name no device show above the devices table, with the file and the
-  setting that the server names, under "File" and "Setting". Most refusals of a device name no
-  device today, and the words of the server then name it. When the file is `blocking.toml`, a link
-  under the words says "Open the Rules page". Your next change clears the words.
+- The server refuses the change: the review stays open and shows the words of the server. When the
+  words name one device or one group, they also show under its row, with a red line at its left
+  edge. Click "Back", and the page opens the tab of that row and moves the focus to its menu. Words
+  that name no device show above the tabs, with the file and the setting that the server names,
+  under "File" and "Setting". Most refusals of a device name no device today, and the words of the
+  server then name it. When the file is `blocking.toml`, a link under the words says "Open the Rules
+  page". Your next change clears the words.
 - Another change of the configuration came first: the page reads `clients.toml` again and keeps
   your changes, and the review says "Another change came first.". If the other change also changed
-  the devices, a line above the devices table asks you to pick: "Keep your list" or "Take the list
-  of revision 43". The groups have their own line. Until you pick, the table shows the devices as
+  the devices, a line at the top of the tab "Devices" asks you to pick: "Keep your list" or "Take
+  the list of revision 43". The groups have their own line on the tab "Groups". Until you pick, the table shows the devices as
   you last read them, and "Review and save" waits.
-- The change is too large for the server: the words of the server show above the devices table.
+- The change is too large for the server: the words of the server show above the tabs.

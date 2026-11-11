@@ -1,18 +1,31 @@
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
-import { useRef, useState } from "react"
+import { useNavigate, useSearch } from "@tanstack/react-router"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
 import { InUseDialog } from "@/features/devices/in-use-dialog"
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
+import {
+  DEVICE_TABS,
+  devicesHref,
+  type DevicesTab,
+  type DevicesView,
+  deviceTabMarks,
+  tabCounts,
+  tabOfKey,
+  viewOf,
+} from "@/features/devices/tabs"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { EntryMenu, ListsReview, type MenuItem, RefusalLines } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
+import { TabMarkIcon } from "@/components/forms/tab-mark"
 import { NavLink } from "@/components/nav/link"
+import { PageTab } from "@/components/shell/page-tab"
 import { Button } from "@/components/ui/button"
+import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import type { DevicePolicy } from "@/lib/api/devices"
@@ -45,6 +58,7 @@ import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, type ListsState, refusalAbove, waitingLists } from "@/lib/drafts/lists-draft"
 import { CLIENTS_LISTS } from "@/lib/drafts/lists-save"
 import { searchHref } from "@/lib/navigation"
+import { formatCount } from "@/lib/format"
 import { canWrite } from "@/lib/session/store"
 
 // The open form of a device or of a group: its list, the key of its row,
@@ -60,17 +74,75 @@ type Removing = { list: "client" | "group"; key: string; builtIn?: true }
 // A key of a form that names no entry of the draft.
 const unlisted = (key: string) => key === "new" || key === BUILT_IN
 
+// The control of a row: the "Undo" of a removed row, or the menu button of a
+// row. A row of another tab is not drawn.
+const control = (id: string, kind: "undo" | "menu") =>
+  document.querySelector<HTMLElement>(`[data-row="${id}"] [data-focus="${kind}"]`)
+
+// The first control of the row of the id that can take the focus: its menu
+// button, its "Undo", or else a link or a button of the row, such as an
+// address of a viewer's row, which has no menu.
+function rowFocus(id: string): HTMLElement | null {
+  return (
+    control(id, "menu") ??
+    control(id, "undo") ??
+    document.querySelector<HTMLElement>(`[data-key="${id}"] :is(a[href], button:not([disabled]))`)
+  )
+}
+
+// The frames that the page waits for the row of a target to be drawn after a
+// move to its tab.
+const TARGET_FRAMES = 30
+
+// The open tab panel is a focus stop after the tabs, so it shows the ring.
+// outline-none of TabsContent sets the style of the outline to none, so the
+// ring names its style.
+const PANEL =
+  "focus-visible:outline-ring flex flex-col gap-4 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-solid"
+
 // The devices page: the devices that clients.toml names, with the addresses
-// that pick each one and its group, and the policy of each group. The design
-// is in docs/03-filter/03-devices.md (ADR-062). The page keeps the draft of
-// the two lists of the file, with one save and one review (ADR-043). It
+// that pick each one and its group, and the policy of each group, in the tabs
+// "Devices" and "Groups" (decision 487). The design is in
+// docs/03-filter/03-devices.md (ADR-062). The tab is in the address. The
+// page keeps the draft of the two
+// lists of the file, with one save and one review for both tabs (ADR-043). It
 // does not poll (ADR-009). It reads on open, on "Read again" and after each
 // save. Only an operator and an admin see "Add a group", "Add a device", the
 // changes of the menu of a row and the save bar (ADR-007). Every role sees
 // "Search lists for this device" (decision 181).
 export function Devices() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
+  const view = viewOf(useSearch({ from: "/dashboard/devices" }))
+  // A click on a tab replaces the address, so Back leaves the page and does
+  // not walk through the tabs. Only the query string changes, so the page
+  // keeps its place. The leave guard does not ask, because tab is a view key
+  // (lib/leave-guard.ts).
+  const moveView = (next: Partial<DevicesView>) =>
+    void navigate({ ...devicesHref({ ...view, ...next }), replace: true, resetScroll: false })
+  // The row whose control takes the focus after a move to its tab: the row
+  // that a refusal names. The focus waits a few frames for React to draw it.
+  // A row with no control, or a row that did not come, gives the focus to the
+  // open tab.
+  const [target, setTarget] = useState<{ id: string; seq: number } | null>(null)
+  const aim = (id: string) => setTarget((old) => ({ id, seq: (old?.seq ?? 0) + 1 }))
+  useEffect(() => {
+    if (target === null) return
+    let tries = 0
+    let frame = 0
+    const step = () => {
+      const found = rowFocus(target.id)
+      const drawn = document.querySelector(`[data-key="${target.id}"]`) !== null
+      if (found) found.focus()
+      else if (drawn || tries >= TARGET_FRAMES) document.querySelector<HTMLElement>("[role=tabpanel]")?.focus()
+      else {
+        tries += 1
+        frame = requestAnimationFrame(step)
+      }
+    }
+    frame = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(frame)
+  }, [target])
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(DEVICE_LISTS, "device", CLIENTS_LISTS)
@@ -83,13 +155,10 @@ export function Devices() {
   // The group whose "Remove" waits for its devices to move (decision 155).
   const [inUse, setInUse] = useState<{ name: string; devices: string[] } | null>(null)
 
-  // The control of a row that takes the focus after the render of a change:
-  // the "Undo" of a removed row, or the menu button of a row.
-  const control = (key: string, kind: "undo" | "menu") =>
-    document.querySelector<HTMLElement>(`[data-row="${key}"] [data-focus="${kind}"]`)
+  // The control of a row takes the focus after the render of a change.
   const focusLater = (key: string, kind: "undo" | "menu") => requestAnimationFrame(() => control(key, kind)?.focus())
   // The row whose control takes the focus when the review or the question
-  // closes: the menu button of a row that a refusal of the check names, and
+  // closes: the menu button of a row that a refusal names (show), and
   // the "Undo" of the row of the question.
   const afterReview = useRef<string | null>(null)
   const asked = useRef<string | null>(null)
@@ -121,6 +190,13 @@ export function Devices() {
   const keyOf = (form: Shown<Opened>) => (form === null || unlisted(form.item.key) ? null : form.item.key)
 
   const rows = policy === undefined ? [] : deviceRows(state, policy)
+  // Opens the tab of the row of the key, and gives its control the focus.
+  const show = (key: string) => {
+    const tab = tabOfKey(state, key)
+    if (tab === null) return
+    moveView({ tab })
+    aim(tab === "groups" ? refusedRowId(state, key) : key)
+  }
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
   const [asking, setAsking] = useState("")
@@ -281,9 +357,15 @@ export function Devices() {
     return key === null ? true : (control(key, "undo") ?? control(key, "menu") ?? true)
   }
 
-  // A refusal that names no row shows above the devices table
-  // (refusalAbove).
+  // A refusal that names no row shows above the tabs (refusalAbove).
   const above = refusalAbove(state)
+  const marks = deviceTabMarks(state)
+  const counts = policy === undefined ? { devices: 0, groups: 0 } : tabCounts(state, policy)
+  const addDevice = (
+    <Button size="sm" onClick={() => setDialog({ list: "client", key: "new" })}>
+      {t("devices.addDevice")}
+    </Button>
+  )
   const waits = waitingLists(state).length > 0
   const reviewGroups = [
     { title: t("devices.title"), changes: entryChanges(state, "client") },
@@ -315,14 +397,48 @@ export function Devices() {
             ) : null}
           </div>
         ) : null}
-        <Conflict list="client" state={state} onPick={edit.pick} />
-        {isUnnamed(state) ? (
-          <Empty title={t("devices.unnamed")} description={writer ? undefined : t("devices.unnamedViewer")} />
-        ) : (
-          <DeviceTable rows={rows} actions={actions} />
-        )}
-        <Conflict list="group" state={state} onPick={edit.pick} />
-        <GroupTable rows={groupRows(state, policy)} actions={writer ? groupActions : undefined} />
+        <Tabs value={view.tab} onValueChange={(value) => moveView({ tab: value as DevicesTab })} className="gap-4">
+          {/* On a phone the list scrolls sideways in its own box. */}
+          <div className="-m-1 overflow-x-auto p-1">
+            <TabsList aria-label={t("devices.tabs")}>
+              {DEVICE_TABS.map((tab) => (
+                <PageTab key={tab.id} value={tab.id}>
+                  {t(tab.label)}
+                  <span className="text-muted-foreground tabular-nums">
+                    {formatCount(counts[tab.id], i18n.language)}
+                  </span>
+                  <TabMarkIcon mark={marks[tab.id]} />
+                </PageTab>
+              ))}
+            </TabsList>
+          </div>
+          <TabsContent value="devices" className={PANEL}>
+            <Conflict list="client" state={state} onPick={edit.pick} />
+            {isUnnamed(state) ? (
+              <Empty
+                title={t("devices.unnamed")}
+                description={writer ? undefined : t("devices.unnamedViewer")}
+                action={writer ? addDevice : undefined}
+              />
+            ) : (
+              <>
+                {writer ? <div className="flex justify-end">{addDevice}</div> : null}
+                <DeviceTable rows={rows} actions={actions} />
+              </>
+            )}
+          </TabsContent>
+          <TabsContent value="groups" className={PANEL}>
+            <Conflict list="group" state={state} onPick={edit.pick} />
+            {writer ? (
+              <div className="flex justify-end">
+                <Button size="sm" onClick={() => setDialog({ list: "group", key: "new" })}>
+                  {t("devices.addGroup")}
+                </Button>
+              </div>
+            ) : null}
+            <GroupTable rows={groupRows(state, policy)} actions={writer ? groupActions : undefined} />
+          </TabsContent>
+        </Tabs>
       </>
     )
   }
@@ -334,21 +450,9 @@ export function Devices() {
           <h1 className="text-2xl font-semibold">{t("devices.title")}</h1>
           <p className="text-muted-foreground max-w-prose text-sm">{t("devices.intro")}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading || edit.saving} onClick={readAgain}>
-            {t("devices.readAgain")}
-          </Button>
-          {writer && state.loaded ? (
-            <Button variant="outline" size="sm" onClick={() => setDialog({ list: "group", key: "new" })}>
-              {t("devices.addGroup")}
-            </Button>
-          ) : null}
-          {writer && state.loaded ? (
-            <Button size="sm" onClick={() => setDialog({ list: "client", key: "new" })}>
-              {t("devices.addDevice")}
-            </Button>
-          ) : null}
-        </div>
+        <Button variant="outline" size="sm" disabled={reading || edit.saving} onClick={readAgain}>
+          {t("devices.readAgain")}
+        </Button>
       </div>
       {body}
       {writer && edit.count > 0 ? (
@@ -372,13 +476,23 @@ export function Devices() {
               check={edit.check}
               onOpen={() => void edit.runCheck()}
               onClose={() => {
-                // A refusal of the check that names an entry goes to its row.
-                afterReview.current = edit.closeCheck()
+                // A refusal of the check or of the save that names an entry
+                // opens the tab of its row.
+                afterReview.current = edit.closeCheck() ?? state.refusal?.key ?? null
               }}
               finalFocus={() => {
                 const key = afterReview.current
                 afterReview.current = null
-                return key === null ? true : (control(refusedRowId(state, key), "menu") ?? true)
+                const tab = key === null ? null : tabOfKey(state, key)
+                if (key === null || tab === null) return true
+                // A row that shows takes the focus at once, or the save bar
+                // keeps it where the row has no control.
+                const id = tab === "groups" ? refusedRowId(state, key) : key
+                if (tab === view.tab && document.querySelector(`[data-key="${id}"]`) !== null) {
+                  return rowFocus(id) ?? true
+                }
+                show(key)
+                return false
               }}
               onSave={() =>
                 edit.save((revision) => ({

@@ -9,6 +9,7 @@ import { test } from "node:test"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import { deviceInputs, deviceOf, groupInputs, groupOf, MODES } from "../../../features/devices/entries.ts"
 import { DEVICE_LISTS, deviceRows, groupRows } from "../../../features/devices/view.ts"
+import { DEVICE_TABS } from "../../../features/devices/tabs.ts"
 import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import { addEntry, editEntry, initialLists, removeEntry, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { listsOfRead } from "../../../lib/drafts/lists-read.ts"
@@ -226,9 +227,16 @@ test("the page and the tables use the keys of the screen", () => {
     "devices.patternNames",
     "devices.builtIn",
     "devices.builtInLine",
+    "devices.tabs",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the devices page does not use ${key}`)
   }
+})
+
+// tabs.ts gives the label of each tab.
+test("each tab has a text", () => {
+  assert.equal(DEVICE_TABS.length, 2)
+  for (const tab of DEVICE_TABS) assert.equal(typeof english(tab.label), "string", tab.label)
 })
 
 // The page keeps the draft of clients.toml, with the edits of a device and of

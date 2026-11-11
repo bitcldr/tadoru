@@ -121,7 +121,11 @@ export function DeviceTable({ rows, actions }: { rows: DeviceRow[]; actions?: (r
           const refused = device.kind === "named" ? device.refused : null
           const mark = device.kind === "named" ? device.mark : null
           return (
-            <tbody key={row.id} className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}>
+            <tbody
+              key={row.id}
+              data-key={row.id}
+              className={`border-b border-l-2 last:border-b-0 ${markClass(mark, refused !== null)}`}
+            >
               <tr className="align-top">
                 {row.getAllCells().map((cell) => (
                   <td
@@ -370,6 +374,7 @@ export function GroupTable({ rows, actions }: { rows: GroupRow[]; actions?: (row
           return (
             <tbody
               key={row.id}
+              data-key={row.id}
               className={`border-b border-l-2 last:border-b-0 max-md:relative max-md:block ${markClass(mark, refused !== null)}`}
             >
               <tr

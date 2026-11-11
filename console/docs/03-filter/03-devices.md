@@ -62,8 +62,12 @@ name a new device or to change a group, the user had to edit that file on the se
 
 ```
 +------------------------------------------------------------------------------------+
-| Devices                                 [Read again] [Add a group] [Add a device]  |
+| Devices                                                               [Read again] |
 | The devices that the server names, and the policy of each group.                   |
+|                                                                                    |
+| [ Devices 128 (pencil) | Groups 4 ]                                                |
+|                                                                                    |
+|                                                                    [Add a device]  |
 +------------------------------------------------------------------------------------+
 | Device               Group     Picked by                                           |
 | kids-tablet   (new)  kids      192.168.1.20                                  [...] |
@@ -71,16 +75,51 @@ name a new device or to change a group, the user had to edit that file on the se
 | iot                  default   Arrived on 10.0.5.53                          [...] |
 | Every other device   default                                                       |
 +------------------------------------------------------------------------------------+
+| 1 change                                             [Discard]  [Review and save]  |
++------------------------------------------------------------------------------------+
+
+The tab "Groups":
+
+| [ Devices 128 (pencil) | Groups 4 ]                                                |
+|                                                                     [Add a group]  |
++------------------------------------------------------------------------------------+
 | Group     Devices  Blocking  Lists        Own rules             Answer             |
 | default   3        On        All lists    None                  Default      [...] |
 | kids      1        On        hagezi-pro   2 blocked, 1 allowed  NXDOMAIN     [...] |
 |           Also: Tests the names inside an answer. Blocks Private Relay.            |
 +------------------------------------------------------------------------------------+
-| 1 change                                             [Discard]  [Review and save]  |
-+------------------------------------------------------------------------------------+
 ```
 
-The design stays small, so a change after the review is cheap.
+The design stays small, so a change after the review is cheap. The two tables are two tabs, so a
+long list of devices does not push the groups out of sight (decision 487).
+
+### The tabs
+
+- The tabs "Devices" and "Groups" sit under the header, in that order, with `PageTab` of
+  `components/shell/page-tab.tsx`, as on the Rules page. `DEVICE_TABS` of `features/devices/tabs.ts`
+  lists them. Each tab shows its count in gray tabular figures (`tabCounts`): the devices of the
+  draft, and the rows of the groups table, the built-in `default` too. A removed entry does not
+  count, because the save takes it out, and "Every other device" is not one device.
+- The page keeps one draft, one save bar and one review for both tabs. A tab with a change, a
+  conflict or a refusal shows the mark of `TabMarkIcon` of `components/forms/tab-mark.tsx`, as the
+  tabs of the settings pages and of the Rules page do (ADR-024.5), with the words "Has changes",
+  "Has a conflict" or "Has an error" for a screen reader. `deviceTabMarks` gives one mark a tab:
+  the refusal of an entry of its list first, then a list that waits for a pick, then a change.
+- The route reads `tab` of the query string as text (`devicesSearch`, the `validateSearch` of the
+  route). `viewOf` turns it into the view: a value that the page does not know gives the tab
+  "Devices". `devicesHref` leaves the default out of the address.
+- A click on a tab replaces the address, as the tabs of ADR-024.7 do. So Back leaves the page, and
+  a link and a reload keep the tab. `tab` is a view key of the leave guard (`lib/leave-guard.ts`),
+  so a move between the tabs does not ask "Leave this page?".
+- The tab "Devices" holds "Add a device" on the right, for an operator and an admin, then the
+  devices table. The tab "Groups" holds "Add a group" on the right, then the groups table.
+- A refusal above the tabs, the problem of a failed read and the save bar belong to both tabs. The
+  line of a conflict shows at the top of the tab of its list.
+- A refusal that names an entry opens the tab of that entry when the review closes with "Back"
+  (`tabOfKey`), also the refusal of a save. The focus then moves to the menu button of the row, or
+  its "Undo", once the row is drawn. A row with neither, such as a row of a viewer, gives the focus
+  to its first link, and else to the open tab. Where the row already shows on the open tab, the
+  focus goes to it at once, and a row with no control leaves the focus on "Review and save".
 
 ### The draft
 
@@ -329,7 +368,7 @@ draft in the order of the file. Each text is a `Phrase`.
 - A refusal that names an entry marks its row with the words of the server, and an error mark at
   its left edge. In the review, it marks the line of that entry, and "Back" moves the focus to the
   menu button of its row.
-- Every other refusal shows above the devices table with the words of the server, and with the
+- Every other refusal shows above the tabs with the words of the server, and with the
   lines "File" and "Setting" (`RefusalLines`). That covers the list alone, such as `client` or
   `group`, and a member alone, such as `name` or `subnets`. The `detail` then names the entry.
   Most refusals of a device are of this kind today. The row "The place of an entry, such as
@@ -337,8 +376,8 @@ draft in the order of the file. Each text is a `Phrase`.
   refusal whose `file` is `blocking.toml`, such as `regex[0].groups`, adds a link to the Rules page.
 - A 409 `stale-revision` reads the file again and keeps the edits. A list with no edit takes the
   new read at once. A list with edits waits for a pick, with "Keep your list" and "Take the list of
-  revision N" above its table (ADR-042, ADR-043). The review shows the line of a stale check.
-- A 413 `body-too-large` shows the words of the server above the devices table.
+  revision N" at the top of its tab (ADR-042, ADR-043). The review shows the line of a stale check.
+- A 413 `body-too-large` shows the words of the server above the tabs.
 - After `saved`, the page reads `GET /api/clients` again, and the draft starts from the new read.
 
 ### The states of the page
@@ -346,13 +385,13 @@ draft in the order of the file. Each text is a `Phrase`.
 - The page reads on open and on "Read again". It does not poll, because ADR-009 names only the
   overview and the query log.
 - Loading: gray rows. An error: the words of the server and "Try again".
-- If the draft holds no device, `isUnnamed(draft)` is true. In place of the devices table, the
-  page shows "No devices are named yet." For an operator, "Add a device" stays in the header. For a
-  viewer, a second line says "An operator or an admin can name them on this page." The groups
-  table still shows.
-- A viewer sees "Read again" and the two tables, with the links of the addresses, and no add
-  button and no save bar (ADR-007). The menu of a device holds "Search lists for this device"
-  alone, because the item writes nothing.
+- If the draft holds no device, `isUnnamed(draft)` is true. In place of the devices table, the tab
+  "Devices" shows "No devices are named yet." For an operator, "Add a device" is under the line.
+  For a viewer, a second line says "An operator or an admin can name them on this page." The tab
+  "Groups" still shows the groups table.
+- A viewer sees "Read again" and the two tabs, with the links of the addresses, and no add button
+  and no save bar (ADR-007). The menu of a device holds "Search lists for this device" alone,
+  because the item writes nothing.
 
 ### Words on the screen
 
@@ -370,6 +409,7 @@ draft in the order of the file. Each text is a `Phrase`.
 | `devices.undo`               | Undo                                                                                                               |
 | `devices.rowActions`         | Actions of {{name}}                                                                                                |
 | `devices.searchLists`        | Search lists for this device                                                                                       |
+| `devices.tabs`               | Devices and groups                                                                                                 |
 | `devices.mark.new`           | new                                                                                                                |
 | `devices.mark.changed`       | changed                                                                                                            |
 | `devices.mark.removed`       | removed                                                                                                            |
@@ -550,6 +590,11 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
       an example each: an address that the router reserves, a guest network with its own listening
       address, and an allowed name that wins over a list (the maintainer, 2026-11-06, decision
       241).
+- [x] 9a. Put the devices and the groups in two tabs, "Devices" first, each with its count and the
+      mark of a change, a conflict or a refusal, and the tab in `?tab=`. Keep one draft, one save
+      bar and one review. A refusal opens the tab of its row when the review closes, also the
+      refusal of a save. Pure rules in `features/devices/tabs.ts`, with tests. Update
+      `manual/devices.md` (the maintainer, 2026-11-10, decision 487).
 
 ## Testing
 
@@ -568,7 +613,12 @@ The maintainer chose these on 2026-11-04, each as the design proposed.
 - `tests/lib/drafts/problems.test.ts`: a place of `client` and of `group`, a group by its name, a
   member alone and a list alone, for `clients.toml`. A refusal of `blocking.toml` still marks no
   entry of `clients.toml`.
-- `tests/features/devices/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/devices/tabs.test.ts`: the default tab, the tab of the address, and the default
+  for a value that the page does not know. `devicesHref` leaves the default out. The counts leave
+  out removed entries and every other device. The mark of each tab: none, a change on one tab or on
+  both, a refusal over a change, a conflict.
+- `tests/features/devices/words.test.ts`: holds `common.json` to the table above, and the keys of
+  the page and the labels of the tabs to their texts.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and the page of a viewer.
 - By hand, against a scratch server with `pnpm serve:csp`: add a device and a group in one save,
