@@ -83,6 +83,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "record_expiry"
+path = "fuzz_targets/record_expiry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "edit_line"
 path = "fuzz_targets/edit_line.rs"
 test = false

@@ -23,15 +23,15 @@ use crate::{
 /// less the length and its check. Review chose the limit of the format over a smaller one
 /// (A4P-002). The tests give a smaller limit, which no zone of this build reaches (A4N-007).
 #[derive(Debug, Clone, Copy)]
-struct Limits {
+pub(crate) struct Limits {
     records: usize,
     octets: u64,
     format_records: u64,
     format_length: u64,
 }
 
-/// The bounds of every sweep.
-const LIMITS: Limits = Limits {
+/// The bounds of every sweep, of aging and of expiry.
+pub(crate) const LIMITS: Limits = Limits {
     records: 1_000,
     octets: 1 << 20,
     format_records: 4_294_967_295,
@@ -41,7 +41,7 @@ const LIMITS: Limits = Limits {
 /// What a frame of the journal holds past its records: the length and its check, the kind, the
 /// sequence, the two serials, the time, the command, the two counts and the checksum
 /// (`journal::Transaction::write`).
-const FRAME_FIXED: u64 = 4 + 4 + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
+pub(crate) const FRAME_FIXED: u64 = 4 + 4 + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
 
 /// What one sweep of a zone does ([`Zone::expire`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +51,8 @@ pub struct Sweep {
     pub kept: Kept,
 }
 
-/// The change of a sweep, or why it has none.
+/// The change of a sweep, of aging ([`Zone::expire`]) or of expiry ([`Zone::remove_expired`]), or
+/// why it has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SweepOutcome {
     /// No stale record that the sweep can remove.
@@ -80,7 +81,8 @@ pub struct Kept {
     pub left: usize,
 }
 
-/// A zone that no sweep takes. The scheduler passes over each of these too (ADR-156 point 14).
+/// A zone that no sweep takes, of aging or of expiry. The scheduler passes over each of these too
+/// (ADR-156 point 14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotSwept {
     #[error("this server makes the zone itself, and it takes no sweep")]
@@ -97,6 +99,11 @@ pub enum NotSwept {
     /// alone (A4N-002).
     #[error("the change of the sweep does not replay onto the zone, a defect of this build")]
     Unreplayable,
+    /// The zone does not turn its expiry times on (`record_expiry`), so no record of it goes at
+    /// its expiry time, whatever a replay left it (ADR-334 point 2). Only
+    /// [`Zone::remove_expired`] gives it.
+    #[error("the zone does not turn its expiry times on")]
+    ExpiryOff,
 }
 
 #[cfg(test)]
@@ -158,7 +165,7 @@ pub(crate) struct Stale {
 
 /// The octets of `record` in a frame of the journal, as its wire form with every name written out,
 /// or `None` where it has no wire form.
-fn record_octets(record: &Record<'_>) -> Option<u64> {
+pub(crate) fn record_octets(record: &Record<'_>) -> Option<u64> {
     let mut out = Vec::new();
     record.write(&mut out).ok()?;
     u64::try_from(out.len()).ok()
@@ -185,10 +192,10 @@ impl Limits {
 /// given, the records of the groups that the format cannot hold even alone (`Kept::bound`), and
 /// the records of the groups that wait for a later sweep (`Kept::left`).
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Selection {
-    taken: Vec<usize>,
-    bound: usize,
-    left: usize,
+pub(crate) struct Selection {
+    pub(crate) taken: Vec<usize>,
+    pub(crate) bound: usize,
+    pub(crate) left: usize,
 }
 
 /// The selection of one sweep from `groups`, each its count of records and their octets in the
@@ -197,7 +204,7 @@ struct Selection {
 /// check comes before the bound, so such a group never stops the groups after it (A4C-005). The
 /// groups go whole while the bound holds. The first that does not fit waits, with every group
 /// after it, but where it is the first group taken it goes alone, in a sweep of its own.
-fn select(groups: &[(usize, u64)], base: u64, limits: Limits) -> Selection {
+pub(crate) fn select(groups: &[(usize, u64)], base: u64, limits: Limits) -> Selection {
     let mut selection = Selection::default();
     let (mut records, mut octets, mut done) = (0usize, base, false);
     for (at, &(count, size)) in groups.iter().enumerate() {
