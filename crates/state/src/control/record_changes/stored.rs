@@ -806,7 +806,7 @@ mod tests {
             unknown | status | 503 | a status that its result
             failed | status | 503 | a status that a refusal
             unchanged | version | B15 | a version that is not 16
-            unchanged | outcomes | x'0a' | an outcome that no line has
+            unchanged | outcomes | x'0e' | an outcome that no line has
             unchanged | outcomes | B1001 | a column past its bound
             unchanged | serial | 4294967296 | a serial past its range
             unchanged | body | B16385 | a column past its bound

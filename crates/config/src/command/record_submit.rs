@@ -1390,7 +1390,7 @@ fn refusal_of_edit(
                     let kept = edit.text(line).and_then(|text| {
                         let index = u16::try_from(line.index()).ok()?;
                         let excerpt = state::Excerpt::new(&text)?;
-                        state::RefusedLine::new(record_list(line.list())?, index, excerpt)
+                        state::RefusedLine::new(record_list(line.list()), index, excerpt)
                     });
                     let Some(kept) = kept else {
                         return Err(RecordChangeAnswer::Internal {
@@ -1430,17 +1430,16 @@ fn refusal_of_edit(
     }
 }
 
-/// The list of a line as the row names it, or `None` for a list that no row keeps yet: the route
-/// takes `replace` and `notes` from task 14 of `11-console-parity/01-zone-editing.md`, after the store keeps
-/// it (task 13), so a line of it here is a defect.
-fn record_list(list: zone::EditList) -> Option<state::RecordList> {
+/// The list of a line as the row names it: each of the seven lists of a request.
+fn record_list(list: zone::EditList) -> state::RecordList {
     match list {
-        zone::EditList::Add => Some(state::RecordList::Add),
-        zone::EditList::Remove => Some(state::RecordList::Remove),
-        zone::EditList::TurnOff => Some(state::RecordList::TurnOff),
-        zone::EditList::TurnOn => Some(state::RecordList::TurnOn),
-        zone::EditList::SetTtl => Some(state::RecordList::SetTtl),
-        zone::EditList::Replace | zone::EditList::Notes => None,
+        zone::EditList::Add => state::RecordList::Add,
+        zone::EditList::Remove => state::RecordList::Remove,
+        zone::EditList::TurnOff => state::RecordList::TurnOff,
+        zone::EditList::TurnOn => state::RecordList::TurnOn,
+        zone::EditList::SetTtl => state::RecordList::SetTtl,
+        zone::EditList::Replace => state::RecordList::Replace,
+        zone::EditList::Notes => state::RecordList::Notes,
     }
 }
 
@@ -1452,20 +1451,13 @@ fn record_outcomes(
     serial: u32,
 ) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
     let count = lines.len();
-    let lines: Option<Vec<state::RecordOutcome>> = lines
+    let lines: Vec<state::RecordOutcome> = lines
         .iter()
-        .map(|(list, outcome)| {
-            Some(state::RecordOutcome {
-                list: record_list(*list)?,
-                acted: *outcome == zone::Outcome::Acted,
-            })
+        .map(|(list, outcome)| state::RecordOutcome {
+            list: record_list(*list),
+            acted: *outcome == zone::Outcome::Acted,
         })
         .collect();
-    let internal = || RecordChangeAnswer::Internal {
-        rule: "internal",
-        detail: format!("the change has outcomes of {count} lines, which no row keeps"),
-    };
-    let lines = lines.ok_or_else(internal)?;
     state::RecordOutcomes::new(lines, serial).ok_or_else(|| RecordChangeAnswer::Internal {
         rule: "internal",
         detail: format!("the change has outcomes of {count} lines, which no row keeps"),
@@ -3468,6 +3460,119 @@ pub(super) mod tests {
             (422, String::from("last-apex-ns"))
         );
         assert!(value.get("list").is_none(), "{value}");
+    }
+
+    /// The lines of `one` of an add, with a note of `gone.example.test.`, which the zone does not
+    /// hold, and a replace of the set of `x.example.org.`, which is outside the zone: the lists of
+    /// task 14.
+    fn with_notes(note: bool, replace: bool) -> zone::Lists {
+        let mut lists = one(zone::EditList::Add, "new.example.test.", 9);
+        if note {
+            lists.notes.push(zone::Note {
+                item: zone::Item::new(
+                    Name::from_text("gone.example.test.").unwrap(),
+                    RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+                ),
+                comment: zone::NoteField::Set(String::from("a secret comment")),
+                expires_at: zone::NoteField::Keep,
+            });
+        }
+        if replace {
+            lists.replace.push(zone::Replace {
+                owner: Name::from_text("x.example.org.").unwrap(),
+                rtype: dns_proto::RecordType::A,
+            });
+        }
+        lists
+    }
+
+    /// A key of a change of `v3` used again by the same lines with a note, of `v4`, is
+    /// `key-reused`, and so is the other way, while a repeat of the same lines gets the stored
+    /// answer (task 14).
+    #[test]
+    fn a_key_is_reused_across_the_two_fingerprints() {
+        let (_dir, manager, _live) = serving();
+        for (key, first, then) in [("k1", false, true), ("k2", true, false)] {
+            // The same add of a record of its own, and a note of it where `note`, which lands.
+            let lists = |note: bool| {
+                let owner = format!("{key}.example.test.");
+                let mut lists = one(zone::EditList::Add, &owner, 9);
+                if note {
+                    lists.notes.push(zone::Note {
+                        item: zone::Item::new(
+                            Name::from_text(&owner).unwrap(),
+                            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 9)),
+                        ),
+                        comment: zone::NoteField::Set(String::from("new")),
+                        expires_at: zone::NoteField::Keep,
+                    });
+                }
+                lists
+            };
+            let landed = stored(answer(
+                &manager,
+                &submission_of("example-test", key, None, "op", lists(first)),
+                100,
+            ));
+            assert_eq!(
+                landed.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&landed.body)
+            );
+            // A repeat of the same lines gets the stored bytes and the ETag (review RL14-A-006).
+            let repeat = stored(answer(
+                &manager,
+                &submission_of("example-test", key, None, "op", lists(first)),
+                105,
+            ));
+            assert_eq!(repeat, landed, "{key}");
+            assert!(landed.etag.is_some(), "{key}");
+            let other = answer(
+                &manager,
+                &submission_of("example-test", key, None, "op", lists(then)),
+                110,
+            );
+            assert!(
+                matches!(other, RecordChangeAnswer::KeyReused { .. }),
+                "{key}: {other:?}"
+            );
+        }
+    }
+
+    /// A refusal of the zone at a note and at a replace item is stored with the list, the index
+    /// and the excerpt of that line, which quotes no comment, and a repeat gets the same bytes
+    /// (task 14).
+    #[test]
+    fn a_refusal_at_a_note_or_a_replace_item_is_stored_with_its_line() {
+        let (_dir, manager, _live) = serving();
+        for (key, lists, rule, list, excerpt) in [
+            (
+                "k1",
+                with_notes(true, false),
+                "absent",
+                "notes",
+                "gone.example.test. IN A 192.0.2.7 comment=set expires_at=keep",
+            ),
+            (
+                "k2",
+                with_notes(false, true),
+                "outside-zone",
+                "replace",
+                "x.example.org. A",
+            ),
+        ] {
+            let sent = submission_of("example-test", key, None, "op", lists);
+            let first = stored(answer(&manager, &sent, 100));
+            let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
+            assert_eq!((first.status, rule_of(&first)), (422, String::from(rule)));
+            assert_eq!(value["list"], list);
+            assert_eq!(value["index"], 0);
+            assert_eq!(value["excerpt"], excerpt);
+            assert!(!String::from_utf8_lossy(&first.body).contains("secret"));
+            let again = stored(answer(&manager, &sent, 120));
+            assert_eq!((again.status, again.body), (422, first.body));
+        }
     }
 
     /// A refused line of 16 KiB with a character of two octets across octet 200 is a stored `422`,

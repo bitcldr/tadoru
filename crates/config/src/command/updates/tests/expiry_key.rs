@@ -1,7 +1,8 @@
 //! The key `record_expiry` judged at the head of its zone, the files with the journal replayed
 //! (ADR-334 point 2, task 10 of `11-console-parity/01-zone-editing.md`, reviews ZE-A-001 and
-//! ZE-A-002). No writer of this build writes a note through the API yet, so the tests write a frame
-//! of notes alone into the journal by hand with `Transaction::change`, as `notes_chains` does.
+//! ZE-A-002). Most tests write a frame of notes alone into the journal by hand with
+//! `Transaction::change`, as `notes_chains` does. The tests of task 14 at the end write their notes
+//! through the change of records of config.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{checkpointed_text, files, frames_of, host};
@@ -846,4 +847,224 @@ fn the_room_of_a_turn_of_the_key_with_no_bound_kept_leaves_the_zone_out_of_the_f
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(serves(&live, "x"), "the journal still replays");
     assert!(served(&live).record_expiry());
+}
+
+/// The note of `www` at 60 through the change of records of config, under the key `key`, with
+/// `expires_at`, and the comment kept (task 14).
+fn www_note(
+    key: &str,
+    expires_at: zone::NoteField<u64>,
+) -> crate::command::record_change::RecordSubmission {
+    let www = host("www", 80, 60);
+    let lists = zone::Lists {
+        notes: vec![zone::Note {
+            item: zone::Item::new(www.name, www.rdata),
+            comment: zone::NoteField::Keep,
+            expires_at,
+        }],
+        ..zone::Lists::default()
+    };
+    crate::command::record_submit::tests::submission_of("example-test", key, None, "op", lists)
+}
+
+/// The change of records `sent` at `now`, which lands with the status 200.
+fn landed(
+    manager: &ConfigManager,
+    sent: &crate::command::record_change::RecordSubmission,
+    now: i64,
+) {
+    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+        crate::command::record_submit::RecordChangeOutcome::Answered(
+            crate::command::record_submit::RecordChangeAnswer::Stored(stored),
+        ) => assert_eq!(
+            stored.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&stored.body)
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A zone with the key on from its first revision, with `www` at 60 and `web` at 300.
+fn keyed_zone() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = serving_manager();
+    generation(
+        &manager,
+        "add-zone",
+        Payload::Batch(vec![
+            files("zone.toml", &static_meta(true)),
+            files(
+                "records.zone",
+                &format!("{ZONE_RECORDS}www 60 IN A 192.0.2.80\nweb IN A 192.0.2.81\n"),
+            ),
+        ]),
+        100,
+    );
+    (dir, manager, live)
+}
+
+/// A note of the route that gives `www` an expiry time lands, and then the `PATCH` that turns the
+/// key off is refused with `expiry-held` and the setting `record_expiry`, and the zone keeps the
+/// key and the time (task 14). The control: the same with no note, and the key turns off.
+#[test]
+fn a_note_of_the_route_holds_the_key_on() {
+    let (_dir, manager, live) = keyed_zone();
+    landed(
+        &manager,
+        &www_note("k1", zone::NoteField::Set(1_900_000_000)),
+        NOW,
+    );
+    assert_eq!(www_in(&live).0, Some(1_900_000_000));
+    let refused = refusal(
+        manager.submit(turn("off", "false"), NOW),
+        Some(Rule::ExpiryHeld),
+    );
+    assert!(refused.contains("still holds an expiry time"), "{refused}");
+    assert!(served(&live).record_expiry(), "the refusal changes nothing");
+    assert_eq!(www_in(&live).0, Some(1_900_000_000));
+
+    let (_dir, manager, live) = keyed_zone();
+    manager.submit(turn("off", "false"), NOW).unwrap();
+    assert!(!served(&live).record_expiry());
+}
+
+/// A note sets a time, a note clears it, the key turns off, and on again after the old time has
+/// passed: each is taken, and the sweep of the zone at a time past the old one removes nothing,
+/// because `www` has no time left. The control: the same with no clear, where the key cannot turn
+/// off, and the sweep at that time removes `www` (review RL14-P-006).
+#[test]
+fn a_cleared_time_lets_the_key_turn_off_and_on_and_nothing_goes() {
+    let past = 1_850_000_000;
+    let late = NOW + 1_000_000_000;
+    let (_dir, manager, live) = keyed_zone();
+    landed(&manager, &www_note("k1", zone::NoteField::Set(past)), NOW);
+    landed(&manager, &www_note("k2", zone::NoteField::Clear), NOW);
+    assert_eq!(www_in(&live).0, None);
+    manager.submit(turn("off", "false"), NOW).unwrap();
+    assert!(!served(&live).record_expiry());
+    manager.submit(turn("on", "true"), late).unwrap();
+    assert!(served(&live).record_expiry());
+    let zone = served(&live);
+    let limit = zone::Expiry::new(u64::try_from(late).unwrap()).unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(u64::try_from(late).unwrap());
+    let swept = zone
+        .remove_expired(limit, zone::SerialScheme::Increment, at)
+        .unwrap();
+    assert!(
+        matches!(swept.outcome, zone::SweepOutcome::Nothing),
+        "nothing is due: {:?}",
+        swept.outcome
+    );
+    assert!(zone.holds().any(|record| *record == host("www", 80, 60)));
+
+    // The control: the time stays, so the key stays on, and the sweep past it takes `www`.
+    let (_dir, manager, live) = keyed_zone();
+    landed(&manager, &www_note("k1", zone::NoteField::Set(past)), NOW);
+    refusal(
+        manager.submit(turn("off", "false"), NOW),
+        Some(Rule::ExpiryHeld),
+    );
+    let zone = served(&live);
+    let swept = zone
+        .remove_expired(limit, zone::SerialScheme::Increment, at)
+        .unwrap();
+    let zone::SweepOutcome::Removes { zone: after, .. } = swept.outcome else {
+        panic!("the sweep takes www: {:?}", swept.outcome);
+    };
+    assert!(!after.holds().any(|record| *record == host("www", 80, 60)));
+    assert!(after.holds().any(|record| *record == host("web", 81, 300)));
+}
+
+/// The answer of `sent` at `now`, as the row keeps it.
+fn stored_of(
+    manager: &ConfigManager,
+    sent: &crate::command::record_change::RecordSubmission,
+    now: i64,
+) -> crate::command::record_answer::Stored {
+    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+        crate::command::record_submit::RecordChangeOutcome::Answered(
+            crate::command::record_submit::RecordChangeAnswer::Stored(stored),
+        ) => stored,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A note that sets a time at or before the time read under the lock is the stored `422`
+/// `expiry-time`, with the title written out, its list `notes`, its index and its excerpt, which
+/// quotes no comment, and a repeat of the key gets the same bytes (review RL14-P-005). The
+/// control: a time one second later lands.
+#[test]
+fn a_note_with_a_time_that_has_passed_is_a_stored_expiry_time() {
+    let (_dir, manager, live) = keyed_zone();
+    let sent = www_note("k1", zone::NoteField::Set(1_800_000_000));
+    let first = stored_of(&manager, &sent, NOW);
+    let command = String::from_utf8_lossy(&first.body)
+        .split("\"command\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_owned();
+    assert_eq!(first.status, 422);
+    assert_eq!(
+        String::from_utf8(first.body.clone()).unwrap(),
+        format!(
+            "{{\"type\":\"/problems/expiry-time\",\"title\":\"The expiry time is outside the \
+             allowed range\",\"status\":422,\"detail\":\"the expiry time is not after the time \
+             of the change\",\"rule\":\"expiry-time\",\"command\":\"{command}\",\
+             \"list\":\"notes\",\"index\":0,\"excerpt\":\"www.example.test. IN A 192.0.2.80 \
+             comment=keep expires_at=1800000000\"}}"
+        )
+    );
+    let again = stored_of(&manager, &sent, NOW + 10);
+    assert_eq!((again.status, again.body), (422, first.body));
+    landed(
+        &manager,
+        &www_note("k2", zone::NoteField::Set(1_800_000_001)),
+        NOW,
+    );
+    assert_eq!(www_in(&live).0, Some(1_800_000_001));
+}
+
+/// A note that gives the one NS record of the apex an expiry time is the stored `apex-ns-expiry`,
+/// with the list `notes` and the index of that note (task 14).
+#[test]
+fn a_note_that_times_every_apex_ns_is_apex_ns_expiry() {
+    let (_dir, manager, live) = keyed_zone();
+    let ns = dns_proto::Record::new(
+        dns_proto::Name::from_text("example.test.").unwrap(),
+        dns_proto::Class::IN,
+        dns_proto::Ttl::new(300).unwrap(),
+        dns_proto::RData::Ns(dns_proto::Name::from_text("ns.example.test.").unwrap()),
+    );
+    let www = host("www", 80, 60);
+    let lists = zone::Lists {
+        notes: vec![
+            zone::Note {
+                item: zone::Item::new(www.name, www.rdata),
+                comment: zone::NoteField::Set(String::from("the web")),
+                expires_at: zone::NoteField::Keep,
+            },
+            zone::Note {
+                item: zone::Item::new(ns.name, ns.rdata),
+                comment: zone::NoteField::Keep,
+                expires_at: zone::NoteField::Set(1_900_000_000),
+            },
+        ],
+        ..zone::Lists::default()
+    };
+    let sent = crate::command::record_submit::tests::submission_of(
+        "example-test",
+        "k1",
+        None,
+        "op",
+        lists,
+    );
+    let refused = stored_of(&manager, &sent, NOW);
+    let value: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(refused.status, 422);
+    assert_eq!(value["rule"], "apex-ns-expiry");
+    assert_eq!(value["list"], "notes");
+    assert_eq!(value["index"], 1);
+    assert_eq!(www_in(&live).1, None, "nothing of the change lands");
 }

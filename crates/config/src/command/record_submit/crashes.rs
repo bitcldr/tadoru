@@ -768,3 +768,95 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
         );
     }
 }
+
+/// A change of a note alone that a panic stops right after its append is applied at the next
+/// start: the zone keeps its serial, as a frame of notes alone does, it serves the comment of the
+/// note, the row keeps one outcome of the list `notes` (the octet 13), and a repeat of the key gets
+/// the body that the start built from the row, written out here (task 14, review RL14-P-006).
+#[test]
+fn a_note_alone_stopped_after_its_append_lands_at_the_next_start() {
+    let (dir, manager, live) = served();
+    let a = dns_proto::Record::new(
+        dns_proto::Name::from_text("a.example.test.").unwrap(),
+        dns_proto::Class::IN,
+        dns_proto::Ttl::new(300).unwrap(),
+        dns_proto::RData::A([192, 0, 2, 1].into()),
+    );
+    let zone_of = |live: &Live| {
+        live.load()
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &id())
+            .unwrap()
+            .clone()
+    };
+    let serial = zone_of(&live).soa().serial;
+    let lists = zone::Lists {
+        notes: vec![zone::Note {
+            item: zone::Item::new(a.name.clone(), a.rdata.clone()),
+            comment: zone::NoteField::Set(String::from("the a")),
+            expires_at: zone::NoteField::Keep,
+        }],
+        ..zone::Lists::default()
+    };
+    let sent = super::tests::submission_of("example-test", "k1", None, "op", lists);
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Append)));
+    let answered = answer(&manager, &sent, 200);
+    assert!(
+        matches!(
+            &answered,
+            RecordChangeAnswer::Internal {
+                rule: "internal",
+                ..
+            }
+        ),
+        "{answered:?}"
+    );
+    drop(manager);
+    let (manager, live, replayed, _) = restarted_recovered(&dir);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+    let zone = zone_of(&live);
+    assert_eq!(zone.soa().serial, serial, "a note alone keeps the serial");
+    assert_eq!(
+        zone.comment_of(&a).map(zone::RecordComment::as_str),
+        Some("the a")
+    );
+    let row = row_of(&manager, &sent).expect("the row");
+    let state::RecordResult::Settled {
+        settled:
+            state::RecordSettled::Applied {
+                outcomes,
+                version: Some(version),
+                ..
+            },
+        ..
+    } = row.result()
+    else {
+        panic!("{:?}", row.result());
+    };
+    assert_eq!(
+        outcomes.lines(),
+        [state::RecordOutcome {
+            list: state::RecordList::Notes,
+            acted: true
+        }]
+    );
+    assert_eq!(outcomes.serial(), serial);
+    let version: String = version
+        .octets()
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect();
+    let RecordChangeAnswer::Stored(stored) = answer(&manager, &sent, 300) else {
+        panic!("a stored answer");
+    };
+    assert_eq!(
+        String::from_utf8(stored.body).unwrap(),
+        format!(
+            "{{\"command\":\"{}\",\"result\":\"applied\",\"version\":\"{version}\",\
+             \"serial\":{serial},\"outcomes\":{{\"add\":[],\"remove\":[],\"turn_off\":[],\
+             \"turn_on\":[],\"set_ttl\":[],\"notes\":[\"applied\"]}}}}",
+            row.command().as_str()
+        )
+    );
+}
