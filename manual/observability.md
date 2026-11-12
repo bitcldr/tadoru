@@ -698,7 +698,7 @@ sum over the lists can count rules that no longer serve. The health line says wh
 | `dns_journal_transactions`        | gauge   | `zone`   | Transactions of the journal of each zone past its base: what the next start replays, and what the limits of a checkpoint count. `zone` is the zone id, the name of its directory under `zones/` |
 | `dns_record_changes_pruned_total` | counter | `kind`   | Rows that the prunes of the record changes deleted: `window` for keys past their 24 hours, `audit` for commands of the audit past their age or its bound |
 | `dns_record_changes_prune_failures_total` | counter | `kind` | Batches of those prunes that failed before they committed, so they deleted nothing: `window` or `audit` |
-| `dns_ledger_rows_pruned_total`    | counter |          | Finished commands of the ledger that its prune deleted: dynamic updates, ACME records and sweeps of aging that made no revision, more than 7 days and 1 hour after a batch stamped them |
+| `dns_ledger_rows_pruned_total`    | counter |          | Finished commands of the ledger that its prune deleted: dynamic updates, ACME records, sweeps of aging, serial witness moves and expiry sweeps that made no revision, more than 7 days and 1 hour after a batch stamped them |
 | `dns_ledger_rows_stamped_total`   | counter |          | Finished commands of the ledger that a batch stamped, which starts their 7 days and 1 hour |
 | `dns_ledger_rows_capped_total`    | counter |          | Stamps that an earlier run of the server left ahead of the clock of this one, which a batch brought back to it |
 | `dns_ledger_prune_failures_total` | counter |          | Batches of the prune of the ledger that failed before they committed, so they changed nothing |

@@ -408,6 +408,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 23,
         statements: record_changes::MIGRATION_23,
     },
+    // The prune of the ledger takes the finished expiry sweeps too (ADR-334 point 7).
+    Migration {
+        version: 24,
+        statements: ledger_prune::MIGRATION_24,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -834,7 +839,8 @@ impl ControlStore {
             | ChangeOrigin::Filesystem
             | ChangeOrigin::Cluster { .. }
             | ChangeOrigin::DynamicUpdate { .. }
-            | ChangeOrigin::Witness { .. } => {}
+            | ChangeOrigin::Witness { .. }
+            | ChangeOrigin::Expiry { .. } => {}
         }
         self.record_change(id, origin, summary, zones, None, now)
     }
@@ -1637,17 +1643,19 @@ impl ControlStore {
         }
         // An update and an ACME record are commands of their own, whose ids are random and which
         // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). A move
-        // of the serial witness is a writer of the server, and no command of an operator (ADR-194).
-        // The match names every origin, so a new one does not compile until it is placed (L2F-001).
+        // of the serial witness and an expiry sweep are writers of the server, and no command of an
+        // operator (ADR-194, ADR-334 point 7). The match names every origin, so a new one does not
+        // compile until it is placed (L2F-001).
         match command.map(|command| command.origin) {
             Some(
                 ChangeOrigin::DynamicUpdate { .. }
                 | ChangeOrigin::Acme { .. }
-                | ChangeOrigin::Witness { .. },
+                | ChangeOrigin::Witness { .. }
+                | ChangeOrigin::Expiry { .. },
             ) => {
                 return Err(StoreError::refused(
-                    &"a journal command is no dynamic update, no ACME record and no move of the \
-                      serial witness, which the server writes for itself",
+                    &"a journal command is no dynamic update, no ACME record, no move of the \
+                      serial witness and no expiry sweep, which the server writes for itself",
                 ));
             }
             Some(
@@ -5026,13 +5034,16 @@ mod tests {
         assert!(store.journal([4; 16]).unwrap().is_none());
         assert_eq!(store.successor([2; 16]).unwrap(), None);
 
-        // A journal command is no writer that the server runs for itself: neither an update nor a
-        // move of the serial witness.
+        // A journal command is no writer that the server runs for itself: neither an update, nor a
+        // move of the serial witness, nor an expiry sweep.
         let origins = [
             ChangeOrigin::DynamicUpdate {
                 zone: "a-test".into(),
             },
             ChangeOrigin::Witness {
+                zone: "a-test".into(),
+            },
+            ChangeOrigin::Expiry {
                 zone: "a-test".into(),
             },
         ];
@@ -5059,6 +5070,7 @@ mod tests {
                 error.to_string().contains("the server writes for itself"),
                 "{error}"
             );
+            assert!(error.to_string().contains("no expiry sweep"), "{error}");
             assert!(store.get(&hidden).unwrap().is_none());
             assert!(store.journal([5; 16]).unwrap().is_none());
         }

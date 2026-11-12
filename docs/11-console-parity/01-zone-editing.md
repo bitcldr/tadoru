@@ -286,7 +286,8 @@ file takes the change only at the checkpoint.
 ### A downgrade
 
 No downgrade crosses this build (review ZE-A-005). Task 13 adds a migration of `control.sqlite`
-for the new lists, the `kind` and the counts of the row of a key. A build before it refuses a
+for the new lists, the `kind` and the counts of the row of a key. Task 20 adds migration 24, which
+gives the prune of the ledger the origin `expiry`. A build before it refuses a
 `control.sqlite` of a newer schema, and names both versions (`crates/state/src/open.rs`). Each
 earlier migration of the store holds the same rule.
 
@@ -1567,6 +1568,21 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - each crash point of "Failure and crash points" for a sweep, and each injected failure
       - a sweep that a check across files refuses
       - the prune of a finished row of `expiry` after 7 days, and the control of a newer one
+
+      In three commits (the plan pass of task 20, SW-P-001 to SW-P-006, and decision 526):
+      - [x] 20a. The origin `expiry` and the prune.
+
+            What it built: `ChangeOrigin::Expiry { zone }`, of the label `expiry`, and the word
+            `expiry` of `RevisionOrigin` in the API, which no revision has. Migration 24 of
+            `control.sqlite` makes the two indexes of the prune again with the origin `expiry`, and
+            the three queries of the prune name it. The ledger takes a row of the origin without a
+            revision, and refuses it as a journal command. Tests: the prune of finished sweeps
+            through its three steps, the cutoff, a newer row, a row at `received` and a row with a
+            revision; migration 24 on a ledger at 23, which keeps every row of every table; a build
+            at 23 that refuses the ledger and changes nothing; the refusal of a journal command of
+            the origin.
+      - [ ] 20b. The outcome and the payload.
+      - [ ] 20c. The writer.
 - [ ] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
       retry and its outage, the limit of a sweep, the order of the zones and the waits after a
       failure (review ZE-A-006, ZE-A-011). The clock itself, its start, its tick and its stop, runs

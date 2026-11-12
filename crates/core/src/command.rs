@@ -128,6 +128,9 @@ pub enum ChangeOrigin {
     /// A move of the serial of this zone past the serial that its apex served, which the server
     /// writes into its journal for itself: a `SerialMove` of the serial witness (ADR-194).
     Witness { zone: String },
+    /// A sweep that removes the records of this zone at their expiry times, which the server
+    /// writes into its journal for itself: a `RecordExpiry` (ADR-334 point 7).
+    Expiry { zone: String },
 }
 
 impl ChangeOrigin {
@@ -141,6 +144,7 @@ impl ChangeOrigin {
             Self::DynamicUpdate { .. } => "dynamic-update",
             Self::Acme { .. } => "acme",
             Self::Witness { .. } => "witness",
+            Self::Expiry { .. } => "expiry",
         }
     }
 
@@ -150,9 +154,10 @@ impl ChangeOrigin {
         match self {
             Self::Api { user } => Some(user),
             Self::Cluster { node } => Some(node),
-            Self::DynamicUpdate { zone } | Self::Acme { zone } | Self::Witness { zone } => {
-                Some(zone)
-            }
+            Self::DynamicUpdate { zone }
+            | Self::Acme { zone }
+            | Self::Witness { zone }
+            | Self::Expiry { zone } => Some(zone),
             Self::Filesystem => None,
         }
     }
@@ -174,6 +179,9 @@ impl ChangeOrigin {
                 zone: zone.to_string(),
             }),
             ("witness", Some(zone)) => Some(Self::Witness {
+                zone: zone.to_string(),
+            }),
+            ("expiry", Some(zone)) => Some(Self::Expiry {
                 zone: zone.to_string(),
             }),
             _ => None,
@@ -334,6 +342,9 @@ mod tests {
             ChangeOrigin::Witness {
                 zone: "example-net".into(),
             },
+            ChangeOrigin::Expiry {
+                zone: "example-net".into(),
+            },
         ];
 
         for origin in origins {
@@ -353,6 +364,7 @@ mod tests {
         assert!(ChangeOrigin::from_parts("cluster", None).is_none());
         assert!(ChangeOrigin::from_parts("acme", None).is_none());
         assert!(ChangeOrigin::from_parts("witness", None).is_none());
+        assert!(ChangeOrigin::from_parts("expiry", None).is_none());
     }
 
     /// A move of the serial witness is its own origin, with the zone as its actor (ADR-194).
@@ -366,6 +378,19 @@ mod tests {
             ("witness", Some("example-net"))
         );
         assert_eq!(moved.to_string(), "witness example-net");
+    }
+
+    /// A sweep of expiry times is its own origin, with the zone as its actor (ADR-334 point 7).
+    #[test]
+    fn a_sweep_of_expiry_times_names_its_zone() {
+        let swept = ChangeOrigin::Expiry {
+            zone: "example-net".into(),
+        };
+        assert_eq!(
+            (swept.label(), swept.actor()),
+            ("expiry", Some("example-net"))
+        );
+        assert_eq!(swept.to_string(), "expiry example-net");
     }
 
     /// The record of an ACME challenge is its own origin, apart from an update, so the audit and

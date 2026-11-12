@@ -167,6 +167,8 @@ pub enum RevisionOrigin {
     DynamicUpdate,
     Acme,
     Witness,
+    /// An expiry sweep, which never makes a revision, so no revision of the history has it.
+    Expiry,
 }
 
 impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
@@ -179,6 +181,7 @@ impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
             Origin::DynamicUpdate { .. } => Self::DynamicUpdate,
             Origin::Acme { .. } => Self::Acme,
             Origin::Witness { .. } => Self::Witness,
+            Origin::Expiry { .. } => Self::Expiry,
         }
     }
 }
@@ -478,6 +481,7 @@ mod tests {
             ),
             (ChangeOrigin::Acme { zone: "z".into() }, "acme"),
             (ChangeOrigin::Witness { zone: "z".into() }, "witness"),
+            (ChangeOrigin::Expiry { zone: "z".into() }, "expiry"),
         ];
         for (origin, literal) in &origins {
             assert_eq!(word(RevisionOrigin::from(origin)), *literal);

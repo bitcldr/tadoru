@@ -271,6 +271,17 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 24 {
+        connection
+            .execute_batch(&format!(
+                "DROP INDEX commands_ledger_kept;
+                 DROP INDEX commands_ledger_unstamped;
+                 {}
+                 DELETE FROM schema_version WHERE version = 24;",
+                &super::MIGRATION_18[super::MIGRATION_18.find("CREATE INDEX").unwrap()..]
+            ))
+            .unwrap();
+    }
     if version < 23 {
         // The table of record changes as migrations 9 and 11 wrote it, the five columns of
         // migration 23 gone, with the triggers and the indexes of migrations 10 and 11 on it.
@@ -725,6 +736,103 @@ fn migration_18_adds_the_origin_witness_to_the_two_indexes_alone() {
     assert_eq!(versions(&connection), (1..=18).collect::<Vec<i64>>());
 }
 
+/// Migration 24 makes the two partial indexes again with the origin `expiry`, and changes no row
+/// of any table (ADR-334 point 7, task 20). Taken back to version 23, the used ledger has the
+/// schema that migrations 1 to 23 make on a new file. After migration 24 every table reads the
+/// same, `journal_highest`, `journals`, `journal_links` and the places of the used ledger among
+/// them (review SW-A-007), `schema_version` gains 24 alone, and the two indexes name the five
+/// origins. Break: a migration 24 that leaves the indexes of migration 18.
+#[test]
+fn migration_24_adds_the_origin_expiry_to_the_two_indexes_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        back_to(&connection, 23);
+        (snapshot(&connection), schema(&connection))
+    };
+    assert_eq!(
+        schema_of_version(23),
+        objects,
+        "the ledger is at version 23"
+    );
+    let connection = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..24],
+    )
+    .unwrap();
+    assert_eq!(snapshot(&connection), rows);
+    let after = schema(&connection);
+    let mut added: Vec<String> = after
+        .iter()
+        .filter(|entry| !objects.contains(entry))
+        .cloned()
+        .collect();
+    added.sort();
+    let gone: Vec<&String> = objects
+        .iter()
+        .filter(|entry| !after.contains(entry))
+        .collect();
+    let mut expected = vec![
+        index_entry(
+            "commands_ledger_kept",
+            "CREATE INDEX commands_ledger_kept ON commands (kept_from, id) \
+             WHERE kept_from IS NOT NULL AND revision IS NULL \
+             AND origin IN ('dynamic-update', 'acme', 'aging', 'witness', 'expiry') \
+             AND state IN ('activated', 'failed')",
+        ),
+        index_entry(
+            "commands_ledger_unstamped",
+            "CREATE INDEX commands_ledger_unstamped ON commands (id) \
+             WHERE kept_from IS NULL AND revision IS NULL \
+             AND origin IN ('dynamic-update', 'acme', 'aging', 'witness', 'expiry') \
+             AND state IN ('activated', 'failed')",
+        ),
+    ];
+    expected.sort();
+    assert_eq!(added, expected);
+    assert_eq!(gone.len(), 2, "{gone:?}");
+    assert!(
+        gone.iter()
+            .all(|entry| entry.starts_with("index commands_ledger_")),
+        "{gone:?}"
+    );
+    assert_eq!(versions(&connection), (1..=24).collect::<Vec<i64>>());
+}
+
+/// A build that knows migration 23 alone refuses a ledger at 24, and changes nothing of it: no row
+/// and no object of its schema (ADR-334 point 10).
+#[test]
+fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        (snapshot(&connection), schema(&connection))
+    };
+    let refused = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..23],
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::SchemaFromTheFuture {
+                found: 24,
+                known: 23,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let store = ControlStore::open(dir.path()).unwrap();
+    let connection = store.lock_for_tests();
+    assert_eq!(snapshot(&connection), rows);
+    assert_eq!(schema(&connection), objects);
+}
+
 /// A build that knows migration 13 alone refuses a ledger of this build, so no older binary
 /// misreads the column of the stamp (L2K-010).
 #[test]
@@ -740,7 +848,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 23,
+                found: 24,
                 known: 13,
                 ..
             })

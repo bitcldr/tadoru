@@ -6463,7 +6463,8 @@ pub struct Revision {
     pub command: String,
     /// What the change was, in words.
     pub summary: String,
-    /// Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`.
+    /// Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or
+    /// `expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`.
     pub origin: RevisionOrigin,
     /// Who or what inside that origin. Absent for an origin with nobody behind it.
     #[serde(skip_serializing_if = "Option::is_none")]
