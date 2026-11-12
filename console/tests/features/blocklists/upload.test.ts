@@ -3,6 +3,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { readFileSync } from "node:fs"
+
+import { placesOf } from "../../../features/blocklists/sources.ts"
 import {
   nextPending,
   nextSend,
@@ -25,7 +28,7 @@ import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { type PendingWrite, writeKey } from "../../../lib/drafts/write.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
-import { english, readFixture } from "../../helpers.ts"
+import { english, readFixture, ROOT } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does.
 const t = (key: string, values?: Record<string, unknown>) =>
@@ -143,6 +146,11 @@ test("an upload waits for a change in the draft first, then for Refresh all, the
   assert.equal(writeWaits(false, true, false)?.key, "blocklists.waitsRefresh")
   assert.equal(writeWaits(false, false, true)?.key, "blocklists.waitsSave")
   assert.equal(writeWaits(true, true, true)?.key, "blocklists.dialog.uploadWaits")
+  // With no tag of a read, such as after a save, the write waits for the read, last.
+  assert.equal(writeWaits(false, false, false, "add", false)?.key, "blocklists.waitsRead")
+  assert.equal(writeWaits(false, false, true, "add", false)?.key, "blocklists.waitsSave")
+  assert.equal(writeWaits(false, false, false, "add", true), null)
+  assert.equal(t("blocklists.waitsRead"), "This waits until the page reads blocking.toml again.")
   assert.equal(writeWaits(false, true, true, "row")?.key, "blocklists.waitsRefresh")
   assert.equal(writeWaits(false, false, true, "row")?.key, "blocklists.waitsSave")
 })
@@ -332,13 +340,17 @@ test("the line of an unknown outcome tells the user to read the list again", () 
   )
 })
 
-// Task 5c: the gate of the upload, and the key on the page.
-test("the upload is offered only where the server has its route", () => {
+// Task 5c: the third place of "Add a list", and the key on the page.
+test("Add a list offers a file from this computer only where the server has the route of the upload", () => {
   const spec = readFixture()
   assert.equal(offersUpload(spec), true)
   const paths = { ...spec.paths }
   delete paths["/api/blocking/sources/{id}/list"]
   assert.equal(offersUpload({ ...spec, paths } as OpenApiDocument), false)
+  assert.deepEqual(placesOf(false, true), ["url", "path", "upload"])
+  assert.deepEqual(placesOf(false), ["url", "path"])
+  // The form of a known list offers a web address alone, also with the route.
+  assert.deepEqual(placesOf(true, true), ["url"])
 })
 
 const UNKNOWN: SentOutcome<unknown> = { kind: "unknown", problem: { type: "console/network", title: "x", status: 0 } }
@@ -392,4 +404,38 @@ test("uploadOutcome takes a 500 as an unknown outcome and keeps every other outc
   assert.deepEqual(uploadOutcome({ kind: "failed", problem: busy }), { kind: "failed", problem: busy })
   assert.deepEqual(uploadOutcome(SAVED), SAVED)
   assert.deepEqual(uploadOutcome(UNKNOWN), UNKNOWN)
+})
+
+// The tests run no browser, so they read the source: the page keeps the
+// pending key (use-upload.ts), not the drawer, so a close of the drawer keeps
+// it. The form reads it from the page.
+test("the pending key stays on the page after a close of the drawer", () => {
+  const hook = readFileSync(`${ROOT}/features/blocklists/use-upload.ts`, "utf8")
+  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
+  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
+  assert.match(hook, /useState<PendingUpload \| null>\(null\)/)
+  assert.match(page, /const uploads = useUpload\(state\.etag\)/)
+  assert.doesNotMatch(form, /useState<Pending/)
+  assert.match(form, /uploadCheck\([^)]*link\.pending\)/)
+})
+
+// The tests run no browser, so they read the source of the form: the line of a wait comes first,
+// a refusal moves the focus to its field after "Back", a saved upload stops the check of the name,
+// the help of a path names the upload only where the form offers it, and a move of the place keeps
+// the focus on it (UP-A-003 to 007).
+test("the form of the upload puts the wait first, and moves the focus after Back", () => {
+  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
+  const body = form.slice(form.indexOf("<FormDrawerBody>"))
+  assert.ok(body.indexOf("link.waits ?") < body.indexOf("<Row"), "the wait comes before the name")
+  assert.match(form, /focusAfter\.current = sent\.field/)
+  assert.match(form, /blocked=\{done \? null : \(link\.waits \?\? taken\)\}/)
+  const dialog = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
+  assert.match(dialog, /where === "path" && places\.includes\("upload"\) \? "Upload" : ""/)
+  // A move of the place puts the focus on the new select of the place (UP-A-004).
+  assert.match(dialog, /if \(key === "where"\) placeMoved\.current = true/)
+  assert.match(dialog, /document\.getElementById\(`\$\{id\}-where`\)\?\.focus\(\)/)
+  assert.equal(
+    english("blocklists.dialog.help.path"),
+    "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
+  )
 })

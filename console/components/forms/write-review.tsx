@@ -39,14 +39,12 @@ export type WriteRefusal = {
 export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void }
 
 // Where the review sits. After a form, it takes the place of the form in the
-// drawer of the form, and "Back" goes back to it. The page gives that drawer
-// the title "Review your changes" while the review shows. Until
-// FormDrawerFooter takes onBack (task 3a of 02-forwarders.md), "Back" is a
-// button of its own, and Escape, a click outside, the close button and a
-// swipe there still close the drawer. Then the review gives onBack to
-// FormDrawerFooter and shows FormDrawerCancel word="back". The review of a
-// delete has no form, so it opens a drawer of its own, and "Back" and each
-// close close it.
+// drawer of the form. The page gives that drawer the title "Review your
+// changes" while the review shows. The review gives onBack to its footer, so
+// "Back", Escape, a click outside, the close button and a swipe go back to
+// the form, which keeps its inputs (ADR-070.3). The review loses nothing that
+// the user typed, so it gives no backLoses. The review of a delete has no
+// form, so it opens a drawer of its own, and "Back" and each close close it.
 export type WriteFrom =
   | { kind: "form"; open: boolean; onBack: () => void }
   | {
@@ -200,14 +198,8 @@ function ReviewView({ review, onBack }: ViewProps) {
           </li>
         </ul>
       </FormDrawerBody>
-      <FormDrawerFooter {...reviewFooter(sending)} destructive={destructive}>
-        {onBack ? (
-          <Button type="button" variant="outline" disabled={sending} onClick={onBack}>
-            {t("feedback.back")}
-          </Button>
-        ) : (
-          <FormDrawerCancel word="back" />
-        )}
+      <FormDrawerFooter {...reviewFooter(sending)} destructive={destructive} onBack={onBack}>
+        <FormDrawerCancel word="back" />
         <Button
           type="button"
           variant={destructive ? "destructive" : "default"}

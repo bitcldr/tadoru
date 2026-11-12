@@ -4,8 +4,8 @@ This file adds the list functions of server feature 11.02 to the Blocklists page
 the Blocking settings page and the top bar. The source writes of server feature 10.05 came first.
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
-adds. Server 11.02 tasks 1 to 15 are on the server main, apart from 10c and 12b. Tasks 0, 1, 2, 3,
-4a, 4b, 5a, 5b, 8 and 9 of this file are done. Each other task names the server task that it waits
+adds. Server 11.02 tasks 1 to 15, 18 and 19 are on the server main, apart from 10c and 12b. Tasks 0, 1,
+2, 3, 4a, 4b, 5a, 5b, 5c, 8 and 9 of this file are done. Each other task names the server task that it waits
 for. ADR-069 gives the rules of the three writes that use their own routes after a review in the
 drawer. ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the
 maintainer decided.
@@ -46,8 +46,8 @@ maintainer decided.
 | 8                 | The key `enabled` of `blocking.toml`                          | Yes (`22fc8f279`)  |
 | 13                | `next_at` of each `SourceReport`                              | Yes (`81e3e930b`)  |
 | 14 and 15         | `GET /api/blocking/catalog`                                   | Yes (`92a32e967`)  |
-| 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | No                 |
-| 19                | `accept` of the upload, and `409 list-shrinks`                | No                 |
+| 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | Yes (`8e7638515`)  |
+| 19                | `accept` of the upload, and `409 list-shrinks`                | Yes (`9d5eb90fb`)  |
 | 20                | `GET` and `DELETE /api/blocking/sources/{id}/list`            | No                 |
 | 26                | `POST /api/blocking/import` and `GET /api/blocking/export`    | No                 |
 
@@ -675,8 +675,10 @@ Server task 20 adds the read and the delete of the file. Task 18 adds `uploaded`
 - "Download the file" reads `readListFile(id)` and saves it through the download of task 2. A failed
   read shows the `failed` toast "The file of ours did not download.", with the words of the server.
   A `404` or a `409 no-list-file` reads the page again too, because the revision moved.
-- The help of "A file in the configuration folder" changes. It says that the file must be in the
-  folder already, and that "A file from this computer" uploads one.
+- Where the form offers "A file from this computer", the help of "A file in the configuration
+  folder" is `blocklists.dialog.help.pathUpload`. It says that the file must be in the folder
+  already, and that "A file from this computer" uploads one. Elsewhere, such as in "Edit" of a
+  row, it stays `blocklists.dialog.help.path`.
 
 ### The setting Blocking and the top bar
 
@@ -890,6 +892,7 @@ list while this page holds a change.
 | `blocklists.dialog.uploadWaits`     | An upload saves at once. Save or discard the changes of the list first.                                                                                                   | 5b   |
 | `blocklists.waitsRefresh`           | This waits until "Refresh all" ends.                                                                                                                                      | 5b   |
 | `blocklists.waitsSave`              | This waits until the save ends.                                                                                                                                           | 5b   |
+| `blocklists.waitsRead`              | This waits until the page reads blocking.toml again.                                                                                                                      | 5c   |
 | `blocklists.dialog.uploadButton`    | Upload and save                                                                                                                                                           | 5b   |
 | `blocklists.review.list`            | List                                                                                                                                                                      | 5b   |
 | `blocklists.review.file`            | File                                                                                                                                                                      | 5b   |
@@ -1015,6 +1018,7 @@ ends with an example where that helps (decision 241).
 | `blocklists.dialog.help.subtreeAllow` | A rule for example.com also allows ads.example.com and every other name under it. For example, a fix for a shop allows its image servers too.                                                                                                                                                                     | 1    |
 | `blocklists.stateInfo.refusedAllow`   | The list allows nothing now, so other lists can block its names. A check of the server refused the copy that it read, and no older copy of the list serves now. The line under the row says which check. For example, a list from a web address with 3 rules fails "Fewest rules", which asks for 100 by default. | 1    |
 | `blocklists.dialog.help.upload`       | A list file of up to 16 MiB, one name or rule on each line. The server keeps it in its configuration folder as blocklists/ and the name, so a backup and History hold it. For example, a list that you keep yourself.                                                                                             | 5b   |
+| `blocklists.dialog.help.pathUpload`   | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. "A file from this computer" uploads one.                                                                                                                                                                | 5c   |
 
 A text with a count also has a form for one, in the key that ends in `_one`, such as
 `blocklists.totalBlockRules_one`: "{{count, number}} block rule".
@@ -1026,7 +1030,6 @@ old file to the table below. So each key has one table, and each words test hold
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ---- |
 | `blocklists.dialog.help.min_rules`      | The fewest rules of its action that a copy of this list must give: block rules for a list that blocks, and allow rules for a list that allows. Empty takes "Fewest rules" of the Blocking settings, 100 by default. For example, a small list of 40 names needs 40 or less here. | `03-filter/02-blocklists.md` | 1    |
 | `blocklists.dialog.help.min_rules_path` | The fewest rules of its action that a copy must hold. Empty means 1 for a file.                                                                                                                                                                                                  | `03-filter/02-blocklists.md` | 1    |
-| `blocklists.dialog.help.path`           | A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already. "A file from this computer" uploads one.                                                                                                                               | `03-filter/02-blocklists.md` | 5c   |
 | `blocklists.dialog.about`               | A list that the server reads and blocks from.                                                                                                                                                                                                                                    | `03-filter/02-blocklists.md` | 1    |
 | `search.policy.disabled`                | Group {{group}}. Blocking is off                                                                                                                                                                                                                                                 | `07-parity/04-tools.md`      | 9    |
 
@@ -1034,7 +1037,7 @@ The manual names each control by these words.
 
 ## Tasks
 
-Tasks 0, 1, 2, 3, 4a, 4b, 5a, 5b, 8 and 9 are done. Each other task waits for the server task that
+Tasks 0, 1, 2, 3, 4a, 4b, 5a, 5b, 5c, 8 and 9 are done. Each other task waits for the server task that
 it names, and lands after the commit of that server task is on the server main. Each task that
 changes a type of the OpenAPI document starts with a regeneration of its own, as task 0 says.
 
@@ -1243,7 +1246,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     The row of
     `blocklists.dialog.help.path` moved to task 5c, because its new text names "A file from this
     computer", which shows only from task 5c on.
-- [ ] 5c. Upload a list from this computer (11.02 task 18). About 400 lines.
+- [x] 5c. Upload a list from this computer (11.02 task 18). About 400 lines.
   - The third place of the form, which shows from this task on, its review through `WriteReview`,
     `uploadList`, and the pending key on the page.
   - Update `manual/blocklists.md`. Remove the row of the upload.
@@ -1254,6 +1257,35 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
   - Replace `UploadedAnswer` and `UploadProblem` of task 5b. `readProblem` keeps `source` and
     `counts`. A test of `blocklists.test.ts`: a body of `409 list-shared` with `source` reaches
     `uploadProblem`, which gives `blocklists.upload.shared` with that name.
+  - As built: lane C42 regenerated `lib/api/gen/` and the fixture from server main `9d5eb90fb`.
+    Task 18 (`8e7638515`) adds the route `upload`, `ListUploaded`, `ListUnusable`, `ListCounts`,
+    `UnusableGate`, `UploadAction` and `uploaded` of `SourceReport`. Task 19 (`9d5eb90fb`) adds
+    the query `accept` and `ListShrinks`, which task 6 uses. The fixtures of `SourceReport` in the tests
+    gained `uploaded: false`. `uploadList(request, guard)` gives `Result<ListUploaded>`, and task 6
+    adds the `202`. `Problem` gains `source` and `counts`, and `readProblem` keeps a string
+    `source` and an object `counts`. `offersUpload(spec)` of `upload.ts` holds the gate of
+    `hasRoute`, and `placesOf(fromCatalog, upload)` gives the third place `upload` of the type
+    `Place`. `uploadChange` of `reads.ts` sends through `sendKeyed`, with no signal of the page, so
+    an upload that the server got runs to its end. `useUpload(etag)` of `use-upload.ts` keeps the
+    pending key on the page, and `nextPending` of `upload.ts` gives the key after each outcome.
+    `UploadForm` of `upload-form.tsx` holds the fields, the review and the answers. While the
+    review shows, it runs `uploadCheck` again on each read, so a name that another change took is
+    the `blocked` line `blocklists.dialog.idTaken`, and "Back" moves it under "Name". The title of
+    the drawer is `settings.reviewTitle` in the review. `WriteReview` after a form now gives
+    `onBack` to `FormDrawerFooter`, so Escape, a click outside, the close button and a swipe go
+    back to the form too. `Row` of the form moved to `form-row.tsx`. A refusal of the file keeps
+    its counts in the review only: under "File", after "Back", the field shows one line.
+  - As built after the review (UP-A-001 to 011): the pending upload is `PendingUpload` of
+    `upload.ts`, with the tag of its first try. `nextSend(pending, request, readTag)` gives the
+    key and the tag of a send, so the resend after an unknown outcome sends the first tag and
+    never writes over a list that another session uploaded. `uploadOutcome` takes each `500` of
+    the route as an unknown outcome (decision 510, ADR-072). `writeWaits` takes `read`, and with
+    no tag of a read, such as after a save, the line is `blocklists.waitsRead`. The line of the
+    wait is the first line of the form. Where the form offers an upload, the help of a path is
+    `blocklists.dialog.help.pathUpload`, so `blocklists.dialog.help.path` keeps its text. After
+    "Back", the field that the refusal names takes the focus, else "Review and save". A move of
+    "Where the list is" keeps the focus on its select. After a `200`, the review stops its check
+    of the name while the drawer closes.
 - [ ] 6. A list shrinks (11.02 task 19). About 150 lines.
   - The query `accept`, "Upload it anyway", the `202`, and their words.
   - Update `manual/blocklists.md`. Remove the row of the accept.

@@ -1,14 +1,15 @@
-import { type FormEvent, useId, useRef, useState } from "react"
+import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from "@/components/ui/field"
+import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { useApi } from "@/contexts/api"
 import { BACK_WORDS } from "@/features/blocklists/catalog"
+import { Row } from "@/features/blocklists/form-row"
 import {
   type Action,
   actionOf,
@@ -16,6 +17,7 @@ import {
   gateHelp,
   GATES,
   offersAction,
+  type Place,
   placesOf,
   SOURCE_MEMBERS,
   type SourceInputs,
@@ -23,6 +25,7 @@ import {
   sourceOf,
   type Where,
 } from "@/features/blocklists/sources"
+import { UploadForm, type UploadLink } from "@/features/blocklists/upload-form"
 import { inputsEdited } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -42,47 +45,66 @@ type SourceDialogProps = {
   taken: readonly string[]
   onClose: () => void
   onDone: (entry: Entry) => void
+  // The upload of "A file from this computer", for a new list on a server
+  // with the route. Without it, the form offers no third place.
+  upload?: UploadLink
 }
 
 // One source of blocking.toml in the form drawer (ADR-049). "Done" puts it
 // in the draft, and "Save changes" sends it. The id of a source of the read
 // does not change (ADR-040.5), so only a new source has "Name". The line
 // under the title follows what the list does, so the dialog keeps the action
-// that the form picked. Each open starts from the action of the entry.
+// that the form picked. Each open starts from the action of the entry. The
+// review of an upload takes the place of the form, with its own title.
 export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
   const { t } = useTranslation()
   const { entry } = rest
   const api = useApi()
   const [picked, setPicked] = useState<Action | null>(null)
+  const [reviewing, setReviewing] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
     setWasOpen(open)
-    if (open) setPicked(null)
+    if (open) {
+      setPicked(null)
+      setReviewing(false)
+    }
   }
   const action = picked ?? actionOf(entry?.action)
+  let title = entry ? t("blocklists.dialog.editTitle", { id: String(entry.id ?? "") }) : t("blocklists.dialog.newTitle")
+  if (reviewing) title = t("settings.reviewTitle")
   return (
     <FormDrawer
       open={open}
-      title={entry ? t("blocklists.dialog.editTitle", { id: String(entry.id ?? "") }) : t("blocklists.dialog.newTitle")}
-      description={t(actionWords(action).about)}
+      title={title}
+      description={reviewing ? undefined : t(actionWords(action).about)}
       onClose={onClose}
     >
-      <SourceForm {...rest} offered={api.kind === "ready" && offersAction(api.spec)} onAction={setPicked} />
+      <SourceForm
+        {...rest}
+        open={open}
+        offered={api.kind === "ready" && offersAction(api.spec)}
+        onAction={setPicked}
+        onReview={setReviewing}
+        onUploaded={onClose}
+      />
     </FormDrawer>
   )
 }
 
-type SourceFormProps = Omit<SourceDialogProps, "open" | "onClose"> & {
+type SourceFormProps = Omit<SourceDialogProps, "onClose"> & {
   // The server knows `action`, so the form offers "What the list does".
   offered: boolean
   onAction: (action: Action) => void
   // The values that a new source starts with, such as those of a known list.
   start?: Entry
   // The places that "Where the list is" offers.
-  places?: readonly Where[]
+  places?: readonly Place[]
   // The form shows second in its drawer, after the picker of a known list.
   // Its "Back" goes back to the picker, and loses the inputs (ADR-070.3).
   back?: { onBack: () => void }
+  onReview?: (reviewing: boolean) => void
+  onUploaded?: () => void
 }
 
 // The fields of a source and its footer. The drawer of a known list shows it
@@ -96,8 +118,12 @@ export function SourceForm({
   onDone,
   onAction,
   start,
-  places = placesOf(false),
+  open,
+  upload,
+  places = placesOf(false, entry === undefined && upload !== undefined),
   back,
+  onReview = () => undefined,
+  onUploaded = () => undefined,
 }: SourceFormProps) {
   const { t } = useTranslation()
   const id = useId()
@@ -108,8 +134,19 @@ export function SourceForm({
   const set = (key: string, value: string | boolean) => {
     setInputs((old) => ({ ...old, [key]: value }))
     if (key === "action") onAction(actionOf(value))
+    if (key === "where") placeMoved.current = true
   }
-  const where: Where = inputs.where === "path" ? "path" : "url"
+  const place: Place = places.find((item) => item === inputs.where) ?? "url"
+  // A move to or from "A file from this computer" draws other fields, and a
+  // new select of the place with them. The drawer moves the focus off the
+  // select that went, so after that the focus goes to the new one.
+  const placeMoved = useRef(false)
+  useEffect(() => {
+    if (!placeMoved.current) return
+    placeMoved.current = false
+    requestAnimationFrame(() => document.getElementById(`${id}-where`)?.focus())
+  }, [place, id])
+  const where: Where = place === "upload" ? "url" : place
   // An allow list takes no "Its allow rules cancel", and some words follow
   // the action (actionWords).
   const action = actionOf(inputs.action)
@@ -178,6 +215,48 @@ export function SourceForm({
     )
   }
 
+  const placeField =
+    places.length === 1 ? (
+      // One place is no choice, so the form names it as text.
+      <Field>
+        <FieldTitle>{t("blocklists.dialog.where")}</FieldTitle>
+        <p className="text-sm">{t(`blocklists.dialog.${place}`)}</p>
+      </Field>
+    ) : (
+      <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
+        <NativeSelect id={`${id}-where`} value={place} onChange={(event) => set("where", event.target.value)}>
+          {places.map((item) => (
+            <NativeSelectOption key={item} value={item}>
+              {t(`blocklists.dialog.${item}`)}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </Row>
+    )
+  const actionField = offered ? (
+    <Row id={`${id}-action`} label={t("blocklists.dialog.action")} help={t("blocklists.dialog.help.action")}>
+      {choice("action")}
+    </Row>
+  ) : null
+
+  // "A file from this computer" uploads the file after its own review, and
+  // writes only the name, the file and the action (upload-form.tsx).
+  if (place === "upload" && upload !== undefined) {
+    return (
+      <UploadForm
+        open={open}
+        edited={inputsEdited(opened, inputs)}
+        inputs={inputs}
+        set={set}
+        place={placeField}
+        action={actionField}
+        link={upload}
+        onReview={onReview}
+        onUploaded={onUploaded}
+      />
+    )
+  }
+
   return (
     <form ref={form} onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
@@ -191,36 +270,17 @@ export function SourceForm({
             {text("id")}
           </Row>
         ) : null}
-        {places.length === 1 ? (
-          // One place is no choice, so the form names it as text.
-          <Field>
-            <FieldTitle>{t("blocklists.dialog.where")}</FieldTitle>
-            <p className="text-sm">{t(`blocklists.dialog.${where}`)}</p>
-          </Field>
-        ) : (
-          <Row id={`${id}-where`} label={t("blocklists.dialog.where")}>
-            <NativeSelect id={`${id}-where`} value={where} onChange={(event) => set("where", event.target.value)}>
-              {places.map((place) => (
-                <NativeSelectOption key={place} value={place}>
-                  {t(`blocklists.dialog.${place}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </Row>
-        )}
+        {placeField}
         <Row
           id={`${id}-origin`}
           label={t(where === "url" ? "blocklists.dialog.urlLabel" : "blocklists.dialog.pathLabel")}
-          help={t(`blocklists.dialog.help.${where}`)}
+          // Where the form offers an upload, the help of a path says so.
+          help={t(`blocklists.dialog.help.${where}${where === "path" && places.includes("upload") ? "Upload" : ""}`)}
           error={say(errors.origin)}
         >
           {text("origin")}
         </Row>
-        {offered ? (
-          <Row id={`${id}-action`} label={t("blocklists.dialog.action")} help={t("blocklists.dialog.help.action")}>
-            {choice("action")}
-          </Row>
-        ) : null}
+        {actionField}
         <Row id={`${id}-format`} label={t("blocklists.dialog.format")} help={t("blocklists.dialog.help.format")}>
           {choice("format")}
         </Row>
@@ -270,19 +330,5 @@ export function SourceForm({
         </FormDrawerFooter>
       )}
     </form>
-  )
-}
-
-type RowProps = { id: string; label: string; help?: string; error?: string; children: React.ReactNode }
-
-// One input of the form: its label, the input, its help and its error.
-function Row({ id, label, help, error, children }: RowProps) {
-  return (
-    <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      {children}
-      {help ? <FieldDescription id={`${id}-help`}>{help}</FieldDescription> : null}
-      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
-    </Field>
   )
 }

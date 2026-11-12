@@ -20,7 +20,11 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 - [ ] The forwarders field adds a public forwarder from a picker, over each transport that the
       server speaks.
 - [ ] The Blocklists page uploads a list file, adds an allow list, adds a known list from a
-      picker, and shows the time of the next refresh.
+      picker, and shows the time of the next refresh. Note: the upload of task 5c of
+      `03-blocklists.md` is in. The criterion waits for tasks 7a and 7b, because an uploaded
+      list needs its row, with "Delete" and no "Remove" (ADR-069.6). Task 6, the accept of a
+      smaller list, needs server 11.02 task 19, which is on the server main as `9d5eb90fb`
+      (decision 511).
 - [ ] The DNS client page asks a server over UDP, TCP, DoT (DNS over TLS), DoH (DNS over HTTPS)
       and DoQ (DNS over QUIC). It shows the answer and the time it took.
 - [x] The Search lists page says which rule blocks a name for a device. Note: it came ahead of the

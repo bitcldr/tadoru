@@ -1,0 +1,248 @@
+import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { FileField } from "@/components/forms/file-field"
+import { FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
+import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import type { Problem } from "@/lib/api/problem"
+import { writeView, type WriteView } from "@/lib/drafts/write"
+import { problemText } from "@/lib/feedback/problem-message"
+import { fileText, fileTooLarge } from "@/lib/file-text"
+import { type Phrase, textOf } from "@/lib/phrase"
+import { Row } from "@/features/blocklists/form-row"
+import { actionOf, type SourceInputs } from "@/features/blocklists/sources"
+import {
+  type Held,
+  staleLine,
+  UNKNOWN_LINE,
+  UPLOAD_LIMIT,
+  uploadCheck,
+  type UploadRequest,
+  uploadProblem,
+  uploadReview,
+} from "@/features/blocklists/upload"
+import type { Uploads } from "@/features/blocklists/use-upload"
+
+// What the page gives the upload: the entries of the read and of the draft,
+// why the upload waits (writeWaits), the send and its pending key
+// (use-upload.ts), and "Read again".
+export type UploadLink = Uploads & { held: Held; waits: Phrase | null; onReadAgain: () => void }
+
+type UploadFormProps = {
+  open: boolean
+  // The inputs of the form of a source differ from those it opened with.
+  edited: boolean
+  inputs: SourceInputs
+  set: (key: string, value: string) => void
+  // "Where the list is" and "What the list does" of the form of a source.
+  place: ReactNode
+  action: ReactNode
+  link: UploadLink
+  // The review takes the place of the form, so the drawer says so in its title.
+  onReview: (reviewing: boolean) => void
+  onUploaded: () => void
+}
+
+type Errors = { id?: Phrase | string; file?: Phrase | string }
+
+// What the review shows: the request and the file, and what the last send gave.
+type Reviewed = { request: UploadRequest; file: { name: string; size: number } }
+type Sent =
+  | { kind: "refused"; refusal: WriteRefusal; field: "id" | "file" | null }
+  | { kind: "stale" }
+  | { kind: "unknown" }
+  | { kind: "saved" }
+  | null
+
+// "A file from this computer" of "Add a list": the fields "Name", "File" and
+// "What the list does", then the review of the upload in the same drawer
+// (ADR-069.2). "Review and save" checks the name and the file before any
+// request. "Upload and save" sends the file at once, as its own revision. The
+// review goes back to the form with its inputs, and a refusal that names a
+// field moves under that field. The design is in
+// docs/07-parity/03-blocklists.md, under "Upload a list from this computer".
+export function UploadForm({ open, edited, inputs, set, place, action, link, onReview, onUploaded }: UploadFormProps) {
+  const { t, i18n } = useTranslation()
+  const id = useId()
+  const [file, setFile] = useState<File | null>(null)
+  const [errors, setErrors] = useState<Errors>({})
+  const [attempt, setAttempt] = useState(0)
+  const [reading, setReading] = useState(false)
+  const [view, setView] = useState<WriteView>({ kind: "form" })
+  const [reviewed, setReviewed] = useState<Reviewed | null>(null)
+  const [sent, setSent] = useState<Sent>(null)
+  const nameInput = useRef<HTMLInputElement>(null)
+  const fileButton = useRef<HTMLButtonElement>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
+  // What takes the focus as the form comes back after "Back": the field
+  // that a refusal names, else "Review and save", which opened the review
+  // (ADR-070.3).
+  const focusAfter = useRef<"id" | "file" | "review" | null>(null)
+  const name = String(inputs.id ?? "")
+  const chosen = actionOf(inputs.action)
+
+  useEffect(() => {
+    const field = focusAfter.current
+    if (view.kind !== "form" || field === null) return
+    focusAfter.current = null
+    const target = { id: nameInput, file: fileButton, review: reviewButton }[field]
+    target.current?.focus()
+  }, [view.kind])
+
+  function go(next: WriteView) {
+    setView(next)
+    onReview(next.kind === "review")
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (reading || link.waits !== null) return
+    setReading(true)
+    const text = await fileText(file, UPLOAD_LIMIT)
+    setReading(false)
+    const check = uploadCheck({ kind: "add", id: name, action: chosen, file: text }, link.held, link.pending)
+    if (check.kind !== "ready" || file === null) {
+      setErrors(check.kind === "errors" ? check.errors : {})
+      setAttempt((count) => count + 1)
+      if (check.kind === "errors" && check.errors.id) requestAnimationFrame(() => nameInput.current?.focus())
+      return
+    }
+    setErrors({})
+    setSent(null)
+    setReviewed({ request: check.request, file: { name: file.name, size: file.size } })
+    go(writeView(view, { kind: "review" }))
+  }
+
+  if (view.kind === "review" && reviewed !== null) {
+    const { request } = reviewed
+    // The read can change while the review shows, such as after a 409
+    // stale-revision. The check runs again on it, so a name that another
+    // change took is never sent: the upload would replace that list. After a
+    // 200, the new read holds the list of this upload, so the check stops
+    // while the drawer closes.
+    const done = sent?.kind === "saved"
+    const again = uploadCheck(
+      { kind: "add", id: request.id, action: request.action, file: { ok: true, text: request.text } },
+      link.held,
+      link.pending,
+    )
+    const taken = !done && again.kind === "errors" ? (again.errors.id ?? null) : null
+    const summary = uploadReview(request, reviewed.file, null, i18n.language, t)
+    const notice: WriteNotice | null =
+      sent?.kind === "unknown"
+        ? { phrase: UNKNOWN_LINE, onReadAgain: link.onReadAgain }
+        : sent?.kind === "stale"
+          ? noticeOf(staleLine(again))
+          : null
+    const back = () => {
+      // A refusal of the name or of the file moves under its field, and the
+      // field takes the focus.
+      focusAfter.current = "review"
+      if (taken !== null) {
+        setErrors({ id: taken })
+        focusAfter.current = "id"
+      } else if (sent?.kind === "refused" && sent.field !== null) {
+        const { problem, phrase } = sent.refusal
+        setErrors({ [sent.field]: phrase ?? problemText(problem, t) })
+        focusAfter.current = sent.field
+      }
+      go(writeView(view, { kind: "back" }))
+    }
+    return (
+      <WriteReview
+        from={{ kind: "form", open, onBack: back }}
+        line={summary.line}
+        facts={summary.facts}
+        action="blocklists.dialog.uploadButton"
+        sending={link.sending}
+        blocked={done ? null : (link.waits ?? taken)}
+        refusal={sent?.kind === "refused" ? sent.refusal : null}
+        notice={notice}
+        onSend={() => {
+          if (link.sending || done || again.kind !== "ready") return
+          void link.send(again.request).then((outcome) => {
+            if (outcome === null) return
+            if (outcome.kind === "saved") {
+              setSent({ kind: "saved" })
+              onUploaded()
+            } else if (outcome.kind === "conflict") setSent({ kind: "stale" })
+            else if (outcome.kind === "unknown") setSent({ kind: "unknown" })
+            else if (outcome.kind !== "aborted") setSent(refusalOf(outcome.problem, request))
+          })
+        }}
+      />
+    )
+  }
+
+  const say = (error: Phrase | string | undefined) => (error === undefined ? undefined : textOf(error, t))
+  const describe = `${id}-name-help${errors.id ? ` ${id}-name-error` : ""}`
+  return (
+    <form onSubmit={(event) => void onSubmit(event)} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        {/* Why the upload waits, first, so it is in view also on a phone. */}
+        {link.waits ? (
+          <p role="status" className="text-ochre text-sm">
+            {t(link.waits.key, link.waits.values)}
+          </p>
+        ) : null}
+        <Row
+          id={`${id}-name`}
+          label={t("blocklists.dialog.id")}
+          help={t("blocklists.dialog.help.id")}
+          error={say(errors.id)}
+        >
+          <Input
+            ref={nameInput}
+            id={`${id}-name`}
+            className="font-mono"
+            spellCheck={false}
+            aria-invalid={errors.id ? true : undefined}
+            aria-describedby={describe}
+            value={name}
+            onChange={(event) => set("id", event.target.value)}
+          />
+        </Row>
+        {place}
+        <FileField
+          label="blocklists.dialog.uploadFile"
+          help="blocklists.dialog.help.upload"
+          file={file}
+          maxBytes={UPLOAD_LIMIT}
+          error={errors.file ?? null}
+          attempt={attempt}
+          buttonRef={fileButton}
+          onChange={(next) => {
+            setFile(next)
+            // A new file clears the error of the last one, and a file over
+            // the bound says so at once.
+            const large = fileTooLarge(next.size, UPLOAD_LIMIT)
+            setErrors((old) => ({
+              id: old.id,
+              file: large ? { key: "blocklists.dialog.fileTooLarge", values: {} } : undefined,
+            }))
+          }}
+        />
+        {action}
+        <p className="text-muted-foreground text-sm">{t("blocklists.dialog.uploadAbout")}</p>
+      </FormDrawerBody>
+      <FormDrawerFooter edited={edited || file !== null} sending={reading}>
+        <FormDrawerCancel />
+        <Button ref={reviewButton} type="submit" disabled={reading || link.waits !== null} aria-busy={reading}>
+          {t("settings.review")}
+        </Button>
+      </FormDrawerFooter>
+    </form>
+  )
+}
+
+function noticeOf(phrase: Phrase | null): WriteNotice | null {
+  return phrase === null ? null : { phrase }
+}
+
+// A refusal of the server, with its field and its words (uploadProblem).
+function refusalOf(problem: Problem, request: UploadRequest): Sent {
+  const { field, phrase, lines } = uploadProblem(problem, request.id, "add")
+  return { kind: "refused", refusal: { problem, field: field !== null, phrase, lines }, field }
+}

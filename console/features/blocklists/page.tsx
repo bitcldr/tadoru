@@ -10,6 +10,9 @@ import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
 import { RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
 import { SourceDialog } from "@/features/blocklists/source-dialog"
 import { BlocklistTable } from "@/features/blocklists/table"
+import { offersUpload, writeWaits } from "@/features/blocklists/upload"
+import type { UploadLink } from "@/features/blocklists/upload-form"
+import { useUpload } from "@/features/blocklists/use-upload"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import { ListsReview, RefusalLines } from "@/components/forms/list-parts"
@@ -107,6 +110,19 @@ export function Blocklists() {
   const known = writer && api.kind === "ready" && offersCatalog(api.spec)
   const { state } = edit
   const draft = draftOf(state, "source")
+  // "A file from this computer" of "Add a list" needs a writer and a server
+  // with the route of the upload. It waits for the draft, "Refresh all" and a
+  // save (ADR-069.4), and the page keeps its pending key (use-upload.ts).
+  const uploads = useUpload(state.etag)
+  const upload: UploadLink | undefined =
+    writer && api.kind === "ready" && offersUpload(api.spec)
+      ? {
+          ...uploads,
+          held: { read: draft.base.map((item) => item.entry), draft: draft.list.map((item) => item.entry) },
+          waits: writeWaits(edit.count > 0, allRunning, edit.saving, "add", state.etag !== undefined),
+          onReadAgain: readBoth,
+        }
+      : undefined
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
@@ -316,6 +332,7 @@ export function Blocklists() {
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
           onClose={() => setDialog(null)}
           onDone={done}
+          upload={shown.item.key === "new" ? upload : undefined}
         />
       )}
       {known ? (
