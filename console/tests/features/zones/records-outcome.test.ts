@@ -211,3 +211,16 @@ test("a refusal at a replace item stays in the review under the replace", () => 
     unknown: false,
   })
 })
+
+test("a save where only notes acted keeps the serial, and its toast says so", () => {
+  const notesOnly = { ...NO_LINES, add: ["in_effect" as const], notes: ["applied" as const] }
+  assert.deepEqual(recordsStep(changed({ outcomes: notesOnly }), NAME, ORIGINS), {
+    kind: "saved",
+    tone: "saved",
+    phrase: { key: "zones.edit.savedSameSerial", values: { name: NAME, serial: 7 } },
+    description: { key: "zones.edit.inEffect", values: { count: 1 } },
+  })
+  const both = { ...NO_LINES, add: ["applied" as const], notes: ["applied" as const] }
+  const step = recordsStep(changed({ outcomes: both }), NAME, ORIGINS)
+  assert.equal(step.kind === "saved" && step.phrase.key, "zones.edit.saved")
+})

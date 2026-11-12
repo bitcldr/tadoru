@@ -5,6 +5,7 @@ import { ProblemLines } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { problemMessage } from "@/lib/feedback/problem-message"
+import { formatHourOfDate } from "@/lib/format"
 import { reviewFooter } from "@/lib/form-close"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import type { saveBlock } from "@/features/zones/records-draft"
@@ -22,6 +23,8 @@ type RecordsReviewProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   name: string
+  // The key of the help under the title (reviewHelpKey).
+  help: string
   rows: ReviewRow[]
   // Why the draft cannot save now, from saveBlock.
   block: ReturnType<typeof saveBlock>
@@ -49,6 +52,7 @@ export function RecordsReview({
   open,
   onOpenChange,
   name,
+  help,
   rows,
   block,
   saving,
@@ -67,7 +71,7 @@ export function RecordsReview({
     <FormDrawer
       open={open}
       title={t("zones.edit.reviewTitle", { name })}
-      description={t("zones.edit.reviewHelp")}
+      description={t(help)}
       onClose={() => onOpenChange(false)}
     >
       <div className="flex min-h-0 flex-1 flex-col">
@@ -107,6 +111,7 @@ export function RecordsReview({
                       {t("zones.edit.newTtl")} <span className="text-foreground font-mono tabular-nums">{row.ttl}</span>
                     </p>
                   ) : null}
+                  {row.notes ? <NewNotes notes={row.notes} /> : null}
                   {row.replace ? <Leaves replace={row.replace} /> : null}
                   {refused ? <Refusal problem={problem} /> : null}
                 </li>
@@ -135,6 +140,39 @@ function Note({ note, className }: { note: RecordNote; className: string }) {
       <LabeledRecord record={note.record} ttlInfo={t("zones.ttlInfo")} />
       {note.after ? <p className={className}>{note.after}</p> : null}
     </div>
+  )
+}
+
+// The comment and the expiry time that a change gives its record, where they
+// change: the new value, or the words of a clear.
+function NewNotes({ notes }: { notes: NonNullable<ReviewRow["notes"]> }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {notes.comment === undefined ? null : (
+        <p className="text-muted-foreground">
+          {notes.comment === null ? (
+            t("zones.notes.noComment")
+          ) : (
+            <>
+              {t("zones.notes.newComment")} <span className="text-foreground wrap-anywhere">{notes.comment}</span>
+            </>
+          )}
+        </p>
+      )}
+      {notes.expiresAt === undefined ? null : (
+        <p className="text-muted-foreground">
+          {notes.expiresAt === null ? (
+            t("zones.notes.noExpiry")
+          ) : (
+            <>
+              {t("zones.notes.newExpiry")}{" "}
+              <span className="text-foreground font-mono tabular-nums">{formatHourOfDate(notes.expiresAt * 1000)}</span>
+            </>
+          )}
+        </p>
+      )}
+    </>
   )
 }
 

@@ -9,7 +9,17 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import { RecordFormFields } from "@/features/zones/record-fields"
+import { NotesFields } from "@/features/zones/notes-fields"
+import {
+  type NoteErrors,
+  type NoteFields,
+  noteChange,
+  noteErrors,
+  notesOfLine,
+  takesNotes,
+} from "@/features/zones/notes"
 import type { RecordLine } from "@/lib/api/zones"
+import { sameValue } from "@/lib/drafts/values"
 import { nextShown, type Shown } from "@/lib/form-close"
 import { textOf } from "@/lib/phrase"
 import {
@@ -28,6 +38,7 @@ import {
 import {
   absoluteName,
   dataExample,
+  editOfRow,
   holdsName,
   nameHint,
   newRecordLine,
@@ -54,7 +65,11 @@ const NAME_HELP: Readonly<Record<string, string>> = {
 // record of the zone.
 // An edit starts from `fields`: the change that the draft holds for the row,
 // or the line of the server (editFields).
-export type RecordDialogMode = { kind: "add" } | { kind: "edit"; line: RecordLine; fields: RecordFields }
+// `notes` are the comment and the expiry time that it opens with (noteFields).
+// `leaves` is a row that leaves with a replace of its set: it takes no
+// comment.
+export type RecordDialogMode =
+  { kind: "add" } | { kind: "edit"; line: RecordLine; fields: RecordFields; notes: NoteFields; leaves: boolean }
 
 type RecordDialogProps = {
   mode: RecordDialogMode | null
@@ -63,8 +78,9 @@ type RecordDialogProps = {
   // The draft after "Add to changes". Nothing is sent: the review sends the
   // draft.
   onChange: (change: (draft: RecordsDraft) => RecordsDraft) => void
-  // The Edit dialog of a row: its new data and the TTL of its set.
-  onRowEdit: (row: RecordLine, data: string, ttl: string) => void
+  // The Edit dialog of a row: its new data, the TTL of its set, and its
+  // comment and expiry time, or null where the dialog shows none.
+  onRowEdit: (row: RecordLine, data: string, ttl: string, notes: NoteFields | null) => void
   // The TTL that the TTL `ttl` of the dialog must have for the set of a name
   // and a type, or undefined where any TTL goes (ttlCheck). `row` is the line
   // of the Edit dialog, and null in "Add record".
@@ -118,8 +134,18 @@ function DialogForm({
     return mode.kind === "add" ? { name: "", type: "A", ttl: "", data: "" } : mode.fields
   })
   const [{ entry, note }, setEntry] = useState<Entry>(() => entryOnOpen(fields.type, fields.data, apex, editing))
+  // The comment and the expiry time. A new record has none in the read.
+  const read = notesOfLine(mode.kind === "edit" ? mode.line : undefined)
+  const [notes, setNotes] = useState<NoteFields>(() =>
+    mode.kind === "edit" ? mode.notes : { comment: "", expiry: { kind: "keep" } },
+  )
+  const [noteErrorsFound, setNoteErrors] = useState<NoteErrors>({})
+  // The clock of the browser when the dialog opened, for an expiry time of
+  // the record that is in the past. "Add to changes" reads the clock again.
+  const [openedAt] = useState(() => Math.floor(Date.now() / 1000))
+  const leaves = mode.kind === "edit" && mode.leaves
   // What the form opened with, so a close asks only after a change.
-  const [opened] = useState(() => ({ fields, entry }))
+  const [opened] = useState(() => ({ fields, entry, notes }))
   const [errors, setErrors] = useState<RecordFieldErrors>({})
   // "Replace the records of this name and type", in "Add record" alone
   // (ADR-074 point 1). Where the draft replaces the set already, a line
@@ -176,6 +202,11 @@ function DialogForm({
     formElement.current?.requestSubmit()
   }, [entry])
   const data = entry.kind === "fields" ? formData(entry.form, apex) : fields.data
+  // An add and an edit of data send each note of the new line (`full`). A row
+  // that leaves with a replace takes notes only with new data, which an add
+  // names (takesNotes).
+  const full = mode.kind === "add" || (mode.kind === "edit" && editOfRow(mode.line.record, data) !== null)
+  const withNotes = takesNotes(leaves, full)
 
   function onSwitch() {
     submitWhenMade.current = false
@@ -198,17 +229,25 @@ function DialogForm({
     }
     const row = mode.kind === "edit" ? mode.line.record : null
     const found = recordFieldErrors({ ...fields, data }, !editing, ttlOf(fields.name, fields.type, row, fields.ttl))
+    // Each value that the change sends is judged, also a carried one.
+    const foundInNotes = withNotes ? noteErrors(read, notes, full, Math.floor(Date.now() / 1000)) : {}
     // In the fields, the form checks the data, and a name of the data goes
     // under the zone.
     if (entry.kind === "fields") found.data = undefined
     const foundInForm = entry.kind === "fields" ? formErrors(entry.form) : {}
-    if (Object.values(found).some(Boolean) || Object.values(foundInForm).some(Boolean)) {
+    if (
+      Object.values(found).some(Boolean) ||
+      Object.values(foundInForm).some(Boolean) ||
+      Object.values(foundInNotes).some(Boolean)
+    ) {
       setErrors(found)
       setFormErrors(foundInForm)
+      setNoteErrors(foundInNotes)
       // The first field with an error takes the focus.
       const first = [
         ...(["name", "ttl", "data"] as const).filter((key) => found[key]),
         ...Object.keys(foundInForm).map((key) => `form.${key}`),
+        ...(["comment", "expiry"] as const).filter((key) => foundInNotes[key]),
       ][0]
       document.querySelector<HTMLElement>(`[data-record-field="${first}"]`)?.focus()
       return
@@ -217,13 +256,17 @@ function DialogForm({
     // With the box, the add and then the replace of its set.
     if (mode.kind === "add" && line !== null) {
       const owner = absoluteName(fields.name, apex)
+      const addedNotes = noteChange(read, notes, true)
       onChange((draft) => {
-        const added = withEdit(draft, { kind: "add", line })
+        const added = withEdit(
+          draft,
+          addedNotes === undefined ? { kind: "add", line } : { kind: "add", line, notes: addedNotes },
+        )
         return replace ? withReplace(added, owner, fields.type) : added
       })
     }
     // The data is a change of the row, and the TTL an entry of its set.
-    if (mode.kind === "edit") onRowEdit(mode.line, data, fields.ttl)
+    if (mode.kind === "edit") onRowEdit(mode.line, data, fields.ttl, withNotes ? notes : null)
     onClose()
   }
 
@@ -240,6 +283,23 @@ function DialogForm({
         </>
       )}
     </>
+  )
+  // The comment and the expiry time, under the data and above the line of the
+  // record. A row that leaves with a replace takes no comment.
+  const notesBlock = !withNotes ? (
+    <p className="text-muted-foreground text-sm">{t("zones.replaceSet.noComment")}</p>
+  ) : (
+    <NotesFields
+      read={read}
+      fields={notes}
+      onChange={(next) => {
+        setNotes(next)
+        setNoteErrors({})
+      }}
+      errors={noteErrorsFound}
+      full={full}
+      now={openedAt}
+    />
   )
   // The line that the draft gets, with a label on each part. An edit keeps
   // the TTL of its set, so its line has none.
@@ -309,6 +369,7 @@ function DialogForm({
               onChange={setForm}
               onLater={setLater}
             />
+            {notesBlock}
             {preview === null ? null : (
               <div className="flex flex-col gap-1 text-sm">
                 <p className="text-muted-foreground">{t("zones.fields.line")}</p>
@@ -326,6 +387,7 @@ function DialogForm({
             error={errors.data ? textOf(errors.data, t) : null}
           />
         )}
+        {entry.kind === "text" ? notesBlock : null}
         {hasForm(fields.type) ? (
           <div className="flex flex-col items-start gap-2">
             <Button type="button" variant="outline" size="sm" onClick={onSwitch}>
@@ -340,7 +402,11 @@ function DialogForm({
         ) : null}
       </FormDrawerBody>
       <FormDrawerFooter
-        edited={formEdited(opened, { fields, entry }) || replace}
+        edited={
+          formEdited({ fields: opened.fields, entry: opened.entry }, { fields, entry }) ||
+          !sameValue(opened.notes, notes) ||
+          replace
+        }
         // A close that the user asks for drops a waiting "Add to changes".
         onCloseAsked={() => {
           submitWhenMade.current = false

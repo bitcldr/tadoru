@@ -56,8 +56,9 @@ import {
   ttlConflicts,
   withoutEdit,
 } from "@/features/zones/records-draft"
-import { reviewRows, shownSet } from "@/features/zones/review-rows"
+import { reviewHelpKey, reviewRows, shownSet } from "@/features/zones/review-rows"
 import { changedLines } from "@/features/zones/row-marks"
+import { noteFields, notesOfLine } from "@/features/zones/notes"
 import { anameLines, stubPanel } from "@/features/zones/stub"
 import {
   canChangeRecords,
@@ -167,7 +168,8 @@ function ZoneBody({ id }: { id: string }) {
         onAction: (line: RecordLine, item: RecordMenuItem) => {
           if (item !== "edit") return setDraft((current) => withEdit(current, { kind: item, line: line.record }))
           const fields = editFields(line.record, apex, edits.get(line.record), draftTtlOfLine(draft, line.record))
-          setDialog({ kind: "edit", line, fields })
+          const notes = noteFields(notesOfLine(line), edits.get(line.record))
+          setDialog({ kind: "edit", line, fields, notes, leaves: replaced.has(line.record) })
         },
         onUndo: (line) => {
           setDraft((current) => withoutEdit(current, editId({ kind: "remove", line: line.record })))
@@ -305,6 +307,7 @@ function ZoneBody({ id }: { id: string }) {
           open={save.open}
           onOpenChange={save.setOpen}
           name={header.name}
+          help={reviewHelpKey(draft)}
           rows={reviewRows(draft, apex, save.read)}
           block={save.block}
           saving={save.saving}

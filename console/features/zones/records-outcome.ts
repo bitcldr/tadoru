@@ -82,12 +82,19 @@ function savedStep(answer: RecordsChanged, name: string): RecordsStep {
   // The outcomes of `replace` and `notes` are absent where the request holds
   // no such item.
   const { add, remove, turn_off, turn_on, set_ttl, replace, notes } = answer.outcomes
-  const lines = [...add, ...remove, ...turn_off, ...turn_on, ...set_ttl, ...(replace ?? []), ...(notes ?? [])]
+  const records = [...add, ...remove, ...turn_off, ...turn_on, ...set_ttl, ...(replace ?? [])]
+  const lines = [...records, ...(notes ?? [])]
   const inEffect = lines.filter((line) => line === "in_effect")
+  // Where only notes acted, the server keeps the serial, so the toast names
+  // no new one (docs/06-serve/05-replace-and-notes.md).
+  const notesAlone = records.every((line) => line === "in_effect")
   return {
     kind: "saved",
     tone: "saved",
-    phrase: { key: "zones.edit.saved", values: { name, serial: answer.serial } },
+    phrase: {
+      key: notesAlone ? "zones.edit.savedSameSerial" : "zones.edit.saved",
+      values: { name, serial: answer.serial },
+    },
     description: inEffect.length > 0 ? { key: "zones.edit.inEffect", values: { count: inEffect.length } } : null,
   }
 }

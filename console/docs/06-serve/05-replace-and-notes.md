@@ -364,6 +364,9 @@ export type RecordEdit =
   the same way. A cleared value shows struck through, with "No comment" or "No expiry time" under
   it.
 - A row of "New records" shows the comment and the expiry time of its add under the record.
+- Where the draft holds changes of comments and expiry times alone, the help of the review is
+  `zones.edit.reviewHelpNotes` in place of `zones.edit.reviewHelp`, because the serial stays
+  (`reviewHelpKey`).
 - The review gives the edit `notes` the verb "Change the comment of", "Change the expiry time of",
   or "Change the comment and expiry time of", by what changes. The record in labeled parts follows,
   then "New comment:" and "New expiry time:", or "No comment" and "No expiry time" for a clear. An
@@ -430,6 +433,7 @@ to this table. Each task adds the keys that it uses.
 | `zones.replaceSet.noComment`   | This record leaves with the replace of its name and type, so it takes no comment. Undo the replace to change its comment.                                                                                                                                                                |
 | `zones.replaceSet.droppedNote` | This record leaves with the replace of its name and type, so the change of its comment and expiry time is dropped:                                                                                                                                                                       |
 | `zones.edit.savedSameSerial`   | Changes saved to {{name}}. The serial stays at {{serial}}.                                                                                                                                                                                                                               |
+| `zones.edit.reviewHelpNotes`   | Save changes sends them as one change of the zone. A comment and an expiry time do not move the serial.                                                                                                                                                                                  |
 | `zones.notes.comment`          | Comment                                                                                                                                                                                                                                                                                  |
 | `zones.notes.commentHelp`      | Words for people, such as why the record exists or who asked for it. The comment goes into no answer and no copy of the zone on another server, and it does not move the serial.                                                                                                         |
 | `zones.notes.expiry`           | Expiry time                                                                                                                                                                                                                                                                              |
@@ -482,7 +486,7 @@ together, and before task 6, so the console carries a comment before it shows on
       notes to `withEdit`, `withRowDialog`, `dropStale`, `changeBody` and its origins, and
       `lineCount`, and write `dropReplacedNotes` for a replace. Write `noteErrors` and the rule of an unchanged time in
       `features/zones/notes.ts`. Write their tests. About 350 lines.
-- [ ] 5. Add "Comment" to "Add record" and "Edit" (needs server 11.01 task 15). Add the field
+- [x] 5. Add "Comment" to "Add record" and "Edit" (needs server 11.01 task 15). Add the field
       with the carried value, and the expiry time as text with "Clear the expiry time". Add the
       line of a row that leaves, the rows of the review, and the toast
       `zones.edit.savedSameSerial`, with the words test. Fix the line count of an edit in `01-zones.md` and `zones.edit.tooMany`. Update

@@ -85,6 +85,18 @@ function notesShown(notes: NoteChange): NonNullable<ReviewRow["notes"]> {
   return shown
 }
 
+// The key of the help of the review. A draft of changes of comments and
+// expiry times alone keeps the serial, so its help does not say that the
+// serial moves (review RN4-A-004).
+export function reviewHelpKey(draft: RecordsDraft): string {
+  const notesAlone =
+    draft.edits.length > 0 &&
+    draft.ttls.length === 0 &&
+    draft.replaces.length === 0 &&
+    draft.edits.every((edit) => edit.kind === "notes")
+  return notesAlone ? "zones.edit.reviewHelpNotes" : "zones.edit.reviewHelp"
+}
+
 // A set in the words of the table: the name www and the type A.
 export function shownSet(set: { owner: string; type: string }, apex: string): RecordParts {
   return { owner: relativeOwner(set.owner, apex), ttl: "", type: set.type, data: "" }

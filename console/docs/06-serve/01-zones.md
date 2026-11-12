@@ -73,8 +73,6 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 These functions have no route yet. Each stays out of the pages until its route lands (ADR-007).
 `docs/99-reference/server-requests.md` names each one:
 
-- The comment and the expiry time of a record. The change of records writes them, and their read
-  comes with server feature `11.01`.
 - A read of the settings of `zone.toml`: `default_ttl`, `serial`, `query_from` and the rules of
   `[[update.allow]]`. `PATCH` writes them, but no route reads them. A form with values that it
   cannot read shows the user wrong values. So the page offers `enabled` alone, which `ZoneRow`
@@ -84,7 +82,10 @@ These functions have no route yet. Each stays out of the pages until its route l
 
 A new stub zone, a new zone from a zone file and the import of a zone file into a zone have their
 routes now. `02-zone-files-and-stubs.md` designs them. The replace of the records of a name and
-type has its route too, and `05-replace-and-notes.md` designs it.
+type has its route too, and so do the comment and the expiry time of a record.
+`05-replace-and-notes.md` designs them. The field that sets an expiry time has its route, and it
+waits for the sweep of server feature `11.01`, because the server removes no record at its time
+before then.
 
 ## Design
 
@@ -598,7 +599,7 @@ draft as one request (ADR-038).
   new record shows its whole name. A change of a TTL shows the name and the type. An edit adds "New
   data:" and "New TTL of every record of this name and type:". "Save changes" sends `changeRecords`.
   The review cannot save while the records load, or past 1000 lines. An edit of data takes two
-  lines, a removal and an add.
+  lines, a removal and an add, and a third where it keeps a comment or an expiry time.
 - The review opens from the save bar, not from a form, so "Back" (`feedback.back`) in place of
   Cancel closes the drawer and keeps the draft on the page. The review holds no change of its
   own, so "Back", Escape, a click outside, the close button and a swipe close it at once, with no
@@ -837,7 +838,7 @@ the header of the records table and the fields of the record dialog.
 | `zones.edit.newTtl`            | New TTL of every record of this name and type:                                                                                                     |
 | `zones.edit.unknown`           | The server did not say whether it saved the changes. Click "Save changes" to ask again. The same request cannot apply twice.                       |
 | `zones.edit.noTag`             | The records are still loading. Save when they have loaded.                                                                                         |
-| `zones.edit.tooMany`           | One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.                                                |
+| `zones.edit.tooMany`           | One save sends at most 1000 lines. An edit of a record takes two, and three with its comment or expiry time. Undo some changes, then save.         |
 | `zones.edit.moved`             | The records changed since you read them. They are read again. Check your changes, then save again.                                                 |
 | `zones.edit.unknownShort`      | The server did not say whether it saved these changes.                                                                                             |
 | `zones.edit.waitsFrozen`       | These changes wait. Thaw the zone to save them.                                                                                                    |
