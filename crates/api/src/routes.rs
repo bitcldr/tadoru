@@ -7828,6 +7828,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_records::RecordOutcomes,
         crate::zone_records::request::RecordChange,
         crate::zone_records::request::SetTtl,
+        crate::zone_records::request::ReplaceItem,
+        crate::zone_records::request::NoteItem,
         crate::zones::ZoneKind,
         crate::zones::ZoneEdits,
         crate::zones::StubRow,

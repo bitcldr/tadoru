@@ -1,7 +1,7 @@
 //! The change of records through the API, `POST /api/zones/{id}/records` (ADR-095,
 //! `09-authoritative-zones/07-zone-types.md`).
 //!
-//! A change states the records that the operator wants, in five lists, and the journal path of
+//! A change states the records that the operator wants, in seven lists, and the journal path of
 //! the zone applies it, under a key that names it ([`config::ConfigManager::submit_record_change`]).
 //! This module reads the request alone ([`request`]), before any lock, and gives each answer that
 //! no row of the key keeps as a [`RecordProblem`]. A stored answer goes out as the row keeps it.
@@ -159,20 +159,21 @@ pub enum RecordList {
     TurnOff,
     TurnOn,
     SetTtl,
+    Replace,
+    Notes,
 }
 
 impl RecordList {
-    /// The list of the body of `list`, or `None` for a list that the route does not take yet:
-    /// `replace` and `notes` come in task 14 of `11-console-parity/01-zone-editing.md`, so no refusal names it
-    /// before that.
-    pub fn of(list: zone::EditList) -> Option<Self> {
+    /// The list of the body of `list`, each of the seven.
+    pub fn of(list: zone::EditList) -> Self {
         match list {
-            zone::EditList::Add => Some(Self::Add),
-            zone::EditList::Remove => Some(Self::Remove),
-            zone::EditList::TurnOff => Some(Self::TurnOff),
-            zone::EditList::TurnOn => Some(Self::TurnOn),
-            zone::EditList::SetTtl => Some(Self::SetTtl),
-            zone::EditList::Replace | zone::EditList::Notes => None,
+            zone::EditList::Add => Self::Add,
+            zone::EditList::Remove => Self::Remove,
+            zone::EditList::TurnOff => Self::TurnOff,
+            zone::EditList::TurnOn => Self::TurnOn,
+            zone::EditList::SetTtl => Self::SetTtl,
+            zone::EditList::Replace => Self::Replace,
+            zone::EditList::Notes => Self::Notes,
         }
     }
 }
@@ -185,6 +186,12 @@ pub struct RecordOutcomes {
     pub turn_off: Vec<LineOutcome>,
     pub turn_on: Vec<LineOutcome>,
     pub set_ttl: Vec<LineOutcome>,
+    /// One outcome for each replace item, absent where the request holds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<Vec<LineOutcome>>,
+    /// One outcome for each note, absent where the request holds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<LineOutcome>>,
 }
 
 /// Clears the flag that a change is still wanted when the handler ends: at its answer, at its
@@ -293,17 +300,26 @@ async fn read_on_a_place<T: Send + 'static>(
     }
 }
 
-/// Change the records of a zone: records to add, remove, turn off and turn on, and the lifetime of
-/// a whole set.
+/// Change the records of a zone: records to add, remove, turn off and turn on, the lifetime of a
+/// whole set, the sets to replace, and the notes of records.
 ///
 /// The request states the records that you want. Each line acts where the zone is not yet as it
 /// says, and is in effect where it is, so the same request again changes nothing. A line is one
 /// record in the form that `GET /api/zones/{id}/records` gives in `record`, with every name
-/// absolute: an add with no lifetime takes the lifetime of its set, an add with one must have it,
-/// and `set_ttl` is the one way to change the lifetime of a set that the zone serves. A removal and
-/// a turn off or on take a line with or without its lifetime. The change goes into the journal of
-/// the zone as one transaction, and moves its serial once. It is not an RFC 2136 update: a line
-/// that an update would pass over is a `422` that names the line, and nothing changes.
+/// absolute: an add with no lifetime takes the lifetime of its set, and an add with one must have
+/// it where `replace` does not name its set. For a set that the zone serves and `replace` does not
+/// name, `set_ttl` is the one way to change its lifetime. A removal and a turn off or on take a
+/// line with or without its lifetime. The change goes into the journal of the zone as one
+/// transaction, and moves its serial once. It is not an RFC 2136 update: a line that an update
+/// would pass over is a `422` that names the line, and nothing changes.
+///
+/// `replace` names a set by its owner and its type. A record that the zone serves in the set leaves
+/// it where no line of `add`, `remove`, `turn_off` or `turn_on` names it, so `add` and `replace` of
+/// one set replace its records. Its records turned off stay off. A replaced set takes the lifetime
+/// of its `set_ttl` item, else the lifetime of its adds that state one, else the lifetime that the
+/// zone served it with. `notes` sets the comment and the expiry time of a record that the change
+/// leaves in the zone: an absent field keeps, `null` clears, and a value sets. An expiry time needs
+/// a zone with `record_expiry`. A change whose only lines that act are notes keeps the serial.
 ///
 /// Every request needs an `Idempotency-Key` that names the change. A request again with the key
 /// gets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,
@@ -334,16 +350,16 @@ async fn read_on_a_place<T: Send + 'static>(
     request_body(
         content = request::RecordChange,
         content_type = "application/json",
-        example = json!({"add": ["www.example.com. IN A 192.0.2.10"], "remove": ["old.example.com. 300 IN A 192.0.2.9"]}),
+        example = json!({"add": ["www.example.com. IN A 192.0.2.10"], "remove": ["old.example.com. 300 IN A 192.0.2.9"], "replace": [{"owner": "www.example.com.", "type": "A"}], "notes": [{"record": "www.example.com. IN A 192.0.2.10", "comment": "the web server", "expires_at": 1796083200}]}),
     ),
     responses(
         (status = 200, body = RecordsChanged, description = "The change landed, or every line was in effect already. The ETag is the version of the records after it", headers(("etag" = String, description = "The version of the records after the change, as `GET /api/zones/{id}/records` gives it")), example = json!({"command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0", "result": "applied", "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9", "serial": 2026102001, "outcomes": {"add": ["applied", "in_effect"], "remove": ["applied"], "turn_off": ["applied"], "turn_on": [], "set_ttl": ["applied"]}})),
-        (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name"),
+        (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name"),
         (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key"),
         (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key"),
-        (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "More than 1,000 lines and `set_ttl` items (`too-many-lines`)"),
+        (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "More than 1,000 lines and items of all seven lists (`too-many-lines`)"),
         (status = 415, body = RecordProblem, content_type = "application/problem+json", description = "The body is not sent as `application/json` (`wrong-content-type`)"),
-        (status = 422, body = RecordRefusal, content_type = "application/problem+json", description = "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`"),
+        (status = 422, body = RecordRefusal, content_type = "application/problem+json", description = "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`"),
         (status = 429, body = RecordProblem, content_type = "application/problem+json", description = "A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window", headers(("retry-after" = u64, description = "The seconds until the quota has room"))),
         (status = 500, body = RecordProblem, content_type = "application/problem+json", description = "The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`"),
         (status = 503, body = RecordProblem, content_type = "application/problem+json", description = "The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key", headers(("retry-after" = u64, description = "The seconds to wait, where the server knows them"))),
@@ -448,8 +464,8 @@ pub struct RecordProblem {
     /// The command that the answer names, such as the change that a zone owes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or
-    /// `set_ttl`.
+    /// The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,
+    /// `set_ttl`, `replace` or `notes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub list: Option<RecordList>,
@@ -521,7 +537,7 @@ impl RecordProblem {
     /// This problem, caused by line `index` of `list`, whose text was `excerpt`.
     pub fn with_line(self, list: zone::EditList, index: usize, excerpt: String) -> Self {
         Self {
-            list: RecordList::of(list),
+            list: Some(RecordList::of(list)),
             index: Some(index),
             excerpt: Some(excerpt),
             ..self
