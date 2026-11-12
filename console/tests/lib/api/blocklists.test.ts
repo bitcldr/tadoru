@@ -267,6 +267,68 @@ test("a 409 list-shared with a member source reaches uploadProblem with that nam
   })
 })
 
+// Task 6: a list that shrinks, and "Upload it anyway" (docs/07-parity/03-blocklists.md, "A list
+// shrinks").
+test("uploadList sends the query accept with the checksum where the request has one", async () => {
+  const { calls, send } = stubFetch(() => json({ ...UPLOADED, accepted: true }))
+  const result = await uploadList({ id: "ours", action: "block", text: "a\n", accept: CHECKSUM }, GUARD, send)
+  assert.equal(calls[0]?.url, `/api/blocking/sources/ours/list?action=block&accept=${CHECKSUM}`)
+  assert.deepEqual(result, { ok: true, data: { ...UPLOADED, accepted: true }, etag: undefined })
+  // A request with no accept sends no query accept.
+  const plain = stubFetch(() => json(UPLOADED))
+  await uploadList({ id: "ours", action: "block", text: "a\n" }, GUARD, plain.send)
+  assert.equal(plain.calls[0]?.url, "/api/blocking/sources/ours/list?action=block")
+})
+
+test("a 202 of an accept is an answer with pass_running", async () => {
+  const running = { revision: 12, command: "api:1", source: "ours", counts: { lines: 2 }, pass_running: true }
+  const answer = () => json(running, 202)
+  const result = await uploadList(
+    { id: "ours", action: "block", text: "a\n", accept: CHECKSUM },
+    GUARD,
+    stubFetch(answer).send,
+  )
+  assert.deepEqual(result, { ok: true, data: running, etag: undefined })
+})
+
+test("a 409 list-shrinks keeps its checksum, so uploadProblem offers Upload it anyway with it", async () => {
+  const body = {
+    type: "/problems/list-shrinks",
+    title: "The list shrinks",
+    status: 409,
+    detail: "the list keeps 40 of the 1000 rules that serve, 4%, and the source asks for 50%",
+    checksum: CHECKSUM,
+    before: 1000,
+    retained: 40,
+    kept: 4,
+    share: 50,
+    rules: 40,
+    counts: { lines: 40 },
+  }
+  const answer = () =>
+    new Response(JSON.stringify(body), { status: 409, headers: { "content-type": "application/problem+json" } })
+  const result = await uploadList({ id: "ours", action: "block", text: "a\n" }, GUARD, stubFetch(answer).send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.checksum, CHECKSUM)
+  assert.deepEqual(uploadProblem(result.problem, "ours", "add"), {
+    field: null,
+    phrase: { key: "blocklists.upload.shrinks", values: {} },
+    lines: [],
+    accept: CHECKSUM,
+  })
+})
+
+test("a 422 accept-mismatch gives its problem", async () => {
+  const result = await uploadList(
+    { id: "ours", action: "block", text: "a\n", accept: CHECKSUM },
+    GUARD,
+    stubFetch(() => problem(422, "/problems/accept-mismatch", "another checksum")).send,
+  )
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, "/problems/accept-mismatch")
+  assert.deepEqual(uploadProblem(result.problem, "ours", "add"), { field: null, phrase: null, lines: [] })
+})
+
 test("a 422 list-unusable keeps its counts", async () => {
   const counts = { lines: 3, candidates: 0, ignored: 3, invalid: 0, unsupported: 0, unread: {} }
   const body = { type: "/problems/list-unusable", title: "Unusable", status: 422, gate: "not_a_list", counts }

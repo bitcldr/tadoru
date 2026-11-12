@@ -2113,7 +2113,12 @@
       "sharedPathPlain": "Change the path of the other list first.",
       "unknown": "The server did not say whether the upload landed. Read the list again before you upload again.",
       "conflictAdds": "Revision {{revision}} adds the uploaded list {{id}}. \"Keep your list\" removes it, and its file stays in the configuration folder.",
-      "busy": "The server takes one large file at a time. Try again in a moment."
+      "busy": "The server takes one large file at a time. Try again in a moment.",
+      "shrinks": "This file keeps fewer of the rules of the list before it than the list asks for, and the server asks before it serves it.",
+      "anyway": "Upload it anyway",
+      "accepted": "{{id}} is saved as revision {{revision}}, and the server serves the new list.",
+      "notAccepted": "{{id}} is saved as revision {{revision}}, but the server does not serve the new list yet. The row of the list says why.",
+      "running": "{{id}} is saved. The server still reads it. Read again in a minute."
     },
     "mark": {
       "new": "new",

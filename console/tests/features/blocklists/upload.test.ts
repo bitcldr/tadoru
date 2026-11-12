@@ -7,6 +7,8 @@ import { readFileSync } from "node:fs"
 
 import { placesOf } from "../../../features/blocklists/sources.ts"
 import {
+  acceptAfter,
+  acceptOf,
   nextPending,
   nextSend,
   offersUpload,
@@ -246,7 +248,7 @@ test("each refusal shows under its field or under the review", () => {
     problem(503, "too-many-changes"),
     problem(409, "already-refused"),
     problem(400, "bad-request"),
-    problem(409, "list-shrinks"),
+    problem(422, "accept-mismatch"),
   ]) {
     assert.deepEqual(uploadProblem(other, id, "add"), { field: null, phrase: null, lines: [] }, other.type)
   }
@@ -331,6 +333,119 @@ test("a 200 and a keyed repeat give the saved toast with the revision of the ans
   const repeat = { revision: 12, command: "c1", source: "ours", repeat: true }
   assert.deepEqual(uploadPhrase(repeat, "ours"), saved)
   assert.equal(t(saved.key, saved.values), "ours is saved as revision 12. The server reads it in a moment.")
+})
+
+// Task 6: "A list shrinks".
+const CHECKSUM = "b".repeat(64)
+
+test("a 409 list-shrinks shows under the review and offers Upload it anyway with its checksum", () => {
+  const shrinks = problem(409, "list-shrinks", { checksum: CHECKSUM })
+  const words = { key: "blocklists.upload.shrinks", values: {} }
+  for (const kind of ["add", "version"] as const) {
+    assert.deepEqual(uploadProblem(shrinks, "ours", kind), { field: null, phrase: words, lines: [], accept: CHECKSUM })
+  }
+  assert.equal(
+    t(words.key),
+    "This file keeps fewer of the rules of the list before it than the list asks for, and the server asks before it serves it.",
+  )
+  assert.equal(english("blocklists.upload.anyway"), "Upload it anyway")
+  // With no checksum to send, the line shows with no button.
+  for (const checksum of [undefined, ""]) {
+    const refusal = uploadProblem(problem(409, "list-shrinks", { checksum }), "ours", "add")
+    assert.deepEqual(refusal, { field: null, phrase: words, lines: [] }, String(checksum))
+  }
+})
+
+test("an accept is part of the request: the check carries it, and it takes its own key", () => {
+  const plain: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
+  const accepting: UploadRequest = { ...plain, accept: CHECKSUM }
+  assert.deepEqual(uploadCheck(form("fresh", { accept: CHECKSUM }), READ, null), { kind: "ready", request: accepting })
+  // The request with no accept has no key accept, as before.
+  assert.deepEqual(uploadCheck(form("fresh"), READ, null), { kind: "ready", request: plain })
+  // The send that the 409 list-shrinks refused settled its key, so the resend with accept takes a new key.
+  const first = nextSend(null, plain, '"7"')
+  const refused: SentOutcome<unknown> = {
+    kind: "failed",
+    problem: problem(409, "list-shrinks", { checksum: CHECKSUM }),
+  }
+  assert.equal(nextPending(first, first, refused), null)
+  const anyway = nextSend(nextPending(first, first, refused), accepting, '"7"')
+  assert.notEqual(anyway.key, first.key)
+  assert.deepEqual(anyway.request, accepting)
+  // A pending key of an accept covers the same request with accept, and not the request without it.
+  const lost: SentOutcome<unknown> = { kind: "unknown", problem: { type: "console/network", title: "x", status: 0 } }
+  const pending = nextPending(null, anyway, lost)
+  assert.deepEqual(nextSend(pending, accepting, '"8"'), anyway)
+  assert.notEqual(nextSend(pending, plain, '"8"').key, anyway.key)
+  const after = { read: [OURS, { id: "fresh", path: "blocklists/fresh.txt" }], draft: [OURS] }
+  assert.equal(uploadCheck(form("fresh", { accept: CHECKSUM }), after, pending).kind, "ready")
+  assert.equal(idError(uploadCheck(form("fresh"), after, pending)), "blocklists.dialog.idTaken")
+})
+
+// UA6-A-001: after an unknown outcome of "Upload it anyway", "Back" and a new review of the same file
+// take the accept of the pending upload, so the resend keeps its key.
+test("a new review of the file of a pending accept takes its accept, and so its key", () => {
+  const plain: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
+  const accepting: UploadRequest = { ...plain, accept: CHECKSUM }
+  const lost: SentOutcome<unknown> = { kind: "unknown", problem: { type: "console/network", title: "x", status: 0 } }
+  const sent = nextSend(null, accepting, '"7"')
+  const pending = nextPending(null, sent, lost)
+  assert.equal(acceptOf(pending, plain), CHECKSUM)
+  // The read again holds the list of the upload, which landed or not.
+  const after = { read: [OURS, { id: "fresh", path: "blocklists/fresh.txt" }], draft: [OURS] }
+  const check = uploadCheck(form("fresh", { accept: acceptOf(pending, plain) ?? undefined }), after, pending)
+  assert.deepEqual(check, { kind: "ready", request: accepting })
+  assert.equal(nextSend(pending, accepting, '"8"').key, sent.key)
+  assert.equal(nextSend(pending, accepting, '"8"').etag, '"7"')
+  // Another file, action or name, a pending upload with no accept, and no pending upload give none.
+  for (const other of [
+    { ...plain, text: "other.example.com\n" },
+    { ...plain, action: "allow" as const },
+    { ...plain, id: "x" },
+  ]) {
+    assert.equal(acceptOf(pending, other), null, JSON.stringify(other))
+  }
+  assert.equal(acceptOf(nextPending(null, nextSend(null, plain, '"7"'), lost), plain), null)
+  assert.equal(acceptOf(null, plain), null)
+})
+
+// UA6-A-002: a 422 accept-mismatch drops the accept, so the next "Upload and save" sends without it
+// and gets a new 409 list-shrinks with the checksum of this file.
+test("a 422 accept-mismatch drops the accept, and every other refusal keeps it", () => {
+  assert.equal(acceptAfter(CHECKSUM, problem(422, "accept-mismatch")), null)
+  for (const other of [problem(409, "stale-revision"), problem(503, "busy"), problem(409, "list-shared")]) {
+    assert.equal(acceptAfter(CHECKSUM, other), CHECKSUM, other.type)
+  }
+  assert.equal(acceptAfter(null, problem(409, "list-shared")), null)
+})
+
+// UA6-A-003: a keyed resend of a refused list-shrinks replays it as 409 already-refused, with no
+// checksum, so no button shows. The refusal settles the key, so "Upload and save" takes a new key.
+test("a replayed list-shrinks gives no Upload it anyway, and the next send takes a new key", () => {
+  const replay = problem(409, "already-refused", { detail: "the list keeps 40 of the 1,000 rules" })
+  assert.deepEqual(uploadProblem(replay, "ours", "add"), { field: null, phrase: null, lines: [] })
+  const plain: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
+  const sent = nextSend(null, plain, '"7"')
+  const refused: SentOutcome<unknown> = { kind: "refused", problem: replay, replay: true }
+  const pending = nextPending(sent, sent, refused)
+  assert.equal(pending, null)
+  assert.notEqual(nextSend(pending, plain, '"7"').key, sent.key)
+})
+
+test("an accepted list, a list that the server does not serve yet and a pass that runs give their toasts", () => {
+  const base = { revision: 12, command: "c1", source: "ours" }
+  const accepted = { key: "blocklists.upload.accepted", values: { id: "ours", revision: 12 }, toast: "saved" }
+  assert.deepEqual(uploadPhrase({ ...base, accepted: true }, "ours"), accepted)
+  assert.equal(t(accepted.key, accepted.values), "ours is saved as revision 12, and the server serves the new list.")
+  const notAccepted = { key: "blocklists.upload.notAccepted", values: { id: "ours", revision: 12 }, toast: "saved" }
+  assert.deepEqual(uploadPhrase({ ...base, accepted: false }, "ours"), notAccepted)
+  assert.equal(
+    t(notAccepted.key, notAccepted.values),
+    "ours is saved as revision 12, but the server does not serve the new list yet. The row of the list says why.",
+  )
+  const running = { key: "blocklists.upload.running", values: { id: "ours", revision: 12 }, toast: "info" }
+  assert.deepEqual(uploadPhrase({ ...base, pass_running: true }, "ours"), running)
+  assert.equal(t(running.key, running.values), "ours is saved. The server still reads it. Read again in a minute.")
 })
 
 test("the line of an unknown outcome tells the user to read the list again", () => {
@@ -428,7 +543,8 @@ test("the form of the upload puts the wait first, and moves the focus after Back
   const body = form.slice(form.indexOf("<FormDrawerBody>"))
   assert.ok(body.indexOf("link.waits ?") < body.indexOf("<Row"), "the wait comes before the name")
   assert.match(form, /focusAfter\.current = sent\.field/)
-  assert.match(form, /blocked=\{done \? null : \(link\.waits \?\? taken\)\}/)
+  assert.match(form, /const blocked = done \? null : \(link\.waits \?\? taken\)/)
+  assert.match(form, /blocked=\{blocked\}/)
   const dialog = readFileSync(`${ROOT}/features/blocklists/source-dialog.tsx`, "utf8")
   assert.match(dialog, /where === "path" && places\.includes\("upload"\) \? "Upload" : ""/)
   // A move of the place puts the focus on the new select of the place (UP-A-004).
@@ -438,4 +554,29 @@ test("the form of the upload puts the wait first, and moves the focus after Back
     english("blocklists.dialog.help.path"),
     "A file in the configuration folder of the server, such as lists/mine.txt. The file must be there already.",
   )
+})
+
+// The tests run no browser, so they read the source of the form: a refusal with the checksum of a
+// 409 list-shrinks gives "Upload it anyway" as its action. Its click keeps the checksum for the
+// review and sends the check with accept. A 202 of the pass gives the info toast (task 6).
+test("a 409 list-shrinks gives Upload it anyway, which sends the file again with accept", () => {
+  const form = readFileSync(`${ROOT}/features/blocklists/upload-form.tsx`, "utf8")
+  assert.match(form, /const \{ field, phrase, lines, accept \} = uploadProblem\(problem, request\.id, "add"\)/)
+  assert.match(form, /const anyway = sent\?\.kind === "refused" \? \(sent\.accept \?\? null\) : null/)
+  const button = form.slice(form.indexOf("action: ("), form.indexOf('{t("blocklists.upload.anyway")}'))
+  assert.match(button, /disabled=\{link\.sending \|\| blocked !== null\}/)
+  assert.match(button, /setAccept\(anyway\)\s+sendOf\(check\(anyway\)\)/)
+  // Each send of the review carries the accepted checksum, and a new review starts without one.
+  assert.match(form, /const again = check\(accept\)/)
+  assert.match(form, /onSend=\{\(\) => sendOf\(again\)\}/)
+  // A new review takes the accept of a pending upload of the same file (UA6-A-001), and a refusal
+  // drops it where acceptAfter says so (UA6-A-002).
+  assert.match(
+    form,
+    /const kept = text\.ok \? acceptOf\(link\.pending, \{ id: name\.trim\(\), action: chosen, text: text\.text \}\) : null/,
+  )
+  assert.match(form, /setSent\(null\)\s+setAccept\(kept\)/)
+  assert.match(form, /setAccept\(\(current\) => acceptAfter\(current, outcome\.problem\)\)/)
+  const hook = readFileSync(`${ROOT}/features/blocklists/use-upload.ts`, "utf8")
+  assert.match(hook, /if \(words\.toast === "info"\) info\(t\(words\.key, words\.values\)\)/)
 })

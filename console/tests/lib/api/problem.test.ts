@@ -96,6 +96,21 @@ test("the record fields of a problem of another type or null are dropped", async
   })
 })
 
+test("a 409 list-shrinks keeps its string checksum, and a checksum that is not a string is dropped", async () => {
+  const document = {
+    type: "/problems/list-shrinks",
+    title: "The list shrinks",
+    status: 409,
+    detail: "the list keeps 40 of the 1000 rules that serve, 4%, and the source asks for 50%",
+    checksum: "a".repeat(64),
+  }
+  assert.deepEqual(await toProblem(answer(JSON.stringify(document), 409, PROBLEM_JSON)), document)
+  const odd = { ...document, checksum: 7 }
+  const expected = { ...document } as Partial<typeof document>
+  delete expected.checksum
+  assert.deepEqual(await toProblem(answer(JSON.stringify(odd), 409, PROBLEM_JSON)), expected)
+})
+
 test("fields that are not part of a problem are dropped", async () => {
   const document = { type: "x", title: "X", status: 400, extra: true, line: "twelve" }
   const problem = await toProblem(answer(JSON.stringify(document), 400, PROBLEM_JSON))

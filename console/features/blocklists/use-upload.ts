@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import type { ListUploaded } from "@/lib/api/blocklists"
 import { historyHref } from "@/lib/drafts/form"
 import type { SentOutcome } from "@/lib/drafts/save"
-import { saved } from "@/lib/feedback/toast"
+import { info, saved } from "@/lib/feedback/toast"
 import { uploadChange } from "@/features/blocklists/reads"
 import {
   nextPending,
@@ -30,6 +30,7 @@ export type Uploads = {
 // and the resend of the same request sends the key and the tag of its first
 // try (nextSend), so it gets the first answer. A saved upload
 // gives its toast with "Show in History", also where the drawer has closed.
+// A 202 of an accept, whose pass still runs, gives the info toast.
 export function useUpload(etag: string | undefined): Uploads {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -45,10 +46,13 @@ export function useUpload(etag: string | undefined): Uploads {
     if (outcome.kind === "saved") {
       const { revision } = outcome.answer
       const words = uploadPhrase(outcome.answer, request.id)
-      saved(t(words.key, words.values), {
-        label: t("settings.showInHistory"),
-        onClick: () => void navigate(historyHref(revision)),
-      })
+      if (words.toast === "info") info(t(words.key, words.values))
+      else {
+        saved(t(words.key, words.values), {
+          label: t("settings.showInHistory"),
+          onClick: () => void navigate(historyHref(revision)),
+        })
+      }
     }
     return outcome
   }

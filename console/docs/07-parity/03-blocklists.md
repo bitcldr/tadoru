@@ -5,7 +5,7 @@ the Blocking settings page and the top bar. The source writes of server feature 
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
 adds. Server 11.02 tasks 1 to 15, 18 and 19 are on the server main, apart from 10c and 12b. Tasks 0, 1,
-2, 3, 4a, 4b, 5a, 5b, 5c, 8 and 9 of this file are done. Each other task names the server task that it waits
+2, 3, 4a, 4b, 5a, 5b, 5c, 6, 8 and 9 of this file are done. Each other task names the server task that it waits
 for. ADR-069 gives the rules of the three writes that use their own routes after a review in the
 drawer. ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the
 maintainer decided.
@@ -47,7 +47,8 @@ maintainer decided.
 | 13                | `next_at` of each `SourceReport`                              | Yes (`81e3e930b`)  |
 | 14 and 15         | `GET /api/blocking/catalog`                                   | Yes (`92a32e967`)  |
 | 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | Yes (`8e7638515`)  |
-| 19                | `accept` of the upload, and `409 list-shrinks`                | Yes (`9d5eb90fb`)  |
+| 19                | `accept` of the upload, and `409 list-shrinks`                | Yes (`09e3311d3`)  |
+| 19                | The accept pass of the upload, `accepted` and the `202`       | Yes (`1bf38cd45`)  |
 | 20                | `GET` and `DELETE /api/blocking/sources/{id}/list`            | No                 |
 | 26                | `POST /api/blocking/import` and `GET /api/blocking/export`    | No                 |
 
@@ -137,9 +138,9 @@ names `KnownList`, has:
   no source `{id}`, it adds a `[[source]]` with `id`, `path` and the action at the end of the list.
   An upload that turns a source to allow also takes `exceptions` out of its entry. All of it is one
   revision.
-- The answer is `200` with `ListUploaded`: `revision`, `command`, `source`, `created`, `counts` (the
-  `SourceCounts` of the check of the server) and `accepted`. A keyed repeat holds `revision`,
-  `command`, `source` and `repeat: true` alone.
+- The answer is `200` with `ListUploaded`: `revision`, `command`, `source`, `created` and `counts`
+  (the `SourceCounts` of the check of the server). With `accept`, it also holds `accepted`. A keyed
+  repeat holds `revision`, `command`, `source` and `repeat: true` alone.
 - The same text as the running file, with no key, makes no revision. The answer then has
   `unchanged: true` and no `command`.
 - The refusals:
@@ -151,9 +152,16 @@ names `KnownList`, has:
   - `409 list-shrinks` (task 19): only the continuity gate refuses the list. The problem carries the
     numbers of the gate and `checksum`. No revision is made.
   - `422 accept-mismatch` (task 19): `accept` names another checksum than that of the body.
-  - `202 pass-running` (task 19): the accept pass outlasts the request, and goes on.
   - `503 busy`: another large body, such as another upload or a zone import, holds the place.
   - The answers of every change: `401`, `403` for a viewer, `408`, `429` and `503`.
+- The answers of an upload with `accept` (task 19, `1bf38cd45`): the revision lands, and the
+  request runs the pass that takes the list.
+  - `200` with `accepted: true`: the pass published the new list.
+  - `200` with `accepted: false`: the pass did not publish it. Another pass can hold the lists, or no
+    refresher runs. The pass that the revision wakes then refuses the list as smaller, and "Accept
+    this copy" of the row takes it.
+  - `202` with `ListUploaded` and `pass_running: true`: the pass still runs at the answer. It is not
+    a problem document. `GET /api/blocking/sources` says later whether it published.
 - Until task 19, the continuity gate refuses no upload. The revision lands, the pass refuses the
   file, and "Accept this copy" of the row serves it.
 
@@ -596,17 +604,32 @@ they send (ADR-069.2, decision 381). The review has the order and the words of `
 
 Server task 19 adds it.
 
-- A `409 list-shrinks` keeps the review open. Under its lines, it shows the line of
+- A `409 list-shrinks` keeps the review open. Above the change, it shows the line of
   `blocklists.upload.shrinks`. The words of the server follow, with the numbers of the gate.
 - Under them, the button "Upload it anyway" sends the same request again, with `accept` set to the
   `checksum` of the problem. The server names a change by its `accept` too, so the request with
-  `accept` gets a new key.
+  `accept` gets a new key. A problem with no `checksum` shows the line with no button.
+- The server counts how many of the rules of the list before the file still keeps, not how many
+  rules the file has. So the line names the rules that the file keeps (decision 525).
+- After the click, each send of the same review carries `accept`, also "Upload and save" after an
+  unknown outcome, which keeps the key. A new review after "Back" can be for the same name, action
+  and file as the pending upload. It then takes the `accept` of that upload (`acceptOf`), so the
+  resend keeps its key too. Any other new review starts without it.
+- A `422 accept-mismatch` drops the `accept` (`acceptAfter`). The next "Upload and save" sends
+  without it, and a new `409 list-shrinks` gives the checksum of this file.
+- A keyed resend of a refused upload replays the refusal as `409 already-refused`, with no
+  `checksum`. The review then shows the words of the server with the numbers of the check and no
+  button. The refusal settles the key, so "Upload and save" sends again with a new key and gets
+  the `409 list-shrinks` with its checksum.
 - A `200` with `accepted: true` gives the `saved` toast "ours is saved as revision 12, and the
-  server serves the shorter list.".
-- A `202 pass-running` gives the `info` toast "ours is saved. The server still reads it. Read again
-  in a minute.".
-- A `422 accept-mismatch` cannot follow a resend of the same file, so it shows under the review with
-  the words of the server.
+  server serves the new list.", with "Show in History".
+- A `200` with `accepted: false` gives the `saved` toast "ours is saved as revision 12, but the
+  server does not serve the new list yet. The row of the list says why.", with "Show in History"
+  (decisions 524 and 525).
+- A `202` with `pass_running: true` gives the `info` toast "ours is saved. The server still reads
+  it. Read again in a minute.". The drawer closes, as after a `200`.
+- A keyed repeat holds no `accepted`, so it gives the `saved` toast of the upload.
+- A `422 accept-mismatch` shows above the change with the words of the server.
 - Before task 19, the server makes the revision and refuses the file in its pass. The row then shows
   "Refused" with "Accept this copy", as for any refused copy.
 
@@ -909,7 +932,8 @@ list while this page holds a change.
 | `blocklists.dialog.fileNeeded`      | Choose a file.                                                                                                                                                            | 5b   |
 | `blocklists.dialog.idInvalid`       | Use lower case letters, digits and hyphens, 40 at most.                                                                                                                   | 5b   |
 | `blocklists.upload.saved`           | {{id}} is saved as revision {{revision}}. The server reads it in a moment.                                                                                                | 5b   |
-| `blocklists.upload.accepted`        | {{id}} is saved as revision {{revision}}, and the server serves the shorter list.                                                                                         | 6    |
+| `blocklists.upload.accepted`        | {{id}} is saved as revision {{revision}}, and the server serves the new list.                                                                                             | 6    |
+| `blocklists.upload.notAccepted`     | {{id}} is saved as revision {{revision}}, but the server does not serve the new list yet. The row of the list says why.                                                   | 6    |
 | `blocklists.upload.running`         | {{id}} is saved. The server still reads it. Read again in a minute.                                                                                                       | 6    |
 | `blocklists.upload.stale`           | Another change of blocking.toml came first. Upload again to send the file over it.                                                                                        | 5b   |
 | `blocklists.upload.notUploaded`     | The list {{id}} reads a web address or another file, so it takes no upload. Pick another name.                                                                            | 5b   |
@@ -920,7 +944,7 @@ list while this page holds a change.
 | `blocklists.upload.unknown`         | The server did not say whether the upload landed. Read the list again before you upload again.                                                                            | 5b   |
 | `blocklists.upload.conflictAdds`    | Revision {{revision}} adds the uploaded list {{id}}. "Keep your list" removes it, and its file stays in the configuration folder.                                         | 5b   |
 | `blocklists.upload.busy`            | The server takes one large file at a time. Try again in a moment.                                                                                                         | 5b   |
-| `blocklists.upload.shrinks`         | This file holds fewer rules than the list that serves now, and the server asks before it serves it.                                                                       | 6    |
+| `blocklists.upload.shrinks`         | This file keeps fewer of the rules of the list before it than the list asks for, and the server asks before it serves it.                                                 | 6    |
 | `blocklists.upload.anyway`          | Upload it anyway                                                                                                                                                          | 6    |
 | `blocklists.download`               | Download the file                                                                                                                                                         | 7a   |
 | `blocklists.uploadNew`              | Upload a new version                                                                                                                                                      | 7a   |
@@ -1286,13 +1310,31 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     "Back", the field that the refusal names takes the focus, else "Review and save". A move of
     "Where the list is" keeps the focus on its select. After a `200`, the review stops its check
     of the name while the drawer closes.
-- [ ] 6. A list shrinks (11.02 task 19). About 150 lines.
+- [x] 6. A list shrinks (11.02 task 19). About 150 lines.
   - The query `accept`, "Upload it anyway", the `202`, and their words.
   - Update `manual/blocklists.md`. Remove the row of the accept.
   - Tests of `upload.test.ts` and `blocklists.test.ts`: a `409 list-shrinks` gives the button. The
     resend carries `accept` and a new key. `accepted` and a `202` give their toasts. Tasks 7a and 7b
     land as one stack, so `main` never holds an uploaded row with neither "Remove" nor "Delete"
     (decision 383).
+  - As built: lane C43 regenerated `lib/api/gen/` and the fixture from a scratch server of main
+    `78c32137f`. Server `1bf38cd45` came after the design: the upload with `accept` runs the pass
+    that takes the list. So its `202` is a `ListUploaded` with `pass_running: true`, not a problem
+    document, and a `200` has `accepted`. `uploadList` sends the query `accept` where the request
+    has one. `Problem` and `readProblem` keep a string `checksum`. `UploadRequest` and `UploadForm`
+    take an optional `accept`, so `pendingFor` and `writeKey` tell the request with it from the
+    request without it. `uploadProblem` gives a `409 list-shrinks` its line and `accept`, the
+    checksum. `uploadPhrase` gives `running` as an `info` toast, then `accepted` or `notAccepted`
+    (decision 524), else `saved`. In `UploadForm`, the refusal gets "Upload it anyway" as its
+    `action`. Its click keeps the checksum for the review, so a resend after an unknown outcome
+    carries it with the same key. `useUpload` shows the `info` toast with no "Show in History".
+  - As built after the review (UA6-A-001 to 005): `acceptOf(pending, request)` gives a new review
+    of the file of a pending accept its checksum, so "Back" and "Review and save" keep the key of an
+    unknown outcome. `acceptAfter(accept, problem)` drops the accept after a `422 accept-mismatch`.
+    A replayed refusal, `409 already-refused`, has no checksum and no button, and the next send
+    takes a new key. The line and the toasts name the rules that the file keeps and "the new list",
+    because the server counts the rules of the list before that the file still keeps (decision
+    525).
 
 - [ ] 7a. The row of an uploaded list (11.02 tasks 18 and 20). About 250 lines.
   - `rowMenu`, the label "Uploaded", "Download the file", and "Upload a new version", which opens

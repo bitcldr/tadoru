@@ -56,21 +56,26 @@ export function readCatalog(signal?: AbortSignal, send?: typeof fetch): Promise<
 
 // PUT /api/blocking/sources/{id}/list: the text of a list file, which the
 // server writes as blocklists/<id>.txt with its source, in one revision. The
-// query `action` names what the list does. It sends the tag of the read of
-// GET /api/blocking in If-Match, and a key. The text goes as it is, in UTF-8:
-// the generated route says text/plain alone, so this names the charset.
+// query `action` names what the list does. The query `accept` names the
+// checksum of a 409 list-shrinks, so the server lands the smaller list and
+// runs the pass that takes it. Its answer is a 200 with `accepted`, or a 202
+// with `pass_running` where the pass still runs, both a ListUploaded. It
+// sends the tag of the read of GET /api/blocking in If-Match, and a key. The
+// text goes as it is, in UTF-8: the generated route says text/plain alone,
+// so this names the charset.
 export function uploadList(
-  request: { id: string; action: Gen.UploadAction; text: string },
+  request: { id: string; action: Gen.UploadAction; text: string; accept?: string },
   { ifMatch, idempotencyKey, signal }: Guard,
   send?: typeof fetch,
 ): Promise<Result<ListUploaded>> {
-  const { id, action, text } = request
+  const { id, action, text, accept } = request
   const headers = {
     "if-match": ifMatch,
     "idempotency-key": idempotencyKey,
     "content-type": "text/plain; charset=utf-8",
   }
-  return call(upload({ path: { id }, query: { action }, body: text, headers, signal, fetch: send }))
+  const query = accept === undefined ? { action } : { action, accept }
+  return call(upload({ path: { id }, query, body: text, headers, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads

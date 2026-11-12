@@ -78,18 +78,41 @@ export function uploadOutcome<T>(outcome: SentOutcome<T>): SentOutcome<T> {
   return outcome
 }
 
+// The accept that a new review of `request` takes from the pending upload:
+// its checksum, where the pending upload is an accept of the same id, action
+// and text, else null. After an unknown outcome of "Upload it anyway", "Back"
+// and "Review and save" give the same request, so it keeps its key and its
+// tag (nextSend), and gets the first answer (ADR-069.3).
+export function acceptOf(
+  pending: PendingWrite<UploadRequest> | null,
+  request: Pick<UploadRequest, "id" | "action" | "text">,
+): string | null {
+  if (pending === null || pending.request.accept === undefined) return null
+  const { id, action, text } = pending.request
+  return id === request.id && action === request.action && text === request.text ? pending.request.accept : null
+}
+
+// The accept of the review after a refusal. A 422 accept-mismatch drops it,
+// so the next "Upload and save" sends without it, and a new 409 list-shrinks
+// gives the checksum of this file. Every other refusal keeps it.
+export function acceptAfter(accept: string | null, problem: Problem): string | null {
+  return problem.type.endsWith("/accept-mismatch") ? null : accept
+}
+
 // A source id of the server: lower case letters, digits and hyphens, 1 to 40.
 const SOURCE_ID = /^[a-z0-9-]{1,40}$/
 
 // What the server names the command of an upload by, and so the pending
-// identity of its key (ADR-069.3): the id of the path, the action and the
-// text. Task 6 adds `accept`.
-export type UploadRequest = { id: string; action: Action; text: string }
+// identity of its key (ADR-069.3): the id of the path, the action, the text,
+// and `accept`, the checksum of a 409 list-shrinks that "Upload it anyway"
+// sends. A request with no accept has no key `accept`.
+export type UploadRequest = { id: string; action: Action; text: string; accept?: string }
 
 // The inputs of the form. `add` is a new list of "Add a list", and `version`
 // is "Upload a new version" of a row, whose name is fixed. `file` is the
-// outcome of fileText for the chosen file.
-export type UploadForm = { kind: "add" | "version"; id: string; action: Action; file: FileText }
+// outcome of fileText for the chosen file. `accept` is the checksum that
+// "Upload it anyway" accepts, once the user clicked it.
+export type UploadForm = { kind: "add" | "version"; id: string; action: Action; file: FileText; accept?: string }
 
 // The entries of the last read of blocking.toml and of the draft.
 export type Held = { read: readonly Entry[]; draft: readonly Entry[] }
@@ -121,7 +144,8 @@ export function uploadCheck(form: UploadForm, held: Held, pending: PendingWrite<
   const errors: UploadErrors = {}
   const file = fileError(form.file)
   if (file !== null) errors.file = file
-  const request = form.file.ok ? { id, action: form.action, text: form.file.text } : null
+  const accept = form.accept === undefined ? {} : { accept: form.accept }
+  const request = form.file.ok ? { id, action: form.action, text: form.file.text, ...accept } : null
   if (id === "") errors.id = phrase("settings.table.required")
   else if (!SOURCE_ID.test(id)) errors.id = phrase("blocklists.dialog.idInvalid")
   else if (form.kind === "add" && taken(held, id) && !(request !== null && pendingFor(pending, request))) {
@@ -217,8 +241,9 @@ export function uploadReview(
 // that it shows under after "Back", or null for a refusal under the review.
 // `phrase` is the line of the console, with the words of the server under
 // it, or null for the words of the server alone. `lines` are the counts of a
-// list that the server cannot use.
-export type UploadRefusal = { field: "id" | "file" | null; phrase: Phrase | null; lines: Phrase[] }
+// list that the server cannot use. `accept` is the checksum that "Upload it
+// anyway" sends after a 409 list-shrinks.
+export type UploadRefusal = { field: "id" | "file" | null; phrase: Phrase | null; lines: Phrase[]; accept?: string }
 
 // The place and the words of each refusal of an upload of the list `id`,
 // from the form of `kind`. A new list can take another name, so a refusal of
@@ -228,7 +253,10 @@ export type UploadRefusal = { field: "id" | "file" | null; phrase: Phrase | null
 // the server. A 409 already-refused and any other problem show the words of
 // the server under the review. The console reads no name from `detail`
 // (ADR-040.6). `source` of a 409 list-shared is in no plan of the server
-// yet (server-requests.md), so the page says it plainly until it comes.
+// yet (server-requests.md), so the page says it plainly until it comes. A
+// 409 list-shrinks shows under the review in both forms, with the numbers
+// of the gate in the words of the server, and its checksum for "Upload it
+// anyway". Without a checksum, the line shows with no button.
 export function uploadProblem(problem: Problem, id: string, kind: UploadForm["kind"]): UploadRefusal {
   const type = problem.type
   const add = kind === "add"
@@ -250,6 +278,12 @@ export function uploadProblem(problem: Problem, id: string, kind: UploadForm["ki
       "id",
       other !== null ? phrase("blocklists.upload.shared", { other, id }) : phrase("blocklists.upload.sharedPlain"),
     )
+  }
+  if (type.endsWith("/list-shrinks")) {
+    const shrinks = refusal(null, phrase("blocklists.upload.shrinks"))
+    return typeof problem.checksum === "string" && problem.checksum !== ""
+      ? { ...shrinks, accept: problem.checksum }
+      : shrinks
   }
   if (problem.status === 404) return refusal(name, null)
   if (type.endsWith("/list-unusable")) return { field: "file", phrase: null, lines: countLines(problem.counts) }
@@ -312,10 +346,20 @@ export function staleLine(check: UploadCheck): Phrase | null {
 // 409 unfinished. The key stays, so a second click gets the first outcome.
 export const UNKNOWN_LINE: Phrase = { key: "blocklists.upload.unknown", values: {} }
 
-// The `saved` toast of an upload of the list `id`. A keyed repeat gives the
-// same toast, with the revision of its first answer.
-export function uploadPhrase(answer: Pick<ListUploaded, "revision">, id: string): Phrase & { toast: "saved" } {
-  return { ...phrase("blocklists.upload.saved", { id, revision: answer.revision }), toast: "saved" }
+// The toast of an upload of the list `id`. A keyed repeat gives the `saved`
+// toast, with the revision of its first answer. An upload with `accept`
+// says whether the server serves the shorter list (`accepted`). A 202 says
+// that the pass still runs (`pass_running`), as the `info` toast: the
+// revision landed, and the page reads the lists again later.
+export function uploadPhrase(
+  answer: Pick<ListUploaded, "revision" | "accepted" | "pass_running">,
+  id: string,
+): Phrase & { toast: "saved" | "info" } {
+  const values = { id, revision: answer.revision }
+  if (answer.pass_running === true) return { ...phrase("blocklists.upload.running", values), toast: "info" }
+  if (answer.accepted === true) return { ...phrase("blocklists.upload.accepted", values), toast: "saved" }
+  if (answer.accepted === false) return { ...phrase("blocklists.upload.notAccepted", values), toast: "saved" }
+  return { ...phrase("blocklists.upload.saved", values), toast: "saved" }
 }
 
 function phrase(key: string, values: Phrase["values"] = {}): Phrase {

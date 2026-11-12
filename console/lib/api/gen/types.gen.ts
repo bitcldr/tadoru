@@ -2347,9 +2347,19 @@ export type ListUnusable = {
  * and `counts`. A keyed repeat gives `revision`, `command` and `source` of the first try, with
  * `repeat: true`. The same text and the same source as they run, sent with no key, give the
  * revision that runs, `source`, `counts` and `unchanged: true`, and no `command`. The pass that
- * the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did.
+ * the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did. With
+ * `accept`, the applied and the unchanged forms also say `accepted`, whether the pass that takes
+ * the list published it, or `pass_running: true` with the status `202`, where it still runs: it
+ * ends after the answer, and `GET /api/blocking/sources` says whether it published.
  */
 export type ListUploaded = {
+    /**
+     * With `accept`, whether the pass that takes the list published it within the request: false
+     * where the pass did not publish it, where it did not start because another pass held the
+     * lists, and where nothing keeps the lists current. Absent without `accept`, on a
+     * repeat, and while the pass still runs.
+     */
+    accepted?: boolean;
     /**
      * The command of the change. Absent where nothing changed.
      */
@@ -2363,6 +2373,12 @@ export type ListUploaded = {
      * Whether the upload added the `[[source]]`. Absent on a repeat and where nothing changed.
      */
     created?: boolean;
+    /**
+     * True, with the status `202`, where the pass that takes the list still runs at the answer. It
+     * ends after the answer, and `GET /api/blocking/sources` says whether it published. Absent
+     * otherwise.
+     */
+    pass_running?: boolean;
     /**
      * True for the answer of a keyed repeat. Absent otherwise.
      */
@@ -5601,6 +5617,21 @@ export type UploadAction = 'block' | 'allow';
 export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'indeterminate';
 
 /**
+ * What a resume answers.
+ */
+export type ZoneClockResumed = {
+    /**
+     * Whether a hold of the clock ended. False can still mean that the resume ended an open
+     * outage of a stopped server.
+     */
+    held_before: boolean;
+    /**
+     * The wall time that the clock took, in seconds since 1970.
+     */
+    resumed_at: number;
+};
+
+/**
  * `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
  */
 export type ZoneDefaults = {
@@ -6838,9 +6869,8 @@ export type UploadData = {
         action?: UploadAction;
         /**
          * The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list
-         * that holds less of the list before than the source asks for. Another checksum is `422
-         * accept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST
-         * /api/blocking/sources/{id}/accept` takes it.
+         * that holds less of the list before than the source asks for, and to run the pass that takes
+         * it. Another checksum is `422 accept-mismatch`.
          */
         accept?: string;
     };
@@ -6869,7 +6899,7 @@ export type UploadErrors = {
      */
     408: Problem;
     /**
-     * The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers
+     * The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands it and runs the pass that takes it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers
      */
     409: ListShrinks | Problem;
     /**
@@ -6898,9 +6928,13 @@ export type UploadError = UploadErrors[keyof UploadErrors];
 
 export type UploadResponses = {
     /**
-     * Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it
+     * Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. With `accept`, `accepted` says whether the pass that takes the list published it
      */
     200: ListUploaded;
+    /**
+     * With `accept`: the revision landed, or runs this text already (`unchanged: true`), and the pass that takes the list still runs at the answer (`pass_running: true`). It ends after the answer, and `GET /api/blocking/sources` says whether it published
+     */
+    202: ListUploaded;
 };
 
 export type UploadResponse = UploadResponses[keyof UploadResponses];
@@ -9213,6 +9247,69 @@ export type RevokeTokenResponses = {
 };
 
 export type RevokeTokenResponse = RevokeTokenResponses[keyof RevokeTokenResponses];
+
+export type ResumeData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/zone-clock/resume';
+};
+
+export type ResumeErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The wall clock reads earlier than this build (`clock-wrong`), so the resume would trust a wrong time. Nothing changes
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed
+     */
+    500: Problem;
+    /**
+     * The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ResumeError = ResumeErrors[keyof ResumeErrors];
+
+export type ResumeResponses = {
+    /**
+     * Resumed. The clock takes the wall time, and runs
+     */
+    200: ZoneClockResumed;
+};
+
+export type ResumeResponse = ResumeResponses[keyof ResumeResponses];
 
 export type ListData = {
     body?: never;
