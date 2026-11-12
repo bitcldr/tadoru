@@ -112,6 +112,15 @@ pub(super) fn connect_failed(kind: ErrorKind, heard: &Heard) -> AttemptOutcome {
     }
 }
 
+/// The reason of rustls where `error` holds one: an error of TLS, such as a certificate that does
+/// not pass, or an alert that the peer sent after the handshake.
+pub(super) fn tls_refusal(error: &io::Error) -> Option<String> {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .map(ToString::to_string)
+}
+
 /// The kind of the error of a bind, which names no address.
 pub(super) fn kind_of(error: &UpstreamError) -> ErrorKind {
     match error {

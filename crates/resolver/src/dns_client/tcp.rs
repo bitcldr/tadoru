@@ -6,12 +6,11 @@ use std::net::SocketAddr;
 use dns_proto::ProtoError;
 
 use tadoru_core::Transport;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::reply::Broken;
-use super::step::{Heard, Within, after_send, connect_failed, socket_failed, within};
+use super::step::{Heard, Within, connect_failed, socket_failed, tls_refusal, within};
 use super::{Attempt, AttemptOutcome, Gate, Local, Sent, Timeout, Transports, Unsent};
 use crate::client::connect;
 
@@ -32,8 +31,8 @@ const LENGTH_FIELD: usize = 2;
 /// 3. The gate refuses the address for TCP: `refused`, before a place of the budget is taken.
 /// 4. The budget is full: [`Local::NoSocketsLeft`].
 /// 5. The connect, on a port and from a source that the outbound rules allow.
-/// 6. The write of the length field and the query, as one buffer through one write, so the two are
-///    likely to go in one segment (RFC 7766 section 8).
+/// 6. The write of the length field and the query, as one buffer through one write and a flush, so
+///    the two are likely to go in one segment (RFC 7766 section 8).
 /// 7. The reads of the length field and of the message that it names, counted, so a stream that
 ///    ends early is `malformed` with the octets that came ([`Broken::Closed`]).
 /// 8. [`super::Sent::judge`]: on a stream the reply is the reply, so one that breaks a rule is
@@ -73,12 +72,9 @@ async fn exchange(
         Ok(_) => return AttemptOutcome::Local(Local::Unsent(Unsent::NotTcp)),
         Err(unsent) => return AttemptOutcome::Local(Local::Unsent(unsent)),
     };
-    // A checked query is far below the bound of the length field.
-    let Ok(length) = u16::try_from(sent.octets().len()) else {
-        let len = sent.octets().len();
-        return AttemptOutcome::Local(Local::Unsent(Unsent::Unwritable(
-            ProtoError::MessageTooLong { len },
-        )));
+    let framed = match frame(&sent) {
+        Ok(framed) => framed,
+        Err(ended) => return ended,
     };
     if Instant::now() >= deadline {
         return AttemptOutcome::Timeout(Timeout::NoTimeLeft);
@@ -101,19 +97,54 @@ async fn exchange(
         Within::Done(Err(error)) => return connect_failed(error.kind(), &heard),
         Within::Late(_) | Within::Expired => return heard.timeout(),
     };
+    exchange_on(&mut stream, &sent, &framed, deadline, &heard).await
+}
+
+/// The query of `sent` with its length field in front, as one buffer, which the callers make before
+/// they connect (review DD-A-008). A checked query is far below the bound of the field.
+pub(super) fn frame(sent: &Sent) -> Result<Vec<u8>, AttemptOutcome> {
+    let Ok(length) = u16::try_from(sent.octets().len()) else {
+        let len = sent.octets().len();
+        return Err(AttemptOutcome::Local(Local::Unsent(Unsent::Unwritable(
+            ProtoError::MessageTooLong { len },
+        ))));
+    };
     let mut framed = Vec::with_capacity(LENGTH_FIELD + sent.octets().len());
     framed.extend_from_slice(&length.to_be_bytes());
     framed.extend_from_slice(sent.octets());
-    if let Some(ended) = after_send(within(deadline, stream.write_all(&framed)).await, &heard) {
-        return ended;
+    Ok(framed)
+}
+
+/// The exchange of one query on a stream that is open, TCP or TLS, by `deadline`: `framed` through
+/// one write and a flush, then the counted reads of the length field and of the message, then
+/// [`Sent::judge`].
+///
+/// The flush matters over TLS, where a write can take the query and keep its records in the TLS
+/// state until a flush sends them (review DD-P-001). Over TCP it costs nothing. An error of the
+/// write or of a read reads as [`stream_failed`] says.
+pub(super) async fn exchange_on<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    sent: &Sent,
+    framed: &[u8],
+    deadline: Instant,
+    heard: &Heard,
+) -> AttemptOutcome {
+    let write = async {
+        stream.write_all(framed).await?;
+        stream.flush().await
+    };
+    match within(deadline, write).await {
+        Within::Done(Ok(())) => {}
+        Within::Done(Err(error)) => return stream_failed(&error, 0, heard),
+        Within::Late(_) | Within::Expired => return heard.timeout(),
     }
     let mut got = 0;
     let mut field = [0u8; LENGTH_FIELD];
-    if let Some(ended) = fill(&mut stream, &mut field, &mut got, deadline, &heard).await {
+    if let Some(ended) = fill(stream, &mut field, &mut got, deadline, heard).await {
         return ended;
     }
     let mut message = vec![0u8; usize::from(u16::from_be_bytes(field))];
-    if let Some(ended) = fill(&mut stream, &mut message, &mut got, deadline, &heard).await {
+    if let Some(ended) = fill(stream, &mut message, &mut got, deadline, heard).await {
         return ended;
     }
     match sent.judge(&message) {
@@ -124,8 +155,8 @@ async fn exchange(
 
 /// Read `buffer` full from `stream` by `deadline`, adding each octet read to `got`. `None` where it
 /// is full, and the end of the attempt where the stream ended, failed or ran out of time.
-async fn fill(
-    stream: &mut TcpStream,
+async fn fill<S: AsyncRead + Unpin>(
+    stream: &mut S,
     buffer: &mut [u8],
     got: &mut usize,
     deadline: Instant,
@@ -144,13 +175,7 @@ async fn fill(
                 filled += read;
                 *got += read;
             }
-            // A reset after a part of the reply ends the stream as a close does (review DT-A-006).
-            Within::Done(Err(error))
-                if error.kind() == std::io::ErrorKind::ConnectionReset && *got > 0 =>
-            {
-                return Some(AttemptOutcome::Malformed(Broken::Closed { got: *got }));
-            }
-            Within::Done(Err(error)) => return Some(socket_failed(error.kind(), heard)),
+            Within::Done(Err(error)) => return Some(stream_failed(&error, *got, heard)),
             Within::Late(_) | Within::Expired if *got > 0 => {
                 return Some(AttemptOutcome::Timeout(Timeout::Partial { got: *got }));
             }
@@ -158,6 +183,29 @@ async fn fill(
         }
     }
     None
+}
+
+/// The outcome of an error of a stream after `got` octets of the reply came.
+///
+/// - An error of TLS, such as an alert that the server sent after the handshake because it asks for
+///   a certificate of the client, is `tls` with the reason of rustls (review DD-A-002).
+/// - A stream that the peer ended is a close, `malformed` with the octets that came: the end of a
+///   TLS stream with no close_notify, which rustls gives as `UnexpectedEof` (review DD-001), a
+///   broken pipe or an aborted connection, and a reset after a part of the reply (review DT-A-006).
+/// - The rest reads as for any socket ([`socket_failed`]), so a reset before any octet of the reply
+///   is `unreachable`.
+fn stream_failed(error: &std::io::Error, got: usize, heard: &Heard) -> AttemptOutcome {
+    use std::io::ErrorKind;
+    if let Some(reason) = tls_refusal(error) {
+        return AttemptOutcome::Tls(reason);
+    }
+    match error.kind() {
+        ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionAborted => {
+            AttemptOutcome::Malformed(Broken::Closed { got })
+        }
+        ErrorKind::ConnectionReset if got > 0 => AttemptOutcome::Malformed(Broken::Closed { got }),
+        kind => socket_failed(kind, heard),
+    }
 }
 
 #[cfg(test)]

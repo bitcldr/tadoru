@@ -592,6 +592,24 @@ not connect again after a close, though RFC 7766 section 6.2.4 asks a client to 
 that a closed connection did not answer: the person sees what the server did. `ClientReply::retried`
 gives both attempts back where it refuses a pair.
 
+**As built in task 8.** `dns_client::over_dot` asks once over DNS over TLS. It is public until `ask`
+calls it in task 10, as the task line of task 10 says. One absolute deadline, the smaller of the
+attempt time and the time that the query has left, covers the connect, the handshake, the write and
+its flush, and the reads. A machine with no TLS clients gives `tls` with no socket. A host name is
+sent as the server name and checked against the certificate, and an address sends no server name and
+must be an IP address of the certificate. The gate for TLS comes before a place of the budget. The
+handshake uses a copy of the client of DoT of the forwarders, with the same verifier, roots,
+versions, ALPN and early data, but with resumption off, so each attempt checks the certificate that
+the server shows and offers no ticket of a forwarder (decision 516). Its time goes in
+`handshake_us`. A refusal of rustls, or a peer that closes, resets or aborts the handshake, is
+`tls`. A refused connect is `unreachable`, and a handshake that the deadline cuts is
+`Timeout(Silent)` (decision 515). The exchange is that of TCP, with a flush after the write, which
+TLS needs. After the handshake, an error of TLS, such as the alert of a server that asks for a
+certificate of the client, is `tls` with the reason of rustls, and a peer that ends the TLS stream
+with no close_notify is `malformed` with the octets that came (`Broken::Closed`). The attempt drives
+the handshake and its one exchange itself, with no task, so nothing outlives it, and no query goes
+on in plain DNS after a failure of TLS.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1047,7 +1065,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
         between the UDP attempt and the retry: the retry is `refused` (review DC-C-002)
       - a retry that fails: `message` is the UDP reply with TC
       - a closed port: `unreachable`, and a retry with less than 100 ms left
-- [ ] 8. `resolver`: the attempt over DoT, with a function for one exchange from the parts of `Dot`:
+- [x] 8. `resolver`: the attempt over DoT, with a function for one exchange from the parts of `Dot`:
       no pool, an owned connection and driver, and the time of the handshake. The name of a
       certificate for an address and for a host name. Tests with a test certificate:
       - an answer over DoT, and no reuse of its connection by a second query
@@ -1063,7 +1081,10 @@ route, so the route lands with its whole behavior (review DC-P-014).
         `malformed`
       - repeated queries leave no endpoint open, and a full socket budget gives `local`
 - [ ] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
-      redirect, the bound of the body, and `age` apart from the TTLs. Tests:
+      redirect, the bound of the body, and `age` apart from the TTLs. With it comes `ask`, the one
+      entry for every transport, which calls `ask_plain` for a plain server and the attempt of DoT,
+      DoQ or DoH for the others, and the attempts `over_*` become crate-private (review DD-A-007).
+      Tests:
       - an answer, with `application/dns-message`, and a reply with an `Age` header whose TTLs stay
       - a `404`, a `200` with `text/html`, and a `302` to loopback: `http`, with the status and the
         type, no body, and no connection to the `Location`
