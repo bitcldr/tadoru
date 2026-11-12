@@ -15,6 +15,7 @@ import { Rules } from "@/features/rules/page"
 import { LoginPage } from "@/features/session/login-page"
 import { SetupPage } from "@/features/session/setup-page"
 import { SearchLists } from "@/features/search-lists/page"
+import { ServerLogPage } from "@/features/server-log/page"
 import { searchParams } from "@/features/search-lists/ask"
 import { SettingsForm } from "@/features/settings/form"
 import { AuthFrame } from "@/components/shell/auth-frame"
@@ -25,6 +26,7 @@ import { parseSearch, stringifySearch, textKeys } from "@/lib/nav-target"
 import { zoneRedirect } from "@/lib/navigation"
 import { overviewSearch } from "@/lib/polling/overview-range"
 import { logSearch } from "@/lib/polling/log-filters"
+import { serverLogSearch } from "@/lib/polling/server-log-filters"
 import { BLOCKING_SCOPE } from "@/features/settings/blocking"
 
 import { CrashPage, FramedCrashPage, rootRoute } from "./root"
@@ -83,6 +85,12 @@ const cache = createRoute({
   path: "cache",
   validateSearch: cacheSearch,
   component: CacheBrowser,
+})
+const serverLog = createRoute({
+  ...inFrame,
+  path: "logs",
+  validateSearch: serverLogSearch,
+  component: ServerLogPage,
 })
 const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Blocklists })
 const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
@@ -143,6 +151,7 @@ const routeTree = rootRoute.addChildren({
     overview,
     queries,
     cache,
+    serverLog,
     blocklists,
     rules,
     devices,

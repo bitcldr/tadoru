@@ -95,7 +95,7 @@ With no query, the box lists the pages only, so it gives no line.
 
 The box lists only the places that the role can open. `canOpen(role, path)` of
 `lib/navigation.ts` decides, as it does for the sidebar. Today, it removes Accounts for an
-operator and a viewer. A viewer sees each setting, because a viewer can open each settings page
+operator and a viewer, and the Server log for a viewer. A viewer cannot open the Server log. A viewer sees each setting, because a viewer can open each settings page
 and reads the values there as text (ADR-007). Each role reads the zones and opens the page of a
 zone, so each role gets the zones. `seesZones(role)` asks `canOpen` for the Zones page, and a role
 that cannot open it reads no list.
@@ -318,7 +318,7 @@ screen reader only.
 - `tests/lib/places/table.test.ts`: each setting of `FIELDS` has one place, on the page and the
   tab that `tabOf` gives. Each label, trail and help key has a text. The help of a setting is its
   short text, then its whole help. A viewer and an operator get no
-  Accounts, and an admin gets it. The copies of the tabs of Rules and Your account are the tabs of
+  Accounts, and an admin gets it. A viewer gets no Server log, and an operator and an admin get it. The copies of the tabs of Rules and Your account are the tabs of
   those features. The address of a field is `/settings/dns/?tab=zones&setting=zones.ns_ttl`, and
   a field of a first tab has no `?tab=`.
 - `tests/lib/places/match.test.ts`: a word of the label ranks before a word of the help. A key

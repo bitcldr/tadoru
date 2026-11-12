@@ -14,6 +14,7 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 | Monitor  | Overview     | `/`                    | Health, hourly statistics, top lists                                        |
 | Monitor  | Query log    | `/queries/`            | Read, filter by time and device, clear names or addresses                   |
 | Monitor  | Cache        | `/cache/`              | Browse and flush                                                            |
+| Monitor  | Server log   | `/logs/`               | The recent lines of the log, by level and by time, for an operator or admin |
 | Filter   | Blocklists   | `/blocklists/`         | Sources: read, refresh, accept, add, add a known list, change, move, remove |
 | Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove                               |
 | Filter   | Devices      | `/devices/`            | Read devices, names and groups                                              |
@@ -25,7 +26,8 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 | Settings | Accounts     | `/settings/accounts/`  | Accounts, roles, tokens and their history (administrator)                   |
 | Settings | History      | `/settings/history/`   | Every revision of the settings, and the rollback                            |
 
-A user who is not an administrator does not see Accounts.
+A user who is not an administrator does not see Accounts. A viewer cannot open the Server log,
+because its lines can name accounts.
 
 On 2026-10-25, the maintainer approved two more pages (ADR-040). Rules (`/rules/`) comes after
 Blocklists in the Filter group, and holds the names and the patterns of `blocking.toml`. Blocking
@@ -213,8 +215,6 @@ The server cannot read these yet, so they are not in the navigation (ADR-007):
 - "DNS client" (`/tools/dns-client/`), in the Tools group after Search lists: it asks any server
   over any transport, with phase 11 of the server. Search lists came ahead of the rest of phase 07
   (decision 175, 2026-11-05), and its row is in the sidebar table.
-- Server log (`/logs/`), in the Monitor group: the recent lines of the log of the server, by
-  level and by time. It arrives with phase 11 of the server.
 - Sign-in (`/settings/sign-in/`), in the Settings group: OIDC and LDAP for an administrator. It
   arrives with phase 16 of the server, as do groups and permissions on the Accounts page.
 

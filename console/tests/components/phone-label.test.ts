@@ -31,6 +31,7 @@ const LABELS: Readonly<Record<string, readonly string[]>> = {
     "devices.groups.answer",
   ],
   "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
+  "features/server-log/table.tsx": ["serverLog.column.time", "serverLog.column.level", "serverLog.column.line"],
   "features/zones/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],
   "features/zones/records-table.tsx": ["zones.type", "zones.ttl", "zones.data"],
   "features/zones/table.tsx": ["zones.kind", "zones.records", "zones.serial"],

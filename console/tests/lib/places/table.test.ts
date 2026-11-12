@@ -7,7 +7,7 @@ import { ACCOUNT_TABS } from "../../../features/accounts/tabs.ts"
 import { RULE_TABS } from "../../../features/rules/view.ts"
 import { FIELDS, TABS } from "../../../lib/drafts/fields.ts"
 import { tabOf } from "../../../lib/drafts/tabs.ts"
-import { ACCOUNTS_PATH, visibleNavigation } from "../../../lib/navigation.ts"
+import { ACCOUNTS_PATH, SERVER_LOG_PATH, visibleNavigation } from "../../../lib/navigation.ts"
 import { COPIED_TABS, placeEntries, placesFor, seesZones, zonePlaces } from "../../../lib/places/table.ts"
 import type { Role } from "../../../lib/session/store.ts"
 import { ROOT } from "../../helpers.ts"
@@ -71,6 +71,23 @@ test("an operator and a viewer get no place of Accounts, and an admin gets it", 
   assert.ok(placesFor("admin", t).some((place) => place.page === ACCOUNTS_PATH))
   for (const role of ["operator", "viewer"] as const) {
     assert.ok(!placesFor(role, t).some((place) => place.page === ACCOUNTS_PATH), role)
+  }
+})
+
+// A line of the server log can name an account (docs/07-parity/05-server-log.md).
+test("a viewer gets no place of the Server log, and an operator and an admin get it", () => {
+  const logs = (role: "admin" | "operator" | "viewer") =>
+    placesFor(role, t).filter((place) => place.page === SERVER_LOG_PATH)
+  assert.deepEqual(
+    logs("viewer").map((place) => place.href),
+    [],
+  )
+  for (const role of ["operator", "admin"] as const) {
+    assert.deepEqual(
+      logs(role).map((place) => [place.kind, place.href]),
+      [["page", "/logs/"]],
+      role,
+    )
   }
 })
 

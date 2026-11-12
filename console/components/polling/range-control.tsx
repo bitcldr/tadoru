@@ -2,9 +2,10 @@ import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
 import type { overviewHref } from "@/lib/polling/overview-range"
 import type { logHref } from "@/lib/polling/log-filters"
+import type { serverLogHref } from "@/lib/polling/server-log-filters"
 
-// The link target of a range: the overview or the query log.
-type RangeTarget = ReturnType<typeof overviewHref> | ReturnType<typeof logHref>
+// The link target of a range: the overview, the query log or the server log.
+type RangeTarget = ReturnType<typeof overviewHref> | ReturnType<typeof logHref> | ReturnType<typeof serverLogHref>
 
 type RangeControlProps<Range extends string> = {
   // The name of the group, for a screen reader.

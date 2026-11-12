@@ -12,6 +12,7 @@ import {
   RiServerLine,
   RiShieldLine,
   RiTeamLine,
+  RiTerminalBoxLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
 
@@ -25,6 +26,7 @@ export const PAGE_ICONS: Record<PagePath, RemixiconComponentType> = {
   "/": RiDashboardLine,
   "/queries/": RiFileList3Line,
   "/cache/": RiDatabase2Line,
+  "/logs/": RiTerminalBoxLine,
   "/blocklists/": RiForbidLine,
   "/rules/": RiListCheck2,
   "/devices/": RiComputerLine,

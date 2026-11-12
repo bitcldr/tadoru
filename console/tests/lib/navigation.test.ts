@@ -62,7 +62,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
   const rows = pageMapRows()
-  assert.equal(rows.length, 13)
+  assert.equal(rows.length, 14)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -89,8 +89,22 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
-    assert.equal(paths(role).length, 12, role)
   }
+  assert.equal(paths("operator").length, 13)
+  assert.equal(paths("viewer").length, 12)
+})
+
+// A line of the log can name an account, the address of a device and the path of a file
+// (docs/07-parity/05-server-log.md).
+test("visibleNavigation and canOpen give the Server log to an operator and an administrator only", () => {
+  const paths = (role: Role) => flatten(visibleNavigation(role)).map((row) => row.path)
+  assert.ok(paths("admin").includes("/logs/"))
+  assert.ok(paths("operator").includes("/logs/"))
+  assert.ok(!paths("viewer").includes("/logs/"))
+  assert.equal(canOpen("viewer", "/logs/"), false)
+  assert.equal(canOpen("viewer", "/logs"), false)
+  assert.equal(canOpen("operator", "/logs/"), true)
+  assert.equal(canOpen("admin", "/logs/"), true)
 })
 
 test("visibleNavigation keeps every group, and does not change navigation", () => {

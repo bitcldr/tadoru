@@ -13,6 +13,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
 | [The Overview](overview.md)                                     | The health of the server, the counts of the queries and the time range    |
 | [The Query Log](query-log.md)                                   | The queries that the server answered, and their filters                   |
 | [The Cache](cache.md)                                           | What the server keeps in its cache for one name (first draft)             |
+| [The Server Log](server-log.md)                                 | The recent lines of the server log, by level and time (first draft)       |
 | [The Blocklists](blocklists.md)                                 | Each blocklist, its state, its rules and its last read (first draft)      |
 | [The Rules](rules.md)                                           | The names that you block or allow, and the patterns (first draft)         |
 | [The Devices](devices.md)                                       | Each device, its group, and what each group blocks (first draft)          |

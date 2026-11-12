@@ -184,8 +184,9 @@ name.
   can be UTC."
 - Level: the word of the level. Error is `crimson`, and Warning is `ochre`. Info is
   `foreground`, and Debug and Trace are `muted-foreground`. The word carries the level, so the
-  color is never alone. The head "Level" is a tip, as "Result" of the query log is
-  (`LevelTip`, with `CodeTip`): it lists each level with its plain description.
+  color is never alone. The head "Level" opens a popup of help (`LevelTip`): it lists each level
+  with its plain description. A tap, a click, Enter or Space opens it, and a resting pointer opens
+  nothing, as for every popup of help (decision 536).
 - Line: the line as the server gives it, in the mono face, with `whitespace-pre-wrap` and
   `[overflow-wrap:anywhere]`, so a long path or address breaks inside the cell. The cell is
   `dir="ltr"`. React writes it as text, never as HTML. The console never reads the line, because
@@ -203,8 +204,9 @@ name.
   for new lines above it.
 - On a phone, the head row hides, and each row has two lines: the time and the level on top, and
   the line under them, at the full width of the row. Each of the three values has its label
-  (`PhoneLabel`): "Time", "Level" and "Line". The labels are `hidden` from a screen reader, which
-  reads the head row, as the query log does.
+  (`PhoneLabel`): "Time", with the tip of the head "Time", "Level" and "Line". The phone table has
+  no head row, so the labels are not hidden from a screen reader. The word of the level is a
+  `CodeTip` with the plain description of its level, because a phone has no head "Level".
 - The region of the rows has the label "Lines of the server log" and `tabIndex={-1}`, so the focus
   can go to it after a move of the pager.
 
@@ -424,7 +426,7 @@ and `feedback.tryAgain`. The manual names each control by these words.
       Write `pageQuery` and `pollServerLog` in `features/server-log/reads.ts`. Add `server-log` to
       `FEATURES` of `eslint.config.mjs`. Add the words of the table to
       `i18n/locales/en/common.json`, with the words test. No entry point. About 400 lines.
-- [ ] 3a. Build the page with its newest page. Add the route `/logs/` in `app/router.tsx` with
+- [x] 3a. Build the page with its newest page. Add the route `/logs/` in `app/router.tsx` with
       `validateSearch`. Add the item and its roles in `lib/navigation.ts`, its icon, and the row in
       the sidebar table of `05-page-map.md`. Add the target of the page to `RangeControl`. Build
       the filters, the line about the log level, the table, the page for a viewer, and each state

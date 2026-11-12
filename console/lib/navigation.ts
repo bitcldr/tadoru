@@ -5,12 +5,13 @@
 
 import type { Role } from "./session/store.ts"
 
-// The paths of the pages that are not in the sidebar, and of Accounts,
-// which the Accounts page checks.
+// The paths of the pages that are not in the sidebar, and of Accounts and
+// the Server log, which their pages check.
 export const LOGIN_PATH = "/login/"
 export const SETUP_PATH = "/setup/"
 export const ACCOUNT_PATH = "/account/"
 export const ACCOUNTS_PATH = "/settings/accounts/"
+export const SERVER_LOG_PATH = "/logs/"
 
 export type NavigationItem<Path extends string = string> = {
   label: string
@@ -36,6 +37,9 @@ export const navigation = [
       { label: "nav.overview", path: "/" },
       { label: "nav.queries", path: "/queries/" },
       { label: "nav.cache", path: "/cache/" },
+      // A line can name an account, the address of a device and the path of a file
+      // (docs/07-parity/05-server-log.md).
+      { label: "nav.serverLog", path: SERVER_LOG_PATH, roles: ["operator", "admin"] },
     ],
   },
   {

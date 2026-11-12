@@ -1,0 +1,80 @@
+# The Server Log
+
+> This page is a first draft. The page and this text can change after the review of the design.
+
+The Server log page shows the recent lines of the log of the server, newest first. Use it to learn why
+the server refused a change or why a list did not load. You need no shell on the machine. To open it, click "Server log" in the Monitor group of the sidebar.
+
+Only an operator and an administrator see the page. A line can name an account, the address of a
+device and the path of a file. A viewer who opens the address gets the line "Only an operator or
+an administrator can read the server log.", and the page reads nothing. A failed login names an
+account only where an account has that name, so an operator can learn from the lines which
+accounts exist.
+
+The server keeps the lines in memory: the last 10,000 lines, or 4 MiB of them, since its last
+start. A restart of the server empties them. The page shows only these lines. The journal or the
+output of the container keeps the whole log on the machine.
+
+From top to bottom, the page shows the time range, the level, the line about the log level, and
+the lines.
+
+## Choose the time range
+
+Above the level are four buttons: "Last 15 minutes", "Last hour", "Last 24 hours" and
+"Everything". The page starts with "Everything", which shows the newest lines that the server
+keeps. Click a button to show the lines of that time range. The button of the range that is open
+is shaded.
+
+## Choose the level
+
+"Level" is a list of the five levels of the log, from the most serious to the quietest: "Error",
+"Warning", "Info", "Debug" and "Trace". The page shows the lines of the level that you pick and of
+each more serious level. The text beside the list says which lines show, such as "Info and the
+more serious levels.". The page starts with "Info".
+
+The server keeps only the lines that its log writes. The setting "Log level" of the This node page
+sets them, unless the environment variable `TADORU_LOG` of the server sets them. If the log level
+is "Info", the list gives no more lines at "Debug" or "Trace". The link "Log level on This node"
+opens that setting.
+
+The address of the page keeps the range and the level, for example `/logs/?level=warn&range=1h`.
+A link or a bookmark to that address opens the same lines.
+
+## Read the lines
+
+The table has three columns:
+
+- "Time": the time of the line, in the time zone of your browser. For the last 15 minutes and the
+  last hour, it shows the time of day, such as `10:02:03`. For the other ranges, it shows the
+  month and the day too, such as `11-12 10:02:03`. Rest the pointer on the time to see the date
+  and the time with milliseconds. The name of the column opens a short help.
+- "Level": the level of the line. "Error" is red, and "Warning" is amber. Click the name of the
+  column to see what each level means.
+- "Line": the line as the server wrote it, in the form of the setting "Log format". It shows the
+  time and the level again, as the log wrote them, which can be in UTC. A long line wraps in the
+  cell.
+
+On a phone, each line shows its time and its level on top, and the line under them. Tap the
+level of a line to see what it means.
+
+The browser's own find, such as Ctrl+F, searches the lines that show. The page has no filter by
+text, and no filter by the part of the server that wrote a line.
+
+## When the page shows no line
+
+- "No lines of this level in this time range.": no line matches. A quieter level, such as
+  "Debug", can show more lines, where the log writes them.
+- "The server has no recent lines yet.": the server keeps no line now, such as just after a
+  start.
+
+## When a read fails
+
+The page shows what went wrong, and "Try again".
+
+- "The server already runs two reads of its log. Try again in a moment.": the server reads its
+  lines for two other requests now. After one second, the page tries once more by itself. If the
+  second try also fails, the page shows this text.
+- "The server cannot give its recent lines now. Read its log on the machine, such as with
+  journalctl.": this server keeps no recent lines, or the connection cannot give a page. The
+  words of the server follow.
+- Any other problem shows the words of the server.
