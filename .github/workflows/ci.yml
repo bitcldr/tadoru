@@ -143,6 +143,7 @@ jobs:
           - { crate: zone, target: zone_expire }
           - { crate: zone, target: record_expiry }
           - { crate: zone, target: zone_differences }
+          - { crate: zone, target: record_line }
           - { crate: resolver, target: step_read }
           - { crate: resolver, target: signature_check }
           - { crate: resolver, target: plan_denial }

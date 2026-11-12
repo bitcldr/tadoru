@@ -102,3 +102,10 @@ path = "fuzz_targets/zone_differences.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "record_line"
+path = "fuzz_targets/record_line.rs"
+test = false
+doc = false
+bench = false

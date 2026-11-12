@@ -1669,6 +1669,17 @@ mod tests {
             refused(r"\# 3 000041"),
             rule("a tag holds at least one letter or digit")
         );
+        // A tag with a capital from upstream writes the generic form, which reads back with its
+        // octets. Its text form reads in lower case, another octet string (review of the plan of 11.03 task 11, Q2).
+        let upstream = RData::Caa(crate::Caa::new(0, b"Issue".to_vec(), b"ca".to_vec()).unwrap());
+        let written = upstream.to_string();
+        assert_eq!(written, r"\# 9 000549737375656361");
+        let back = RData::from_text(RecordType::CAA, &words(&written), &origin()).unwrap();
+        assert_eq!(back, upstream);
+        let RData::Caa(lowered) = read(RecordType::CAA, r#"0 Issue "ca""#) else {
+            panic!("a CAA");
+        };
+        assert_eq!(lowered.tag(), b"issue");
     }
 
     /// An APL keeps the bits of its prefix alone, and drops the trailing zero octets of an address

@@ -11,10 +11,10 @@ use std::collections::{HashMap, HashSet};
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::master::{EXPIRES, REFRESHED, comment_blank, not_record_data};
+use crate::master::{EXPIRES, REFRESHED, comment_blank};
 use crate::update::{MAX_UPDATE_RECORDS, wks_head};
 use crate::{
-    Expiry, RecordComment, RecordKey, canonical_data, key_of, made_by_a_signer, record_key,
+    Expiry, NotAddable, RecordComment, RecordKey, addable, canonical_data, key_of, record_key,
 };
 
 /// One of the lists of a request, in the order of the fingerprint (ADR-095 Decision 4, ADR-334
@@ -789,8 +789,17 @@ impl Edit {
     fn check_each(&self, ranked: &[EditLine]) -> Result<(), RequestError> {
         let first =
             |broken: &dyn Fn(EditLine) -> bool| ranked.iter().copied().find(|line| broken(*line));
-        let rtype = |line: EditLine| self.lists.named(line).map(|(_, rtype)| rtype);
-        if let Some(line) = first(&|line| rtype(line).is_some_and(not_record_data)) {
+        // The rules of the type come from `addable`, which the line of a record for a zone shares
+        // (`11-console-parity/03-dns-client.md`). Each rule keeps its own pass, so the order of
+        // the refusals stays: not data, no wire form, a NUL, a SOA, a type that a signer makes.
+        let refusal = |line: EditLine| {
+            self.lists
+                .named(line)
+                .and_then(|(_, rtype)| addable(rtype).err())
+        };
+        let not_data =
+            |line: EditLine| matches!(refusal(line), Some(NotAddable::Opt | NotAddable::NotData));
+        if let Some(line) = first(&not_data) {
             return Err(RequestError::NotZoneData { line });
         }
         let no_wire = |line: EditLine| {
@@ -810,10 +819,10 @@ impl Edit {
         if let Some(line) = first(&nul) {
             return Err(RequestError::Nul { line });
         }
-        if let Some(line) = first(&|line| rtype(line) == Some(RecordType::SOA)) {
+        if let Some(line) = first(&|line| refusal(line) == Some(NotAddable::Soa)) {
             return Err(RequestError::Soa { line });
         }
-        if let Some(line) = first(&|line| rtype(line).is_some_and(made_by_a_signer)) {
+        if let Some(line) = first(&|line| refusal(line) == Some(NotAddable::SignerType)) {
             return Err(RequestError::SignerType { line });
         }
         let note = |line: EditLine| match line.list {

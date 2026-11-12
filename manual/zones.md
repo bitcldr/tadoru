@@ -1413,7 +1413,9 @@ tadoru zone import home-arpa --replace home.arpa.zone
 BIND and Knot read the export. An ANAME line is the exception: this server alone reads it, and the
 command names such lines on standard error. Each record turned off goes out as its `;off` line, after
 the records of its owner and type. A record with a refresh time ends its line with its
-`;refreshed=` mark, which another server reads as a comment. A file to import holds all the records of its zone, so
+`;refreshed=` mark, which another server reads as a comment. A CAA record whose tag has a capital
+letter, such as `Issue`, goes out in the generic form, `\#` and the data in hex, which keeps its exact
+bytes. The text form writes a tag in lower case. A file to import holds all the records of its zone, so
 an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
 the zone as one file first. While the server runs, the import goes to it over the socket, and with
 the server stopped the command writes the revision itself. A zone that takes updates takes no

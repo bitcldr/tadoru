@@ -53,6 +53,7 @@ mod notify;
 mod policy;
 mod publish;
 mod record_expiry;
+mod record_line;
 mod record_times;
 mod refreshed;
 mod replay;
@@ -91,6 +92,7 @@ pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
+pub use record_line::{NotAddable, addable, record_line};
 pub use record_times::{
     RECORD_IDENTITY_TAG, RecordIdentity, RecordTimesChange, RecordTimesError, RecordTimesSet,
 };

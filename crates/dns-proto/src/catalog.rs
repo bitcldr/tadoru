@@ -524,10 +524,19 @@ impl<'a> Caa<'a> {
         }
     }
 
-    /// Whether the text form can hold the tag: letters and digits, at least one.
-    /// [`RData`](crate::RData) writes the generic form where it cannot.
+    /// Whether the text form can hold the tag as its octets: lower-case letters and digits, at
+    /// least one. [`RData`](crate::RData) writes the generic form where it cannot.
+    ///
+    /// The text reader stores a tag in lower case, the canonical presentation of RFC 8659 section
+    /// 4.1.1. So a tag with a capital from upstream, such as `Issue`, read back from its text form
+    /// as another octet string, and a record went into a zone, or came out of its export, changed
+    /// (review of the plan of 11.03 task 11, Q2). The generic form keeps its octets.
     pub(crate) fn has_text_form(&self) -> bool {
-        !self.tag.is_empty() && self.tag.iter().all(u8::is_ascii_alphanumeric)
+        !self.tag.is_empty()
+            && self
+                .tag
+                .iter()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
     }
 
     /// The tag and the value as the wire form carries them.
@@ -649,8 +658,9 @@ fn issue_value(value: &[u8]) -> bool {
 }
 
 /// The canonical presentation of RFC 8659 section 4.1.1: the flags, the tag in lower case, and the
-/// value in quotes. The text reader stores the tag in lower case as well, and a tag matches in any
-/// case, so a tag from upstream in capitals writes the same property.
+/// value in quotes. The text reader stores the tag in lower case as well. [`RData`](crate::RData)
+/// writes a tag with a capital in the generic form instead ([`Caa::has_text_form`]), so its octets
+/// read back as they came.
 impl fmt::Display for Caa<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ", self.flags)?;
