@@ -1428,6 +1428,15 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         `expiry-held`
       - on, a note, a clear, off, the time passes, on again: taken, and nothing goes
       - a change that leaves no NS record with no expiry time at the apex: `apex-ns-expiry`
+
+      In two commits that land together:
+      - [x] 14a. `state` and `config`: the outcome octets of `replace` and `notes` in a row, the
+            fingerprint `v4` with `v3` kept for a change of neither list, the body that holds
+            their outcomes, the titles of the new rules, a note alone through a crash after its
+            append, and the tests of the expiry key above.
+      - [ ] 14b. `api`: the two lists in the body, each item read apart and refused at its index,
+            their outcomes in the answer and their schemas, the 1,000 items across seven lists,
+            and the three manual pages.
 - [ ] 15. `api`: `comment` and `expires_at` on each `RecordLine`. `manual/api.md` and
       `manual/zones.md` (the comment, the expiry time and "Replace the records"). Tests: a page with
       both fields, a record with neither, and `expires_at` absent in a zone without the key.
@@ -1636,6 +1645,18 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         archive into a fresh state root, and the older server starts on it. The upgraded root
         stays apart and unchanged. The test is `#[ignore]`, and takes the older binary from
         `TADORU_OLD_BINARY`, so it runs at the check of a release.
+      - a build of migration 23 before task 14 over a root that this build wrote (review
+        RL14-P-002). Such a build opens the store, because the schema is the same, but it cannot
+        decode the outcome octets 10 to 13 of `replace` and `notes`. A repeat of a key of such a row
+        is `500 row-unread`. So is a repeat of a key whose refused row names the list `replace` or
+        `notes`, because such a build knows five labels of a list (review RL14-A-003). The scan of
+        the placed rows passes over a refused row, so it stops no start. A pending or applied row
+        of such a change is read by the scan of the placed rows at every start, whatever its
+        window, so the recovery stops every zone. The way back is the one of "A downgrade": a
+        fresh state root, never the upgraded one. The manual says so, and the test of the release
+        starts such a build on a copy of an upgraded root, with one row of each kind, a refused
+        row at a note among them, and asserts each effect. This task changes no rule of the
+        recovery.
 - [ ] 26. `tadoru`: `tadoru zone change` gains `--replace <owner> <type>`, `--comment <record> <text>`,
       `--no-comment <record>`, `--expires <record> <time>` and `--no-expires <record>`.
       `tadoru zone import` gains `--merge` and `--merge --replace-sets`, through the socket.

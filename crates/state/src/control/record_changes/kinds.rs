@@ -95,7 +95,8 @@ impl RecordsVersion {
     }
 }
 
-/// One of the five lists of a request (ADR-095 Decision 2).
+/// One of the seven lists of a request (ADR-095 Decision 2, ADR-334 point 8), in the order of the
+/// fingerprint `v4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordList {
     Add,
@@ -103,15 +104,19 @@ pub enum RecordList {
     TurnOff,
     TurnOn,
     SetTtl,
+    Replace,
+    Notes,
 }
 
 impl RecordList {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Add,
         Self::Remove,
         Self::TurnOff,
         Self::TurnOn,
         Self::SetTtl,
+        Self::Replace,
+        Self::Notes,
     ];
 
     /// The name of the list in a request and in a row.
@@ -122,6 +127,8 @@ impl RecordList {
             Self::TurnOff => "turn_off",
             Self::TurnOn => "turn_on",
             Self::SetTtl => "set_ttl",
+            Self::Replace => "replace",
+            Self::Notes => "notes",
         }
     }
 
@@ -136,6 +143,8 @@ impl RecordList {
             Self::TurnOff => 2,
             Self::TurnOn => 3,
             Self::SetTtl => 4,
+            Self::Replace => 5,
+            Self::Notes => 6,
         }
     }
 }
@@ -143,8 +152,9 @@ impl RecordList {
 /// The outcome of one line: its list, and whether it acted or was in effect already.
 ///
 /// A row keeps it as one octet: the index of its list (`add` 0, `remove` 1, `turn_off` 2,
-/// `turn_on` 3, `set_ttl` 4) times two, plus one where the line acted. So the recovery builds the
-/// body of an answer, list by list, from the row alone.
+/// `turn_on` 3, `set_ttl` 4, `replace` 5, `notes` 6) times two, plus one where the line acted, so
+/// 0 to 13. So the recovery builds the body of an answer, list by list, from the row alone. A build
+/// before the lists `replace` and `notes` reads an octet past 9 as a row that does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordOutcome {
     pub list: RecordList,
@@ -157,7 +167,7 @@ impl RecordOutcome {
         self.list.index() * 2 + u8::from(self.acted)
     }
 
-    /// The outcome that the octet `octet` of a row encodes, or `None` for an octet past 9.
+    /// The outcome that the octet `octet` of a row encodes, or `None` for an octet past 13.
     pub(super) fn from_octet(octet: u8) -> Option<Self> {
         let list = *RecordList::ALL.get(usize::from(octet / 2))?;
         Some(Self {
@@ -464,13 +474,17 @@ mod tests {
             (7, RecordList::TurnOn, true),
             (8, RecordList::SetTtl, false),
             (9, RecordList::SetTtl, true),
+            (10, RecordList::Replace, false),
+            (11, RecordList::Replace, true),
+            (12, RecordList::Notes, false),
+            (13, RecordList::Notes, true),
         ];
         for (octet, list, acted) in known {
             let outcome = RecordOutcome { list, acted };
             assert_eq!(outcome.octet(), octet, "{list:?} {acted}");
             assert_eq!(RecordOutcome::from_octet(octet), Some(outcome), "{octet}");
         }
-        for octet in 10..=u8::MAX {
+        for octet in 14..=u8::MAX {
             assert_eq!(RecordOutcome::from_octet(octet), None, "{octet}");
         }
     }

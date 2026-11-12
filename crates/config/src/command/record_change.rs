@@ -313,12 +313,15 @@ impl RecordSubmission {
         scope: QuotaScope,
     ) -> Result<Self, RequestRefusal> {
         // The lines go into the edit, so a refusal quotes its line from a copy, made only for a
-        // request of 1 to 1,000 lines. A request of no line or of more names no line.
+        // request of 1 to 1,000 lines and items, all seven lists counted. A request of no line or
+        // of more names no line.
         let count = lists.add.len()
             + lists.remove.len()
             + lists.turn_off.len()
             + lists.turn_on.len()
-            + lists.set_ttl.len();
+            + lists.set_ttl.len()
+            + lists.replace.len()
+            + lists.notes.len();
         let sent = (1..=state::MAX_RECORD_LINES)
             .contains(&count)
             .then(|| lists.clone());
@@ -373,15 +376,25 @@ fn field(octets: &[u8], hasher: &mut sha2::Sha256) {
     hasher.update(octets);
 }
 
-/// The fingerprint of Decision 4: `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖
-/// L(remove) ‖ L(turn_off) ‖ L(turn_on) ‖ L(set_ttl))`, where `L` is the count as a `u64`
-/// little-endian, then `field` of the octets of each line, in the order sent.
+/// The fingerprint of Decision 4 (ADR-334 point 8). Where `replace` and `notes` are both empty, it
+/// is `SHA-256("tadoru/record-change/v3" ‖ field(zone id) ‖ L(add) ‖ L(remove) ‖ L(turn_off) ‖
+/// L(turn_on) ‖ L(set_ttl))`, the fingerprint of a build before the two lists, so a repeat across
+/// the upgrade still matches. Otherwise it is `SHA-256("tadoru/record-change/v4" ‖ field(zone id)`
+/// and `L` of each of the seven lists in the order of `zone::EditList::ALL`. `L` is the count as a
+/// `u64` little-endian, then `field` of the octets of each line in the order sent, as
+/// `zone::Edit::octets` gives them.
 pub fn fingerprint(zone: &zone::ZoneId, edit: &zone::Edit) -> [u8; 32] {
+    let v4 = !(edit.octets(zone::EditList::Replace).is_empty()
+        && edit.octets(zone::EditList::Notes).is_empty());
+    let (tag, lists): (&[u8], &[zone::EditList]) = match v4 {
+        true => (b"tadoru/record-change/v4", &zone::EditList::ALL),
+        false => (b"tadoru/record-change/v3", &zone::EditList::V3),
+    };
     let mut hasher = sha2::Sha256::new();
-    hasher.update(b"tadoru/record-change/v3");
+    hasher.update(tag);
     field(zone.as_str().as_bytes(), &mut hasher);
-    for list in zone::EditList::V3 {
-        let lines = edit.octets(list);
+    for list in lists {
+        let lines = edit.octets(*list);
         hasher.update((lines.len() as u64).to_le_bytes());
         for line in lines {
             field(line, &mut hasher);
@@ -661,6 +674,150 @@ mod tests {
         );
         assert_ne!(submission("acct-2", "k").key(), first.key());
         assert_ne!(submission("acct-1", "k2").key(), first.key());
+    }
+
+    // The known answers of `v4` (ADR-334 point 8), from Python's hashlib on the lines of `lists`
+    // and the two lists of `seven`, as for `v3` above, with:
+    //
+    //     replace = [name('WWW.Example.COM.') + struct.pack('<H', 1),
+    //                name('example.com.') + struct.pack('<H', 15)]
+    //     notes = [record('www.example.com.', 1, NONE, v4('192.0.2.1'))
+    //                  + b'\x02' + field('the web'.encode()) + b'\x00',
+    //              record('mail.example.com.', 1, NONE, v4('192.0.2.25'))
+    //                  + b'\x01' + b'\x02' + struct.pack('<Q', 1796083200)]
+    //     h = hashlib.sha256(b'tadoru/record-change/v4' + field(b'example-test'))
+    //     ... each of the seven lists in the order of EditList::ALL, as above ...
+    const FINGERPRINT_V4: &str = "b4737b943a1887302ba6af8551b475614aff4c435852d2ee85b89a3b23a86174";
+    const OCTETS_V4: [&str; 4] = [
+        "03777777076578616d706c6503636f6d000100",
+        "076578616d706c6503636f6d000f00",
+        "03777777076578616d706c6503636f6d0000010001ffffffff0004c00002010207000000000000007468652077656200",
+        "046d61696c076578616d706c6503636f6d0000010001ffffffff0004c00002190102000e0e6b00000000",
+    ];
+
+    /// The lines of `lists`, and two replace items and two notes: a note that sets a comment and
+    /// keeps the time, and one that clears the comment and sets a time. So all seven lists hold
+    /// lines.
+    fn seven() -> zone::Lists {
+        zone::Lists {
+            replace: vec![
+                zone::Replace {
+                    owner: name("WWW.Example.COM."),
+                    rtype: RecordType::A,
+                },
+                zone::Replace {
+                    owner: name("example.com."),
+                    rtype: RecordType::MX,
+                },
+            ],
+            notes: vec![
+                zone::Note {
+                    item: address("www.example.com.", 1),
+                    comment: zone::NoteField::Set(String::from("the web")),
+                    expires_at: zone::NoteField::Keep,
+                },
+                zone::Note {
+                    item: address("mail.example.com.", 25),
+                    comment: zone::NoteField::Clear,
+                    expires_at: zone::NoteField::Set(1_796_083_200),
+                },
+            ],
+            ..lists()
+        }
+    }
+
+    /// With `replace` or `notes`, the fingerprint is `v4` over all seven lists, the known answer
+    /// of Python's hashlib, and the octets of the two new lists are those that it writes: a tag
+    /// alone for a field that keeps or clears, a tag and a `field` for a comment that a note sets,
+    /// and a tag and eight octets for a time (review RL14-P-004).
+    #[test]
+    fn the_bytes_of_v4_are_the_known_answers() {
+        let first = submit("example-test", "acct-1", "k", seven());
+        let edit = first.change().edit();
+        let octets: Vec<String> = [zone::EditList::Replace, zone::EditList::Notes]
+            .into_iter()
+            .flat_map(|list| edit.octets(list).iter().map(|line| hex(line)))
+            .collect();
+        assert_eq!(octets, OCTETS_V4);
+        assert_eq!(hex(&first.change().fingerprint()), FINGERPRINT_V4);
+        // A request with no line in either list keeps `v3`, the known answer above.
+        let none = submit("example-test", "acct-1", "k", lists());
+        assert_eq!(hex(&none.change().fingerprint()), FINGERPRINT);
+    }
+
+    /// A change of the lists that a test names.
+    type Change = (&'static str, fn(&mut zone::Lists));
+
+    /// Under `v4` the fingerprint names each of the seven lists: the order of each, each list cut
+    /// by its last item, and each field of a note changed at the same count (reviews RL14-P-003
+    /// and RL14-A-005).
+    #[test]
+    fn the_fingerprint_v4_names_each_list() {
+        let first = submit("example-test", "acct-1", "k", seven());
+        let print = |lists: zone::Lists| {
+            submit("example-test", "acct-1", "k", lists)
+                .change()
+                .fingerprint()
+        };
+        let changes: [Change; 14] = [
+            ("the order of add", |lists| lists.add.reverse()),
+            ("the order of remove", |lists| lists.remove.reverse()),
+            ("the order of turn_off", |lists| lists.turn_off.reverse()),
+            ("the order of turn_on", |lists| lists.turn_on.reverse()),
+            ("the order of set_ttl", |lists| lists.set_ttl.reverse()),
+            ("the order of replace", |lists| lists.replace.reverse()),
+            ("the order of notes", |lists| lists.notes.reverse()),
+            ("one add fewer", |lists| {
+                lists.add.pop();
+            }),
+            ("one removal fewer", |lists| {
+                lists.remove.pop();
+            }),
+            ("one turn off fewer", |lists| {
+                lists.turn_off.pop();
+            }),
+            ("one turn on fewer", |lists| {
+                lists.turn_on.pop();
+            }),
+            ("one set_ttl item fewer", |lists| {
+                lists.set_ttl.pop();
+            }),
+            ("one replace item fewer", |lists| {
+                lists.replace.pop();
+            }),
+            ("another comment", |lists| {
+                lists.notes[0].comment = zone::NoteField::Set(String::from("the web2"));
+            }),
+        ];
+        for (what, change) in changes {
+            let mut changed = seven();
+            change(&mut changed);
+            assert_ne!(print(changed), first.change().fingerprint(), "{what}");
+        }
+        let fields: [Change; 4] = [
+            ("a clear of the time in place of a keep", |lists| {
+                lists.notes[0].expires_at = zone::NoteField::Clear;
+            }),
+            ("a keep of the time in place of a set", |lists| {
+                lists.notes[1].expires_at = zone::NoteField::Keep;
+            }),
+            ("another time", |lists| {
+                lists.notes[1].expires_at = zone::NoteField::Set(1_796_083_201);
+            }),
+            ("one note fewer", |lists| {
+                lists.notes.pop();
+            }),
+        ];
+        for (what, change) in fields {
+            let mut changed = seven();
+            change(&mut changed);
+            assert_ne!(print(changed), first.change().fingerprint(), "{what}");
+        }
+        // The last note out and the replace items out leaves `v3` once both lists are empty.
+        let mut bare = seven();
+        bare.replace.clear();
+        bare.notes.clear();
+        assert_eq!(hex(&print(bare)), FINGERPRINT);
     }
 
     /// A refusal of the request alone keeps no row, and gives the excerpt of the line that caused

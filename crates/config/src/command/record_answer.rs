@@ -34,6 +34,9 @@ pub fn title(rule: &str) -> Option<&'static str> {
         "data-at-cname" => "A name that holds a CNAME holds no other data",
         "last-apex-ns" => "The apex keeps one NS record at least",
         "apex-ns-expiry" => "The apex keeps one NS record with no expiry time",
+        "comment-form" => "The comment of a note has another form",
+        "expiry-off" => "The zone takes no expiry time",
+        "expiry-time" => "The expiry time is outside the allowed range",
         "broken" => "The zone after the change breaks a rule of a zone",
         "soa" => "The serial moves by the scheme of the zone",
         "signer-type" => "A signer makes records of this type",
@@ -126,7 +129,10 @@ pub enum ChangeResult<'a> {
 
 /// The body of a change (`200`): `{"command","result","version","serial","outcomes"}`, the version
 /// left out where the recovery had none. The outcomes hold one array for each list, in the order
-/// of the fingerprint, of `"applied"` or `"in_effect"` in the order sent.
+/// of the fingerprint, of `"applied"` or `"in_effect"` in the order sent. The five lists of a build
+/// before `replace` and `notes` are always there, an empty one as `[]`. `replace` and then `notes`
+/// follow `set_ttl`, each only where the change holds a line of it, so the body of a change with
+/// neither keeps the octets of that build (ADR-334 point 8).
 pub fn change_body(
     command: &CommandId,
     result: ChangeResult<'_>,
@@ -148,14 +154,21 @@ pub fn change_body(
         ",\"serial\":{},\"outcomes\":{{",
         outcomes.serial()
     ));
+    let held = |list: state::RecordList| outcomes.lines().iter().any(|line| line.list == list);
     let lists = [
         state::RecordList::Add,
         state::RecordList::Remove,
         state::RecordList::TurnOff,
         state::RecordList::TurnOn,
         state::RecordList::SetTtl,
-    ];
-    for (at, list) in lists.into_iter().enumerate() {
+    ]
+    .into_iter()
+    .chain(
+        [state::RecordList::Replace, state::RecordList::Notes]
+            .into_iter()
+            .filter(|list| held(*list)),
+    );
+    for (at, list) in lists.enumerate() {
         if at > 0 {
             out.push(',');
         }
@@ -353,6 +366,9 @@ cname-beside-data A CNAME and other data never share a name
 data-at-cname A name that holds a CNAME holds no other data
 last-apex-ns The apex keeps one NS record at least
 apex-ns-expiry The apex keeps one NS record with no expiry time
+comment-form The comment of a note has another form
+expiry-off The zone takes no expiry time
+expiry-time The expiry time is outside the allowed range
 broken The zone after the change breaks a rule of a zone
 soa The serial moves by the scheme of the zone
 signer-type A signer makes records of this type
@@ -379,7 +395,7 @@ unknown The outcome of the change is not known";
             let (rule, title_of) = line.split_once(' ').unwrap();
             assert_eq!(title(rule), Some(title_of), "{rule}");
         }
-        assert_eq!(TITLES.lines().count(), 31);
+        assert_eq!(TITLES.lines().count(), 34);
         assert_eq!(title("no-such-rule"), None);
     }
 
@@ -412,6 +428,45 @@ unknown The outcome of the change is not known";
                 "{{\"command\":\"{ids}\",\"result\":\"applied\",\"version\":\"{version}\",\
                  \"serial\":7,\"outcomes\":{{\"add\":[\"applied\",\"in_effect\"],\"remove\":[],\
                  \"turn_off\":[],\"turn_on\":[],\"set_ttl\":[\"applied\"]}}}}"
+            )
+        );
+        // `replace` and then `notes` after `set_ttl`, each only where the change holds a line of it,
+        // and the five arrays of before always there (review RL14-P-003, the plan of task 14, Q3).
+        let lists = change_body(
+            &id,
+            ChangeResult::Applied {
+                version: Some(&version),
+            },
+            &outcomes(
+                &[
+                    (state::RecordList::Add, true),
+                    (state::RecordList::Replace, true),
+                    (state::RecordList::Notes, false),
+                    (state::RecordList::Notes, true),
+                ],
+                8,
+            ),
+        );
+        assert_eq!(
+            String::from_utf8(lists).unwrap(),
+            format!(
+                "{{\"command\":\"{ids}\",\"result\":\"applied\",\"version\":\"{version}\",\
+                 \"serial\":8,\"outcomes\":{{\"add\":[\"applied\"],\"remove\":[],\"turn_off\":[],\
+                 \"turn_on\":[],\"set_ttl\":[],\"replace\":[\"applied\"],\
+                 \"notes\":[\"in_effect\",\"applied\"]}}}}"
+            )
+        );
+        let notes_alone = change_body(
+            &id,
+            ChangeResult::Unchanged { version: &version },
+            &outcomes(&[(state::RecordList::Notes, false)], 8),
+        );
+        assert_eq!(
+            String::from_utf8(notes_alone).unwrap(),
+            format!(
+                "{{\"command\":\"{ids}\",\"result\":\"unchanged\",\"version\":\"{version}\",\
+                 \"serial\":8,\"outcomes\":{{\"add\":[],\"remove\":[],\"turn_off\":[],\
+                 \"turn_on\":[],\"set_ttl\":[],\"notes\":[\"in_effect\"]}}}}"
             )
         );
         let recovered = change_body(
