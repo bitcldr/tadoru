@@ -252,7 +252,8 @@ transaction. If the server stops during a step, the step undoes itself, and the 
 it again. If a step fails, the server does not start, and [Troubleshooting](troubleshooting.md)
 says what the message means.
 
-The server deletes old commands of dynamic updates, of ACME and of aging from `control.sqlite`.
+The server deletes old commands of dynamic updates, of ACME, of aging, of serial witness moves and
+of expiry sweeps from `control.sqlite`.
 It deletes none in the first 7 days and 1 hour after each start, so the ledger stops growing only
 on a server that runs that long. After an upgrade, the first start stamps up to 1,000 finished
 commands, and each later tick goes on with the rest. Each command then waits that long from its own

@@ -5572,7 +5572,7 @@ One revision, as the history shows it.
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
 | `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded by a version before 10.04, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
-| `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`. |
+| `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or `expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `restorable` | boolean | yes | `true` where a rollback to this revision can find its content now: the row holds a record that names the revision, `generations/<revision>/` is on disk, the revision does not run, and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune can delete the directory before the rollback, which then answers 422. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
@@ -5587,7 +5587,7 @@ One revision, as the history shows it.
 
 Where a change of the configuration came from.
 
-One of `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`.
+One of `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry`.
 
 <a id="schema-revisionstate"></a>
 

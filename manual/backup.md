@@ -390,7 +390,8 @@ what the archive kept for that key:
   lines answers `503` `recovery-owed`, which says that a restart does not clear it.
 - A `429` or a `503`: the archive kept nothing, so the request runs as a new one.
 
-The commands of dynamic updates, of ACME and of aging in `control.sqlite` carry a stamp. The server
+The commands of dynamic updates, of ACME, of aging, of serial witness moves and of expiry sweeps in
+`control.sqlite` carry a stamp. The server
 writes it after a command finishes, and deletes the command by it. A restore brings the stamps of the
 archive, or none from an archive of an older build. The first start after a restore deletes none
 of those commands in its first 7 days and 1 hour. It stamps the commands that have no stamp, up to

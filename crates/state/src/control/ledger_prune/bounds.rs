@@ -420,6 +420,69 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     assert_eq!(audited(&store), ["witness:at"]);
 }
 
+/// The prune takes the finished expiry sweeps through its three steps, as it takes an update
+/// (ADR-157, ADR-334 point 7, task 20 of `11-console-parity/01-zone-editing.md`). At the frame time
+/// F of the batch: a sweep stamped ahead of F is capped to F, a finished sweep with no stamp gets F,
+/// and a finished sweep stamped before the cutoff goes, `activated` or `failed`. A sweep stamped at
+/// the cutoff stays, and so do a sweep at `received` and a sweep with a revision, whatever their
+/// stamps. The highest place of the journal of each sweep that goes stays. Break: the queries of
+/// the prune without `expiry`.
+#[test]
+fn the_prune_takes_a_finished_expiry_sweep_through_its_three_steps() {
+    let (_dir, store) = fresh();
+    let start = Instant::now();
+    let (at, time) = past_hold(start);
+    let cutoff = time - KEEP;
+    // The id, the revision, the state, the time of the finish and the stamp of each sweep.
+    type Row<'a> = (&'a str, Option<i64>, &'a str, Option<i64>, Option<i64>);
+    let rows: [Row<'_>; 7] = [
+        ("expiry:old", None, "activated", Some(1), Some(cutoff - 1)),
+        ("expiry:failed", None, "failed", Some(1), Some(cutoff - 1)),
+        ("expiry:at", None, "activated", Some(1), Some(cutoff)),
+        ("expiry:ahead", None, "activated", Some(1), Some(time + 100)),
+        ("expiry:fresh", None, "activated", Some(1), None),
+        ("expiry:received", None, "received", None, Some(cutoff - 1)),
+        (
+            "expiry:revision",
+            Some(9),
+            "activated",
+            Some(1),
+            Some(cutoff - 1),
+        ),
+    ];
+    for (journal, (id, revision, state, finished, kept)) in (1_u8..).zip(rows) {
+        command(&store, id, ("expiry", revision, state, finished), journal);
+        stamp(&store, id, kept);
+    }
+    let counts = store.ledger_batch(frame(start), &|| at).unwrap();
+    assert_eq!(
+        (counts.capped, counts.stamped, counts.deleted),
+        (1, 1, 2),
+        "{counts:?}"
+    );
+    for gone in ["expiry:old", "expiry:failed"] {
+        assert!(!present(&store, gone), "{gone}");
+    }
+    for kept in [
+        "expiry:at",
+        "expiry:ahead",
+        "expiry:fresh",
+        "expiry:received",
+        "expiry:revision",
+    ] {
+        assert!(present(&store, kept), "{kept}");
+    }
+    assert_eq!(kept_from(&store, "expiry:ahead"), Some(time));
+    assert_eq!(kept_from(&store, "expiry:fresh"), Some(time));
+    for journal in [1_u8, 2] {
+        assert_eq!(
+            store.highest_sequence([journal; 16]).unwrap(),
+            Some(u64::from(journal) + 10),
+            "{journal}"
+        );
+    }
+}
+
 /// A statement of a freeze state is a row of origin `api`, which the prune keeps whatever its
 /// stamp, while an update stamped as long ago goes (ADR-157, ADR-315). Break: `api` among the
 /// origins of the prune.
