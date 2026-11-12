@@ -2409,6 +2409,86 @@ export type Liveness = {
 };
 
 /**
+ * The level of a line, as the JSON names it.
+ */
+export type LogLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
+
+/**
+ * One line of a page, as a view of a line of the ring.
+ */
+export type LogLine = {
+    /**
+     * The time of the event, in milliseconds since 1970.
+     */
+    at_ms: number;
+    level: LogLevel;
+    /**
+     * The line as the log wrote it, in the form of `log_format`, with no line end. A line longer
+     * than 64 KiB is its first 64 KiB, with the mark `[cut at 64 KiB]` at its end.
+     */
+    line: string;
+    /**
+     * The place of the line in the order of the ring.
+     */
+    seq: number;
+    /**
+     * The target of the event, such as `tadoru::listeners`.
+     */
+    target: string;
+};
+
+/**
+ * The answer of `GET /api/logs`.
+ */
+export type LogPage = {
+    /**
+     * For `after`: the lines that left the ring between the cursor and its oldest line.
+     */
+    gap: number;
+    /**
+     * Newest first for no cursor and for `before`, oldest first for `after`.
+     */
+    lines: Array<LogLine>;
+    /**
+     * The lines that never reached the ring since the start of the server.
+     */
+    lost: number;
+    /**
+     * For `after`: more newer lines match than the page holds, so `newer` names its newest line.
+     * For `before`: the ring holds a line newer than the page.
+     */
+    more_newer: boolean;
+    /**
+     * The cursor to send in `after` at the next poll. With no cursor: the newest line of the
+     * ring, absent where the ring is empty. After a cursor: the newest line of the page where
+     * more lines match, else the newest line of the ring, and never below the cursor, so it is
+     * the cursor itself where the ring holds nothing newer, an empty ring too. Before a cursor:
+     * the newest line of the page, absent where the page is empty, whatever the ring holds. A
+     * read with no cursor gives the newest page, so a console with no `newer` starts from it.
+     */
+    newer?: string;
+    /**
+     * For no cursor and for `before`: the cursor of the oldest line of the page, where older
+     * lines match. Absent where none does, and for `after`.
+     */
+    older?: string;
+    /**
+     * The time of the oldest line that the ring holds, in milliseconds since 1970. Absent where
+     * the ring is empty.
+     */
+    oldest_at_ms?: number;
+    /**
+     * The cursor was of another run of the server, so the page is the newest lines. Drop the
+     * loaded lines and start again from `newer`.
+     */
+    reset: boolean;
+    /**
+     * The thread of the log ended in a panic, so no new line comes until a restart.
+     */
+    stopped: boolean;
+};
+
+/**
  * What a login is asked for.
  */
 export type Login = {
@@ -3278,6 +3358,26 @@ export type NodePatch = {
 };
 
 /**
+ * The notes of one record: its comment and its expiry time.
+ */
+export type NoteItem = {
+    /**
+     * The comment: absent keeps it, `null` clears it, and a string of 1 to 1,024 octets sets it.
+     */
+    comment?: string | null;
+    /**
+     * The expiry time, in seconds since 1970: absent keeps it, `null` clears it, and a time sets
+     * it, in a zone with `record_expiry`.
+     */
+    expires_at?: number | null;
+    /**
+     * The record, in the form of a line, with or without its lifetime, as a removal names it. A
+     * lifetime is read and dropped, because a note names a record by its identity.
+     */
+    record: string;
+};
+
+/**
  * The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
  */
 export type NsTtlRow = {
@@ -3718,23 +3818,34 @@ export type Rank = {
 };
 
 /**
- * The body of a change of records: the records that the operator wants, in five lists. Each line
+ * The body of a change of records: the records that the operator wants, in seven lists. Each line
  * is one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name
  * absolute. An absent list is empty, and any other field is a `400`.
  */
 export type RecordChange = {
     /**
-     * Records to add. A line with no lifetime takes the lifetime of its set; a line with one must
-     * have the lifetime of its set.
+     * Records to add. A line with no lifetime takes the lifetime of its set. A line with one must
+     * have the lifetime of its set, unless `replace` names the set, which then takes it.
      */
     add?: Array<string>;
+    /**
+     * The notes of records that the change leaves in the zone, served or off: a comment and an
+     * expiry time each.
+     */
+    notes?: Array<NoteItem>;
     /**
      * Records to remove, with or without their lifetime.
      */
     remove?: Array<string>;
     /**
-     * The lifetime of a whole set, the one way to change the lifetime of a record that the zone
-     * serves.
+     * The sets to replace, each by its owner and its type: a record that the zone serves in the
+     * set leaves it where no line of `add`, `remove`, `turn_off` or `turn_on` names it. So `add`
+     * and `replace` of one set replace its records. The records of the set turned off stay off.
+     */
+    replace?: Array<ReplaceItem>;
+    /**
+     * The lifetime of a whole set. For a set that the zone serves and `replace` does not name,
+     * it is the one way to change its lifetime.
      */
     set_ttl?: Array<SetTtl>;
     /**
@@ -3780,14 +3891,22 @@ export type RecordLine = {
 /**
  * The list of a change of records that holds a line, by the name of its member in the body.
  */
-export type RecordList = 'add' | 'remove' | 'turn_off' | 'turn_on' | 'set_ttl';
+export type RecordList = 'add' | 'remove' | 'turn_off' | 'turn_on' | 'set_ttl' | 'replace' | 'notes';
 
 /**
  * The outcome of each line of each list, in the order sent.
  */
 export type RecordOutcomes = {
     add: Array<LineOutcome>;
+    /**
+     * One outcome for each note, absent where the request holds none.
+     */
+    notes?: Array<LineOutcome> | null;
     remove: Array<LineOutcome>;
+    /**
+     * One outcome for each replace item, absent where the request holds none.
+     */
+    replace?: Array<LineOutcome> | null;
     set_ttl: Array<LineOutcome>;
     turn_off: Array<LineOutcome>;
     turn_on: Array<LineOutcome>;
@@ -3818,8 +3937,8 @@ export type RecordProblem = {
      */
     index?: number | null;
     /**
-     * The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or
-     * `set_ttl`.
+     * The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,
+     * `set_ttl`, `replace` or `notes`.
      */
     list?: RecordList;
     /**
@@ -4000,6 +4119,20 @@ export type RefreshAll = {
      * it after the run.
      */
     sources: Array<SourceRun>;
+};
+
+/**
+ * The set of `owner` and `type`, whose served records the change replaces.
+ */
+export type ReplaceItem = {
+    /**
+     * The owner of the set, an absolute name.
+     */
+    owner: string;
+    /**
+     * The type of the set, such as `A`, or `TYPE65280`.
+     */
+    type: string;
 };
 
 /**
@@ -7588,6 +7721,77 @@ export type ReadResponses = {
 
 export type ReadResponse = ReadResponses[keyof ReadResponses];
 
+export type LogsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * The quietest level to give: `error`, `warn`, `info`, `debug` or `trace`. `warn` gives the
+         * warnings and the errors. `info` by default.
+         */
+        level?: LogLevel;
+        /**
+         * The oldest time to give, in seconds since 1970.
+         */
+        since?: number;
+        /**
+         * The newest time to give, in seconds since 1970, and not that second itself.
+         */
+        until?: number;
+        /**
+         * A cursor of a page: the lines older than it, newest first. A page of the past.
+         */
+        before?: string;
+        /**
+         * A cursor of a page: the lines newer than it, oldest first. A poll.
+         */
+        after?: string;
+        /**
+         * The most lines of the page, 1 to 1000. 200 by default.
+         */
+        limit?: number;
+    };
+    url: '/api/logs';
+};
+
+export type LogsErrors = {
+    /**
+     * A parameter given twice, or one that is not text: the detail is `a parameter is given twice, or is not text`. Or a value that does not read: a level, a number of seconds, a cursor, a `limit` out of 1 to 1000, `since` past `until`, or `before` with `after`, where the detail names the parameter and not its value. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * Two reads of the log run already (`logs-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * The read of the log failed. The detail names the task, and the log says why
+     */
+    500: Problem;
+    /**
+     * This server keeps no recent lines, or this connection cannot watch the delivery of a page (`logs-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type LogsError = LogsErrors[keyof LogsErrors];
+
+export type LogsResponses = {
+    /**
+     * A page of the recent lines of the log, by level and by time. `older` and `more_newer` say that more lines match
+     */
+    200: LogPage;
+};
+
+export type LogsResponse = LogsResponses[keyof LogsResponses];
+
 export type ReadNodeData = {
     body?: never;
     headers?: {
@@ -10052,7 +10256,7 @@ export type ChangeData = {
 
 export type ChangeErrors = {
     /**
-     * The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: RecordProblem;
     /**
@@ -10076,7 +10280,7 @@ export type ChangeErrors = {
      */
     409: RecordProblem;
     /**
-     * More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`).
+     * More than 1,000 lines and items of all seven lists (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`).
      */
     413: RecordProblem;
     /**
@@ -10084,7 +10288,7 @@ export type ChangeErrors = {
      */
     415: RecordProblem;
     /**
-     * A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`
+     * A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`
      */
     422: RecordRefusal;
     /**

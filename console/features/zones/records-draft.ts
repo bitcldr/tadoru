@@ -2,9 +2,10 @@
 // removed, edited, turned off and turned on, before one review sends it as
 // one request. From the draft come the body of POST /api/zones/{id}/records,
 // the change that a refusal names, and the key. The design is in
-// docs/06-serve/01-zones.md, under "Change the records" (ADR-038).
+// docs/06-serve/01-zones.md, under "Change the records" (ADR-038), and the
+// replace of a set in docs/06-serve/05-replace-and-notes.md (ADR-074).
 import type { Problem } from "../../lib/api/problem.ts"
-import type { RecordChange, RecordLine, SetTtl } from "../../lib/api/zones.ts"
+import type { RecordChange, RecordLine, ReplaceItem, SetTtl } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, type Random } from "../../lib/drafts/key.ts"
@@ -31,6 +32,9 @@ export type RecordsDraft = {
   // The new TTL of each set, one entry for each set, by setKey. A removal or
   // a turn off of a record of the set leaves the entry alone.
   ttls: readonly SetTtl[]
+  // The sets whose served records leave, one entry for each set, by setKey.
+  // Each one has at least one add of its set in `edits` (ADR-074 point 1).
+  replaces: readonly ReplaceItem[]
   // The save whose outcome is not known yet. A save of the same body sends
   // the same key (ADR-023).
   pending: Pending<RecordChange> | null
@@ -41,7 +45,7 @@ export type RecordFields = { name: string; type: string; ttl: string; data: stri
 
 export type RecordFieldErrors = Partial<Record<keyof RecordFields, Phrase>>
 
-// The most lines and set_ttl items that one request takes (413
+// The most lines and items of all seven lists that one request takes (413
 // `too-many-lines`).
 export const MAX_RECORD_LINES = 1000
 
@@ -117,11 +121,14 @@ const LINE = /^(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S.*?)\s*$/s
 // The owner and the type of a new line, which can have no TTL.
 const ADD_LINE = /^(\S+)\s+(?:\d+\s+)?\S+\s+(\S+)\s/s
 
+// The owner, the TTL where it has one, the type and the data of a new line.
+const ADD_PARTS = /^(\S+)\s+(?:(\d+)\s+)?\S+\s+(\S+)\s+(\S.*?)\s*$/s
+
 // The data of the line of an edit, which has no TTL: owner, class, type, data.
 const NEW_LINE = /^\S+\s+\S+\s+\S+\s+(\S.*?)\s*$/s
 
 export function emptyDraft(): RecordsDraft {
-  return { edits: [], ttls: [], pending: null }
+  return { edits: [], ttls: [], replaces: [], pending: null }
 }
 
 // The record that an edit acts on, or null for a new record.
@@ -256,9 +263,11 @@ function addedSets(draft: RecordsDraft): Set<string> {
   return sets
 }
 
-// The count of changes: each edit of a record and each new TTL of a set.
+// The count of changes: each edit of a record, each new TTL of a set and each
+// replace of a set. An add with a replace is two changes, because each has
+// its own "Undo" (ADR-074 point 1).
 export function changeCount(draft: RecordsDraft): number {
-  return draft.edits.length + draft.ttls.length
+  return draft.edits.length + draft.ttls.length + draft.replaces.length
 }
 
 // The key of a set: the owner without regard to case, and the type.
@@ -279,13 +288,123 @@ export function setTtls(draft: RecordsDraft): ReadonlyMap<string, number> {
 }
 
 // The draft without the change of this id: "Undo". The id of a row undoes
-// the change of that record alone, and the id of a set its TTL.
+// the change of that record alone, the id of a TTL the new TTL of its set,
+// and the id of a replace the replace of its set. A replace goes with the
+// last add of its set, so no replace removes a whole set (ADR-074 point 1).
 export function withoutEdit(draft: RecordsDraft, id: string): RecordsDraft {
+  const edits = draft.edits.filter((edit) => editId(edit) !== id)
+  const added = addedSets({ ...draft, edits })
   return {
     ...draft,
-    edits: draft.edits.filter((edit) => editId(edit) !== id),
+    edits,
     ttls: draft.ttls.filter((entry) => ttlId(setKey(entry.owner, entry.type)) !== id),
+    replaces: draft.replaces.filter((entry) => {
+      const set = setKey(entry.owner, entry.type)
+      return replaceId(set) !== id && added.has(set)
+    }),
   }
+}
+
+// The id of the replace of a set, for "Undo" and for a refusal.
+export function replaceId(set: string): string {
+  return `replace ${set}`
+}
+
+// The draft with a replace of the set of `owner` and `type`, once. "Add
+// record" adds the record of the set first: a set with no add in the draft
+// gets no replace, so no replace removes a whole set (ADR-074 point 1).
+export function withReplace(draft: RecordsDraft, owner: string, type: string): RecordsDraft {
+  const set = setKey(owner, type)
+  if (!addedSets(draft).has(set)) return draft
+  if (draft.replaces.some((entry) => setKey(entry.owner, entry.type) === set)) return draft
+  return { ...draft, replaces: [...draft.replaces, { owner, type }] }
+}
+
+// The lines of the read that a replace removes: served, of a replaced set,
+// and named by no change of the draft. An add or the new data of an edit
+// names a row where its data is the same (sameData), and the server then
+// keeps that row as in effect.
+export function replacedLines(draft: RecordsDraft, read: RecordsRead | null): RecordLine[] {
+  if (read === null || draft.replaces.length === 0) return []
+  const sets = new Set(draft.replaces.map((entry) => setKey(entry.owner, entry.type)))
+  const rows = rowEdits(draft)
+  const named = draft.edits.flatMap((edit) => (edit.kind === "add" || edit.kind === "edit" ? [edit.line] : []))
+  return read.lines.filter((line) => {
+    const set = setOfLine(line.record)
+    if (line.off || set === null || !sets.has(set) || rows.has(line.record)) return false
+    return !named.some((added) => namesRow(added, line.record))
+  })
+}
+
+// True where a new line names the record of a line of the server: the same
+// owner without regard to case, the same type, and the same data.
+function namesRow(added: string, row: string): boolean {
+  const add = ADD_PARTS.exec(added)
+  const old = LINE.exec(row)
+  if (add === null || old === null) return false
+  const [, owner = "", , type = "", data = ""] = add
+  const [, oldOwner = "", , , oldType = "", oldData = ""] = old
+  if (setKey(owner, type) !== setKey(oldOwner, oldType)) return false
+  return sameData(type, data, oldData)
+}
+
+// True where the read holds the whole set: every line of the zone, or a line
+// of the set with a line of another set after its last one. The server sorts
+// the lines by owner, type and text, and the pages load in that order. Else
+// the set can run on to a page that is not loaded.
+export function replaceWhole(read: RecordsRead, set: string): boolean {
+  if (read.complete) return true
+  let last = -1
+  read.lines.forEach((line, at) => {
+    if (setOfLine(line.record) === set) last = at
+  })
+  return last !== -1 && last < read.lines.length - 1
+}
+
+// The TTL that the draft gives the set of `owner` and `type`: its new TTL,
+// else, for a replaced set, the TTL of the first add of the set that states
+// one, which the server gives the set. Undefined where the draft gives none.
+export function draftTtl(draft: RecordsDraft, owner: string, type: string): number | undefined {
+  const set = setKey(owner, type)
+  const entry = draft.ttls.find((other) => setKey(other.owner, other.type) === set)
+  if (entry !== undefined) return entry.ttl
+  if (!draft.replaces.some((other) => setKey(other.owner, other.type) === set)) return undefined
+  for (const edit of draft.edits) {
+    const match = edit.kind === "add" ? ADD_PARTS.exec(edit.line) : null
+    if (match !== null && match[2] !== undefined && setKey(match[1] ?? "", match[3] ?? "") === set) {
+      return Number(match[2])
+    }
+  }
+  return undefined
+}
+
+// The plain adds that state a TTL the server refuses as `lifetime-differs`,
+// so the page shows a line under each after the "Undo" of its replace. The
+// server holds such an add to the new TTL of its set where the draft gives
+// one, else to the TTL that the zone served the set with before the request.
+// So a served row that the draft removes or turns off still counts. A
+// replaced set takes the TTL of its adds, so it has none. Each by its edit id.
+export function ttlConflicts(draft: RecordsDraft, read: RecordsRead | null): string[] {
+  if (read === null) return []
+  const replaced = new Set(draft.replaces.map((entry) => setKey(entry.owner, entry.type)))
+  const retimed = setTtls(draft)
+  const served = new Map<string, Set<number>>()
+  for (const line of read.lines) {
+    const match = LINE.exec(line.record)
+    if (match === null || line.off) continue
+    const set = setKey(match[1] ?? "", match[4] ?? "")
+    served.set(set, (served.get(set) ?? new Set()).add(Number(match[2])))
+  }
+  return draft.edits.flatMap((edit) => {
+    const match = edit.kind === "add" ? ADD_PARTS.exec(edit.line) : null
+    if (match === null || match[2] === undefined) return []
+    const set = setKey(match[1] ?? "", match[3] ?? "")
+    const stated = Number(match[2])
+    if (replaced.has(set)) return []
+    const entry = retimed.get(set)
+    const ttls = entry === undefined ? [...(served.get(set) ?? [])] : [entry]
+    return ttls.some((ttl) => ttl !== stated) ? [editId(edit)] : []
+  })
 }
 
 // The edit of each row, by its line, so the table finds the mark of a row
@@ -465,7 +584,8 @@ export function editedData(edit: Extract<RecordEdit, { kind: "edit" }>): string 
 export type Origin = { list: keyof RecordChange; index: number; id: string }
 
 // The body of the change, in the order of the edits, then one set_ttl item
-// for each entry of a set. Empty lists are left out.
+// for each entry of a set, then one replace item for each replaced set.
+// Empty lists are left out.
 export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: Origin[] } {
   const lists = { add: [] as string[], remove: [] as string[], turn_off: [] as string[], turn_on: [] as string[] }
   const origins: Origin[] = []
@@ -504,14 +624,20 @@ export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: 
       origins.push({ list: "set_ttl", index, id: ttlId(setKey(entry.owner, entry.type)) }),
     )
   }
+  if (draft.replaces.length > 0) {
+    body.replace = [...draft.replaces]
+    draft.replaces.forEach((entry, index) =>
+      origins.push({ list: "replace", index, id: replaceId(setKey(entry.owner, entry.type)) }),
+    )
+  }
   return { body, origins }
 }
 
-// The count of lines and set_ttl items, which one request takes up to
-// MAX_RECORD_LINES of.
+// The count of the lines and items of all seven lists, which one request
+// takes up to MAX_RECORD_LINES of.
 export function lineCount(body: RecordChange): number {
-  const { add = [], remove = [], turn_off = [], turn_on = [], set_ttl = [] } = body
-  return add.length + remove.length + turn_off.length + turn_on.length + set_ttl.length
+  const { add = [], remove = [], turn_off = [], turn_on = [], set_ttl = [], replace = [], notes = [] } = body
+  return add.length + remove.length + turn_off.length + turn_on.length + set_ttl.length + replace.length + notes.length
 }
 
 // The id of the edit whose line the problem names, or null.

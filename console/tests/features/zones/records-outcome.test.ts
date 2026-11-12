@@ -185,3 +185,29 @@ test("recordsPendingAfter takes a new key after a 503 recovery-owed", () => {
   assert.equal(recordsPendingAfter(failed(problem(503, "recovery-owed")), PENDING), null)
   assert.equal(recordsPendingAfter(failed(problem(503, "unsettled")), PENDING), PENDING)
 })
+
+test("an in_effect replace and an in_effect note count toward the changes in effect already", () => {
+  const outcomes = {
+    ...NO_LINES,
+    add: ["applied" as const],
+    replace: ["in_effect" as const],
+    notes: ["in_effect" as const],
+  }
+  const step = recordsStep(changed({ outcomes }), NAME, ORIGINS)
+  assert.equal(step.kind, "saved")
+  assert.deepEqual(step.kind === "saved" && step.description, { key: "zones.edit.inEffect", values: { count: 2 } })
+  const none = { ...NO_LINES, add: ["applied" as const], replace: null, notes: null }
+  const plain = recordsStep(changed({ outcomes: none }), NAME, ORIGINS)
+  assert.equal(plain.kind === "saved" && plain.description, null)
+})
+
+test("a refusal at a replace item stays in the review under the replace", () => {
+  const origins: Origin[] = [...ORIGINS, { list: "replace", index: 0, id: "replace www.home.arpa. A" }]
+  const refused = problem(422, "aname", { list: "replace", index: 0 })
+  assert.deepEqual(recordsStep({ kind: "refused", problem: refused, replay: false }, NAME, origins), {
+    kind: "review",
+    problem: refused,
+    edit: "replace www.home.arpa. A",
+    unknown: false,
+  })
+})
