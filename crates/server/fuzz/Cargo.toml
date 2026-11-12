@@ -18,6 +18,13 @@ http = "1"
 [dependencies.server]
 path = ".."
 
+# The DoH target builds `pipeline` with `--cfg fuzzing`, whose transfer module reads
+# `zone::testing`. The feature opens it in a build with debug assertions, as every fuzz build is,
+# the same way `crates/pipeline/fuzz/Cargo.toml` does.
+[dependencies.zone]
+path = "../../zone"
+features = ["test-support"]
+
 [[bin]]
 name = "doh_request"
 path = "fuzz_targets/doh_request.rs"
