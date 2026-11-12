@@ -44,7 +44,8 @@ impl fmt::Display for Timeout {
     }
 }
 
-/// Why an attempt did not start on this machine (review DC-A-010).
+/// Why an attempt failed on this machine: it did not start here, or a socket of this machine failed
+/// after it started (reviews DC-A-010 and DU-P-005).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Local {
     /// The socket budget of the server is full.
@@ -54,8 +55,12 @@ pub enum Local {
     },
     /// The bind of a socket failed.
     Bind(ErrorKind),
-    /// The query was not written. A checked query cannot reach this, and nothing panics for it.
+    /// The query was not written or not sent, for the reason of [`Unsent`]. Nothing panics for it.
     Unsent(Unsent),
+    /// A socket of this machine failed at the connect or the send, with a kind that is not a
+    /// refusal of the network, such as `PermissionDenied`. The kind is the kind of the operating
+    /// system, and says nothing of who refused. An error of a read after the send is `unreachable`.
+    Socket(ErrorKind),
 }
 
 impl fmt::Display for Local {
@@ -69,6 +74,7 @@ impl fmt::Display for Local {
             }
             Self::Bind(kind) => write!(f, "a socket could not be bound: {kind}"),
             Self::Unsent(unsent) => write!(f, "{unsent}"),
+            Self::Socket(kind) => write!(f, "a socket of this machine failed: {kind}"),
         }
     }
 }
@@ -101,7 +107,7 @@ pub enum AttemptOutcome {
     },
     /// A reply on a stream that does not answer the attempt, or that passes a bound.
     Malformed(Broken),
-    /// The attempt did not start here.
+    /// The attempt did not start here, or a socket of this machine failed after it started.
     Local(Local),
 }
 

@@ -1,10 +1,11 @@
 //! The DNS client: one question that a person asks of one server that they name
 //! (`11-console-parity/03-dns-client.md`, ADR-338).
 //!
-//! This holds the pure parts, with no socket: the query and its server ([`ClientQuery`]), the rule
-//! that each attempt meets before its socket opens ([`Gate`]), the rules of a reply on its octets
-//! ([`Sent::judge`]), and what the attempts gave ([`Attempt`], [`ClientReply`]). The attempt of each
-//! transport comes with the later tasks of the feature.
+//! This holds the query and its server ([`ClientQuery`]), the rule that each attempt meets before
+//! its socket opens ([`Gate`]), the rules of a reply on its octets ([`Sent::judge`]), and what the
+//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempt over UDP
+//! ([`over_udp`]) is the one that opens a socket, with what [`Transports`] holds. The attempts of
+//! the other transports come with the later tasks of the feature.
 //!
 //! Nothing here is the forwarder's. The query carries the bits that the person asks for, and the
 //! name in the case that they wrote. No case is chosen at random and none is written back, no OPT
@@ -28,10 +29,14 @@ mod reply;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
+mod transports;
+mod udp;
 
 pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, Timeout};
 pub use gate::Gate;
 pub use reply::{Answer, Broken};
+pub use transports::Transports;
+pub use udp::over_udp;
 
 /// The OPT record of a query. A query carries one only where it has this, so the DO bit, which
 /// lives in the record, cannot be asked without it.
@@ -274,8 +279,9 @@ fn padded(padded: Padded) -> Result<(), Unsent> {
     }
 }
 
-/// Why the query of an attempt was not written. A checked query reaches neither, and nothing panics
-/// for them.
+/// Why the query of an attempt was not written or not sent. A checked query reaches neither
+/// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`] is a call that no correct
+/// caller makes. Nothing panics for any of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unsent {
     /// The writer refused the message.
@@ -284,6 +290,10 @@ pub enum Unsent {
     /// The query was to be padded, and the writer could not pad it.
     #[error("the query could not be padded ({0:?}), and it does not go out without its padding")]
     Unpadded(Padded),
+    /// The attempt over UDP was given a query whose server is not asked over plain UDP. No correct
+    /// caller does this, and nothing is written or sent for it.
+    #[error("the query is for a server that is not asked over UDP, so it was not sent over UDP")]
+    NotUdp,
 }
 
 /// The query that one attempt sends: its ID, its transport, its padding, its question and its

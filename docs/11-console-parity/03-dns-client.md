@@ -486,9 +486,11 @@ shown as the server sent it. The text of a broken rule names numbers and the wor
 alone, never a name or other text of the reply.
 
 Over UDP, the socket is connected to the target, as the socket of a forwarder is
-(`resolver/src/client.rs`). So the kernel drops a datagram from another address or port before the
-task reads it, and nothing counts it. The connect also lets an ICMP refusal reach the attempt, which
-gives `unreachable`. A datagram from the target that breaks a rule, the ID included, does not end
+(`resolver/src/client.rs`). So the kernel drops most datagrams from another address or port before
+the task reads them. One that came between the bind and the connect can still wait in the queue, so
+the attempt reads the source of each datagram and ignores one from another address or port. Nothing
+counts either (review DU-001). The connect also lets an ICMP refusal reach the attempt, which gives
+`unreachable`. A datagram from the target that breaks a rule, the ID included, does not end
 the attempt. It is dropped and counted in `dropped_datagrams`, and the attempt waits for its reply
 until its deadline. An off-path sender who guesses the ID then loses the attempt nothing. Where the
 attempt ends at its deadline, its `problem` names the last rule that a dropped datagram broke.
@@ -507,7 +509,7 @@ Over TCP, DoT, DoH and DoQ, the reply on the stream is the reply, and a reply th
 | `tls`         | The handshake failed, the certificate did not pass, or the machine has no trust store that the server reads |
 | `http`        | A DoH reply that is not `200` with `application/dns-message`                   |
 | `malformed`   | A reply on a stream that is not a reply to the attempt, or that passes a bound |
-| `local`       | The attempt did not start here: no place in the `SocketBudget`, or the bind of a socket failed (review DC-A-010) |
+| `local`       | The attempt did not start here: no place in the `SocketBudget`, or the bind of a socket failed (review DC-A-010). Or a socket of this machine failed at the connect or the send, for a reason that is not a refusal of the network (reviews DU-P-005 and DU-A-001) |
 
 The outcomes of the query, beside those of its attempts:
 
@@ -549,6 +551,25 @@ table, and `ClientReply` gives `message` and the outcome of the query from its a
 cannot disagree. `ClientReply::single` holds one attempt, and `ClientReply::retried` two, only where
 the first went over UDP and answered with TC and the retry went over TCP. A timeout after dropped
 datagrams holds their count, at least one, and the rule that the last one broke.
+
+**As built in task 6.** `dns_client::Transports` holds the socket budget of the server and the
+outbound rules of `node.toml`: the excluded ports and the source addresses. Task 14 wires it, and
+the binary is to build it with the budget of its `UpstreamClient`, so the DNS client and the
+forwarders share one ceiling of sockets. `dns_client::over_udp` asks once over UDP, by one absolute
+deadline that bounds the bind, the connect, the send and each read. The clock is read before each
+step and after it, so a reply that is ready at the deadline is no answer, and a flood of datagrams
+that break a rule ends at the deadline. A send that returns after the deadline sent its query, so
+the attempt then times out as a query that went out. It refuses a query whose server is not over
+plain UDP first, then reads the deadline, writes the query, runs the gate, and takes a place of the
+budget only after the gate. The socket binds through the port and source rules of a forwarder, is
+connected, and reads into 4097 octets. A datagram that came between the bind and the connect can
+still wait in the queue of the socket, so the attempt reads the source of each datagram, and ignores
+one from another address or port without counting it (review DU-001). At the connect and the send,
+`ConnectionRefused`, `HostUnreachable`, `NetworkUnreachable` and `ConnectionReset` are
+`unreachable`, `TimedOut` is the timeout of the attempt, and every other kind of error is `local`.
+After the send, an error of a read is an ICMP error of the network, so every kind but `TimedOut` is
+`unreachable` (review DU-A-001). Every outcome keeps the count of the datagrams dropped so far.
+`over_udp` is public until `ask` calls it in task 7.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -805,7 +826,8 @@ type.
    no panic.
 6. A spoofed datagram from the target's address, with a guessed ID or not: it does not answer the
    attempt, so it is dropped and counted, and the attempt goes on. The real reply still answers
-   it. A datagram from another address never reaches the task, because the socket is connected.
+   it. A datagram from another address is dropped by the kernel, because the socket is connected,
+   or, where it came before the connect, ignored by the attempt, and neither is counted.
 7. A DoH server that answers with a web page or a redirect: the outcome `http`, with the status and
    the type, and no body.
 8. No state. A crash or a restart loses nothing, because the route keeps no store.
@@ -959,7 +981,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
 - [x] 5c. `resolver`: the outcomes of an attempt and of a query (`AttemptOutcome`, `Attempt`,
       `ClientReply`). Tests: the message of the last attempt that answered, the outcome of the
       query, the words of the outcomes, and the texts of a timeout and a refusal.
-- [ ] 6. `resolver`: the attempt over UDP, on a connected socket. It owns its socket from the
+- [x] 6. `resolver`: the attempt over UDP, on a connected socket. It owns its socket from the
       `SocketBudget`, follows the outbound rules, reads into 4097 octets, holds the deadline, and
       checks the gate. Tests against a fake server on loopback:
       - an answer, and the time of the attempt
