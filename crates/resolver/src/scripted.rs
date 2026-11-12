@@ -177,6 +177,18 @@ pub(crate) async fn logged(
     level: tracing::Level,
     run: impl std::future::Future<Output = ()>,
 ) -> String {
+    // A line remembers whether any subscriber wants it, from the moment it is first met. Where the
+    // subscriber of a capture is the only one that exists, tracing asks only the subscriber of the
+    // thread that meets a line first. A test on another thread has none, so a line that it meets
+    // first during the capture is remembered as wanted by nobody, and the capture misses it. A
+    // second subscriber that wants nothing, made before the first capture and alive for the whole
+    // run of the tests, makes tracing ask every subscriber, the one of the capture included.
+    // Without it, the debug line of a fallback of the walk went missing in runs of the whole suite
+    // under load.
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {
@@ -211,4 +223,28 @@ pub(crate) async fn logged(
     run.await;
     drop(guard);
     String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+}
+
+/// A debug line that one test alone writes, so that test meets it first.
+fn a_line_of_its_own() {
+    tracing::debug!("a line that one test alone writes");
+}
+
+/// The capture hears a line that another thread met first while the capture ran, where the
+/// subscriber of the capture would be the only one that exists, and it hears that line once, from
+/// its own thread. Break: capture without the second subscriber. The break shows where no other
+/// test holds a subscriber at that time, as in a run of this test alone.
+#[tokio::test]
+async fn a_capture_hears_a_line_that_another_thread_met_first() {
+    let log = logged(tracing::Level::DEBUG, async {
+        std::thread::spawn(a_line_of_its_own).join().unwrap();
+        a_line_of_its_own();
+    })
+    .await;
+    // Once, from the thread of the capture. The line of the other thread goes to no subscriber.
+    assert_eq!(
+        log.matches("a line that one test alone writes").count(),
+        1,
+        "{log}"
+    );
 }
