@@ -36,6 +36,10 @@ that order, so the zone editor does not wait for DHCP.
 4. `04-zone-replication.md`: who can transfer the zones and which servers they notify, on the DNS
    page and on the page of one zone, and the two serials that the serial witness keeps for a
    zone. Its first tasks use routes on `main`, and the rest wait for routes of server phase 12.
+5. `05-replace-and-notes.md`: "Replace the records" in "Add record", and the comment and the
+   expiry time of a record, in the records table and in the record dialog. The replace uses the
+   route on `main`. The comment and the expiry time wait for their read, task 15 of server feature
+   11.01. The field that sets an expiry time also waits for the sweep, tasks 20 and 21.
 
 When their server routes land, the other features get their files. Feature 4 got its file first,
 because the server design of phase 12 names its routes.

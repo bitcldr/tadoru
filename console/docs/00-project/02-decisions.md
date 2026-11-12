@@ -854,7 +854,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The server added `seq` without a new contract number, so the fallback keeps an older server
     working.
 
-## ADR-038: The records of a zone change through a draft and one review, and the key stays only where the server kept nothing (extends ADR-016 and ADR-023)
+## ADR-038: The records of a zone change through a draft and one review, and the key stays only where the server kept nothing (extends ADR-016 and ADR-023, points 1 and 4 extended by ADR-074)
 
 - **Context:** `POST /api/zones/{id}/records` of the server changes the records of one zone in
   one request: adds, removals, turns off, turns on, and `set_ttl`, the TTL of a whole set. Each
@@ -2264,3 +2264,50 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - A new run of the server that already passed the old `seq` before the next poll gives no note.
     Its lines show on top as new lines.
   - The walk and the pager of the query log move to the core, so both pages use them (ADR-048).
+
+## ADR-074: A replace of a set rides on its adds, and the comment and the expiry time of a record ride on its change (extends points 1 and 4 of ADR-038)
+
+- **Context:** Server feature 11.01 gives `POST /api/zones/{id}/records` the lists `replace` and
+  `notes`. A replace removes each served record of a set that no line of the request names. A
+  note sets the comment and the expiry time of a record that the request leaves in the zone. A
+  note is no line that keeps a record. A record that the request adds has no notes unless a note
+  names it. An edit of data is a removal and an add (ADR-038.4). So the new line loses the comment
+  and the expiry time of the old record. The reader of a zone file keeps a comment that the API
+  refuses, such as one with a tab. The maintainer kept the seven options of the design in
+  `docs/06-serve/05-replace-and-notes.md` (decision 533).
+- **Decision:**
+  1. "Replace the records of this name and type" is a box of "Add record" alone. A replace in the
+     draft always has an add of its set from "Add record". When the last such add goes, the
+     replace goes too, so an "Undo" never leaves a replace that removes a whole set. An edit of a
+     row keeps no replace. A replace and its add are two changes, because each has its own "Undo".
+  2. The review lists the loaded records that a replace removes. Where the set can run on to a
+     page that is not loaded, a line says that those records leave too, and the save goes.
+  3. The comment and the expiry time of a record ride on the change that names the record: an
+     add, an edit, a turn off or a turn on. A change of them alone is a change of its own of the
+     row, and it counts as one change. A new change of a row takes them over, and a removal drops
+     them. "Undo" of the row drops them with its change.
+  4. An edit of data carries the comment and the expiry time of the old record to the new line,
+     with a note. The dialog judges each carried value as the API judges a new one. A value that the
+     API refuses stops "Add to changes" with its error. A value that the user did not touch
+     goes as the read gave it, to the second, never as the text of the field.
+  5. A replace drops a change of the comment of a row that leaves, and the review says so. A row
+     that leaves takes no new comment.
+  6. A record that is off gets "Edit comment" in its menu, which changes its comment and nothing
+     else. An "Edit" of an off record stays out, as ADR-038.4 says.
+  7. The comment and the expiry time show only from the release that reads them (ADR-007). The
+     field that sets an expiry time waits for the release where the server removes a record at
+     its time.
+- **Options rejected:**
+  - A replace box in "Edit". An edit of one record then removes its neighbors.
+  - A save that waits until every page of the records is loaded. A zone of 50,000 records then
+    takes 50 reads before each save.
+  - A list of notes beside the edits. A comment and then a removal, or a second edit of the data,
+    then sends a note that the server refuses as `absent`.
+  - The field of an expiry time before the sweep, with a help that says that nothing is removed
+    yet. The field then promises a removal that does not happen.
+- **Consequences:**
+  - `RecordsDraft` gains `replaces`, and `RecordEdit` gains `notes` on its changes and the kind
+    `notes`. `changeBody` sends `replace` and `notes` after `set_ttl`, and an edit of data with its
+    carry takes three lines of the 1,000 of a request.
+  - Until the console carries them, an "Edit" of the data of a record drops its comment and its
+    expiry time. `manual/zones.md` says so.
