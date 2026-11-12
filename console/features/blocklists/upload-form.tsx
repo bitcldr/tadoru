@@ -9,11 +9,14 @@ import { Input } from "@/components/ui/input"
 import type { Problem } from "@/lib/api/problem"
 import { writeView, type WriteView } from "@/lib/drafts/write"
 import { problemText } from "@/lib/feedback/problem-message"
+import { takesDone } from "@/lib/form-close"
 import { fileText, fileTooLarge } from "@/lib/file-text"
 import { type Phrase, textOf } from "@/lib/phrase"
 import { Row } from "@/features/blocklists/form-row"
 import { actionOf, type SourceInputs } from "@/features/blocklists/sources"
 import {
+  acceptAfter,
+  acceptOf,
   type Held,
   staleLine,
   UNKNOWN_LINE,
@@ -49,8 +52,10 @@ type Errors = { id?: Phrase | string; file?: Phrase | string }
 
 // What the review shows: the request and the file, and what the last send gave.
 type Reviewed = { request: UploadRequest; file: { name: string; size: number } }
+// A refusal keeps `accept`, the checksum of a 409 list-shrinks that "Upload
+// it anyway" sends.
 type Sent =
-  | { kind: "refused"; refusal: WriteRefusal; field: "id" | "file" | null }
+  | { kind: "refused"; refusal: WriteRefusal; field: "id" | "file" | null; accept?: string }
   | { kind: "stale" }
   | { kind: "unknown" }
   | { kind: "saved" }
@@ -61,8 +66,10 @@ type Sent =
 // (ADR-069.2). "Review and save" checks the name and the file before any
 // request. "Upload and save" sends the file at once, as its own revision. The
 // review goes back to the form with its inputs, and a refusal that names a
-// field moves under that field. The design is in
-// docs/07-parity/03-blocklists.md, under "Upload a list from this computer".
+// field moves under that field. A 409 list-shrinks offers "Upload it anyway"
+// under its words, which sends the file again with `accept`. The design is
+// in docs/07-parity/03-blocklists.md, under "Upload a list from this
+// computer" and "A list shrinks".
 export function UploadForm({ open, edited, inputs, set, place, action, link, onReview, onUploaded }: UploadFormProps) {
   const { t, i18n } = useTranslation()
   const id = useId()
@@ -73,6 +80,11 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
   const [view, setView] = useState<WriteView>({ kind: "form" })
   const [reviewed, setReviewed] = useState<Reviewed | null>(null)
   const [sent, setSent] = useState<Sent>(null)
+  // The checksum that the user accepted with "Upload it anyway". Each send
+  // of this review then carries it, also the resend after an unknown outcome.
+  // A new review of the same file takes it from the pending upload
+  // (acceptOf), and a 422 accept-mismatch drops it (acceptAfter).
+  const [accept, setAccept] = useState<string | null>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const fileButton = useRef<HTMLButtonElement>(null)
   const reviewButton = useRef<HTMLButtonElement>(null)
@@ -102,7 +114,17 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     setReading(true)
     const text = await fileText(file, UPLOAD_LIMIT)
     setReading(false)
-    const check = uploadCheck({ kind: "add", id: name, action: chosen, file: text }, link.held, link.pending)
+    // The file of a pending "Upload it anyway" keeps its accept, so the
+    // resend after an unknown outcome keeps its key, also after "Back".
+    const kept = text.ok ? acceptOf(link.pending, { id: name.trim(), action: chosen, text: text.text }) : null
+    const entered = {
+      kind: "add" as const,
+      id: name,
+      action: chosen,
+      file: text,
+      ...(kept === null ? {} : { accept: kept }),
+    }
+    const check = uploadCheck(entered, link.held, link.pending)
     if (check.kind !== "ready" || file === null) {
       setErrors(check.kind === "errors" ? check.errors : {})
       setAttempt((count) => count + 1)
@@ -111,6 +133,7 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     }
     setErrors({})
     setSent(null)
+    setAccept(kept)
     setReviewed({ request: check.request, file: { name: file.name, size: file.size } })
     go(writeView(view, { kind: "review" }))
   }
@@ -123,11 +146,19 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     // 200, the new read holds the list of this upload, so the check stops
     // while the drawer closes.
     const done = sent?.kind === "saved"
-    const again = uploadCheck(
-      { kind: "add", id: request.id, action: request.action, file: { ok: true, text: request.text } },
-      link.held,
-      link.pending,
-    )
+    const check = (accepted: string | null) =>
+      uploadCheck(
+        {
+          kind: "add",
+          id: request.id,
+          action: request.action,
+          file: { ok: true, text: request.text },
+          ...(accepted === null ? {} : { accept: accepted }),
+        },
+        link.held,
+        link.pending,
+      )
+    const again = check(accept)
     const taken = !done && again.kind === "errors" ? (again.errors.id ?? null) : null
     const summary = uploadReview(request, reviewed.file, null, i18n.language, t)
     const notice: WriteNotice | null =
@@ -150,6 +181,49 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
       }
       go(writeView(view, { kind: "back" }))
     }
+    const blocked = done ? null : (link.waits ?? taken)
+    const sendOf = (next: ReturnType<typeof uploadCheck>) => {
+      if (link.sending || done || next.kind !== "ready") return
+      void link.send(next.request).then((outcome) => {
+        if (outcome === null) return
+        if (outcome.kind === "saved") {
+          setSent({ kind: "saved" })
+          onUploaded()
+        } else if (outcome.kind === "conflict") setSent({ kind: "stale" })
+        else if (outcome.kind === "unknown") setSent({ kind: "unknown" })
+        else if (outcome.kind !== "aborted") {
+          setSent(refusalOf(outcome.problem, request))
+          setAccept((current) => acceptAfter(current, outcome.problem))
+        }
+      })
+    }
+    // "Upload it anyway" under a 409 list-shrinks sends the same file again
+    // with `accept`, which is a new request, so it takes a new key.
+    const anyway = sent?.kind === "refused" ? (sent.accept ?? null) : null
+    const refusal: WriteRefusal | null =
+      sent?.kind !== "refused"
+        ? null
+        : anyway === null
+          ? sent.refusal
+          : {
+              ...sent.refusal,
+              action: (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="self-start"
+                  disabled={link.sending || blocked !== null}
+                  onClick={() => {
+                    if (!takesDone(open)) return
+                    setAccept(anyway)
+                    sendOf(check(anyway))
+                  }}
+                >
+                  {t("blocklists.upload.anyway")}
+                </Button>
+              ),
+            }
     return (
       <WriteReview
         from={{ kind: "form", open, onBack: back }}
@@ -157,21 +231,10 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
         facts={summary.facts}
         action="blocklists.dialog.uploadButton"
         sending={link.sending}
-        blocked={done ? null : (link.waits ?? taken)}
-        refusal={sent?.kind === "refused" ? sent.refusal : null}
+        blocked={blocked}
+        refusal={refusal}
         notice={notice}
-        onSend={() => {
-          if (link.sending || done || again.kind !== "ready") return
-          void link.send(again.request).then((outcome) => {
-            if (outcome === null) return
-            if (outcome.kind === "saved") {
-              setSent({ kind: "saved" })
-              onUploaded()
-            } else if (outcome.kind === "conflict") setSent({ kind: "stale" })
-            else if (outcome.kind === "unknown") setSent({ kind: "unknown" })
-            else if (outcome.kind !== "aborted") setSent(refusalOf(outcome.problem, request))
-          })
-        }}
+        onSend={() => sendOf(again)}
       />
     )
   }
@@ -243,6 +306,7 @@ function noticeOf(phrase: Phrase | null): WriteNotice | null {
 
 // A refusal of the server, with its field and its words (uploadProblem).
 function refusalOf(problem: Problem, request: UploadRequest): Sent {
-  const { field, phrase, lines } = uploadProblem(problem, request.id, "add")
-  return { kind: "refused", refusal: { problem, field: field !== null, phrase, lines }, field }
+  const { field, phrase, lines, accept } = uploadProblem(problem, request.id, "add")
+  const refused = { kind: "refused" as const, refusal: { problem, field: field !== null, phrase, lines }, field }
+  return accept === undefined ? refused : { ...refused, accept }
 }

@@ -304,6 +304,28 @@ If another change of `blocking.toml` came first, the page reads the file again, 
 added a list of the same name, the review says "Another list has this name.", and "Upload and save"
 is off. Click "Back" and type another name.
 
+The server compares the file with the list that serves now. If the file keeps fewer of those rules
+than the list asks for, the server asks first. The review then shows this line in red: "This file
+keeps fewer of the rules of the list before it than the list asks for, and the server asks before
+it serves it.". The words of the server follow, with the numbers of its check, and then "Upload it anyway". Nothing is
+saved yet.
+
+- To serve the new list, click "Upload it anyway". The panel sends the same file again. When the
+  server serves it, the panel closes. A message then says "ours is saved as revision 12, and the
+  server serves the new list.", with "Show in History".
+- If the server saves the file but does not serve it yet, the message says "ours is saved as
+  revision 12, but the server does not serve the new list yet. The row of the list says why.". If
+  "Last read" or the row says "Refused", click "Accept this copy" under the row, as "Accept a
+  refused copy" above says. If the row does not show it yet, click "Read again" first.
+- If the server still reads the file when it answers, the panel closes, and a message says "ours is
+  saved. The server still reads it. Read again in a minute.". Then click "Read again" at the top of
+  the page to see the row.
+- If the review shows the words of the server with the numbers of the check but no "Upload it
+  anyway", click "Upload and save" again. The server then asks again, with the button.
+- If the server says that the checksum is not the one of this file, click "Upload and save" again.
+  The server then asks again, with the button.
+- To keep the list as it is, click "Back", and then "Cancel".
+
 If the server gives no answer, or answers with a fault of its own, the review says "The server did
 not say whether the upload landed. Read the list again before you upload again.", with "Read
 again". Click "Upload and save" again for the same file: the same upload cannot apply twice. It

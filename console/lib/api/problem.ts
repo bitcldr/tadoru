@@ -29,9 +29,12 @@ export type Problem = {
   // /api/blocking/sources/{id}/list). `source` names the other source of a
   // 409 list-shared, where a server sends it. `counts` of a 422
   // list-unusable is what the reader made of the list. The page reads each
-  // count of it on its own (features/blocklists/upload.ts).
+  // count of it on its own (features/blocklists/upload.ts). `checksum` of a
+  // 409 list-shrinks names the list, and the same upload with the query
+  // `accept` set to it lands the smaller list.
   source?: string
   counts?: Readonly<Record<string, unknown>>
+  checksum?: string
 }
 
 const PROBLEM_CONTENT_TYPE = "application/problem+json"
@@ -136,6 +139,7 @@ function readProblem(value: unknown): Problem | undefined {
   if (typeof fields.index === "number") problem.index = fields.index
   if (typeof fields.excerpt === "string") problem.excerpt = fields.excerpt
   if (typeof fields.source === "string") problem.source = fields.source
+  if (typeof fields.checksum === "string") problem.checksum = fields.checksum
   const { counts } = fields
   if (typeof counts === "object" && counts !== null && !Array.isArray(counts)) {
     problem.counts = counts as Record<string, unknown>
