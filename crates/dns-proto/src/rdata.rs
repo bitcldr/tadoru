@@ -2638,6 +2638,16 @@ mod tests {
                 RData::Caa(Caa::new(0, b"a b".to_vec(), b"x".to_vec()).unwrap()),
                 r"\# 6 000361206278",
             ),
+            // A tag with a capital, which the text form reads back in lower case, so the generic
+            // form, which keeps its octets (review of the plan of 11.03 task 11, Q2).
+            (
+                RData::Caa(Caa::new(0, b"Issue".to_vec(), b"ca".to_vec()).unwrap()),
+                r"\# 9 000549737375656361",
+            ),
+            (
+                RData::Caa(Caa::new(128, b"tbs0".to_vec(), b"x".to_vec()).unwrap()),
+                r#"128 tbs0 "x""#,
+            ),
             // An item that breaks a rule of its type has no text form, so the generic form.
             (
                 RData::Apl(Apl::new(vec![AplItem::new(3, 8, false, vec![1]).unwrap()])),

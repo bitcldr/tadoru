@@ -284,11 +284,6 @@ fn untyped_fits(key: u16, value: &[u8]) -> bool {
     }
 }
 
-/// Refuse a record that is not self-consistent: a `mandatory` that names a key the record does not
-/// hold, and a `no-default-alpn` with no `alpn` (RFC 9460 sections 7.1.1 and 8).
-///
-/// Self-consistency is a rule of ServiceMode (section 2.4.3). A record in AliasMode, priority 0,
-/// is exempt, because a client ignores its keys (section 2.4.2).
 /// `start` and each of `lens` added, where the sum stays inside the 65,535 octets of RDLENGTH.
 /// `None` as soon as it passes them, or where an addition would wrap, as it can on a 32-bit
 /// target, where many values that borrow one large slice add up past `usize::MAX`. It stops at the
@@ -302,11 +297,23 @@ fn bounded_len(start: usize, lens: impl IntoIterator<Item = usize>) -> Option<us
     (sum <= most).then_some(sum)
 }
 
+/// Refuse a record that is not self-consistent: a `mandatory` that names a key the record does not
+/// hold, and a `no-default-alpn` with no `alpn` (RFC 9460 sections 7.1.1 and 8).
+///
+/// Self-consistency is a rule of ServiceMode (section 2.4.3). A record in AliasMode, priority 0,
+/// is exempt, because a client ignores its keys (section 2.4.2).
+///
+/// `params` rise by key, which the reader and [`ServiceBinding::new`] hold, and so do the keys of
+/// `mandatory`, which [`untyped_fits`] holds. So one walk over both lists finds each listed key,
+/// and the work is linear in the data. A search of every parameter for each listed key was
+/// quadratic: 10,000 parameters, all listed, took 50 million steps for one record of a reply
+/// (review RL-P-001). A listed key out of order is reported as unlisted, so a list that breaks the
+/// order fails closed.
 fn consistent(priority: u16, params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
     if priority == 0 {
         return Ok(());
     }
-    let holds = |key: u16| params.iter().any(|param| param.key() == key);
+    let holds = |key: u16| params.binary_search_by_key(&key, SvcParam::key).is_ok();
     if holds(NO_DEFAULT_ALPN) && !holds(ALPN) {
         return Err(SvcbError::NoAlpn);
     }
@@ -315,14 +322,31 @@ fn consistent(priority: u16, params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
         return Ok(());
     };
     let (pairs, _) = value.as_chunks::<2>();
+    let mut keys = params.iter().map(SvcParam::key).peekable();
     for pair in pairs {
         let listed = u16::from_be_bytes(*pair);
-        if !holds(listed) {
+        while keys
+            .next_if(|key| {
+                step();
+                *key < listed
+            })
+            .is_some()
+        {}
+        if keys.next_if_eq(&listed).is_none() {
             return Err(SvcbError::Unlisted { key: listed });
         }
     }
     Ok(())
 }
+
+/// One step of the walk of [`consistent`], which a test counts.
+#[cfg(test)]
+fn step() {
+    tests::STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+#[cfg(not(test))]
+fn step() {}
 
 /// One SVCB record's data: a priority, a target, and its parameters in key order.
 ///
@@ -547,22 +571,43 @@ fn key_of(name: &str) -> Option<(u16, bool)> {
 
 /// The items of a list value, split at each comma that no backslash escapes, with each escape of
 /// the list read (RFC 9460 Appendix A.1). `bytes` is the value with the escapes of its character
-/// string already read. `None` where a backslash ends the value or escapes another byte.
-fn value_list(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let mut items = vec![Vec::new()];
+/// string already read.
+///
+/// `wire_of` gives the octets that one item takes on the wire, at least one. Each item is counted
+/// as it closes, and the list is refused as soon as its items pass the 65,535 octets of the data
+/// of a record. So a value of commas alone holds at most that many items, and not one for each of
+/// its octets of text (review RL-002). It is refused where a backslash ends the value or escapes
+/// another byte too.
+fn value_list(
+    bytes: &[u8],
+    wire_of: impl Fn(&[u8]) -> usize,
+) -> Result<Vec<Vec<u8>>, &'static str> {
+    const BACKSLASH: &str = "a backslash ends the value";
+    let mut items = Vec::new();
+    let mut item = Vec::new();
+    let mut wire = 0_usize;
+    let mut close = |item: Vec<u8>, items: &mut Vec<Vec<u8>>| {
+        wire = wire.saturating_add(wire_of(&item));
+        if wire > RData::MAX_LEN {
+            return Err("the list holds more than the 65,535 octets of the data of a record");
+        }
+        items.push(item);
+        Ok(())
+    };
     let mut rest = bytes.iter();
     while let Some(&byte) = rest.next() {
         match byte {
             // A list escapes a comma and a backslash, and nothing else.
-            b'\\' => match rest.next()? {
-                &escaped @ (b',' | b'\\') => items.last_mut()?.push(escaped),
-                _ => return None,
+            b'\\' => match rest.next().ok_or(BACKSLASH)? {
+                &escaped @ (b',' | b'\\') => item.push(escaped),
+                _ => return Err(BACKSLASH),
             },
-            b',' => items.push(Vec::new()),
-            other => items.last_mut()?.push(other),
+            b',' => close(core::mem::take(&mut item), &mut items)?,
+            other => item.push(other),
         }
     }
-    Some(items)
+    close(item, &mut items)?;
+    Ok(items)
 }
 
 /// Whether a value reads back written bare: printable, and with nothing that ends a word, starts
@@ -616,6 +661,21 @@ fn names_dns(template: &str) -> bool {
         })
 }
 
+/// The most octets that the text of one value holds, once the escapes of its character string are
+/// read.
+///
+/// The text of a list is longer than its wire form. A numbered key in `mandatory`, `key65535,`, is
+/// 9 octets of text for 2 on the wire, the most of any item: an address of IPv4 is at most 16 for
+/// 4, one of IPv6 40 for 16, and an `alpn` id 2 for each of its octets and its comma. A named key
+/// can take more, `no-default-alpn,` is 16 for 2, but there are eight of them, and a value that
+/// reads names each once, so they add a fixed amount under a hundred. So a value that `Display`
+/// writes holds at most 4.5 octets of text for each octet of the wire and that fixed amount, under
+/// 5 times the most data of a record. The bound of the data itself, 65,535 octets, holds after the
+/// read, in [`ServiceBinding::new`], and a list stops at it as it is read ([`value_list`]). A bound
+/// of 65,535 on the text refused a `mandatory` of 10,000 keys, 20,000 octets on the wire, which
+/// `Display` wrote (review of 11.03 task 11).
+const MAX_VALUE_TEXT: usize = 5 * RData::MAX_LEN;
+
 /// One parameter from its word: `key`, `key=value`, or `key="value"` as one paired word.
 fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
     if word.quoted() {
@@ -638,7 +698,7 @@ fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
         return Err(bad("the value of this key takes no escape"));
     }
     let raw = match value {
-        Some(value) => text::bytes_of(&Word::new(value, false), RData::MAX_LEN).map_err(
+        Some(value) => text::bytes_of(&Word::new(value, false), MAX_VALUE_TEXT).map_err(
             |error| match error {
                 TextError::BadName { .. } => bad("an escape in the value does not read"),
                 other => other,
@@ -654,11 +714,13 @@ fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
     if generic {
         return wire(&raw);
     }
-    let list = || value_list(&raw).ok_or_else(|| bad("a backslash ends the value"));
+    // What an item of each list takes on the wire: an `alpn` id its length octet and at least one
+    // more, a key 2 octets, and an address 4 or 16.
+    let list = |wire_of: fn(&[u8]) -> usize| value_list(&raw, wire_of).map_err(bad);
     let utf8 = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|_| bad("the value is not UTF-8"));
     match key {
         MANDATORY => {
-            let mut keys = list()?
+            let mut keys = list(|_| 2)?
                 .into_iter()
                 .map(|item| {
                     let name = utf8(item)?;
@@ -675,7 +737,10 @@ fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
             wire(&value)
         }
         ALPN => Ok(SvcParam::Alpn(
-            list()?.into_iter().map(Cow::Owned).collect(),
+            list(|id| 1 + id.len().max(1))?
+                .into_iter()
+                .map(Cow::Owned)
+                .collect(),
         )),
         PORT => {
             let digits = utf8(raw)?;
@@ -687,7 +752,7 @@ fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
                 false => Err(bad("a port is 0 to 65535")),
             }
         }
-        IPV4_HINT => list()?
+        IPV4_HINT => list(|_| 4)?
             .into_iter()
             .map(|item| {
                 utf8(item)?
@@ -696,7 +761,7 @@ fn param_of(word: &Word) -> Result<SvcParam<'static>, TextError> {
             })
             .collect::<Result<Vec<Ipv4Addr>, TextError>>()
             .map(SvcParam::Ipv4Hint),
-        IPV6_HINT => list()?
+        IPV6_HINT => list(|_| 16)?
             .into_iter()
             .map(|item| {
                 utf8(item)?
@@ -854,6 +919,12 @@ mod tests {
 
     fn joined(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()
+    }
+
+    thread_local! {
+        /// The steps of the walk of [`consistent`] on this thread, so a test holds it to a linear
+        /// count.
+        pub(super) static STEPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     thread_local! {
@@ -1239,6 +1310,148 @@ mod tests {
         );
     }
 
+    /// The data of a record of priority 1, the root target, `count` empty parameters of the keys
+    /// 1000 and up, and a `mandatory` that lists them all.
+    fn long_mandatory(count: u16) -> Vec<u8> {
+        let mut bytes = b"\x00\x01\x00\x00\x00".to_vec();
+        bytes.extend_from_slice(&(count * 2).to_be_bytes());
+        for key in 1000..1000 + count {
+            bytes.extend_from_slice(&key.to_be_bytes());
+        }
+        for key in 1000..1000 + count {
+            bytes.extend_from_slice(&key.to_be_bytes());
+            bytes.extend_from_slice(b"\x00\x00");
+        }
+        bytes
+    }
+
+    /// The steps of the walk of `consistent` that `run` makes on this thread.
+    fn steps(run: impl FnOnce()) -> usize {
+        let before = STEPS.with(core::cell::Cell::get);
+        run();
+        STEPS.with(core::cell::Cell::get) - before
+    }
+
+    /// A `mandatory` that lists each of 10,000 keys of a record of 60,007 octets is checked in one
+    /// walk of both lists: at most a step for each parameter and each listed key, 20,001 in all. A
+    /// search of every parameter for each listed key took about 50 million (review RL-P-001). The
+    /// reader and the constructor each walk once, and a last key that the record lacks is still
+    /// found.
+    #[test]
+    fn a_long_mandatory_is_checked_in_linear_steps() {
+        let bytes = long_mandatory(10_000);
+        assert_eq!(bytes.len(), 60_007);
+        let mut parsed = None;
+        let read = steps(|| parsed = Some(ServiceBinding::parse(&bytes).unwrap()));
+        assert!((10_000..=20_001).contains(&read), "{read} steps");
+        let binding = parsed.unwrap();
+        assert_eq!(binding.params().len(), 10_001);
+        let built = steps(|| {
+            let again = ServiceBinding::new(1, Name::root(), binding.params().to_vec());
+            assert_eq!(again.as_ref(), Ok(&binding));
+        });
+        assert!((10_000..=20_001).contains(&built), "{built} steps");
+
+        // The last parameter gone, and its key still listed: refused, in a linear walk too.
+        let mut short = bytes.clone();
+        short.truncate(short.len() - 4);
+        let mut refused = None;
+        let walked = steps(|| refused = Some(ServiceBinding::parse(&short)));
+        assert_eq!(refused, Some(Err(SvcbError::Unlisted { key: 10_999 })));
+        assert!(walked <= 20_001, "{walked} steps");
+        // The text form of the record reads back to the same record: the value of its
+        // `mandatory` is 80,999 octets of text for 20,000 on the wire.
+        let written = binding.to_string();
+        let words: Vec<Word> = written
+            .split(' ')
+            .map(|word| Word::new(word, false))
+            .collect();
+        let again = ServiceBinding::from_words(RecordType::SVCB, &words, &Name::root()).unwrap();
+        assert_eq!(again, binding);
+        // A key in the middle gone: refused with that key.
+        let mut gap = bytes[..7 + 20_000].to_vec();
+        for key in (1000..11_000_u16).filter(|key| *key != 5000) {
+            gap.extend_from_slice(&key.to_be_bytes());
+            gap.extend_from_slice(b"\x00\x00");
+        }
+        assert_eq!(
+            ServiceBinding::parse(&gap),
+            Err(SvcbError::Unlisted { key: 5000 })
+        );
+    }
+
+    /// The words of `text`, cut at each blank, for a line of no quote.
+    fn bare_words(text: &str) -> Vec<Word> {
+        text.split(' ').map(|word| Word::new(word, false)).collect()
+    }
+
+    /// An HTTPS record whose `ipv4hint` fills the data, 16,382 addresses in 65,535 octets, writes a
+    /// text of about 236,000 octets that reads back to the same record (review RL-A-002).
+    #[test]
+    fn a_full_ipv4hint_reads_back_from_its_text() {
+        let addresses: Vec<Ipv4Addr> = (0..16_382_u32)
+            .map(|at| Ipv4Addr::from(0xFFFF_0000 | at))
+            .collect();
+        let binding =
+            ServiceBinding::new(1, Name::root(), vec![SvcParam::Ipv4Hint(addresses)]).unwrap();
+        let mut wire = Vec::new();
+        binding.write(&mut wire);
+        assert_eq!(wire.len(), 65_535);
+        let written = binding.to_string();
+        assert!(written.len() > 230_000, "{} octets", written.len());
+        let again =
+            ServiceBinding::from_words(RecordType::HTTPS, &bare_words(&written), &Name::root())
+                .unwrap();
+        assert_eq!(again, binding);
+    }
+
+    /// The text of one value holds 327,675 octets at most: one more is too long, and at the bound
+    /// the value is too long for the length of its parameter. A list stops at the 65,535 octets of
+    /// the data as it is read, so `alpn` of 327,675 commas is refused before it holds an item for
+    /// each (review RL-002), and so is a `mandatory` of 32,768 keys.
+    #[test]
+    fn a_value_is_bounded_in_its_text_and_a_list_in_its_items() {
+        let read = |params: String| {
+            ServiceBinding::from_words(
+                RecordType::SVCB,
+                &bare_words(&format!("0 . {params}")),
+                &Name::root(),
+            )
+        };
+        assert_eq!(
+            read(format!("key65000={}", "a".repeat(327_676))),
+            Err(TextError::StringTooLong {
+                bytes: 327_676,
+                limit: 327_675
+            })
+        );
+        assert_eq!(
+            read(format!("key65000={}", "a".repeat(327_675))),
+            Err(TextError::Binding {
+                rtype: RecordType::SVCB,
+                error: SvcbError::Value { key: 65000 }
+            })
+        );
+        let longer = "the list holds more than the 65,535 octets of the data of a record";
+        let refused = |params: String| match read(params) {
+            Err(TextError::BadParam { problem, .. }) => problem,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refused(format!("alpn={}", ",".repeat(327_675))), longer);
+        let keys: Vec<String> = (1..=32_768_u32).map(|key| format!("key{key}")).collect();
+        assert_eq!(refused(format!("mandatory={}", keys.join(","))), longer);
+        // The control: 32,767 keys fit the list, and the record, in AliasMode so no key need be
+        // there, is too long only as a whole.
+        let keys: Vec<String> = (1..=32_767_u32).map(|key| format!("key{key}")).collect();
+        assert_eq!(
+            read(format!("mandatory={}", keys.join(","))),
+            Err(TextError::Binding {
+                rtype: RecordType::SVCB,
+                error: SvcbError::TooLong
+            })
+        );
+    }
+
     /// A `mandatory` that names a key the record does not hold is refused on the wire and in the
     /// constructor. One that names keys the record holds reads.
     #[test]
@@ -1351,7 +1564,13 @@ mod tests {
     #[test]
     fn seeds_for_the_svcb_parse_target() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/svcb_parse");
-        for (label, bytes, _) in vectors() {
+        // The long `mandatory` of the walk in linear steps, so a campaign starts from the largest
+        // record that the check of self-consistency walks (review RL-P-001).
+        let long = ("mandatory_long", long_mandatory(10_000));
+        let seeds = vectors()
+            .into_iter()
+            .map(|(label, bytes, _)| (label, bytes));
+        for (label, bytes) in seeds.chain([long]) {
             if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join(label), &bytes).unwrap();

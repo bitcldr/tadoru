@@ -85,7 +85,9 @@ the two new numbers and marks the old ones as replaced.
   refused, because the wire form drops them and the text then reads a different network.
 - **CAA.** Flags from 0 to 255, a tag of letters and digits of at least one octet, and a value
   (RFC 8659 section 4.1). The tags `issue`, `issuewild` and `iodef` are read for their syntax. Another
-  tag is held as written, and the flag 128 marks it as critical for a certificate authority.
+  tag is held as written, and the flag 128 marks it as critical for a certificate authority. The text
+  reader stores a tag in lower case, so a CAA whose tag has a capital letter, such as `Issue` from
+  the wire, writes the generic form, which keeps its exact octets (11.03 task 11).
 - **TLSA.** A usage, a selector and a matching type, then the data in hex. Each number reads with
   any value. The plan was to take only the assigned values and 255, but a client treats a value it
   does not know as unusable (RFC 6698 section 4.1), and IANA still assigns values: the selector

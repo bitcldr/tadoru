@@ -659,18 +659,46 @@ client is not that resolver. It can ask this server.
 every type it knows. The reader of a zone file reads the presentation form of the types of its list
 `HELD` alone. It reads every other type in the generic form of RFC 3597. MINFO is known to
 `dns-proto` and not in `HELD`, so its presentation form does not read in a zone. So the line comes
-from the writer of the zone export, `zone::export::write_data`, which writes each type in the form
-that the reader reads. Task 11 makes it public in `zone` as `zone::record_line(record) -> String`,
-which writes the owner in full, the TTL, the class, the type and that data.
+from the writer of the zone export, `Zone::master_line`, which was public already. It writes the
+owner in full, the TTL, the class, the type, and the data in the form that the reader reads. Task 11
+adds `zone::record_line(record) -> Result<String, NotAddable>`, which gives that line only where
+`zone::read_line` reads it back into the same owner in its case, the same lifetime, the same type
+and the same octets of the data, with every name in full. Octets and not equality, because a name
+compares without case. So the `zone_line` of a record and the `record` that
+`GET /api/zones/{id}/records` gives for the same record are one text.
 
-- A record has `zone_line` where a zone can hold it: class `IN`, and a type that the record change
-  takes. The record change refuses the SOA, an ANAME by this route, and each type that a signer
-  makes (`signer-type`). `zone::addable(record_type)` holds that list, shared with the record
-  change.
-- `zone::addable` also refuses each type that a zone file cannot hold as data: types 0 and 65535,
-  the pseudo types, and 128 to 255 (`not_record_data` in `zone/src/master.rs`, review DC-A-011).
+- A record has `zone_line` where a zone can hold it: class `IN`, a type that the record change
+  takes, and data that reads back. The record change refuses the SOA and each type that a signer
+  makes (`signer-type`). `zone::addable(record_type)` holds that list, and `Edit::check_each` reads
+  it, each rule in its own pass, so the order of its refusals stays.
+- `zone::addable` also refuses each type that a zone file cannot hold as data: OPT (`opt`), and
+  types 0 and 65535 and 128 to 255 (`not-data`, `not_record_data` in `zone/src/master.rs`, review
+  DC-A-011). It takes CDS and CDNSKEY, which a child publishes for its parent (RFC 7344) and which
+  the reader of a zone takes in the generic form. It takes NULL in the generic form, as the reader
+  of a zone of this server does. RFC 1035 section 3.3.10 keeps NULL out of a master file, so that
+  is a policy of this server.
+- A class and a type that a zone takes are not enough. Data that stays opaque for a type with a
+  variant, such as a HINFO of one string, and data that breaks a rule of its type, such as a TLSA
+  whose SHA-256 hash is not 32 octets, read in no zone line (ADR-066). Such a record has the reason
+  `data` (review RL-P-002).
 - Every other record has `zone_line` absent, and `not_addable` gives the reason: `class`, `soa`,
-  `aname`, `signer-type`, `opt` or `not-data`.
+  `signer-type`, `opt`, `not-data` or `data`. A record of a reply has a type number, and ANAME has
+  none in this server (ADR-068), so no record of a reply is an ANAME and `aname` is not a reason
+  here. The record change still refuses an ANAME line as `aname`.
+- Task 11 fixed two faults of the text form that the read back found. A CAA from the wire whose tag
+  has a capital, such as `Issue`, wrote its tag in lower case, which read back as other octets. Its
+  `Display` now writes the generic form, which keeps the octets, so the DNS client, the logs and the
+  export of a zone show such a CAA as `\#` and hex. And the text reader of SVCB refused the value of
+  a parameter of more than 65,535 octets of text, though a `mandatory` of 10,000 keys is 20,000
+  octets on the wire and about 81,000 of text. It now takes 5 times that bound, and the bound of
+  the data holds after the read. A list value stops as soon as its items pass the 65,535 octets of
+  the data, so a value of commas alone holds no item for each comma (review RL-002).
+- `record_line` reads each line twice, once for each origin of the reader. The read is linear in
+  the line: the check of a `mandatory` against the parameters of an SVCB walks the two sorted lists
+  once (review RL-P-001), and the reader sorts the parameters once. The line of a record of 65,535
+  octets of data is at most about 290 KB: 132 KB in the generic form, 262 KB for a TXT of escapes,
+  and 284 KB, the longest, for an SVCB in AliasMode whose `mandatory` lists the keys 1 to 32,764
+  (review RL-001).
 
 **Into a zone.** The console takes the `zone_line` of the records that the person picks. It sends
 them in `add` of `POST /api/zones/{id}/records`, with the `Idempotency-Key` and the `If-Match` that
@@ -1032,10 +1060,14 @@ route, so the route lands with its whole behavior (review DC-P-014).
       not point into another message. The server's `Message::parse` does not change (decision 501).
 - [ ] 12. `api`: `DnsClientReply` and the conversion from the octets of a reply, with its bounds, on
       a blocking thread. A new fuzz target `dns_client_reply` reads any octets as a reply (review
-      DC-P-012). Its oracle: the conversion never panics. Each record of class `IN` that `addable`
-      takes has a `zone_line`, and `zone::read_line` reads it to the same owner, type, data and TTL.
-      Each other record has no `zone_line`, and its reason. The seeds cover each catalog, compressed
-      names, escapes, unknown types, type 200 and the bounds. A test breaks the writer and sees the
+      DC-P-012). Its oracle: the conversion never panics. A record has a `zone_line` only where it is
+      of class `IN` and `addable` takes its type, and then `zone::read_line` reads it to the same
+      owner in its case, type, TTL and octets of the data. A record of class `IN` that `addable`
+      takes and that has no `zone_line` has the reason `data`, and its generic line, which the
+      target writes itself, does not read back either. Each other record has no `zone_line`, and
+      the reason of `addable` or `class`. The seeds cover each catalog, compressed names, escapes,
+      unknown types, type 200, data that stays opaque, data that breaks a rule of its type, a CAA
+      whose tag has a capital, and the bounds. A test breaks the writer and sees the
       oracle fail. Tests:
       - a reply with each section, an OPT record with two Extended DNS Errors, and an unknown type
       - the extended response code joined into `rcode`
