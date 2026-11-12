@@ -35,6 +35,12 @@ import {
   withRowDialog,
   withSetTtl,
   ttlId,
+  draftTtl,
+  replacedLines,
+  replaceId,
+  replaceWhole,
+  ttlConflicts,
+  withReplace,
 } from "../../../features/zones/records-draft.ts"
 
 const APEX = "home.arpa."
@@ -461,4 +467,185 @@ test("saveBlock counts lines: 501 edits of data are 1002 lines, past one request
   })
   assert.equal(saveBlock(draft(...edits), TAG), "tooMany")
   assert.equal(saveBlock(draft(...edits.slice(1)), TAG), null)
+})
+
+// The replace of a set (docs/06-serve/05-replace-and-notes.md, ADR-074).
+const NEW = "www.home.arpa. IN A 192.168.1.30"
+const NEW_TTL = "www.home.arpa. 60 IN A 192.168.1.31"
+const WWW_OFF = "www.home.arpa. 300 IN A 192.168.1.13"
+const MAIL = "mail.home.arpa. 300 IN A 192.168.1.40"
+
+// "Add record" with the box: the add, then the replace of its set.
+function replaced(base: RecordsDraft, line: string): RecordsDraft {
+  return withReplace(withEdit(base, { kind: "add", line }), "www.home.arpa.", "A")
+}
+
+test("an add with the box gives the add and one replace, and a second add to the set no second replace", () => {
+  const one = replaced(emptyDraft(), NEW)
+  assert.deepEqual(one.replaces, [{ owner: "www.home.arpa.", type: "A" }])
+  assert.equal(changeCount(one), 2)
+  const two = replaced(one, NEW_TTL)
+  assert.deepEqual(two.replaces, one.replaces)
+  assert.equal(withReplace(two, "WWW.home.arpa.", "a"), two)
+  assert.equal(withReplace(emptyDraft(), "www.home.arpa.", "A").replaces.length, 0)
+  assert.equal(changeCount(two), 3)
+})
+
+test("Undo of the last add of a set drops its replace, and Undo of one of two adds keeps it", () => {
+  const two = replaced(replaced(emptyDraft(), NEW), NEW_TTL)
+  const one = withoutEdit(two, `add ${NEW}`)
+  assert.deepEqual(one.replaces, two.replaces)
+  assert.deepEqual(withoutEdit(one, `add ${NEW_TTL}`).replaces, [])
+})
+
+test("Undo of a replace keeps its adds, which become plain adds", () => {
+  const two = replaced(emptyDraft(), NEW)
+  const plain = withoutEdit(two, replaceId(SET))
+  assert.deepEqual(plain.replaces, [])
+  assert.deepEqual(plain.edits, [{ kind: "add", line: NEW }])
+})
+
+test("an edit of a row never keeps a replace", () => {
+  const edit = editOfRow(WWW, "192.168.1.11")
+  assert.ok(edit)
+  const both = withEdit(replaced(emptyDraft(), NEW), edit)
+  assert.deepEqual(withoutEdit(both, `add ${NEW}`).replaces, [])
+})
+
+test("replacedLines leaves out a row that is off, a row with its own change, and a row that an add names", () => {
+  const lines = read([
+    [WWW, false],
+    [WWW2, false],
+    [WWW_OFF, true],
+    ["www.home.arpa. 300 IN A 192.168.1.14", false],
+    ["www.home.arpa. 300 IN AAAA 2001:db8::1", false],
+    [MAIL, false],
+  ])
+  // The add names the row of 192.168.1.14, with its owner in other letters.
+  const base = replaced(emptyDraft(), "WWW.home.arpa. IN A 192.168.1.14")
+  const changes = withEdit(base, { kind: "turnOff", line: WWW2 })
+  assert.deepEqual(
+    replacedLines(changes, lines).map((line) => line.record),
+    [WWW],
+  )
+  assert.deepEqual(replacedLines(emptyDraft(), lines), [])
+  assert.deepEqual(replacedLines(changes, null), [])
+})
+
+test("replacedLines keeps a row that the new data of an edit names", () => {
+  const edit = editOfRow(WWW2, "192.168.1.10")
+  assert.ok(edit)
+  const changes = withEdit(replaced(emptyDraft(), NEW), edit)
+  assert.deepEqual(
+    replacedLines(
+      changes,
+      read([
+        [WWW, false],
+        [WWW2, false],
+      ]),
+    ),
+    [],
+  )
+})
+
+test("replaceWhole holds for a complete read, and for a set that another set follows", () => {
+  assert.equal(replaceWhole(read([[MAIL, false]]), SET), true)
+  assert.equal(
+    replaceWhole(
+      read(
+        [
+          [WWW, false],
+          [MAIL, false],
+        ],
+        false,
+      ),
+      SET,
+    ),
+    true,
+  )
+  assert.equal(
+    replaceWhole(
+      read(
+        [
+          [MAIL, false],
+          [WWW, false],
+        ],
+        false,
+      ),
+      SET,
+    ),
+    false,
+  )
+  assert.equal(replaceWhole(read([[MAIL, false]], false), SET), false)
+  assert.equal(replaceWhole(read([], false), SET), false)
+})
+
+test("changeBody sends replace after set_ttl, and a refusal at a replace finds its entry", () => {
+  const ttl = withSetTtl(draft({ kind: "add", line: "mail.home.arpa. IN A 192.168.1.41" }), MAIL, "600")
+  const changes = withReplace(
+    withReplace(withEdit(ttl, { kind: "add", line: NEW }), "mail.home.arpa.", "A"),
+    "www.home.arpa.",
+    "A",
+  )
+  const { body, origins } = changeBody(changes)
+  assert.deepEqual(body.replace, [
+    { owner: "mail.home.arpa.", type: "A" },
+    { owner: "www.home.arpa.", type: "A" },
+  ])
+  assert.deepEqual(origins.slice(-3), [
+    { list: "set_ttl", index: 0, id: "ttl mail.home.arpa. A" },
+    { list: "replace", index: 0, id: replaceId("mail.home.arpa. A") },
+    { list: "replace", index: 1, id: replaceId(SET) },
+  ])
+  const problem = { type: "/problems/named-twice", title: "t", status: 422, detail: "d", list: "replace", index: 1 }
+  assert.equal(editOfProblem(origins, problem), replaceId(SET))
+  assert.equal(changeBody(emptyDraft()).body.replace, undefined)
+})
+
+test("lineCount counts the seven lists, so 999 adds and 2 replaces block the save", () => {
+  assert.equal(
+    lineCount({ replace: [{ owner: "a.", type: "A" }], notes: [{ record: "a. IN A 192.0.2.1", comment: "x" }] }),
+    2,
+  )
+  let many = emptyDraft()
+  for (let at = 0; at < 999; at++) many = withEdit(many, { kind: "add", line: `h${at}.home.arpa. IN A 192.0.2.1` })
+  const plus = withReplace(withReplace(many, "h0.home.arpa.", "A"), "h1.home.arpa.", "A")
+  assert.equal(saveBlock(withReplace(many, "h0.home.arpa.", "A"), TAG), null)
+  assert.equal(saveBlock(plus, TAG), "tooMany")
+})
+
+test("draftTtl gives the new TTL of a set, else the stated TTL of an add of a replaced set, else nothing", () => {
+  assert.equal(draftTtl(withSetTtl(emptyDraft(), WWW, "600"), "www.home.arpa.", "A"), 600)
+  const plain = draft({ kind: "add", line: NEW_TTL })
+  assert.equal(draftTtl(plain, "www.home.arpa.", "A"), undefined)
+  const both = replaced(replaced(emptyDraft(), NEW), NEW_TTL)
+  assert.equal(draftTtl(both, "WWW.home.arpa.", "a"), 60)
+  assert.equal(draftTtl(replaced(emptyDraft(), NEW), "www.home.arpa.", "A"), undefined)
+  assert.equal(draftTtl(withSetTtl(both, WWW, "600"), "www.home.arpa.", "A"), 600)
+})
+
+test("ttlConflicts gives each plain add whose TTL differs from the new TTL of its set, else from a loaded row of it", () => {
+  const lines = read(
+    [
+      [WWW, false],
+      [MAIL, false],
+    ],
+    false,
+  )
+  const after = withoutEdit(replaced(emptyDraft(), NEW_TTL), replaceId(SET))
+  assert.deepEqual(ttlConflicts(after, lines), [`add ${NEW_TTL}`])
+  assert.deepEqual(ttlConflicts(replaced(emptyDraft(), NEW_TTL), lines), [])
+  assert.deepEqual(ttlConflicts(draft({ kind: "add", line: NEW }), lines), [])
+  assert.deepEqual(ttlConflicts(draft({ kind: "add", line: "www.home.arpa. 300 IN A 192.168.1.31" }), lines), [])
+  assert.deepEqual(ttlConflicts(after, read([[MAIL, false]], false)), [])
+  // The server judges the TTL that the zone served before the request, so a
+  // removed or turned off row still counts.
+  assert.deepEqual(ttlConflicts(withEdit(after, { kind: "remove", line: WWW }), lines), [`add ${NEW_TTL}`])
+  assert.deepEqual(ttlConflicts(withEdit(after, { kind: "turnOff", line: WWW }), lines), [`add ${NEW_TTL}`])
+  // A new TTL of the set is the TTL that the add must have.
+  const retimed = withSetTtl(draft({ kind: "add", line: NEW_TTL }), WWW, "600")
+  assert.deepEqual(ttlConflicts(retimed, lines), [`add ${NEW_TTL}`])
+  assert.deepEqual(ttlConflicts(retimed, read([[MAIL, false]], false)), [`add ${NEW_TTL}`])
+  assert.deepEqual(ttlConflicts(withSetTtl(after, WWW, "60"), lines), [])
+  assert.deepEqual(ttlConflicts(after, null), [])
 })

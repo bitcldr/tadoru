@@ -440,7 +440,7 @@ to this table. Each task adds the keys that it uses.
 Each task is one commit of about 400 lines, and its tests come on top. Tasks 4 and 5 land
 together, and before task 6, so the console carries a comment before it shows one.
 
-- [ ] 1. Write the replace in the draft by points 1 and 2 of ADR-074, with no change on the
+- [x] 1. Write the replace in the draft by points 1 and 2 of ADR-074, with no change on the
       screen. Write the API types and `tests/fixtures/openapi.json` from the server on `main`.
       Write `replaces` of `RecordsDraft`, `withReplace`, `replaceId`, `replacedLines`,
       `replaceWhole`, `draftTtl` and `ttlConflicts` in `features/zones/records-draft.ts`. Add the

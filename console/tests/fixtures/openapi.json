@@ -3858,6 +3858,152 @@
         }
       }
     },
+    "/api/logs": {
+      "get": {
+        "tags": ["logs"],
+        "summary": "The recent lines of the log, from the ring of the server: the newest lines, a page of the\npast with `before`, or a poll with `after`.",
+        "description": "The ring keeps the last 10,000 lines, or 4 MiB of them, from the start of the server, at the\nlevels that the log writes. Two reads run at once for the whole server. A page stops at\n`limit` lines, or at the first line that takes its JSON to 1 MiB or past it, so it can hold that\nline more. A page that the client does not take within 30 seconds of its build loses its bytes,\nand its connection closes gracefully: the other streams of HTTP/2 finish within 10 seconds.\n\nRole: operator or admin. The word of the kernel on the socket proves nobody for this route,\nso a call on the socket needs a token or a session.",
+        "operationId": "logs",
+        "parameters": [
+          {
+            "name": "level",
+            "in": "query",
+            "description": "The quietest level to give: `error`, `warn`, `info`, `debug` or `trace`. `warn` gives the\nwarnings and the errors. `info` by default.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogLevel"
+            },
+            "example": "warn"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "The oldest time to give, in seconds since 1970.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "example": 1762790000
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "The newest time to give, in seconds since 1970, and not that second itself.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "A cursor of a page: the lines older than it, newest first. A page of the past.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "A cursor of a page: the lines newer than it, oldest first. A poll.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most lines of the page, 1 to 1000. 200 by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 1000,
+              "minimum": 1
+            },
+            "example": 200
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the recent lines of the log, by level and by time. `older` and `more_newer` say that more lines match",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter given twice, or one that is not text: the detail is `a parameter is given twice, or is not text`. Or a value that does not read: a level, a number of seconds, a cursor, a `limit` out of 1 to 1000, `since` past `until`, or `before` with `after`, where the detail names the parameter and not its value. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Two reads of the log run already (`logs-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The read of the log failed. The detail names the task, and the log says why",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This server keeps no recent lines, or this connection cannot watch the delivery of a page (`logs-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/node": {
       "get": {
         "tags": ["configuration"],
@@ -9078,8 +9224,8 @@
       },
       "post": {
         "tags": ["zones"],
-        "summary": "Change the records of a zone: records to add, remove, turn off and turn on, and the lifetime of\na whole set.",
-        "description": "The request states the records that you want. Each line acts where the zone is not yet as it\nsays, and is in effect where it is, so the same request again changes nothing. A line is one\nrecord in the form that `GET /api/zones/{id}/records` gives in `record`, with every name\nabsolute: an add with no lifetime takes the lifetime of its set, an add with one must have it,\nand `set_ttl` is the one way to change the lifetime of a set that the zone serves. A removal and\na turn off or on take a line with or without its lifetime. The change goes into the journal of\nthe zone as one transaction, and moves its serial once. It is not an RFC 2136 update: a line\nthat an update would pass over is a `422` that names the line, and nothing changes.\n\nEvery request needs an `Idempotency-Key` that names the change. A request again with the key\ngets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,\nwhatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,\nwhich shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.\nAfter a restore, every key is new. A large correction of the clock can end the window of a key\nearly, and a request again after that is a new change, which only a concrete `If-Match` guards.\n\n`If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the\nrecords of the zone, which only a change of that zone moves. A console sends it, because a\nremoval with a typo in its data reads as `in_effect`, and only the version says that the\nconsole read the zone that it changes. A version that moved is a `409` `version-moved`, and so\nis an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.\nThe quiet checkpoint of a zone moves its version too, so a console that edits again after it\ngets one `409` and reads again.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "summary": "Change the records of a zone: records to add, remove, turn off and turn on, the lifetime of a\nwhole set, the sets to replace, and the notes of records.",
+        "description": "The request states the records that you want. Each line acts where the zone is not yet as it\nsays, and is in effect where it is, so the same request again changes nothing. A line is one\nrecord in the form that `GET /api/zones/{id}/records` gives in `record`, with every name\nabsolute: an add with no lifetime takes the lifetime of its set, and an add with one must have\nit where `replace` does not name its set. For a set that the zone serves and `replace` does not\nname, `set_ttl` is the one way to change its lifetime. A removal and a turn off or on take a\nline with or without its lifetime. The change goes into the journal of the zone as one\ntransaction, and moves its serial once. It is not an RFC 2136 update: a line that an update\nwould pass over is a `422` that names the line, and nothing changes.\n\n`replace` names a set by its owner and its type. A record that the zone serves in the set leaves\nit where no line of `add`, `remove`, `turn_off` or `turn_on` names it, so `add` and `replace` of\none set replace its records. Its records turned off stay off. A replaced set takes the lifetime\nof its `set_ttl` item, else the lifetime of its adds that state one, else the lifetime that the\nzone served it with. `notes` sets the comment and the expiry time of a record that the change\nleaves in the zone: an absent field keeps, `null` clears, and a value sets. An expiry time needs\na zone with `record_expiry`. A change whose only lines that act are notes keeps the serial.\n\nEvery request needs an `Idempotency-Key` that names the change. A request again with the key\ngets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,\nwhatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,\nwhich shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.\nAfter a restore, every key is new. A large correction of the clock can end the window of a key\nearly, and a request again after that is a new change, which only a concrete `If-Match` guards.\n\n`If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the\nrecords of the zone, which only a change of that zone moves. A console sends it, because a\nremoval with a typo in its data reads as `in_effect`, and only the version says that the\nconsole read the zone that it changes. A version that moved is a `409` `version-moved`, and so\nis an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.\nThe quiet checkpoint of a zone moves its version too, so a console that edits again after it\ngets one `409` and reads again.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
         "operationId": "change",
         "parameters": [
           {
@@ -9128,7 +9274,20 @@
               },
               "example": {
                 "add": ["www.example.com. IN A 192.0.2.10"],
-                "remove": ["old.example.com. 300 IN A 192.0.2.9"]
+                "notes": [
+                  {
+                    "comment": "the web server",
+                    "expires_at": 1796083200,
+                    "record": "www.example.com. IN A 192.0.2.10"
+                  }
+                ],
+                "remove": ["old.example.com. 300 IN A 192.0.2.9"],
+                "replace": [
+                  {
+                    "owner": "www.example.com.",
+                    "type": "A"
+                  }
+                ]
               }
             }
           },
@@ -9167,7 +9326,7 @@
             }
           },
           "400": {
-            "description": "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, or a line that is not one record with every name absolute, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9227,7 +9386,7 @@
             }
           },
           "413": {
-            "description": "More than 1,000 lines and `set_ttl` items (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "description": "More than 1,000 lines and items of all seven lists (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9247,7 +9406,7 @@
             }
           },
           "422": {
-            "description": "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`",
+            "description": "A rule refuses the change, which `rule` names, with the line where one caused it: of the request alone (`named-twice`, `two-lifetimes`, `soa`, `aname`, `signer-type`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `absent`, `two-lifetimes`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `last-apex-ns`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names other lines (`key-reused`), with the first answer in `first`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12300,6 +12459,93 @@
           }
         }
       },
+      "LogLevel": {
+        "type": "string",
+        "description": "The level of a line, as the JSON names it.",
+        "enum": ["error", "warn", "info", "debug", "trace"]
+      },
+      "LogLine": {
+        "type": "object",
+        "description": "One line of a page, as a view of a line of the ring.",
+        "required": ["seq", "at_ms", "level", "target", "line"],
+        "properties": {
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the event, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "level": {
+            "$ref": "#/components/schemas/LogLevel"
+          },
+          "line": {
+            "type": "string",
+            "description": "The line as the log wrote it, in the form of `log_format`, with no line end. A line longer\nthan 64 KiB is its first 64 KiB, with the mark `[cut at 64 KiB]` at its end."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The place of the line in the order of the ring.",
+            "minimum": 0
+          },
+          "target": {
+            "type": "string",
+            "description": "The target of the event, such as `tadoru::listeners`."
+          }
+        }
+      },
+      "LogPage": {
+        "type": "object",
+        "description": "The answer of `GET /api/logs`.",
+        "required": ["lines", "more_newer", "reset", "gap", "lost", "stopped"],
+        "properties": {
+          "gap": {
+            "type": "integer",
+            "format": "int64",
+            "description": "For `after`: the lines that left the ring between the cursor and its oldest line.",
+            "minimum": 0
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogLine"
+            },
+            "description": "Newest first for no cursor and for `before`, oldest first for `after`."
+          },
+          "lost": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lines that never reached the ring since the start of the server.",
+            "minimum": 0
+          },
+          "more_newer": {
+            "type": "boolean",
+            "description": "For `after`: more newer lines match than the page holds, so `newer` names its newest line.\nFor `before`: the ring holds a line newer than the page."
+          },
+          "newer": {
+            "type": "string",
+            "description": "The cursor to send in `after` at the next poll. With no cursor: the newest line of the\nring, absent where the ring is empty. After a cursor: the newest line of the page where\nmore lines match, else the newest line of the ring, and never below the cursor, so it is\nthe cursor itself where the ring holds nothing newer, an empty ring too. Before a cursor:\nthe newest line of the page, absent where the page is empty, whatever the ring holds. A\nread with no cursor gives the newest page, so a console with no `newer` starts from it."
+          },
+          "older": {
+            "type": "string",
+            "description": "For no cursor and for `before`: the cursor of the oldest line of the page, where older\nlines match. Absent where none does, and for `after`."
+          },
+          "oldest_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time of the oldest line that the ring holds, in milliseconds since 1970. Absent where\nthe ring is empty.",
+            "minimum": 0
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "The cursor was of another run of the server, so the page is the newest lines. Drop the\nloaded lines and start again from `newer`."
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "The thread of the log ended in a panic, so no new line comes until a restart."
+          }
+        }
+      },
       "Login": {
         "type": "object",
         "description": "What a login is asked for.",
@@ -13257,6 +13503,28 @@
         },
         "additionalProperties": false
       },
+      "NoteItem": {
+        "type": "object",
+        "description": "The notes of one record: its comment and its expiry time.",
+        "required": ["record"],
+        "properties": {
+          "comment": {
+            "type": ["string", "null"],
+            "description": "The comment: absent keeps it, `null` clears it, and a string of 1 to 1,024 octets sets it."
+          },
+          "expires_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The expiry time, in seconds since 1970: absent keeps it, `null` clears it, and a time sets\nit, in a zone with `record_expiry`.",
+            "minimum": 0
+          },
+          "record": {
+            "type": "string",
+            "description": "The record, in the form of a line, with or without its lifetime, as a removal names it. A\nlifetime is read and dropped, because a note names a record by its identity."
+          }
+        },
+        "additionalProperties": false
+      },
       "NsTtlRow": {
         "type": "object",
         "description": "The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.",
@@ -13698,14 +13966,21 @@
       },
       "RecordChange": {
         "type": "object",
-        "description": "The body of a change of records: the records that the operator wants, in five lists. Each line\nis one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name\nabsolute. An absent list is empty, and any other field is a `400`.",
+        "description": "The body of a change of records: the records that the operator wants, in seven lists. Each line\nis one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name\nabsolute. An absent list is empty, and any other field is a `400`.",
         "properties": {
           "add": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Records to add. A line with no lifetime takes the lifetime of its set; a line with one must\nhave the lifetime of its set."
+            "description": "Records to add. A line with no lifetime takes the lifetime of its set. A line with one must\nhave the lifetime of its set, unless `replace` names the set, which then takes it."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NoteItem"
+            },
+            "description": "The notes of records that the change leaves in the zone, served or off: a comment and an\nexpiry time each."
           },
           "remove": {
             "type": "array",
@@ -13714,12 +13989,19 @@
             },
             "description": "Records to remove, with or without their lifetime."
           },
+          "replace": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReplaceItem"
+            },
+            "description": "The sets to replace, each by its owner and its type: a record that the zone serves in the\nset leaves it where no line of `add`, `remove`, `turn_off` or `turn_on` names it. So `add`\nand `replace` of one set replace its records. The records of the set turned off stay off."
+          },
           "set_ttl": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SetTtl"
             },
-            "description": "The lifetime of a whole set, the one way to change the lifetime of a record that the zone\nserves."
+            "description": "The lifetime of a whole set. For a set that the zone serves and `replace` does not name,\nit is the one way to change its lifetime."
           },
           "turn_off": {
             "type": "array",
@@ -13783,7 +14065,7 @@
       "RecordList": {
         "type": "string",
         "description": "The list of a change of records that holds a line, by the name of its member in the body.",
-        "enum": ["add", "remove", "turn_off", "turn_on", "set_ttl"]
+        "enum": ["add", "remove", "turn_off", "turn_on", "set_ttl", "replace", "notes"]
       },
       "RecordOutcomes": {
         "type": "object",
@@ -13796,11 +14078,25 @@
               "$ref": "#/components/schemas/LineOutcome"
             }
           },
+          "notes": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/LineOutcome"
+            },
+            "description": "One outcome for each note, absent where the request holds none."
+          },
           "remove": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LineOutcome"
             }
+          },
+          "replace": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/LineOutcome"
+            },
+            "description": "One outcome for each replace item, absent where the request holds none."
           },
           "set_ttl": {
             "type": "array",
@@ -13846,7 +14142,7 @@
           },
           "list": {
             "$ref": "#/components/schemas/RecordList",
-            "description": "The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on` or\n`set_ttl`."
+            "description": "The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,\n`set_ttl`, `replace` or `notes`."
           },
           "rule": {
             "type": ["string", "null"],
@@ -14041,6 +14337,22 @@
             "description": "One entry for each source that the running configuration named when the run started. A\nsource that the configuration gained during the run is not here: the pass on the timer reads\nit after the run."
           }
         }
+      },
+      "ReplaceItem": {
+        "type": "object",
+        "description": "The set of `owner` and `type`, whose served records the change replaces.",
+        "required": ["owner", "type"],
+        "properties": {
+          "owner": {
+            "type": "string",
+            "description": "The owner of the set, an absolute name."
+          },
+          "type": {
+            "type": "string",
+            "description": "The type of the set, such as `A`, or `TYPE65280`."
+          }
+        },
+        "additionalProperties": false
       },
       "ReplicationRow": {
         "type": "object",

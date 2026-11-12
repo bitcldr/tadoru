@@ -79,8 +79,11 @@ function savedStep(answer: RecordsChanged, name: string): RecordsStep {
       description: null,
     }
   }
-  const { add, remove, turn_off, turn_on, set_ttl } = answer.outcomes
-  const inEffect = [...add, ...remove, ...turn_off, ...turn_on, ...set_ttl].filter((line) => line === "in_effect")
+  // The outcomes of `replace` and `notes` are absent where the request holds
+  // no such item.
+  const { add, remove, turn_off, turn_on, set_ttl, replace, notes } = answer.outcomes
+  const lines = [...add, ...remove, ...turn_off, ...turn_on, ...set_ttl, ...(replace ?? []), ...(notes ?? [])]
+  const inEffect = lines.filter((line) => line === "in_effect")
   return {
     kind: "saved",
     tone: "saved",
