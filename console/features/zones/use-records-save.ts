@@ -92,6 +92,8 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     dropped: state.dropped,
     // A read of the records gives the lines that are off.
     readRecords,
+    // The latest read, for the records that a replace removes.
+    read: state.read,
     // The Edit dialog of a row, with the off state of the latest read.
     rowEdit: (row: RecordLine, data: string, ttl: string) =>
       setState((current) => withRowEdit(current, row, data, ttl)),

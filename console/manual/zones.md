@@ -703,10 +703,28 @@ actions for www A". The menu has these items:
 
 A record that you changed shows a word at the end of its row: "Removed", "Changed", "Turning off"
 or "Turning on". An edited record shows its old value struck through, with the new value under it.
-Click "Undo" to drop one change. Do other pages of the table hold records that you changed? Then a
-line under the table says "Changes on pages", with the number of each such page. Click a number to
+Click "Undo" to drop one change. Do other pages of the table hold records that you changed, or
+records that a replace removes? Then a line under the table says "Changes on pages", with the
+number of each such page. Click a number to
 go to that page. The SOA record, an ANAME record and the records that signing makes
 have no menu. Change them in the zone file on the server.
+
+A record that you add with "Replace the records of this name and type" puts its name and type
+under "Names and types to replace", above "New records", such as "Name www Type A". Each record of
+that name and type that the zone serves shows "Replaced" at the end of its row, struck through,
+because it leaves when you save. Some rows of the name and type stay:
+
+- A row that is off shows "Off" and no other word, because it stays off.
+- A row that you remove, turn off or edit keeps its own word.
+- A row with the same data as a new record stays. Where the new record has a TTL, the row shows it
+  under its old TTL, because the replace gives every record of the name and type that TTL.
+
+To keep the old records, click "Undo" beside the name and type, or "Undo" in a row that shows
+"Replaced". Both take back the replace and keep the new records. A new record must have the TTL of
+the other records of its name and type, unless it replaces them. If the TTL of a new record
+differs from theirs, a line under it in "New records" says: This record must have the TTL of the
+other records of this name and type, else the save is refused. Undo it, and add it again with an
+empty TTL or their TTL.
 
 The bar at the bottom of the page counts your changes, such as "3 changes". "Discard" drops them
 all, after a question. If you leave the page with changes, the console asks first. If the zone
@@ -714,11 +732,17 @@ freezes or goes off, your changes stay, and the bar says that they wait. Thaw th
 on, then save them. If somebody else turns off a record that you edited, the page drops your edit of
 it, and the review says so. A new TTL needs one record of its name and type that stays. If you
 remove or turn off all of them, the page says so under "New TTLs" and waits: undo the TTL or a
-removal. One save sends at most 1000 lines, and an edit of a record takes two.
+removal. One save sends at most 1000 lines. An edit of a record takes two, and a replace of a name
+and type takes one.
 
 Click "Review and save" to see the list of your changes. It opens in a panel at the right side of
 the page, beside the records. On a phone, it rises from the bottom. Each change shows its record
-with a label on each part. Click "Back" to close the panel: your changes stay on the page. Click
+with a label on each part. A replace says "Replace the records of", with the name and the type, and
+lists the records that leave under "These records leave:". If no record that the page loaded
+leaves, the review says "The zone serves no other record of this name and type now.", or "No
+loaded record of this name and type leaves." where the records stay by changes of their own. If the
+zone has more records than the page loaded, the list can miss some of them, and the review says
+"Records of this name and type on pages that are not loaded can leave too." Click "Back" to close the panel: your changes stay on the page. Click
 "Save changes" to send them. The panel stays open until the server answers. The toast says "Changes
 saved to home.arpa, serial 2026102104", and the page reads the zone again. If the zone already had
 every change, the toast says "home.arpa already had these records. Nothing changed."

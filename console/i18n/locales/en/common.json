@@ -2671,7 +2671,16 @@
       "box": "Replace the records of this name and type",
       "help": "The records of this name and type that the zone serves now leave, and the new records of your changes take their place. For example, with the name www and the type A, the old addresses of www go, and the address of this record stays. A record that is off stays off.",
       "already": "Your changes replace the records of this name and type. This record joins the new records.",
-      "ttlHelp": "In seconds. Every record of this name and type takes this TTL after the replace. An empty TTL takes the new TTL that Edit gives this name and type, else the TTL of your other new records of it. Without either, it keeps the TTL that the zone serves now, or the default of the zone."
+      "ttlHelp": "In seconds. Every record of this name and type takes this TTL after the replace. An empty TTL takes the new TTL that Edit gives this name and type, else the TTL of your other new records of it. Without either, it keeps the TTL that the zone serves now, or the default of the zone.",
+      "listTitle": "Names and types to replace",
+      "listHelp": "The records of each name and type that the zone serves now leave. The new records of your changes take their place.",
+      "undoLabel": "Undo the replace of {{set}}",
+      "replaced": "Replaced",
+      "reviewVerb": "Replace the records of",
+      "leave": "These records leave:",
+      "noneLeave": "The zone serves no other record of this name and type now.",
+      "morePages": "Records of this name and type on pages that are not loaded can leave too.",
+      "noneLoaded": "No loaded record of this name and type leaves."
     },
     "updatesOnServer": "Takes updates: replace its records on the server.",
     "replaceTitle": "Replace the records of {{name}}?",
@@ -2723,6 +2732,7 @@
       "emptySet": "No record of this name and type stays, so its new TTL cannot apply. Undo the TTL or a removal.",
       "emptySetLead": "No record of this name and type stays, so its new TTL cannot apply:",
       "emptySetUndo": "Undo the TTL or a removal.",
+      "ttlDiffers": "This record must have the TTL of the other records of this name and type, else the save is refused. Undo it, and add it again with an empty TTL or their TTL.",
       "waitsKind": "These changes wait. This kind of zone takes no change of records."
     },
     "form": {

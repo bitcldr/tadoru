@@ -10,7 +10,7 @@ import { NavLink } from "@/components/nav/link"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/features/zones/aname-table"
-import { NewRecords, NewTtls } from "@/features/zones/new-records"
+import { NewRecords, NewTtls, ReplacedSets } from "@/features/zones/new-records"
 import { RecordDialog, type RecordDialogMode } from "@/features/zones/record-dialog"
 import { RecordsReview } from "@/features/zones/records-review"
 import { RECORDS_SHOWN } from "@/features/zones/record-pages"
@@ -42,17 +42,22 @@ import {
   changeCount,
   draftTtlOfLine,
   editFields,
+  replacedLines,
+  replaceId,
   replacesSet,
   type RecordsRead,
   setKey,
   editId,
   rowEdits,
-  setTtls,
+  setOfLine,
+  draftTtls,
   withEdit,
   ttlCheck,
+  ttlConflicts,
   withoutEdit,
 } from "@/features/zones/records-draft"
 import { reviewRows, shownSet } from "@/features/zones/review-rows"
+import { changedLines } from "@/features/zones/row-marks"
 import { anameLines, stubPanel } from "@/features/zones/stub"
 import {
   canChangeRecords,
@@ -150,12 +155,15 @@ function ZoneBody({ id }: { id: string }) {
   const { stub: stubRow, anames } = zone.data
   const apex = zone.data.name
   const edits = rowEdits(draft)
-  const ttls = setTtls(draft)
+  const ttls = draftTtls(draft)
+  const replaced = new Set(replacedLines(draft, save.read).map((line) => line.record))
   const editing: RecordsEditing | undefined = editable
     ? {
         menu: (line) => recordMenu(line, apex),
         edits,
         setTtls: ttls,
+        replaced,
+        changed: changedLines(draft, save.read),
         onAction: (line: RecordLine, item: RecordMenuItem) => {
           if (item !== "edit") return setDraft((current) => withEdit(current, { kind: item, line: line.record }))
           const fields = editFields(line.record, apex, edits.get(line.record), draftTtlOfLine(draft, line.record))
@@ -163,6 +171,13 @@ function ZoneBody({ id }: { id: string }) {
         },
         onUndo: (line) => {
           setDraft((current) => withoutEdit(current, editId({ kind: "remove", line: line.record })))
+          focusLater(`[data-record-menu="${CSS.escape(line.record)}"]`)
+        },
+        // The replace of the set of the row goes, so each row of the set
+        // comes back.
+        onUndoReplace: (line) => {
+          const set = setOfLine(line.record)
+          if (set !== null) setDraft((current) => withoutEdit(current, replaceId(set)))
           focusLater(`[data-record-menu="${CSS.escape(line.record)}"]`)
         },
       }
@@ -217,8 +232,19 @@ function ZoneBody({ id }: { id: string }) {
         </div>
       ) : null}
       {editable ? (
+        <ReplacedSets
+          replaces={draft.replaces}
+          apex={apex}
+          onUndo={(undone) => {
+            setDraft((current) => withoutEdit(current, undone))
+            focusLater("#replaced-sets", "#add-record")
+          }}
+        />
+      ) : null}
+      {editable ? (
         <NewRecords
           edits={draft.edits}
+          conflicts={new Set(ttlConflicts(draft, save.read))}
           onUndo={(undone) => {
             setDraft((current) => withoutEdit(current, undone))
             // The heading goes with the last new record.
@@ -279,7 +305,7 @@ function ZoneBody({ id }: { id: string }) {
           open={save.open}
           onOpenChange={save.setOpen}
           name={header.name}
-          rows={reviewRows(draft, apex)}
+          rows={reviewRows(draft, apex, save.read)}
           block={save.block}
           saving={save.saving}
           shown={save.shown}

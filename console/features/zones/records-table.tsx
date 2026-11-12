@@ -22,6 +22,7 @@ import {
   placePhrase,
 } from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
+import { rowMark } from "@/features/zones/row-marks"
 import type { RecordMenuItem } from "@/features/zones/view"
 import { splitRecord } from "@/lib/record-line"
 
@@ -33,11 +34,16 @@ type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine 
 export type RecordsEditing = {
   menu: (line: RecordLine) => RecordMenuItem[]
   edits: ReadonlyMap<string, RecordEdit>
-  // The new TTL of each set that the draft changes, by setKey, so each row of
-  // the set shows it.
+  // The TTL that each set takes from the draft, by setKey, so each row of the
+  // set shows it (draftTtls).
   setTtls: ReadonlyMap<string, number>
+  // The lines that a replace of the draft removes (replacedLines).
+  replaced: ReadonlySet<string>
+  // The lines with a change, for "Changes on pages" (changedLines).
+  changed: ReadonlySet<string>
   onAction: (line: RecordLine, item: RecordMenuItem) => void
   onUndo: (line: RecordLine) => void
+  onUndoReplace: (line: RecordLine) => void
 }
 
 // The records of a zone in a real table, `size` records a page, with
@@ -86,7 +92,7 @@ export function RecordsTable({
         .map((line) => ({ ...splitRecord(line.record, apex), off: line.off, source: line })),
     [records, apex, place.start, place.end],
   )
-  const changed = editing ? changedPages(records, editing.edits, place.index, size) : []
+  const changed = editing ? changedPages(records, editing.changed, place.index, size) : []
   // The new page starts at the top of the table, where the page had
   // scrolled past it. The focus goes to the table after React draws the
   // page, because the button that moved can be disabled or gone.
@@ -230,13 +236,15 @@ function Rows({
         <tbody>
           {lines.map((line) => {
             const edit = editing?.edits.get(line.source.record)
-            const removed = edit?.kind === "remove"
+            const mark = editing ? rowMark(edit, editing.replaced.has(line.source.record)) : null
+            const removed = mark?.struck === true
             const muted = line.off || removed ? "text-muted-foreground" : ""
             const struck = removed ? "line-through" : ""
             // An edit shows the old value struck through, and the new one
             // under it.
             const set = editing ? setOfLine(line.source.record) : null
-            const setTtl = set === null ? undefined : editing?.setTtls.get(set)
+            // A row that leaves with a replace takes no new TTL.
+            const setTtl = set === null || mark?.undo === "replace" ? undefined : editing?.setTtls.get(set)
             const next = { data: edit?.kind === "edit" ? editedData(edit) : null, ttl: setTtl ?? null }
             const data = (
               <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -265,9 +273,10 @@ function Rows({
                 owner={line.owner}
                 type={line.type}
                 menu={editing.menu(line.source)}
-                edit={edit}
+                mark={mark}
                 onAction={editing.onAction}
                 onUndo={editing.onUndo}
+                onUndoReplace={editing.onUndoReplace}
               />
             ) : null
             return (

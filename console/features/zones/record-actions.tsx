@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { RecordLine } from "@/lib/api/zones"
-import type { RecordEdit } from "@/features/zones/records-draft"
+import type { RowMark } from "@/features/zones/row-marks"
 import type { RecordMenuItem } from "@/features/zones/view"
 
 type RecordActionsProps = {
@@ -13,16 +13,12 @@ type RecordActionsProps = {
   owner: string
   type: string
   menu: RecordMenuItem[]
-  edit: RecordEdit | undefined
+  // The mark of the row (rowMark), or null for a row with no change.
+  mark: RowMark | null
   onAction: (line: RecordLine, item: RecordMenuItem) => void
   onUndo: (line: RecordLine) => void
-}
-
-const MARKS: Record<Exclude<RecordEdit["kind"], "add">, string> = {
-  remove: "zones.edit.removed",
-  edit: "zones.edit.changed",
-  turnOff: "zones.edit.turningOff",
-  turnOn: "zones.edit.turningOn",
+  // "Undo" of a row that leaves: the replace of its set goes.
+  onUndoReplace: (line: RecordLine) => void
 }
 
 const ITEMS: Record<RecordMenuItem, string> = {
@@ -35,20 +31,24 @@ const ITEMS: Record<RecordMenuItem, string> = {
 // The last cell of a record: the change that the draft holds for it, in gray
 // words because the server has not taken it yet, "Undo", and the menu. A
 // record that the route cannot change has an empty cell.
-export function RecordActions({ line, owner, type, menu, edit, onAction, onUndo }: RecordActionsProps) {
+export function RecordActions({ line, owner, type, menu, mark, onAction, onUndo, onUndoReplace }: RecordActionsProps) {
   const { t } = useTranslation()
   if (menu.length === 0) return null
   const what = `${owner} ${type}`
   return (
     <div className="text-foreground flex items-center justify-end gap-1 font-sans">
-      {edit && edit.kind !== "add" ? (
+      {mark ? (
         <>
-          <span className="text-muted-foreground text-sm whitespace-nowrap">{t(MARKS[edit.kind])}</span>
+          <span className="text-muted-foreground text-sm whitespace-nowrap">{t(mark.word)}</span>
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => onUndo(line)}
-            aria-label={t("zones.edit.undoLabel", { record: what })}
+            onClick={() => (mark.undo === "replace" ? onUndoReplace(line) : onUndo(line))}
+            aria-label={
+              mark.undo === "replace"
+                ? t("zones.replaceSet.undoLabel", { set: what })
+                : t("zones.edit.undoLabel", { record: what })
+            }
           >
             {t("zones.edit.undo")}
           </Button>

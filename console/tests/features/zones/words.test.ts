@@ -31,6 +31,16 @@ const REPLACE_LANDED = [
   "zones.replaceSet.help",
   "zones.replaceSet.already",
   "zones.replaceSet.ttlHelp",
+  "zones.replaceSet.listTitle",
+  "zones.replaceSet.listHelp",
+  "zones.replaceSet.undoLabel",
+  "zones.replaceSet.replaced",
+  "zones.replaceSet.reviewVerb",
+  "zones.replaceSet.leave",
+  "zones.replaceSet.noneLeave",
+  "zones.replaceSet.morePages",
+  "zones.replaceSet.noneLoaded",
+  "zones.edit.ttlDiffers",
 ]
 
 // The rows of the table of zone replication that the page of a zone uses.
@@ -135,6 +145,7 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/change.ts",
     "features/zones/record-pages.ts",
     "features/zones/data-fields.ts",
+    "features/zones/row-marks.ts",
   ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")

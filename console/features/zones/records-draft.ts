@@ -289,6 +289,19 @@ export function setTtls(draft: RecordsDraft): ReadonlyMap<string, number> {
   return new Map(draft.ttls.map((entry) => [setKey(entry.owner, entry.type), entry.ttl]))
 }
 
+// The TTL that each row of a set takes from the draft, by setKey: the new TTL
+// of the set, else, for a replaced set, the TTL that its adds state (draftTtl).
+// So a row that an add of a replaced set keeps shows the TTL of the add.
+export function draftTtls(draft: RecordsDraft): ReadonlyMap<string, number> {
+  const ttls = new Map(setTtls(draft))
+  for (const entry of draft.replaces) {
+    const set = setKey(entry.owner, entry.type)
+    const ttl = replacedTtl(draft, entry.owner, entry.type)
+    if (!ttls.has(set) && ttl !== undefined) ttls.set(set, ttl)
+  }
+  return ttls
+}
+
 // The draft without the change of this id: "Undo". The id of a row undoes
 // the change of that record alone, the id of a TTL the new TTL of its set,
 // and the id of a replace the replace of its set. A replace goes with the
@@ -330,12 +343,17 @@ export function replacedLines(draft: RecordsDraft, read: RecordsRead | null): Re
   if (read === null || draft.replaces.length === 0) return []
   const sets = new Set(draft.replaces.map((entry) => setKey(entry.owner, entry.type)))
   const rows = rowEdits(draft)
-  const named = draft.edits.flatMap((edit) => (edit.kind === "add" || edit.kind === "edit" ? [edit.line] : []))
   return read.lines.filter((line) => {
     const set = setOfLine(line.record)
     if (line.off || set === null || !sets.has(set) || rows.has(line.record)) return false
-    return !named.some((added) => namesRow(added, line.record))
+    return !addNames(draft, line.record)
   })
+}
+
+// True where an add of the draft, or the new data of an edit, names the
+// record of this line of the server, so a replace keeps it.
+export function addNames(draft: RecordsDraft, record: string): boolean {
+  return draft.edits.some((edit) => (edit.kind === "add" || edit.kind === "edit") && namesRow(edit.line, record))
 }
 
 // True where a new line names the record of a line of the server: the same
