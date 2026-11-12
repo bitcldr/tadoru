@@ -463,10 +463,27 @@ exchange, with the parts of the pool that make and use a connection:
 **What a reply must be (reviews DC-P-009, DC-A-006 and DC-A-007).** A reply answers the attempt
 where each of these holds:
 
+- The length is within the bound of the transport: 4096 octets over UDP, and 65535 on a stream.
+  The bound is checked before any octet is read.
+- The ID is the ID of the query over UDP, TCP and DoT, and 0 over DoH and DoQ.
 - QR is set, and the opcode is QUERY.
 - The question count is 1, and the question is the one asked: the same type, the same class, and the
-  same name, compared without case. The reply keeps the case that the server wrote.
-- The ID is the ID of the query over UDP, TCP and DoT, and 0 over DoH and DoQ.
+  same name, compared without case. The reply keeps the case that the server wrote. Over TCP, DoT,
+  DoH and DoQ the count can also be 0, because the ID or the stream ties the reply to the query, as
+  in a FORMERR with no question (decision 493). Over UDP such a reply is dropped, because only the
+  question ties a datagram to its query.
+- The message reads as a whole. The data of a record of a class other than IN is not read by its
+  type. It is kept as octets, and the answer shows it in the generic form of RFC 3597, because RFC
+  1035 section 4.1.3 makes the form of the data depend on the class too. So a CH A, which holds a
+  name and 16 bits, is never read as an IPv4 address (decision 495). A record of a type that only a
+  question has, such as ANY, is refused in every class (RFC 1035 section 3.2.3).
+- Over DoQ, the reply carries no option of TCP keepalive (RFC 9250 sections 4.3.3 and 5.5.2). A
+  reply with it breaks a rule, and the attempt gives up its connection.
+
+The rules are checked in this order, and the first rule broken is the verdict. Any response code
+answers, and so does TC: over UDP it leads to the retry over TCP, and over a stream the reply is
+shown as the server sent it. The text of a broken rule names numbers and the words of the rule
+alone, never a name or other text of the reply.
 
 Over UDP, the socket is connected to the target, as the socket of a forwarder is
 (`resolver/src/client.rs`). So the kernel drops a datagram from another address or port before the
@@ -510,16 +527,24 @@ Over DoQ, RFC 9250 section 5.4 asks for padding, so the attempt pads the QUIC pa
 such a query. Where quinn cannot, task 9 refuses that query with a clear message. Over DoT and DoH,
 a query without EDNS goes unpadded, because the person asked for no OPT record (decision 501).
 
-**As built in task 5a.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the type and
-the class, with the seven refused types and the classes IN and CH. It also holds `PayloadSize`, 512
-to 4096, and `AttemptTime`, 100 ms to 5 s. So `api` and `tadoru dig` check one set of rules.
-`resolver::dns_client` holds `ClientQuery`, whose fields are these types and the bits of the
-request. `ClientServer` is the server pinned to one address of its target, with its transport, the
-name of its certificate and the path of DoH. `ClientEdns` is the OPT record, so DO cannot be asked
-without it. `ClientQuery::first` gives the query of the first attempt, over the transport of the
-server, and `ClientQuery::retry_over_tcp` the retry over TCP, only for a server over UDP whose query
-asks again. Each is a `Sent`, with its ID, its padding and its question. A query that was to be
-padded and that the writer could not pad is refused, and never sent without its padding.
+**As built in tasks 5a and 5b.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the
+type and the class, with the seven refused types and the classes IN and CH. It also holds
+`PayloadSize`, 512 to 4096, and `AttemptTime`, 100 ms to 5 s. So `api` and `tadoru dig` check one
+set of rules. `resolver::dns_client` holds `ClientQuery`, whose fields are these types and the bits
+of the request. `ClientServer` is the server pinned to one address of its target, with its
+transport, the name of its certificate and the path of DoH. `ClientEdns` is the OPT record, so DO
+cannot be asked without it. `ClientQuery::first` gives the query of the first attempt, over the
+transport of the server, and `ClientQuery::retry_over_tcp` the retry over TCP, only for a server
+over UDP whose query asks again. Each is a `Sent`, with its ID, its padding and its question. A
+query that was to be padded and that the writer could not pad is refused, and never sent without its
+padding. `Gate::check` runs the rule of the target on the list of listeners that the watch holds at
+that moment. `Sent::judge` holds the rules of a reply above. `dns-proto` reads the data of a record
+by its type alone, so the whole message is read by a walk in `dns_client`, which keeps the rules and
+the errors of `Message::parse` and leaves the data of the other classes unread. A test holds the
+walk to `Message::parse` where every class is read by its type. A record of a question type, such as
+ANY, is refused in every class. Over DoQ the walk also sees the option of TCP keepalive, and
+`Broken::Keepalive` refuses it. `Broken::Framing` is the rule of the length field of a stream, for
+task 9. Task 11b moves the walk into `dns-proto`.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -921,7 +946,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       OPT record, its IDs and its padding (decision 494). No socket. Tests: each refused type and
       class, each bound, each bit of the query, the ID of each transport, the padding at the edge of
       128 octets, and the pinning of a server.
-- [ ] 5b. `resolver`: `Gate`, and the rules of a reply on its octets (`Sent::judge`), with a walk
+- [x] 5b. `resolver`: `Gate`, and the rules of a reply on its octets (`Sent::judge`), with a walk
       of the whole message that leaves the data of a class other than IN unread (decisions 493 and
       495). Tests: each rule of a reply (QR, the opcode, the count, the question with another case,
       each ID rule), alone and together, the case of the server kept, a reply with no question on a
@@ -974,6 +999,11 @@ route, so the route lands with its whole behavior (review DC-P-014).
       line of each type of `HELD`, of MINFO and of an unknown type, each read by `zone::read_line`
       to the same record. An escaped name, empty data, and each reason of `addable`, `not-data` with
       type 200 included.
+- [ ] 11b. `dns-proto`: an additive reader for the DNS client that keeps the record data of a class
+      other than IN as octets, with the walk of 11.03 task 5b moved into it. A name inside the data
+      of a type of RFC 1035, such as NS, CNAME, SOA, PTR or MX, of any class, is written out in full
+      before the data is kept raw, so a pointer such as `c0 0c` in a CH NS of `version.bind` does
+      not point into another message. The server's `Message::parse` does not change (decision 501).
 - [ ] 12. `api`: `DnsClientReply` and the conversion from the octets of a reply, with its bounds, on
       a blocking thread. A new fuzz target `dns_client_reply` reads any octets as a reply (review
       DC-P-012). Its oracle: the conversion never panics. Each record of class `IN` that `addable`
