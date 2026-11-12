@@ -1,18 +1,29 @@
-//! The tests of the pure parts of the DNS client: the query and its server.
+//! The tests of the pure parts of the DNS client. Every reply is written octet by octet here, not
+//! by the writer of `dns-proto`, so a mistake that the writer and the reader share does not pass.
 
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
-use dns_proto::{Class, Name, Padded, RecordType};
+use dns_proto::{Class, IpNet, Message, Name, Opcode, Padded, ProtoError, RData, RecordType};
+use tadoru_core::destination::{DnsListener, Refusal, Translation, Unsendable};
 use tadoru_core::{
     AttemptTime, ClientQuestion, ClientTarget, Encryption, PayloadSize, PeerName, PlainTransport,
     Transport, UrlPath,
 };
+use tokio::sync::watch;
 
+use super::reply::{reads, walk};
 use super::*;
 
 const ALL: [Transport; 5] = [
     Transport::Udp,
+    Transport::Tcp,
+    Transport::Tls,
+    Transport::Https,
+    Transport::Quic,
+];
+const STREAMS: [Transport; 4] = [
     Transport::Tcp,
     Transport::Tls,
     Transport::Https,
@@ -70,6 +81,104 @@ fn sent_over(query: &ClientQuery, transport: Transport) -> Sent {
     let sent = query.first().unwrap();
     assert_eq!(sent.transport(), transport);
     sent
+}
+
+/// QR, RD and RA: the flags of an ordinary reply.
+const REPLY_FLAGS: u16 = 0x8180;
+const TC: u16 = 0x0200;
+
+/// The wire form of `text`, label by label, in the case it is written.
+fn wire(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for label in text.split('.').filter(|label| !label.is_empty()) {
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+    out
+}
+
+fn question_octets(name: &[u8], qtype: u16, class: u16) -> Vec<u8> {
+    let mut out = name.to_vec();
+    out.extend_from_slice(&qtype.to_be_bytes());
+    out.extend_from_slice(&class.to_be_bytes());
+    out
+}
+
+/// A record with the TTL 300.
+fn record_octets(owner: &[u8], rtype: u16, class: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = owner.to_vec();
+    out.extend_from_slice(&rtype.to_be_bytes());
+    out.extend_from_slice(&class.to_be_bytes());
+    out.extend_from_slice(&300u32.to_be_bytes());
+    out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+/// An OPT record with the root as its owner.
+fn opt_octets(payload_size: u16, options: &[u8]) -> Vec<u8> {
+    let mut out = vec![0, 0, 41];
+    out.extend_from_slice(&payload_size.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&(options.len() as u16).to_be_bytes());
+    out.extend_from_slice(options);
+    out
+}
+
+/// A message written by hand, part by part. The counts are those of the parts.
+#[derive(Clone)]
+struct Wire {
+    id: u16,
+    flags: u16,
+    questions: Vec<Vec<u8>>,
+    answers: Vec<Vec<u8>>,
+    authorities: Vec<Vec<u8>>,
+    additionals: Vec<Vec<u8>>,
+}
+
+impl Wire {
+    fn octets(&self) -> Vec<u8> {
+        let mut out = self.id.to_be_bytes().to_vec();
+        out.extend_from_slice(&self.flags.to_be_bytes());
+        for section in [
+            &self.questions,
+            &self.answers,
+            &self.authorities,
+            &self.additionals,
+        ] {
+            out.extend_from_slice(&(section.len() as u16).to_be_bytes());
+        }
+        for part in self
+            .questions
+            .iter()
+            .chain(&self.answers)
+            .chain(&self.authorities)
+            .chain(&self.additionals)
+        {
+            out.extend_from_slice(part);
+        }
+        out
+    }
+}
+
+/// An answer of 192.0.2.1 to the question, in the case of the query, with the ID of `sent`.
+fn reply_to(sent: &Sent) -> Wire {
+    Wire {
+        id: sent.id(),
+        flags: REPLY_FLAGS,
+        questions: vec![question_octets(&wire("www.Example.com"), 1, 1)],
+        answers: vec![record_octets(&[0xc0, 0x0c], 1, 1, &[192, 0, 2, 1])],
+        authorities: Vec::new(),
+        additionals: Vec::new(),
+    }
+}
+
+fn judged(transport: Transport, change: impl FnOnce(&mut Wire)) -> Result<Answer, Broken> {
+    let sent = sent_over(&query(), transport);
+    let mut reply = reply_to(&sent);
+    change(&mut reply);
+    sent.judge(&reply.octets())
 }
 
 // The query.
@@ -360,5 +469,933 @@ fn a_query_that_the_writer_did_not_pad_is_refused() {
         Padded::Overflow,
     ] {
         assert_eq!(padded(exit), Err(Unsent::Unpadded(exit)));
+    }
+}
+
+// The rules of a reply.
+
+/// A reply that keeps every rule answers over each transport, with its octets as they came.
+#[test]
+fn a_reply_that_keeps_every_rule_answers_with_its_octets() {
+    for transport in ALL {
+        let sent = sent_over(&query(), transport);
+        let octets = reply_to(&sent).octets();
+        let answer = sent.judge(&octets).unwrap();
+        assert_eq!(answer.octets(), &octets[..], "{transport:?}");
+        assert!(!answer.truncated());
+    }
+}
+
+#[test]
+fn a_reply_with_qr_clear_is_not_an_answer() {
+    for transport in ALL {
+        let verdict = judged(transport, |reply| reply.flags &= !0x8000);
+        assert_eq!(verdict, Err(Broken::NotResponse), "{transport:?}");
+    }
+}
+
+#[test]
+fn a_reply_of_another_opcode_is_not_an_answer() {
+    for code in [2u8, 4, 5, 15] {
+        let verdict = judged(Transport::Udp, |reply| reply.flags |= u16::from(code) << 11);
+        assert_eq!(
+            verdict,
+            Err(Broken::Opcode(Opcode::new(code).unwrap())),
+            "{code}"
+        );
+    }
+}
+
+/// Two questions are refused everywhere. No question is refused over UDP, where only the question
+/// ties a datagram to the query, and taken on a stream, where the ID or the stream does (decision
+/// 493), such as a FORMERR with no question.
+#[test]
+fn a_reply_with_no_question_answers_on_a_stream_alone() {
+    let formerr = |reply: &mut Wire| {
+        reply.flags = 0x8001;
+        reply.questions.clear();
+        reply.answers.clear();
+    };
+    assert_eq!(judged(Transport::Udp, formerr), Err(Broken::Questions(0)));
+    for transport in STREAMS {
+        let sent = sent_over(&query(), transport);
+        let mut reply = reply_to(&sent);
+        formerr(&mut reply);
+        let octets = reply.octets();
+        assert_eq!(
+            sent.judge(&octets).unwrap().octets(),
+            &octets[..],
+            "{transport:?}"
+        );
+        // The ID still ties it, and the message still reads.
+        reply.id ^= 1;
+        assert!(matches!(
+            sent.judge(&reply.octets()),
+            Err(Broken::Id { .. })
+        ));
+        reply.id ^= 1;
+        let mut cut = reply.octets();
+        cut.push(0);
+        assert!(matches!(
+            sent.judge(&cut),
+            Err(Broken::Unreadable(ProtoError::TrailingBytes { .. }))
+        ));
+    }
+    for transport in ALL {
+        let verdict = judged(transport, |reply| {
+            let again = reply.questions[0].clone();
+            reply.questions.push(again);
+        });
+        assert_eq!(verdict, Err(Broken::Questions(2)), "{transport:?}");
+    }
+}
+
+#[test]
+fn a_reply_to_another_type_another_class_or_another_name_is_not_an_answer() {
+    let name = wire("www.Example.com");
+    assert_eq!(
+        judged(Transport::Udp, |reply| reply.questions[0] =
+            question_octets(&name, 28, 1)),
+        Err(Broken::QuestionType(RecordType::AAAA))
+    );
+    assert_eq!(
+        judged(Transport::Udp, |reply| reply.questions[0] =
+            question_octets(&name, 1, 3)),
+        Err(Broken::QuestionClass(Class::CH))
+    );
+    assert_eq!(
+        judged(Transport::Udp, |reply| {
+            reply.questions[0] = question_octets(&wire("ww.Example.com"), 1, 1);
+        }),
+        Err(Broken::QuestionName)
+    );
+}
+
+/// The name is compared without case, and the octets keep the case of the server: nothing writes the
+/// case of the query over them (review DC-P-009).
+#[test]
+fn a_reply_in_another_case_answers_and_keeps_the_case_of_the_server() {
+    for spelling in ["WWW.EXAMPLE.COM", "www.example.com", "wWw.eXaMpLe.CoM"] {
+        let sent = sent_over(&query(), Transport::Udp);
+        let mut reply = reply_to(&sent);
+        reply.questions[0] = question_octets(&wire(spelling), 1, 1);
+        let octets = reply.octets();
+        let answer = sent.judge(&octets).unwrap();
+        assert_eq!(
+            &answer.octets()[13..16],
+            &spelling.as_bytes()[..3],
+            "{spelling}"
+        );
+        assert_eq!(answer.octets(), &octets[..]);
+    }
+}
+
+/// Over UDP, TCP and TLS the reply carries the random ID of its query, and any other is refused.
+#[test]
+fn the_id_of_a_plain_reply_is_the_id_of_its_query() {
+    for transport in [Transport::Udp, Transport::Tcp, Transport::Tls] {
+        let sent = sent_over(&query(), transport);
+        let mut reply = reply_to(&sent);
+        let octets = reply.octets();
+        assert_eq!(sent.judge(&octets).unwrap().octets(), &octets[..]);
+        let other = sent.id().wrapping_add(1);
+        reply.id = other;
+        assert_eq!(
+            sent.judge(&reply.octets()),
+            Err(Broken::Id {
+                sent: sent.id(),
+                got: other
+            }),
+            "{transport:?}"
+        );
+    }
+}
+
+/// Over DoH and DoQ the reply must carry the ID 0 of its query.
+#[test]
+fn the_id_of_a_doh_or_doq_reply_is_zero() {
+    for transport in [Transport::Https, Transport::Quic] {
+        let sent = sent_over(&query(), transport);
+        let mut reply = reply_to(&sent);
+        reply.id = 0;
+        let octets = reply.octets();
+        assert_eq!(sent.judge(&octets).unwrap().octets(), &octets[..]);
+        reply.id = 0x1234;
+        assert_eq!(
+            sent.judge(&reply.octets()),
+            Err(Broken::Id {
+                sent: 0,
+                got: 0x1234
+            })
+        );
+    }
+}
+
+/// NXDOMAIN, SERVFAIL, REFUSED and FORMERR answer, and so does BADVERS, whose upper bits come in the
+/// OPT record.
+#[test]
+fn any_response_code_answers() {
+    for code in [3u16, 2, 5, 1] {
+        let answer = judged(Transport::Udp, |reply| reply.flags |= code).unwrap();
+        assert_eq!(u16::from(answer.octets()[3] & 0x0f), code);
+    }
+    let badvers = judged(Transport::Udp, |reply| {
+        let mut opt = opt_octets(1232, &[]);
+        opt[5] = 1;
+        reply.additionals.push(opt);
+    })
+    .unwrap();
+    assert_eq!(
+        Message::parse(badvers.octets()).unwrap().rcode().value(),
+        16
+    );
+}
+
+/// TC answers over UDP and says so, and over a stream it is shown as the server sent it.
+#[test]
+fn a_reply_with_tc_answers_and_says_so() {
+    for transport in ALL {
+        let answer = judged(transport, |reply| reply.flags |= TC).unwrap();
+        assert!(answer.truncated(), "{transport:?}");
+    }
+}
+
+/// A reply padded with a record of an unknown type of `fill` octets of data, so the whole reply has
+/// `length` octets.
+fn of_length(sent: &Sent, length: usize) -> Vec<u8> {
+    let mut reply = reply_to(sent);
+    let base = reply.octets().len() + 11;
+    reply
+        .additionals
+        .push(record_octets(&[0], 999, 1, &vec![7; length - base]));
+    let octets = reply.octets();
+    assert_eq!(octets.len(), length);
+    octets
+}
+
+/// A datagram of 4097 octets is refused before it is read, and one of 4096 answers. On a stream the
+/// bound is 65535.
+#[test]
+fn a_reply_past_the_bound_of_its_transport_is_never_read() {
+    let udp = sent_over(&query(), Transport::Udp);
+    assert_eq!(
+        udp.judge(&of_length(&udp, 4096)).unwrap().octets().len(),
+        4096
+    );
+    assert_eq!(
+        udp.judge(&of_length(&udp, 4097)),
+        Err(Broken::TooLong {
+            length: 4097,
+            most: 4096
+        })
+    );
+    for transport in STREAMS {
+        let sent = sent_over(&query(), transport);
+        for length in [4097, 65535] {
+            let answer = sent.judge(&of_length(&sent, length)).unwrap();
+            assert_eq!(answer.octets().len(), length, "{transport:?}");
+        }
+        let mut past = of_length(&sent, 65535);
+        past.push(0);
+        assert_eq!(
+            sent.judge(&past),
+            Err(Broken::TooLong {
+                length: 65536,
+                most: 65535
+            })
+        );
+    }
+}
+
+/// The first rule broken is the verdict, in the order of the rules (review DC-P-005).
+#[test]
+fn the_first_rule_broken_is_the_verdict() {
+    let sent = sent_over(&query(), Transport::Udp);
+    // Too long with a wrong ID: the length, which is read first.
+    let mut long = of_length(&sent, 4097);
+    long[0] ^= 0xff;
+    assert!(matches!(sent.judge(&long), Err(Broken::TooLong { .. })));
+    // A wrong ID with a question that does not read: the ID.
+    let mut cut = reply_to(&sent);
+    cut.questions[0].truncate(5);
+    cut.answers.clear();
+    let mut wrong = cut.clone();
+    wrong.id ^= 1;
+    assert!(matches!(
+        sent.judge(&wrong.octets()),
+        Err(Broken::Id { .. })
+    ));
+    // A header that keeps its rules, with a question that does not read.
+    assert!(matches!(
+        sent.judge(&cut.octets()),
+        Err(Broken::QuestionUnreadable(_))
+    ));
+    // Eleven octets: no header.
+    assert!(matches!(
+        sent.judge(&cut.octets()[..11]),
+        Err(Broken::NoHeader(ProtoError::UnexpectedEnd { .. }))
+    ));
+    // QR clear with another opcode: QR.
+    let verdict = judged(Transport::Udp, |reply| reply.flags = 0x2000);
+    assert_eq!(verdict, Err(Broken::NotResponse));
+    // Another type and another class: the type.
+    let verdict = judged(Transport::Udp, |reply| {
+        reply.questions[0] = question_octets(&wire("x"), 28, 3);
+    });
+    assert_eq!(verdict, Err(Broken::QuestionType(RecordType::AAAA)));
+}
+
+/// The header is 12 octets and the question `www.Example.com` A IN 21, so the answer starts at 33.
+#[test]
+fn a_message_that_does_not_read_as_a_whole_is_not_an_answer() {
+    // OPT in the answer section.
+    let verdict = judged(Transport::Tcp, |reply| {
+        reply.answers = vec![opt_octets(1232, &[])]
+    });
+    assert_eq!(
+        verdict,
+        Err(Broken::Unreadable(ProtoError::MisplacedOptRecord {
+            offset: 33
+        }))
+    );
+    // A record whose data is cut short: four octets named and two there, at 33 + 2 + 10.
+    let verdict = judged(Transport::Tcp, |reply| {
+        let mut record = record_octets(&[0xc0, 0x0c], 1, 1, &[192, 0, 2, 1]);
+        record.truncate(record.len() - 2);
+        reply.answers = vec![record];
+    });
+    assert_eq!(
+        verdict,
+        Err(Broken::Unreadable(ProtoError::UnexpectedEnd {
+            offset: 45,
+            needed: 4,
+            available: 2
+        }))
+    );
+    // Two OPT records: the second, after the answer of 16 octets.
+    let verdict = judged(Transport::Tcp, |reply| {
+        reply.additionals = vec![opt_octets(1232, &[]), opt_octets(1232, &[])];
+    });
+    assert_eq!(
+        verdict,
+        Err(Broken::Unreadable(ProtoError::MultipleOptRecords {
+            offset: 60
+        }))
+    );
+    // One octet past the last section.
+    let sent = sent_over(&query(), Transport::Tcp);
+    let mut octets = reply_to(&sent).octets();
+    octets.push(0);
+    assert_eq!(
+        sent.judge(&octets),
+        Err(Broken::Unreadable(ProtoError::TrailingBytes {
+            offset: 49,
+            len: 1
+        }))
+    );
+    // An A record of class IN with three octets of data.
+    let verdict = judged(Transport::Tcp, |reply| {
+        reply.answers = vec![record_octets(&[0xc0, 0x0c], 1, 1, &[1, 2, 3])];
+    });
+    assert!(matches!(verdict, Err(Broken::Unreadable(_))));
+}
+
+/// The question of CH A of `foo`, and a reply with one answer whose data is `data`.
+fn chaos(data: &[u8]) -> (Sent, Vec<u8>) {
+    let question =
+        ClientQuestion::new(Name::from_text("foo").unwrap(), RecordType::A, Class::CH).unwrap();
+    let query = ClientQuery {
+        question,
+        ..query()
+    };
+    let sent = sent_over(&query, Transport::Udp);
+    let reply = Wire {
+        id: sent.id(),
+        flags: REPLY_FLAGS,
+        questions: vec![question_octets(&wire("foo"), 1, 3)],
+        answers: vec![record_octets(&[0xc0, 0x0c], 1, 3, data)],
+        authorities: Vec::new(),
+        additionals: Vec::new(),
+    };
+    (sent, reply.octets())
+}
+
+/// A CH A holds a name and 16 bits, which `dns-proto` reads as an IPv4 address of four octets. Its
+/// data is kept as octets and not read by its type (decision 495, review DC-P-001), in its plain
+/// form and in a compressed one. `Message::parse` is the control: it refuses the plain one and reads
+/// the compressed one as IPv4.
+#[test]
+fn a_chaos_a_record_answers_with_its_data_unread() {
+    let (sent, plain) = chaos(&[3, b'f', b'o', b'o', 0, 0, 1]);
+    assert!(Message::parse(&plain).is_err());
+    assert_eq!(sent.judge(&plain).unwrap().octets(), &plain[..]);
+
+    let (sent, compressed) = chaos(&[0xc0, 0x0c, 0, 1]);
+    let read = Message::parse(&compressed).unwrap();
+    assert!(matches!(read.answers[0].rdata, RData::A(_)));
+    assert_eq!(sent.judge(&compressed).unwrap().octets(), &compressed[..]);
+
+    // Any data outside class IN, even what reads as no type at all.
+    let (sent, junk) = chaos(&[0xff, 0xff, 0xff]);
+    assert_eq!(sent.judge(&junk).unwrap().octets(), &junk[..]);
+}
+
+/// The text of a broken rule names no octet of the reply, such as the name of its question.
+#[test]
+fn a_broken_rule_names_no_octet_of_the_reply() {
+    let verdict = judged(Transport::Udp, |reply| {
+        reply.questions[0] = question_octets(&wire("zzevilzz.example"), 1, 1);
+    });
+    let broken = verdict.unwrap_err();
+    assert_eq!(broken, Broken::QuestionName);
+    assert!(!broken.to_string().contains("zzevilzz"));
+}
+
+/// A reply to CH A of `foo` with `record` as the one record of the section `section`: 0 the
+/// answer, 1 the authority, 2 the additional section. The record starts at 21 and its data, after an
+/// owner of two octets, at 33.
+fn chaos_with(section: usize, record: Vec<u8>) -> (Sent, Vec<u8>) {
+    let (sent, _) = chaos(&[]);
+    let mut reply = Wire {
+        id: sent.id(),
+        flags: REPLY_FLAGS,
+        questions: vec![question_octets(&wire("foo"), 1, 3)],
+        answers: Vec::new(),
+        authorities: Vec::new(),
+        additionals: Vec::new(),
+    };
+    [
+        &mut reply.answers,
+        &mut reply.authorities,
+        &mut reply.additionals,
+    ][section]
+        .push(record);
+    (sent, reply.octets())
+}
+
+/// A record of a question type, 251 to 255, is refused in every section and every class, where its
+/// data is not read (review DC-001). A CH A and a CH record of an unknown type are the controls.
+#[test]
+fn a_record_of_a_question_type_is_refused_in_every_class() {
+    for section in 0..3 {
+        for value in 251..=255u16 {
+            for class in [3, 1] {
+                let (sent, octets) =
+                    chaos_with(section, record_octets(&[0xc0, 0x0c], value, class, &[]));
+                assert_eq!(
+                    sent.judge(&octets),
+                    Err(Broken::Unreadable(ProtoError::QuestionOnlyRecordType {
+                        offset: 33,
+                        rtype: RecordType::new(value),
+                    })),
+                    "{section} {value} {class}"
+                );
+            }
+        }
+        for (value, data) in [
+            (1u16, &[3, b'f', b'o', b'o', 0, 0, 1][..]),
+            (999, &[1, 2][..]),
+        ] {
+            let (sent, octets) = chaos_with(section, record_octets(&[0xc0, 0x0c], value, 3, data));
+            assert_eq!(
+                sent.judge(&octets).unwrap().octets(),
+                &octets[..],
+                "{section} {value}"
+            );
+        }
+    }
+}
+
+/// A reply over DoQ with the option of TCP keepalive (code 11) breaks a rule, with a question and
+/// without one (RFC 9250 sections 4.3.3 and 5.5.2, review DC-002). Over TCP and UDP the same reply
+/// answers, and over DoQ a reply with another option answers.
+#[test]
+fn a_doq_reply_with_tcp_keepalive_breaks_a_rule() {
+    let keepalive = opt_octets(1232, &[0, 11, 0, 2, 0, 1]);
+    let with = |transport: Transport, question: bool, opt: &[u8]| {
+        let sent = sent_over(&query(), transport);
+        let mut reply = reply_to(&sent);
+        if !question {
+            reply.flags = 0x8001;
+            reply.questions.clear();
+            reply.answers.clear();
+        }
+        reply.additionals.push(opt.to_vec());
+        let octets = reply.octets();
+        (sent.judge(&octets), octets)
+    };
+    for question in [true, false] {
+        let (verdict, _) = with(Transport::Quic, question, &keepalive);
+        assert_eq!(verdict, Err(Broken::Keepalive), "{question}");
+    }
+    for transport in [Transport::Tcp, Transport::Udp] {
+        let (verdict, octets) = with(transport, true, &keepalive);
+        assert_eq!(verdict.unwrap().octets(), &octets[..], "{transport:?}");
+    }
+    let (verdict, octets) = with(Transport::Quic, true, &opt_octets(1232, &[0, 12, 0, 1, 0]));
+    assert_eq!(verdict.unwrap().octets(), &octets[..]);
+}
+
+/// The rule of a length field names both lengths, for the attempt over DoQ (task 9).
+#[test]
+fn the_framing_rule_names_both_lengths() {
+    let text = Broken::Framing {
+        declared: 40,
+        got: 38,
+    }
+    .to_string();
+    assert_eq!(
+        text,
+        "the length field names 40 octets, and the stream held 38"
+    );
+}
+
+// The gate.
+
+fn listeners(list: &[(&str, Transport)]) -> watch::Receiver<Arc<[DnsListener]>> {
+    let list: Vec<DnsListener> = list
+        .iter()
+        .map(|(address, transport)| DnsListener {
+            address: address.parse().unwrap(),
+            transport: *transport,
+        })
+        .collect();
+    watch::channel(Arc::from(list)).1
+}
+
+#[test]
+fn the_local_gate_takes_any_address() {
+    for target in ["127.0.0.1:22", "169.254.169.254:53", "[::1]:53"] {
+        assert_eq!(
+            Gate::Local.check(target.parse().unwrap(), Transport::Tcp),
+            Ok(())
+        );
+    }
+}
+
+/// A listener of this server on loopback makes its own transport pass, and no other.
+#[test]
+fn the_route_gate_takes_a_listener_for_its_own_transport_alone() {
+    let bound = listeners(&[("127.0.0.1:5353", Transport::Udp)]);
+    let gate = Gate::Route {
+        listeners: &bound,
+        nat64: &[],
+    };
+    let target = "127.0.0.1:5353".parse().unwrap();
+    assert_eq!(gate.check(target, Transport::Udp), Ok(()));
+    assert_eq!(
+        gate.check(target, Transport::Tcp),
+        Err(Refusal::Address(Unsendable::Loopback))
+    );
+    assert_eq!(
+        gate.check("127.0.0.1:22".parse().unwrap(), Transport::Udp),
+        Err(Refusal::Address(Unsendable::Loopback))
+    );
+}
+
+/// The gate reads the list of now: after the reconciler publishes the close of a listener, the next
+/// check refuses its address (review DC-C-002).
+#[test]
+fn the_route_gate_reads_the_listeners_of_now() {
+    let (publish, bound) = watch::channel::<Arc<[DnsListener]>>(Arc::from(vec![DnsListener {
+        address: "127.0.0.1:5353".parse().unwrap(),
+        transport: Transport::Tcp,
+    }]));
+    let gate = Gate::Route {
+        listeners: &bound,
+        nat64: &[],
+    };
+    let target = "127.0.0.1:5353".parse().unwrap();
+    assert_eq!(gate.check(target, Transport::Tcp), Ok(()));
+    publish.send_replace(Arc::from(Vec::new()));
+    assert_eq!(
+        gate.check(target, Transport::Tcp),
+        Err(Refusal::Address(Unsendable::Loopback))
+    );
+}
+
+/// The gate passes the prefixes of `rebind_nat64` to the rule: an address that one of them makes
+/// carry 127.0.0.1 is refused with the prefix, and taken without it.
+#[test]
+fn the_route_gate_reads_the_nat64_prefixes() {
+    let bound = listeners(&[]);
+    let prefix = IpNet::parse("2a00:1450:64::/96").unwrap();
+    let target = "[2a00:1450:64::7f00:1]:53".parse().unwrap();
+    let with = Gate::Route {
+        listeners: &bound,
+        nat64: &[prefix],
+    };
+    assert_eq!(
+        with.check(target, Transport::Udp),
+        Err(Refusal::Carried {
+            form: Translation::Configured(prefix),
+            carried: "127.0.0.1".parse().unwrap(),
+            why: Unsendable::Loopback,
+        })
+    );
+    let without = Gate::Route {
+        listeners: &bound,
+        nat64: &[],
+    };
+    assert_eq!(without.check(target, Transport::Udp), Ok(()));
+}
+
+// Property tests.
+
+/// A generator of the property tests, xorshift, so each seed gives one run.
+struct Draws(u64);
+
+impl Draws {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        (self.next() >> 11) % bound
+    }
+
+    fn chance(&mut self, one_in: u64) -> bool {
+        self.below(one_in) == 0
+    }
+
+    fn octet(&mut self) -> u8 {
+        self.below(256) as u8
+    }
+}
+
+/// The name of the question in a drawn case.
+fn drawn_case(draws: &mut Draws, text: &str) -> String {
+    text.chars()
+        .map(|letter| match draws.chance(2) {
+            true => letter.to_ascii_uppercase(),
+            false => letter.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// What a drawn reply breaks, decided from its parts alone, in the order of the Design.
+fn oracle(
+    transport: Transport,
+    length: usize,
+    id: (u16, u16),
+    flags: u16,
+    questions: &[(String, u16, u16)],
+    trailing: bool,
+) -> &'static str {
+    let most = if transport == Transport::Udp {
+        4096
+    } else {
+        65535
+    };
+    if length > most {
+        return "too-long";
+    }
+    if id.0 != id.1 {
+        return "id";
+    }
+    if flags & 0x8000 == 0 {
+        return "not-response";
+    }
+    if (flags >> 11) & 0xf != 0 {
+        return "opcode";
+    }
+    match questions {
+        [] if transport != Transport::Udp => {}
+        [(name, qtype, class)] => {
+            if *qtype != 1 {
+                return "question-type";
+            }
+            if *class != 1 {
+                return "question-class";
+            }
+            if !name.eq_ignore_ascii_case("www.example.com") {
+                return "question-name";
+            }
+        }
+        _ => return "questions",
+    }
+    match trailing {
+        true => "unreadable",
+        false => "answered",
+    }
+}
+
+fn kind(verdict: &Result<Answer, Broken>) -> &'static str {
+    match verdict {
+        Ok(_) => "answered",
+        Err(Broken::TooLong { .. }) => "too-long",
+        Err(Broken::NoHeader(_)) => "no-header",
+        Err(Broken::Id { .. }) => "id",
+        Err(Broken::NotResponse) => "not-response",
+        Err(Broken::Opcode(_)) => "opcode",
+        Err(Broken::Questions(_)) => "questions",
+        Err(Broken::QuestionUnreadable(_)) => "question-unreadable",
+        Err(Broken::QuestionType(_)) => "question-type",
+        Err(Broken::QuestionClass(_)) => "question-class",
+        Err(Broken::QuestionName) => "question-name",
+        Err(Broken::Unreadable(_)) => "unreadable",
+        Err(Broken::Keepalive) => "keepalive",
+        Err(Broken::Framing { .. }) => "framing",
+    }
+}
+
+/// Replies drawn from their parts, each part right or wrong by chance, and the lengths around 4096
+/// and 65535 at times. The verdict is the one that the oracle gives from the parts, accepted octets
+/// come back octet for octet, and no text of a broken rule holds the label `zzevilzz` of a drawn name
+/// (reviews DC-P-005 and DC-P-006).
+#[test]
+fn judge_agrees_with_an_oracle_of_the_rules() {
+    let mut draws = Draws(0x9e37_79b9_7f4a_7c15);
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let template = query();
+    for _ in 0..20_000 {
+        let transport = ALL[draws.below(5) as usize];
+        let sent = sent_over(&template, transport);
+        let id = match draws.chance(8) {
+            true => sent.id() ^ (1 + draws.below(0xfffe) as u16),
+            false => sent.id(),
+        };
+        let mut flags =
+            REPLY_FLAGS | (draws.below(16) as u16) | if draws.chance(4) { TC } else { 0 };
+        if draws.chance(8) {
+            flags &= !0x8000;
+        }
+        if draws.chance(8) {
+            flags |= [1u16, 2, 4, 5, 15][draws.below(5) as usize] << 11;
+        }
+        let count = match draws.below(10) {
+            0 => 0,
+            1 => 2,
+            _ => 1,
+        };
+        let questions: Vec<(String, u16, u16)> = (0..count)
+            .map(|_| {
+                let name = match draws.chance(8) {
+                    true => drawn_case(&mut draws, "zzevilzz.example.com"),
+                    false => drawn_case(&mut draws, "www.example.com"),
+                };
+                let qtype = if draws.chance(8) { 28 } else { 1 };
+                let class = if draws.chance(8) { 3 } else { 1 };
+                (name, qtype, class)
+            })
+            .collect();
+        let mut reply = Wire {
+            id,
+            flags,
+            questions: questions
+                .iter()
+                .map(|(name, qtype, class)| question_octets(&wire(name), *qtype, *class))
+                .collect(),
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            additionals: Vec::new(),
+        };
+        match draws.below(3) {
+            0 => reply
+                .answers
+                .push(record_octets(&wire("x"), 1, 1, &[192, 0, 2, 1])),
+            1 => reply
+                .answers
+                .push(record_octets(&wire("x"), 1, 3, &[3, b'x', 0, 0, 1])),
+            _ => {}
+        }
+        if draws.chance(4) {
+            reply.additionals.push(opt_octets(1232, &[]));
+        }
+        if draws.chance(40) {
+            let near = if draws.chance(2) { 4096 } else { 65535 };
+            let target = near - 1 + draws.below(3) as usize;
+            let base = reply.octets().len() + 11;
+            reply
+                .authorities
+                .push(record_octets(&[0], 999, 1, &vec![0; target - base]));
+        }
+        let trailing = draws.chance(10);
+        let mut octets = reply.octets();
+        if trailing {
+            octets.push(draws.octet());
+        }
+        let verdict = sent.judge(&octets);
+        let expected = oracle(
+            transport,
+            octets.len(),
+            (id, sent.id()),
+            flags,
+            &questions,
+            trailing,
+        );
+        assert_eq!(kind(&verdict), expected, "{transport:?} {verdict:?}");
+        seen.insert(expected);
+        match &verdict {
+            Ok(answer) => assert_eq!(answer.octets(), &octets[..]),
+            Err(broken) => assert!(!broken.to_string().contains("zzevilzz"), "{broken}"),
+        }
+    }
+    for expected in [
+        "too-long",
+        "id",
+        "not-response",
+        "opcode",
+        "questions",
+        "question-type",
+        "question-class",
+        "question-name",
+        "unreadable",
+        "answered",
+    ] {
+        assert!(seen.contains(expected), "no draw gave {expected}");
+    }
+}
+
+/// A drawn message: records of a few types, right and wrong, OPT records in any
+/// section, counts that promise one more, cuts and an extra octet.
+fn drawn_message(draws: &mut Draws) -> Vec<u8> {
+    let mut out = vec![draws.octet(), draws.octet(), 0x81, 0x80];
+    let counts: Vec<u16> = (0..4).map(|_| draws.below(3) as u16).collect();
+    for count in &counts {
+        let count = count + u16::from(draws.chance(30));
+        out.extend_from_slice(&count.to_be_bytes());
+    }
+    for _ in 0..counts[0] {
+        out.extend_from_slice(&question_octets(&wire("www.example.com"), 1, 1));
+    }
+    for count in &counts[1..] {
+        for _ in 0..*count {
+            let owner: &[u8] = if draws.chance(2) { &[0xc0, 0x0c] } else { &[0] };
+            // IN mostly, and CH at times, whose data the walk of `reads` does not read.
+            let class = if draws.chance(4) { 3 } else { 1 };
+            let record = match draws.below(11) {
+                0 => record_octets(owner, 1, class, &[192, 0, 2, 1]),
+                1 => record_octets(owner, 1, class, &[1, 2, 3]),
+                2 => record_octets(owner, 2, class, &[0xc0, 0x0c]),
+                3 => record_octets(owner, 2, class, &[0xc0, 0xff]),
+                4 => record_octets(owner, 16, class, &[3, b'a', b'b', b'c']),
+                5 => record_octets(owner, 999, class, &[7; 9]),
+                6 => opt_octets(1232, &[0, 12, 0, 1, 0]),
+                7 => opt_octets(1232, &[0, 12, 0, 9, 0]),
+                8 => record_octets(owner, 251 + draws.below(5) as u16, class, &[]),
+                9 => record_octets(owner, 1, class, &[3, b'f', b'o', b'o', 0, 0, 1]),
+                _ => {
+                    let mut opt = opt_octets(1232, &[]);
+                    opt[0] = 0xc0;
+                    opt.insert(1, 0x0c);
+                    opt
+                }
+            };
+            out.extend_from_slice(&record);
+        }
+    }
+    if draws.chance(5) {
+        let cut = draws.below(out.len() as u64) as usize;
+        out.truncate(cut);
+    }
+    if draws.chance(10) {
+        out.push(draws.octet());
+    }
+    out
+}
+
+/// Where every class is read by its type, the walk and `Message::parse` give the same verdict and the
+/// same error, for drawn messages of every shape, so the walk keeps every rule of the reader that it
+/// stands for. Only the class of the data differs in [`reads`], which the CH tests hold.
+#[test]
+fn the_walk_agrees_with_message_parse_where_every_class_is_typed() {
+    let mut draws = Draws(0x2545_f491_4f6c_dd1d);
+    let mut taken = 0;
+    for _ in 0..20_000 {
+        let octets = drawn_message(&mut draws);
+        let parsed = Message::parse(&octets).map(|_| ());
+        taken += usize::from(parsed.is_ok());
+        assert_eq!(walk(&octets, |_| true).map(|_| ()), parsed, "{octets:02x?}");
+    }
+    assert!(taken > 100 && taken < 19_000, "{taken} taken");
+}
+
+/// Whether `error` is a rule of the structure of a message, which holds in every class, rather than
+/// a rule of the data of a record of its type.
+fn structural(error: &ProtoError) -> bool {
+    matches!(
+        error,
+        ProtoError::QuestionOnlyRecordType { .. }
+            | ProtoError::MisplacedOptRecord { .. }
+            | ProtoError::MultipleOptRecords { .. }
+            | ProtoError::OptOwnerNameNotRoot { .. }
+            | ProtoError::MalformedEdnsOption { .. }
+            | ProtoError::TrailingBytes { .. }
+            | ProtoError::ImpossibleCounts { .. }
+    )
+}
+
+/// `reads` leaves the data of a record outside class IN unread, and nothing else. Where the walk that
+/// reads every class by its type refuses a message that `reads` takes, the refusal is about the data
+/// of a record, never a rule of the structure, such as a record of a question type in class CH
+/// (review DC-001). Where `reads` refuses, the typed walk refuses too, and some messages are taken
+/// by `reads` alone.
+#[test]
+fn reads_keeps_every_rule_of_the_structure_in_every_class() {
+    let mut draws = Draws(0x51f1_5eed_0bad_cafe);
+    let mut reads_alone = 0;
+    for _ in 0..20_000 {
+        let octets = drawn_message(&mut draws);
+        match (reads(&octets), walk(&octets, |_| true)) {
+            (Ok(_), Err(error)) => {
+                assert!(!structural(&error), "{error:?} {octets:02x?}");
+                reads_alone += 1;
+            }
+            (Err(error), Ok(_)) => panic!("{error:?} {octets:02x?}"),
+            _ => {}
+        }
+    }
+    assert!(reads_alone > 100, "{reads_alone} taken by reads alone");
+}
+
+/// Any octets: random ones, with the header of a reply at times, and valid replies with octets
+/// flipped, cut or added, at lengths around 4096 and 65535 at times. Nothing panics, the walk with
+/// every class typed gives what `Message::parse` gives, and where `Message::parse` reads the octets,
+/// [`reads`] reads them too: it is never stricter.
+#[test]
+fn judge_never_panics_on_any_octets() {
+    let mut draws = Draws(0xdead_beef_cafe_f00d);
+    let template = query();
+    for _ in 0..20_000 {
+        let transport = ALL[draws.below(5) as usize];
+        let sent = sent_over(&template, transport);
+        let mut octets = match draws.below(4) {
+            0 => {
+                let length = match draws.below(50) {
+                    0 => 4090 + draws.below(12) as usize,
+                    1 => 65530 + draws.below(12) as usize,
+                    _ => draws.below(600) as usize,
+                };
+                let mut octets: Vec<u8> = (0..length).map(|_| draws.octet()).collect();
+                if octets.len() >= 6 && draws.chance(2) {
+                    octets[..2].copy_from_slice(&sent.id().to_be_bytes());
+                    octets[2..6].copy_from_slice(&[0x81, 0x80, 0, 1]);
+                }
+                octets
+            }
+            1 => drawn_message(&mut draws),
+            _ => {
+                let mut octets = reply_to(&sent).octets();
+                for _ in 0..=draws.below(3) {
+                    let at = draws.below(octets.len() as u64) as usize;
+                    octets[at] = draws.octet();
+                }
+                octets
+            }
+        };
+        if draws.chance(10) {
+            let cut = draws.below(octets.len() as u64 + 1) as usize;
+            octets.truncate(cut);
+        }
+        let _ = sent.judge(&octets);
+        let parsed = Message::parse(&octets).map(|_| ());
+        assert_eq!(walk(&octets, |_| true).map(|_| ()), parsed, "{octets:02x?}");
+        if parsed.is_ok() {
+            assert_eq!(reads(&octets).map(|_| ()), Ok(()), "{octets:02x?}");
+        }
     }
 }
