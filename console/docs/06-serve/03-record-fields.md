@@ -30,8 +30,9 @@ types you can write". The server checks every rule of each type again.
 Two needs of this feature wait for the server. Each has a row in
 `docs/99-reference/server-requests.md`:
 
-- "A comment, an expiry time and a replace flag of a record (11.01)". The dialog gets no Comment
-  field until that feature lands.
+- "A comment and an expiry time of a record (11.01)". The dialog gets no Comment field until
+  their read lands. "Replace the records of this name and type" has its route, and
+  `05-replace-and-notes.md` designs it.
 - "ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target". The dialog offers no automatic hints. The user writes each hint as a parameter.
 
 ## Design
@@ -600,8 +601,9 @@ ends with an example where that helps (decision 241).
 
 ### What this feature does not do
 
-- No Comment field, no expiry time and no replace flag of a record. They wait for server feature
-  11.01, and the row "A comment, an expiry time and a replace flag of a record (11.01)".
+- No Comment field and no expiry time of a record. They wait for server feature 11.01, and the
+  row "A comment and an expiry time of a record (11.01)". `05-replace-and-notes.md` designs them,
+  and the replace of the records of a name and type.
 - No automatic `ipv4hint` and `ipv6hint`. The server cannot fill or update them yet. The row
   "ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target" asks for it. It waits for a decision of the server.
 - No PTR record that an A or AAAA record adds by itself, and no reverse zone that it makes.

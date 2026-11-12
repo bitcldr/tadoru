@@ -1,21 +1,24 @@
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
-import type { SetTtl } from "@/lib/api/zones"
+import type { ReplaceItem, SetTtl } from "@/lib/api/zones"
 import { LabeledRecord } from "@/components/records/labeled-record"
-import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
+import { editId, type RecordEdit, replaceId, setKey, ttlId } from "@/features/zones/records-draft"
 import { shownSet } from "@/features/zones/review-rows"
 import { relativeOwner, splitRecord } from "@/lib/record-line"
 
 type NewRecordsProps = {
   edits: readonly RecordEdit[]
+  // The adds whose TTL the server refuses as `lifetime-differs`, by edit id
+  // (ttlConflicts), each with a line under it.
+  conflicts: ReadonlySet<string>
   onUndo: (id: string) => void
 }
 
 // The records that the draft adds. They are not in the table, because the
 // server gives its order. Each line has the parts of the record as the
 // review sends it, with the whole name, and a label on each part.
-export function NewRecords({ edits, onUndo }: NewRecordsProps) {
+export function NewRecords({ edits, conflicts, onUndo }: NewRecordsProps) {
   const { t } = useTranslation()
   const adds = edits.filter((edit): edit is Extract<RecordEdit, { kind: "add" }> => edit.kind === "add")
   if (adds.length === 0) return null
@@ -26,7 +29,7 @@ export function NewRecords({ edits, onUndo }: NewRecordsProps) {
       </h2>
       <ul className="divide-y rounded-lg border">
         {adds.map((edit) => (
-          <li key={editId(edit)} className="flex items-center gap-3 px-3 py-1.5 text-sm">
+          <li key={editId(edit)} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
             <LabeledRecord record={splitRecord(edit.line, null)} ttlInfo={t("zones.ttlInfo")} className="flex-1" />
             <Button
               variant="ghost"
@@ -36,8 +39,51 @@ export function NewRecords({ edits, onUndo }: NewRecordsProps) {
             >
               {t("zones.edit.undo")}
             </Button>
+            {conflicts.has(editId(edit)) ? <p className="text-crimson w-full">{t("zones.edit.ttlDiffers")}</p> : null}
           </li>
         ))}
+      </ul>
+    </section>
+  )
+}
+
+type ReplacedSetsProps = {
+  replaces: readonly ReplaceItem[]
+  apex: string
+  onUndo: (id: string) => void
+}
+
+// The sets that the draft replaces, each as its name and its type, with its
+// own "Undo", above "New records". A replace belongs to a whole set, as a new
+// TTL does (ADR-074).
+export function ReplacedSets({ replaces, apex, onUndo }: ReplacedSetsProps) {
+  const { t } = useTranslation()
+  if (replaces.length === 0) return null
+  return (
+    <section aria-labelledby="replaced-sets" className="flex flex-col gap-2">
+      <h2 id="replaced-sets" tabIndex={-1} className="text-sm font-semibold outline-none">
+        {t("zones.replaceSet.listTitle")}
+      </h2>
+      <p className="text-muted-foreground text-sm">{t("zones.replaceSet.listHelp")}</p>
+      <ul className="divide-y rounded-lg border">
+        {replaces.map((entry) => {
+          const id = replaceId(setKey(entry.owner, entry.type))
+          return (
+            <li key={id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
+              <LabeledRecord record={shownSet(entry, apex)} ttlInfo={t("zones.ttlInfo")} className="flex-1" />
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => onUndo(id)}
+                aria-label={t("zones.replaceSet.undoLabel", {
+                  set: `${relativeOwner(entry.owner, apex)} ${entry.type}`,
+                })}
+              >
+                {t("zones.edit.undo")}
+              </Button>
+            </li>
+          )
+        })}
       </ul>
     </section>
   )

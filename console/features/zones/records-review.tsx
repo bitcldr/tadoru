@@ -107,6 +107,7 @@ export function RecordsReview({
                       {t("zones.edit.newTtl")} <span className="text-foreground font-mono tabular-nums">{row.ttl}</span>
                     </p>
                   ) : null}
+                  {row.replace ? <Leaves replace={row.replace} /> : null}
                   {refused ? <Refusal problem={problem} /> : null}
                 </li>
               )
@@ -133,6 +134,33 @@ function Note({ note, className }: { note: RecordNote; className: string }) {
       <p className={className}>{note.text}</p>
       <LabeledRecord record={note.record} ttlInfo={t("zones.ttlInfo")} />
       {note.after ? <p className={className}>{note.after}</p> : null}
+    </div>
+  )
+}
+
+// The records that a replace removes, each in labeled parts, and the line
+// that says whether more of the set can leave.
+function Leaves({ replace }: { replace: NonNullable<ReviewRow["replace"]> }) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex flex-col gap-0.5">
+      {replace.leaves.length > 0 ? (
+        <>
+          <p className="text-muted-foreground">{t("zones.replaceSet.leave")}</p>
+          <ul className="flex flex-col gap-0.5">
+            {replace.leaves.map((record, index) => (
+              <li key={index}>
+                <LabeledRecord record={record} ttlInfo={t("zones.ttlInfo")} />
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {replace.note === "none" ? <p className="text-muted-foreground">{t("zones.replaceSet.noneLeave")}</p> : null}
+      {replace.note === "noneLoaded" ? (
+        <p className="text-muted-foreground">{t("zones.replaceSet.noneLoaded")}</p>
+      ) : null}
+      {replace.more ? <p className="text-muted-foreground">{t("zones.replaceSet.morePages")}</p> : null}
     </div>
   )
 }

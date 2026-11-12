@@ -652,6 +652,8 @@ test("ttlConflicts gives each plain add whose TTL differs from the new TTL of it
   assert.deepEqual(ttlConflicts(retimed, read([[MAIL, false]], false)), [`add ${NEW_TTL}`])
   assert.deepEqual(ttlConflicts(withSetTtl(after, WWW, "60"), lines), [])
   assert.deepEqual(ttlConflicts(after, null), [])
+  // A plain add that never had a replace gets the same line.
+  assert.deepEqual(ttlConflicts(draft({ kind: "add", line: NEW_TTL }), lines), [`add ${NEW_TTL}`])
 })
 
 test("ttlCheck holds each TTL that a request states for one set to one value, replaced or not", () => {

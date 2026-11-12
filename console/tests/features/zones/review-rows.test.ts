@@ -8,6 +8,7 @@ import {
   type RecordEdit,
   withEdit,
   withRowDialog,
+  withReplace,
   withSetTtl,
 } from "../../../features/zones/records-draft.ts"
 import { reviewRows, shownSet } from "../../../features/zones/review-rows.ts"
@@ -98,4 +99,151 @@ test("the TTL of a set shows once in the review, as the body sends it, whatever 
     ],
   )
   assert.deepEqual(changeBody(draft).body.set_ttl, [{ owner: "www.home.arpa.", type: "A", ttl: 900 }])
+})
+
+// The replace of a set (docs/06-serve/05-replace-and-notes.md).
+const WWW2 = "www.home.arpa. 300 IN A 192.168.1.11"
+const WWW_OFF = "www.home.arpa. 300 IN A 192.168.1.12"
+const MAIL = "mail.home.arpa. 300 IN A 192.168.1.40"
+const ADD = "www.home.arpa. 60 IN A 192.168.1.30"
+const replaced = withReplace(withEdit(emptyDraft(), { kind: "add", line: ADD }), "www.home.arpa.", "A")
+function read(lines: [string, boolean][], complete = true) {
+  return { lines: lines.map(([record, off]) => ({ record, off })), complete }
+}
+
+test("a replace is a row after the adds, with the loaded records that leave, and none that is off", () => {
+  const rows = reviewRows(
+    replaced,
+    APEX,
+    read([
+      [MAIL, false],
+      [WWW, false],
+      [WWW2, false],
+      [WWW_OFF, true],
+    ]),
+  )
+  assert.deepEqual(
+    rows.map((row) => row.verb),
+    ["zones.edit.reviewAdd", "zones.replaceSet.reviewVerb"],
+  )
+  assert.deepEqual(rows[1], {
+    id: "replace www.home.arpa. A",
+    verb: "zones.replaceSet.reviewVerb",
+    record: rec("www", "", "A", ""),
+    data: null,
+    ttl: null,
+    replace: {
+      leaves: [rec("www", "300", "A", "192.168.1.10"), rec("www", "300", "A", "192.168.1.11")],
+      note: null,
+      more: false,
+    },
+  })
+  assert.equal(rows[0]?.replace, undefined)
+})
+
+test("a replace says when no other record leaves, and when the set can run on to pages that are not loaded", () => {
+  assert.deepEqual(reviewRows(replaced, APEX, read([[MAIL, false]]))[1]?.replace, {
+    leaves: [],
+    note: "none",
+    more: false,
+  })
+  assert.deepEqual(
+    reviewRows(
+      replaced,
+      APEX,
+      read(
+        [
+          [MAIL, false],
+          [WWW, false],
+        ],
+        false,
+      ),
+    )[1]?.replace,
+    {
+      leaves: [rec("www", "300", "A", "192.168.1.10")],
+      note: null,
+      more: true,
+    },
+  )
+  assert.deepEqual(
+    reviewRows(
+      replaced,
+      APEX,
+      read(
+        [
+          [WWW, false],
+          [MAIL, false],
+        ],
+        false,
+      ),
+    )[1]?.replace?.more,
+    false,
+  )
+  assert.deepEqual(reviewRows(replaced, APEX)[1]?.replace, { leaves: [], note: "noneLoaded", more: true })
+})
+
+test("a replace whose served records stay by changes of their own says that no loaded record leaves", () => {
+  const removed = withEdit(replaced, { kind: "remove", line: WWW })
+  assert.deepEqual(
+    reviewRows(
+      removed,
+      APEX,
+      read([
+        [MAIL, false],
+        [WWW, false],
+      ]),
+    )[2]?.replace,
+    {
+      leaves: [],
+      note: "noneLoaded",
+      more: false,
+    },
+  )
+  // A served record that an add names stays, and is no other record.
+  const kept = withReplace(
+    withEdit(emptyDraft(), { kind: "add", line: "www.home.arpa. IN A 192.168.1.10" }),
+    "www.home.arpa.",
+    "A",
+  )
+  assert.deepEqual(
+    reviewRows(
+      kept,
+      APEX,
+      read([
+        [MAIL, false],
+        [WWW, false],
+      ]),
+    )[1]?.replace,
+    {
+      leaves: [],
+      note: "none",
+      more: false,
+    },
+  )
+})
+
+test("each replace lists the records of its own set, after the new TTLs", () => {
+  const MAIL_NEW = "mail.home.arpa. IN A 192.168.1.41"
+  const two = withReplace(withEdit(replaced, { kind: "add", line: MAIL_NEW }), "mail.home.arpa.", "A")
+  const draft = withSetTtl(two, "nas.home.arpa. 300 IN A 192.168.1.20", "600")
+  const rows = reviewRows(
+    draft,
+    APEX,
+    read([
+      [MAIL, false],
+      [WWW, false],
+    ]),
+  )
+  assert.deepEqual(
+    rows.map((row) => row.verb),
+    [
+      "zones.edit.reviewAdd",
+      "zones.edit.reviewAdd",
+      "zones.edit.reviewSetTtl",
+      "zones.replaceSet.reviewVerb",
+      "zones.replaceSet.reviewVerb",
+    ],
+  )
+  assert.deepEqual(rows[3]?.replace?.leaves, [rec("www", "300", "A", "192.168.1.10")])
+  assert.deepEqual(rows[4]?.replace?.leaves, [rec("mail", "300", "A", "192.168.1.40")])
 })

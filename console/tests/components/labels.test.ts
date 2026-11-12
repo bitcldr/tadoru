@@ -78,7 +78,8 @@ test("the records of the cache label each part", () => {
 
 test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
   const newRecords = sourceOf("features/zones/new-records.tsx")
-  assert.equal(newRecords.match(/<LabeledRecord\s/g)?.length, 2, "new-records.tsx draws a bare record")
+  // New records, new TTLs, and the names and types to replace.
+  assert.equal(newRecords.match(/<LabeledRecord\s/g)?.length, 3, "new-records.tsx draws a bare record")
   assert.doesNotMatch(newRecords, />\{edit\.line\}</)
   assert.doesNotMatch(newRecords, />\s*\{set\}/)
   const review = sourceOf("features/zones/records-review.tsx")
@@ -91,6 +92,8 @@ test("the new records, the new TTLs, the review and the line of the record dialo
     /<p className=\{className\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
   )
   assert.equal(review.split("<Note ").length - 1, 2, "the review draws a dropped line or an empty set with no labels")
+  // The records that a replace removes, under "These records leave:".
+  assert.match(review, /<li key=\{index\}>\s*<LabeledRecord record=\{record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/)
   // The note of an empty set ends with ":" before the record, and its
   // instruction comes after the record.
   assert.match(

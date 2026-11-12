@@ -73,8 +73,8 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
 These functions have no route yet. Each stays out of the pages until its route lands (ADR-007).
 `docs/99-reference/server-requests.md` names each one:
 
-- The comment, the expiry time and the flag that replaces the records of the same name and type
-  of a record. They come with server feature `11.01`.
+- The comment and the expiry time of a record. The change of records writes them, and their read
+  comes with server feature `11.01`.
 - A read of the settings of `zone.toml`: `default_ttl`, `serial`, `query_from` and the rules of
   `[[update.allow]]`. `PATCH` writes them, but no route reads them. A form with values that it
   cannot read shows the user wrong values. So the page offers `enabled` alone, which `ZoneRow`
@@ -83,7 +83,8 @@ These functions have no route yet. Each stays out of the pages until its route l
   the browser. Such a filter gives an answer that looks complete, and it is not.
 
 A new stub zone, a new zone from a zone file and the import of a zone file into a zone have their
-routes now. `02-zone-files-and-stubs.md` designs them.
+routes now. `02-zone-files-and-stubs.md` designs them. The replace of the records of a name and
+type has its route too, and `05-replace-and-notes.md` designs it.
 
 ## Design
 
