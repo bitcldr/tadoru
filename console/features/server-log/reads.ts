@@ -11,7 +11,16 @@ import type { Problem } from "../../lib/api/problem.ts"
 import { busyRetryMs } from "../../lib/busy-retry.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import type { ServerLogFilters, ServerLogLevel } from "../../lib/polling/server-log-filters.ts"
-import { applyCount, firstPage, type LogPage, logRead, type Place, pollPlan } from "./lines.ts"
+import {
+  applyCount,
+  firstPage,
+  type LogPage,
+  logRead,
+  type Place,
+  type PollOutcome,
+  pollPlan,
+  restartedAt,
+} from "./lines.ts"
 
 // The problem type of a 429 of a third read of the log. The guard of the credentials answers 429
 // too, with another type, and a second try at once does not help it.
@@ -76,9 +85,20 @@ export function newestOf(client: QueryClient, filters: ServerLogFilters): LogPag
 }
 
 // "Show the newest" and "Back to newest": the newest page reads again. A read in flight goes on,
-// and this one joins it.
-export function readNewest(client: QueryClient, filters: ServerLogFilters): Promise<void> {
-  return client.refetchQueries({ queryKey: pageKey(filters, null), exact: true }, { cancelRefetch: false })
+// and this one joins it. It gives true where the new read comes from a new run of the server
+// (restartedAt), so the page shows the note of a restart.
+export async function readNewest(client: QueryClient, filters: ServerLogFilters): Promise<boolean> {
+  return newRunAfter(client, filters, () =>
+    client.refetchQueries({ queryKey: pageKey(filters, null), exact: true }, { cancelRefetch: false }),
+  )
+}
+
+// Runs a read of the newest page, and says whether its newest line is of a new run of the server.
+async function newRunAfter(client: QueryClient, filters: ServerLogFilters, read: () => Promise<void>) {
+  const before = newestOf(client, filters)
+  await read()
+  const after = newestOf(client, filters)
+  return after !== undefined && restartedAt(before, after)
 }
 
 // "Older" from the newest page: a read of the newest page in flight stops, and the page keeps the
@@ -108,15 +128,17 @@ export async function pollServerLog(
   place: Place,
   signal: AbortSignal,
   send?: typeof fetch,
-): Promise<Problem | "restarted" | null> {
+): Promise<PollOutcome> {
   const plan = pollPlan(newestOf(client, filters), filters, place, Date.now())
   if (plan.kind === "wait") return null
   if (plan.kind === "first") {
-    await client.refetchQueries(
-      { queryKey: pageKey(filters, null), exact: true, type: "active" },
-      { cancelRefetch: false },
+    const newRun = await newRunAfter(client, filters, () =>
+      client.refetchQueries(
+        { queryKey: pageKey(filters, null), exact: true, type: "active" },
+        { cancelRefetch: false },
+      ),
     )
-    return null
+    return newRun && !signal.aborted ? "newRun" : null
   }
   const { step } = plan
   const result = await readLogs(step.ask, signal, send)

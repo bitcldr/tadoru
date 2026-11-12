@@ -17,7 +17,14 @@ import {
 // holds (docs/07-parity/05-server-log.md, "The filters"). The server filters the lines, and the
 // page never filters the loaded lines (ADR-015.2). Each filter lives in the query string, so a pick
 // mounts a new panel.
-export function Filters({ filters }: { filters: ServerLogFilters }) {
+// `pollPlace` gets the place at the end of the row of the level, where the page puts its poll bar.
+export function Filters({
+  filters,
+  pollPlace,
+}: {
+  filters: ServerLogFilters
+  pollPlace: (node: HTMLDivElement | null) => void
+}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const levelId = useId()
@@ -53,6 +60,8 @@ export function Filters({ filters }: { filters: ServerLogFilters }) {
           <p id={givesId} className="text-muted-foreground text-sm">
             {t(`serverLog.gives.${filters.level}`)}
           </p>
+          {/* The poll bar, at the end of the row, in the height of the select. */}
+          <div ref={pollPlace} className="ml-auto flex min-h-8 items-center empty:hidden" />
         </div>
         <p className="text-muted-foreground max-w-prose text-sm">
           {t("serverLog.kept")}{" "}

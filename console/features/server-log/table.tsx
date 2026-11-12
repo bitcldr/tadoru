@@ -1,3 +1,4 @@
+import type { RefObject } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
@@ -12,11 +13,20 @@ import { levelWord, lineTime } from "@/features/server-log/lines"
 // (docs/07-parity/05-server-log.md, "The table"). A line of text wraps, so the rows have no fixed
 // height, and a page holds 500 lines at most, so the table keeps every row in the DOM. The browser
 // does not move the view when lines come in above it.
-export function LineTable({ lines, range }: { lines: readonly LogLine[]; range: ServerLogRange }) {
+export function LineTable({
+  lines,
+  range,
+  box,
+}: {
+  lines: readonly LogLine[]
+  range: ServerLogRange
+  // The scroll box, whose place tells the poll whether the reader sees the top.
+  box: RefObject<HTMLDivElement | null>
+}) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   return (
-    <div className="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]">
+    <div ref={box} className="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]">
       <table className="w-full table-fixed text-sm" aria-label={t("serverLog.rows")}>
         {phone ? null : (
           <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
