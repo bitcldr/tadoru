@@ -13,7 +13,9 @@ test("the name of the column Result opens a tip with every result word and its m
   const table = source("features/query-log/table.tsx")
   assert.match(table, /header: \(\) => <ResultTip \/>,\s*cell: \(\{ row \}\) => <ResultCell/)
   const tip = source("features/query-log/result-tip.tsx")
-  assert.match(tip, /<PopoverTrigger\s+openOnHover/)
+  // Decision 536: a popup of help opens on a tap, a click or a key, never on a resting pointer.
+  assert.match(tip, /<PopoverTrigger\s+render=/)
+  assert.doesNotMatch(tip, /openOnHover|delay=/)
   assert.match(tip, /render=\{\s*<button\s+type="button"/)
   assert.match(tip, /\{RESULT_WORDS\.map\(\(word\) =>/)
   assert.match(tip, /t\(`queries\.resultInfo\.\$\{word\}`\)/)

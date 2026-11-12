@@ -408,8 +408,9 @@ of the time taken.
 - The result word has a plain description, `resultInfoKey(result)` in `lib/query-rows.ts`, the
   key of the word under `queries.resultInfo` (decision 241). The path panel shows it in gray under
   the result. The name of the column Result is `ResultTip` of `features/query-log/result-tip.tsx`:
-  a popover that opens as `CodeTip` does and lists each word of `RESULT_WORDS` with its
-  description. A phone has no column names, so its path panel is where it reads the meaning. A
+  a popover that lists each word of `RESULT_WORDS` with its description. A tap, a click, Enter
+  or Space opens it, and a resting pointer opens nothing, as for every popup of help (decision
+  536). A phone has no column names, so its path panel is where it reads the meaning. A
   tip on each result cell was rejected: the row is a button that opens the path panel, and a
   second button in each row would put two stops of the keyboard in it.
 - The short descriptions of the types SOA, SVCB, CAA, DS and DNSKEY say more in the same few
@@ -712,6 +713,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
       item shows the name from `GET /api/clients` and the address under it, the typed text
       matches the name or the address, a pick still applies the address, and "Apply" with the
       name of one offered device applies its address.
+- [x] Open the tip of the column Result on a tap, a click or a key alone, and no longer on a
+      resting pointer, as for every popup of help (the maintainer, decision 536).
 
 ## Testing
 

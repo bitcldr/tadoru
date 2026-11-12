@@ -158,8 +158,8 @@ An answer that says the name does not exist (NXDOMAIN) is an answer, not a failu
 "Answered" or "Cached". Every other error code is a failure, for example "Failed: REFUSED" or
 "Failed: FORMERR".
 
-To read what each word means, put the pointer on the name of the column "Result", or click it or
-tap it. A box lists each word with a plain line, for example "Stale": from the cache, past its
+To read what each word means, click or tap the name of the column "Result", or move to it with
+Tab and press Enter or Space. A box lists each word with a plain line, for example "Stale": from the cache, past its
 time to live (TTL), because no new answer came in time. A phone has no column names, so open the
 path of a row there: it says what its result means.
 

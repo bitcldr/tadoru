@@ -5,8 +5,9 @@ import { RESULT_WORDS } from "@/lib/query-rows"
 
 // The name of the column Result, with a popup that says what each result word
 // means (decision 241). Failed has a code after it, so its line here names the
-// codes in place of one. It opens as CodeTip does: on a resting pointer, a tap,
-// a click, Enter or Space. A dotted line under the name says that it opens. A
+// codes in place of one. A tap, a click, Enter or Space opens it, and a resting
+// pointer opens nothing, as for every popup of help (decision 536). A dotted
+// line under the name says that it opens. A
 // phone has no column names, so there the path panel of a row says what its
 // result means. The popup scrolls inside where it is taller than the screen.
 export function ResultTip() {
@@ -14,8 +15,6 @@ export function ResultTip() {
   return (
     <Popover>
       <PopoverTrigger
-        openOnHover
-        delay={300}
         render={
           <button
             type="button"
