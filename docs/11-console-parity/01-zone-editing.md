@@ -289,7 +289,10 @@ No downgrade crosses this build (review ZE-A-005). Task 13 adds a migration of `
 for the new lists, the `kind` and the counts of the row of a key. Task 20 adds migration 24, which
 gives the prune of the ledger the origin `expiry`. A build before it refuses a
 `control.sqlite` of a newer schema, and names both versions (`crates/state/src/open.rs`). Each
-earlier migration of the store holds the same rule.
+earlier migration of the store holds the same rule. A build of schema 24 from before task 24, of
+tasks 20 to 23, opens the store all the same, and cannot read the rows of a merge: a pending or
+applied merge stops every zone at its start, and a key of an unchanged or refused merge is
+`500 row-unread` (task 25b, review T25B-A-008). Its way back is the same.
 
 An older build also refuses the new keys, because `zone.toml` and `server.toml` refuse a key that
 they do not know (`deny_unknown_fields`, `crates/config/src/zones.rs`). And it reads a frame with a
@@ -969,8 +972,9 @@ The archive carries the generations and no journal (`manual/backup.md`). So:
    until the resume.
 9. A file whose `;expires=` mark does not read, in a zone with the key: the revision is refused with
    its line. A file that runs in a zone without the key holds the text as a comment.
-10. An older build over this state root: it refuses the newer `control.sqlite`, as "A downgrade"
-    says.
+10. An older build over this state root: a build before schema 24 refuses the newer
+    `control.sqlite`, and a build of schema 24 from tasks 20 to 23 opens it and cannot read the rows
+    of a merge, as "A downgrade" says.
 11. A rollback or a restore takes the notes of its target files exactly. A rollback that turns
     `record_expiry` on over an expiry time in the past is refused. A rollback to a revision without
     the key clears the expiry times. A restore follows "The backup boundary".
@@ -1012,7 +1016,9 @@ the ADRs that it adds to.
    admission, a `kind` and the counts in the row of its key. A restore closes its keys as it closes
    those of a record change. The kernel's word on the socket proves an operator for it. This
    extends ADR-087, ADR-150 and ADR-095 Decision 10.
-10. No downgrade crosses this build, as for each migration of `control.sqlite`.
+10. No downgrade crosses this build, as for each migration of `control.sqlite`. A build of
+    schema 24 from before the merge of a zone file opens the store and cannot read the rows of a
+    merge, as "A downgrade" says.
 
 The serial scheme of a new zone needs no ADR. The zone file stays out of `POST /api/zones`, as
 ADR-150 decided in its "Why not a field of `POST /api/zones`".
@@ -1726,7 +1732,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - [x] 24b. `api`: the route, its guard and router lines, the problem of a line of the file,
             and the three manual pages. A refusal of the file asks the row of the key first, so a
             settled exact retry gets its stored answer whatever the apex now (review ZI24-001).
-- [ ] 25. Tests and docs: the backup boundary, and the way back of "A downgrade". It changes no code
+- [x] 25. Tests and docs: the backup boundary, and the way back of "A downgrade". It changes no code
       that runs, but the fix below, which its test found. `manual/backup.md` says what "The backup
       boundary" and "A downgrade" say. Tests:
       - [x] The fix of decision 538: a zone that the revision lists as unmarked and that has no
@@ -1741,11 +1747,11 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             after a checkpoint of a note, a restore onto another state root that holds the clock
             until the resume, the listed zone of the fix above, and a check that `manual/backup.md`
             says each point. `manual/backup.md` gains "Notes, expiry times and the way back".
-      - [ ] 25b. The release tests, `#[ignore]`, in `tadoru/tests/downgrade.rs`, which take the
+      - [x] 25b. The release tests, `#[ignore]`, in `tadoru/tests/downgrade.rs`, which take the
             older binaries from `TADORU_OLD_BINARY` and `TADORU_OLD_BINARY_BEFORE_T24`: the way back
             through a start, a build before schema 24 that refuses the root at the open, and the
-            build of schema 24 before task 24 below (decision 537). Its paragraph of the manual
-            comes with it, after task 24 lands.
+            build of schema 24 before task 24 below (decision 537), with its paragraph of
+            `manual/backup.md`. "Testing" says how to build the two binaries.
       - a backup before and after a checkpoint of a note, and what the restore holds
       - a restore onto another state root, which holds the clock until the resume
       - a listed zone with a record past its time, which stays, and goes after the way out of its
@@ -1764,13 +1770,15 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         recovery.
       - a build of schema 24 before task 24, of tasks 20 to 23, over a root that this build wrote
         (reviews ZI24-A-008, T25A-A-001). A build of schema 23 refuses the root at the open, as the
-        line above says, so only such a build opens it. It reads a row of kind `import` as a change. A pending, applied or
-        unchanged merge has no outcomes, so it does not read: a repeat of its key is
-        `500 row-unread`, and the scan of the placed rows stops every zone at a start for a
-        pending or applied one. A refused merge names the list `file`, so a repeat of its key is
-        `500 row-unread` too. The way back is the same fresh state root, and the test of the release
-        seeds one row of a merge of each result: pending, applied, unchanged, not held, refused
-        with a line of the file, failed and unknown.
+        line above says, so only such a build opens it. It reads a row of kind `import` as a change.
+        A pending or applied merge has no outcomes, so it does not read in the scan of the placed
+        rows, and the start stops every zone (review T25B-A-001). Such a build has no merge route,
+        so a change of records under the key of an unchanged merge, which has no outcomes, or of a
+        refused one, which names the list `file`, is `500 row-unread`, and that run then holds every
+        zone until the next start. A row of a merge with no outcomes and no
+        line, not held, failed and unknown, reads. The way back is the same fresh state root. The
+        test of the release makes the rows through the merge route of this build where it can, and
+        a pending, a failed and an unknown row at the next place of the journal of the zone.
 - [ ] 26. `tadoru`: `tadoru zone change` gains `--replace <owner> <type>`, `--comment <record> <text>`,
       `--no-comment <record>`, `--expires <record> <time>` and `--no-expires <record>`.
       `tadoru zone import` gains `--merge` and `--merge --replace-sets`, through the socket.
@@ -1799,6 +1807,13 @@ Notes for Zeus:
 
 ## Testing
 
+- **The way back, at the check of a release.** `tadoru/tests/downgrade.rs` takes two older builds,
+  and each of its tests fails where its variable is not set. Build each in a worktree of its
+  commit: `git worktree add <dir> <commit>`, then `cargo build -p tadoru` there.
+  `TADORU_OLD_BINARY` is a build before schema 24, such as the parent of the commit that added
+  migration 24. `TADORU_OLD_BINARY_BEFORE_T24` is a build of schema 24 from before the merge of a
+  zone file, the parent of task 24a1. Then run
+  `cargo test -p tadoru --test downgrade -- --ignored` with both variables set.
 - **A comment comes back.** A record line with a comment in `records.zone` gives `comment` in the
   page. A change through the API sets another, and the page gives it at once. After the checkpoint
   the file holds it on the line of the record.
