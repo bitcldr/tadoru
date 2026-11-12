@@ -1,0 +1,670 @@
+//! The way back to an older build, through the binaries (task 25b of
+//! `11-console-parity/01-zone-editing.md`, "A downgrade", reviews ZE-C-003 and T25A-A-001). Each
+//! test takes an older build from a variable and runs at the check of a release:
+//!
+//! - `TADORU_OLD_BINARY`: a build before schema 24 of `control.sqlite`, such as one of schema 23.
+//! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file, of
+//!   tasks 20 to 23.
+//!
+//! Build one with `git worktree add <dir> <commit>` and `cargo build -p tadoru` there. Each test
+//! runs one server at a time on a port that no other test holds, and kills it at its end, a failure
+//! included.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+/// This build.
+const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The records of the zone `home` of `home.arpa`.
+const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+                       ns IN A 192.0.2.1\n";
+
+/// The older build that `variable` names. A test that runs without it fails, as the tests of
+/// `crates/acme/tests/pebble.rs` do.
+fn old_binary(variable: &str) -> PathBuf {
+    PathBuf::from(
+        std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} names an older build")),
+    )
+}
+
+/// A run of `binary` with the roots under `dir`, and `args`.
+fn run(binary: &Path, dir: &Path, args: &[&str]) -> Output {
+    Command::new(binary)
+        .arg("--data-dir")
+        .arg(dir)
+        .arg("--runtime-dir")
+        .arg(dir.join("run"))
+        .args(args)
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("the binary runs")
+}
+
+/// A server of `binary` over the roots under `dir`, killed when it drops.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Server {
+    /// Start `binary` on `dir`, with a `node.toml` that listens on a port of its own, and wait
+    /// until `tadoru health` answers, for 60 seconds at most.
+    fn start(binary: &Path, dir: &Path) -> Self {
+        let config = dir.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let port = common::port();
+        std::fs::write(
+            config.join("node.toml"),
+            format!(
+                "listen = [\"127.0.0.1:{port}\"]\nmetrics_listen = \"\"\nconsole_listen = []\n\
+                 api_listen = []\n"
+            ),
+        )
+        .unwrap();
+        let mut server = Self(
+            Command::new(binary)
+                .arg("--data-dir")
+                .arg(dir)
+                .arg("--runtime-dir")
+                .arg(dir.join("run"))
+                .env_remove("TADORU_LOG_FORMAT")
+                .env_remove("RUST_LOG")
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the server starts"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = server.0.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                panic!(
+                    "the server of {} stopped with {status}: {stderr}",
+                    binary.display()
+                );
+            }
+            if run(binary, dir, &["health"]).status.success() {
+                return server;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the server did not answer in 60 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Stop the server cleanly, with SIGINT, and wait for it, for 30 seconds at most.
+    fn stop(mut self) {
+        let pid = self.0.id().to_string();
+        Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.0.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the server did not stop in 30 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// The roots under `dir`, made by a first start of `binary`, with the zones `home` and `other`.
+fn node_with_a_zone(binary: &Path, dir: &Path) {
+    Server::start(binary, dir).stop();
+    for (id, apex) in [("home", "home.arpa"), ("other", "other.arpa")] {
+        let records = dir.join(format!("{id}.zone"));
+        std::fs::write(&records, RECORDS).unwrap();
+        let imported = run(
+            binary,
+            dir,
+            &[
+                "zone",
+                "import",
+                id,
+                "--name",
+                apex,
+                records.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            imported.status.success(),
+            "{}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
+    }
+}
+
+/// The digest of each file under `root`, by its path.
+fn digests(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut walk = vec![root.to_path_buf()];
+    while let Some(at) = walk.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk.push(path);
+            } else if path.is_file() {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// What each store under `root` holds, by its path: its `user_version` and `application_id`, each
+/// row of `sqlite_master`, and each table and each row of it, in order, as SQLite gives them. A store keeps its data whatever its write-ahead log and its pages did, so this
+/// is what an open that changes nothing leaves as it was. The other files go by their octets.
+fn held(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<String>> {
+    let mut found = std::collections::BTreeMap::new();
+    for (path, octets) in digests(root) {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.ends_with("-wal") || name.ends_with("-shm") {
+            continue;
+        }
+        if !name.ends_with(".sqlite") {
+            found.insert(path, vec![format!("{octets:?}")]);
+            continue;
+        }
+        let connection = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let pragma = |name: &str| -> i64 {
+            connection
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+                .unwrap()
+        };
+        let mut lines = vec![
+            format!("user_version {}", pragma("user_version")),
+            format!("application_id {}", pragma("application_id")),
+        ];
+        let master: Vec<String> = connection
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap()
+            .query_map([], |row| {
+                Ok(format!(
+                    "{}|{}|{}|{:?}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        lines.extend(master);
+        let tables: Vec<(String, String)> = connection
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for (table, sql) in tables {
+            lines.push(sql);
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY 1"))
+                .unwrap();
+            let columns = statement.column_count();
+            let rows: Vec<String> = statement
+                .query_map([], |row| {
+                    Ok((0..columns)
+                        .map(|at| {
+                            format!("{:?}", row.get::<_, rusqlite::types::Value>(at).unwrap())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|"))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            lines.extend(rows);
+        }
+        found.insert(path, lines);
+    }
+    found
+}
+
+/// Copy the tree `from` to `to`, as `cp -a` does.
+fn copied(from: &Path, to: &Path) {
+    let status = Command::new("cp")
+        .arg("-a")
+        .arg(from)
+        .arg(to)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// The way back through a start (review ZE-C-003): the older build makes an archive, and this
+/// build upgrades a copy of its root at a start. The older build refuses to start on the upgraded
+/// copy, and names both versions of the schema. It restores the archive into a fresh state root,
+/// and the older server starts on it. The upgraded copy holds what this build left in it: each
+/// store the same tables and rows, and each other file the same octets. Break: this build in place
+/// of the older one, which reads the upgraded root.
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY"]
+fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {
+    let old = old_binary("TADORU_OLD_BINARY");
+    let dir = tempfile::tempdir().unwrap();
+    let older = dir.path().join("older");
+    node_with_a_zone(&old, &older);
+    let archive = dir.path().join("older.tar.gz");
+    let made = run(
+        &old,
+        &older,
+        &["backup", "--output", archive.to_str().unwrap()],
+    );
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+
+    let upgraded = dir.path().join("upgraded");
+    copied(&older, &upgraded);
+    Server::start(Path::new(NEW), &upgraded).stop();
+    let after_the_upgrade = held(&upgraded.join("state"));
+
+    // The older build refuses the upgraded root at the open, and names both versions.
+    let schema: i64 = rusqlite::Connection::open(upgraded.join("state/control.sqlite"))
+        .unwrap()
+        .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut refused = Command::new(&old)
+        .arg("--data-dir")
+        .arg(&upgraded)
+        .arg("--runtime-dir")
+        .arg(upgraded.join("run"))
+        .env_remove("TADORU_LOG_FORMAT")
+        .env_remove("RUST_LOG")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = refused.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = refused.kill();
+            panic!("the older server ran on the upgraded root");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut said = String::new();
+    refused
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert!(!status.success());
+    assert!(
+        said.contains(&format!(
+            "is at schema version {schema} and this build knows"
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("An older build must not run against a newer database"),
+        "{said}"
+    );
+
+    // The way back: the archive of the older build, into a fresh root.
+    let fresh = dir.path().join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let restored = run(
+        &old,
+        &fresh,
+        &["restore", "--yes", archive.to_str().unwrap()],
+    );
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    let server = Server::start(&old, &fresh);
+    let health = run(&old, &fresh, &["health"]);
+    assert!(
+        health.status.success(),
+        "{}",
+        String::from_utf8_lossy(&health.stdout)
+    );
+    server.stop();
+
+    let now = held(&upgraded.join("state"));
+    let changed: Vec<&PathBuf> = now
+        .keys()
+        .chain(after_the_upgrade.keys())
+        .filter(|path| now.get(*path) != after_the_upgrade.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "the upgraded root changed: {changed:?}");
+}
+
+/// The uid of this process, as the socket of a server tells it to the server.
+fn uid() -> u32 {
+    let probe = tempfile::NamedTempFile::new().unwrap();
+    probe.as_file().metadata().unwrap().uid()
+}
+
+/// A POST of `body` to `path` over the API socket under `dir`, with the idempotency key `key`: the
+/// status and the body of the answer.
+fn post(dir: &Path, path: &str, key: &str, body: &str) -> (u16, String) {
+    let mut stream = std::os::unix::net::UnixStream::connect(dir.join("run/api.sock")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Idempotency-Key: {key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let status = answer
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("no status in {answer}"));
+    let body = answer
+        .split("\r\n\r\n")
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned();
+    (status, body)
+}
+
+/// The row of a merge that this build writes under the key `key` of the socket's caller, with the
+/// start `start`, and the settlement `settle` where it is pending first.
+fn seeded(
+    state_root: &Path,
+    key: &str,
+    start: impl FnOnce(&state::RecordKey) -> state::RecordStart,
+    settle: Option<state::RecordSettlement>,
+) {
+    use config::command::record_change::{CallerId, IdempotencyKey, key_id};
+    let caller = format!("uid:{}", uid());
+    let key = key_id(
+        &CallerId::new(caller.clone()).unwrap(),
+        &IdempotencyKey::new(key).unwrap(),
+    );
+    let store = state::ControlStore::open(state_root).unwrap();
+    // The running revision, which the pointer of the generations names.
+    let revision: u64 = std::fs::read_to_string(state_root.join("generations/current"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let request = state::RecordRequest {
+        key,
+        caller: &caller,
+        fingerprint: [0x24; 32],
+        precondition: None,
+        revision,
+        zone: "home",
+        user: &caller,
+        counts_shared_quotas: false,
+        kind: state::RecordKind::Import,
+        summary: "merge a file into the records of zone home",
+    };
+    let wide = std::num::NonZeroU64::MAX;
+    let limits = state::RecordLimits {
+        caller_journal: wide,
+        caller_quiet: wide,
+        zone_journal: wide,
+        server_journal: wide,
+        audit_rows: wide,
+        audit_seconds: wide,
+        zone_pinned: wide,
+        server_pinned: wide,
+    };
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    let started = store
+        .start_record_change(
+            &request,
+            &limits,
+            &state::JournalBases::new(revision),
+            now,
+            |_| start(&key),
+        )
+        .unwrap();
+    let state::RecordStarted::New(command) = started else {
+        panic!("{started:?}")
+    };
+    if let Some(settlement) = settle {
+        store
+            .settle_record_change(&key, &command, now, |_| settlement)
+            .unwrap();
+    }
+}
+
+fn counts(added: u32, removed: u32) -> state::RecordOutcomes {
+    state::RecordOutcomes::counted(
+        state::RecordCounts {
+            added,
+            removed,
+            in_effect: 1,
+            skipped: 0,
+        },
+        2,
+    )
+}
+
+fn body() -> state::AnswerBody {
+    state::AnswerBody::new(b"{}".to_vec()).unwrap()
+}
+
+/// The journal of zone `home` under `state_root` and its highest sequence, as the ledger holds
+/// them.
+fn journal_of(state_root: &Path) -> ([u8; 16], u64) {
+    let connection = rusqlite::Connection::open(state_root.join("control.sqlite")).unwrap();
+    let journal: Vec<u8> = connection
+        .query_row(
+            "SELECT journal FROM journals WHERE zone = 'home' ORDER BY recorded DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let highest: i64 = connection
+        .query_row(
+            "SELECT coalesce(max(sequence), 0) FROM journal_highest WHERE journal = ?1",
+            [&journal],
+            |row| row.get(0),
+        )
+        .unwrap();
+    (journal.try_into().unwrap(), u64::try_from(highest).unwrap())
+}
+
+/// A row of a merge under the key `key`, pending at the next place of the journal of `home`, and
+/// settled with `settle` where it gives one: the row that a crash before the append leaves, and
+/// the result that a start gives it.
+fn seeded_at_the_next_place(state_root: &Path, key: &str, settle: Option<state::RecordSettlement>) {
+    let (journal, highest) = journal_of(state_root);
+    let place = state::RecordPlace::new(state::JournalPlace {
+        journal,
+        sequence: highest + 1,
+    })
+    .unwrap();
+    seeded(
+        state_root,
+        key,
+        |_| state::RecordStart::Pending {
+            place,
+            outcomes: counts(1, 0),
+        },
+        settle,
+    );
+}
+
+/// What the older build does over `root`: what its health report says, and the status and the
+/// body of a repeat of the key of each of `keys`, a change of records whose key names a merge.
+fn met_by(old: &Path, root: &Path, keys: &[&str]) -> (String, Vec<(u16, String)>) {
+    let server = Server::start(old, root);
+    let health = run(old, root, &["health"]);
+    let said = String::from_utf8_lossy(&health.stdout).into_owned()
+        + &String::from_utf8_lossy(&health.stderr);
+    let change = r#"{"add": ["x.home.arpa. 300 IN A 192.0.2.9"]}"#;
+    let answers = keys
+        .iter()
+        .map(|key| post(root, "/api/zones/home/records", key, change))
+        .collect();
+    server.stop();
+    (said, answers)
+}
+
+/// A build of schema 24 from before the merge of a zone file opens the root of this build, and
+/// reads a row of kind `import` as a change (reviews ZI24-A-008, T25A-A-001). The rows are those of
+/// real merges through the route of this build, and a pending, a failed and an unknown row at the
+/// next place of the journal of the zone, as a crash before the append and the start after it
+/// leave them. Asserted:
+///
+/// - a pending or an applied merge, which has no outcomes, does not read in the scan of the placed
+///   rows at the start, so the zone stops, and a change of it is `503` `unsettled`;
+/// - with the other rows alone the zone serves: a repeat of the key of an unchanged merge, or of a
+///   refused one, whose list is `file`, is `500` `row-unread`, after which that run holds every zone
+///   until a start reads the ledger; and the rows with no outcomes and no line, not held, failed
+///   and unknown, read, so a change under their key is `key-reused`.
+///
+/// The way back is a fresh state root, as the test above takes it. Break: this build in place of
+/// the older one, which reads each row.
+#[test]
+#[ignore = "needs an older build of schema 24, named by TADORU_OLD_BINARY_BEFORE_T24"]
+fn a_build_before_the_merge_of_a_file_cannot_read_its_rows() {
+    let old = old_binary("TADORU_OLD_BINARY_BEFORE_T24");
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    node_with_a_zone(Path::new(NEW), &base);
+    let merge = |root: &Path, zone: &str, key: &str, text: &str| {
+        post(
+            root,
+            &format!("/api/zones/{zone}/records/import"),
+            key,
+            text,
+        )
+    };
+    // A journal of the zone, from one change of records that lands, which any build reads.
+    let server = Server::start(Path::new(NEW), &base);
+    let (status, said) = post(
+        &base,
+        "/api/zones/home/records",
+        "first",
+        r#"{"add": ["w.home.arpa. 300 IN A 192.0.2.50"]}"#,
+    );
+    assert_eq!(status, 200, "{said}");
+    server.stop();
+
+    // The rows that leave the zone serving.
+    let serving = dir.path().join("serving");
+    copied(&base, &serving);
+    let server = Server::start(Path::new(NEW), &serving);
+    for (zone, key, text, expected) in [
+        ("home", "unchanged", "w 300 IN A 192.0.2.50\n", 200),
+        ("home", "refused", "ns 600 IN A 192.0.2.7\n", 422),
+        ("gone", "not-held", "w 300 IN A 192.0.2.50\n", 404),
+    ] {
+        let (status, said) = merge(&serving, zone, key, text);
+        assert_eq!(status, expected, "{key}: {said}");
+    }
+    server.stop();
+    let problem = state::ProblemStatus::new(500).unwrap();
+    seeded_at_the_next_place(
+        &serving.join("state"),
+        "failed",
+        Some(state::RecordSettlement::Failed {
+            status: problem,
+            problem: String::from("a test"),
+            body: body(),
+        }),
+    );
+    seeded_at_the_next_place(
+        &serving.join("state"),
+        "unknown",
+        Some(state::RecordSettlement::Unknown {
+            problem: String::from("a test"),
+            body: body(),
+        }),
+    );
+    // One start of the older build for each key: a row that does not read under the lock holds
+    // every zone of that run until a start reads the ledger, so a second key would meet that hold.
+    for key in ["unchanged", "refused", "not-held", "failed", "unknown"] {
+        let after = format!("after-{key}");
+        let (health, answers) = met_by(&old, &serving, &[key, &after]);
+        assert!(!health.contains("stopped"), "{key}: {health}");
+        let (status, said) = &answers[0];
+        let status = *status;
+        match key {
+            "unchanged" | "refused" => {
+                assert!(
+                    status == 500 && said.contains("row-unread"),
+                    "{key}: {status} {said}"
+                );
+                // That run then holds every zone, so a change under a new key waits too.
+                let (status, said) = &answers[1];
+                assert!(
+                    *status == 503 && said.contains("of a change of records does not read"),
+                    "after {key}: {status} {said}"
+                );
+            }
+            _ => assert!(
+                status == 422 && said.contains("key-reused"),
+                "{key}: {status} {said}"
+            ),
+        }
+    }
+
+    // A pending or an applied merge stops every zone at the start of the older build, the zone
+    // `other` too, which no merge names (review T25B-A-001).
+    for key in ["pending", "applied"] {
+        let root = dir.path().join(key);
+        copied(&base, &root);
+        match key {
+            "pending" => seeded_at_the_next_place(&root.join("state"), key, None),
+            _ => {
+                let server = Server::start(Path::new(NEW), &root);
+                let (status, said) = merge(&root, "home", key, "a 300 IN A 192.0.2.51\n");
+                assert_eq!(status, 200, "{said}");
+                server.stop();
+            }
+        }
+        let (health, answers) = met_by(&old, &root, &["another"]);
+        assert!(health.contains("2 zones stopped"), "{key}: {health}");
+        let (status, said) = &answers[0];
+        assert!(
+            *status == 503 && said.contains("of a change of records does not read"),
+            "{key}: {status} {said}"
+        );
+    }
+}

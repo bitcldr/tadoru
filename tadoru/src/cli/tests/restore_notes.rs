@@ -453,7 +453,8 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
 /// checkpoint are not in the archive, and a checkpoint before a backup carries them; a restore keeps
 /// the clock file of its root, so a root with none holds the clock until the resume; a zone that a
 /// restore lists keeps a record past its expiry time until the way out of its reason; and a build
-/// before schema 24 refuses the root, so the way back takes the older binary and a fresh state root.
+/// before schema 24 refuses the root, so the way back takes the older binary and a fresh state root,
+/// as it does for a build of schema 24 from before the merge, which cannot read the rows of a merge.
 /// Break: a sentence of the section dropped.
 #[test]
 fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
@@ -473,6 +474,9 @@ fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
         "a build before schema 24 refuses its `control.sqlite` at the open, and names both versions",
         "takes the older binary and a fresh state root",
         "The older restore refuses the state root of this build",
+        "A build of schema 24 from before the merge of a zone file opens the state root",
+        "A pending or applied merge stops every zone at the start",
+        "step 1 is yours to keep",
     ] {
         assert!(flat.contains(said), "manual/backup.md lacks: {said}");
     }

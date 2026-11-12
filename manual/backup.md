@@ -502,6 +502,15 @@ build, because its `control.sqlite` is newer, so step 3 needs the new roots. The
 state root of this build stay in it, apart, and no build reads them. Each zone that took updates
 comes back as on a new machine.
 
+A build of schema 24 from before the merge of a zone file opens the state root of this build, because
+the schema is the same, but it cannot read some of the rows that a merge wrote: a pending, applied,
+unchanged or refused merge. A pending or applied merge stops every zone at the start. A change of
+records under the key of an unchanged or refused merge answers `500 row-unread`, and that run then
+holds every zone until the next start. Such a build has no merge route, so a change of records is
+how a key meets it. So take the same way back for it: a fresh state root, never the one of this
+build. Nothing refuses the root of this build to that build, and its restore does not either, so
+step 1 is yours to keep.
+
 ## After a restore
 
 Start the server and read `GET /api/health`, which says the revision it is running. `GET
