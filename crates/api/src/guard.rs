@@ -223,7 +223,7 @@ pub struct Route {
     /// What the caller needs.
     pub needs: Needs,
     /// Whether the kernel's word on the socket counts for this route: ADR-025, ADR-031, ADR-032,
-    /// ADR-041, ADR-087, ADR-095, ADR-098 and ADR-150, and ADR-093, whose eight routes of
+    /// ADR-041, ADR-087, ADR-095, ADR-098, ADR-150 and ADR-334, and ADR-093, whose eight routes of
     /// `blocking.toml` and `clients.toml` land one by one. Over TCP only the role counts. A row
     /// changes with the check of its handler, in the same commit.
     pub socket: bool,
@@ -502,6 +502,13 @@ pub const ROUTES: &[Route] = &[
     change(
         Method::POST,
         "/api/zones/{id}/checkpoint",
+        Needs::Operator,
+        true,
+        SMALL_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/zone-clock/resume",
         Needs::Operator,
         true,
         SMALL_BODY,

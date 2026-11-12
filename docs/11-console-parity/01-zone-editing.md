@@ -610,6 +610,14 @@ then says so: the loop and the stop log it as an error, and the route answers 50
 Nothing writes the file, so the next start finds the mark and holds for one quiet hour (review
 ZC3-A-002).
 
+**The resume (task 18b).** `POST /api/zone-clock/resume` and `tadoru zone clock resume` end any
+hold and an open outage. The resume of a running server samples and judges under the lock of the
+clock, so a resume that waited acts on the wall of the moment it acts. The gate `Wrong` refuses it,
+and `Assumed` and `Unconfirmed` let it through, because the operator asks for it. A resume changes
+the state of the clock of this node and no configuration. So it makes no command in the ledger, and
+it has no durable audit and no replay by a key: its record is one line of the log at `info`, with
+the caller. A second resume trusts the wall again, and says that no hold ended.
+
 The outage of expiry. A stopped server cannot tell a real stop from a jump of the clock while it was
 stopped. So at a start, a record whose expiry time falls after the last time of the file and at or
 before now waits. It goes after one quiet hour with the gate `Synchronized`, or after the resume. A
@@ -1440,7 +1448,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a missing file, a damaged file and a file of a newer version
       - a forward jump while stopped, with a record inside the outage and one before it
       - a crash and a restart before the real deadline
-- [ ] 18. `api` and `tadoru`: the zone clock, 3 of 3: `POST /api/zone-clock/resume` with the socket
+- [x] 18. `api` and `tadoru`: the zone clock, 3 of 3: `POST /api/zone-clock/resume` with the socket
       rule, `tadoru zone clock resume`, and `dns_zone_clock_held`. `manual/api.md`,
       `manual/cli.md`, `manual/observability.md` and `manual/troubleshooting.md`. Tests: a resume
       refused under the gate `Wrong`, a resume that ends a hold, and a caller with no role.
@@ -1481,8 +1489,26 @@ commit of about 400 changed lines of code and docs, with its tests on top.
               a missing and a damaged file with a crash after each step, a clear that fails at
               its directory, a failed move aside, a poisoned lock, and the start with its
               interval
-      - [ ] 18b. `api` and `tadoru`: the route with the socket rule, the command, and the manual
+      - [x] 18b. `api` and `tadoru`: the route with the socket rule, the command, and the manual
             pages.
+
+            What it built: `POST /api/zone-clock/resume`, role `operator` or `admin`, with the
+            kernel's word on the socket, in `crates/api/src/zone_clock_resume.rs`. It answers 200
+            `ZoneClockResumed { resumed_at, held_before }`, 409 `clock-wrong`, 503
+            `clock-unsampled` with `Retry-After: 1`, 500 `clock-unwritten` with the detail of the
+            failed step, 500 `clock-broken` after a panic, and 503 `clock-off`. `ApiState` gains `zone_clock`. `tadoru zone clock
+            resume` goes over the socket where a server answers, and with the server stopped it
+            takes the state root and calls `resume_stopped`, judged by the floor of the build. A
+            resume logs one line with the caller and makes no command in the ledger. The manual
+            pages `api.md`, `cli.md` and `troubleshooting.md` name the route, the command, each
+            refusal and the directory that refuses a sync. Tests: a resume that ends a hold, the
+            gate `Wrong`, a caller with no role at each door with each credential that wins over
+            the socket (ZC3-P-007), a session without its forgery token on the socket, a failed
+            sync of the directory through the routed request, an incoherent sample, a missing
+            clock, a broken clock (`clock-broken`), and the binary: a held clock at the start with the gauge at 1, the resume over
+            the socket with the gauge at 0, the clean stop, and the resume with the server stopped.
+            The console row of the page of one zone waits for task 22, which gives the reasons
+            `clock` and `outage`. Task 18 gives it the route.
 - [x] 19. `zone`: `Zone::remove_expired(limit)`, pure: the records served and off whose expiry time
       is at or before `limit`, oldest first, the bound of one sweep, and the serial. A new fuzz
       target `record_expiry` holds it to a model of its own, with seeds from

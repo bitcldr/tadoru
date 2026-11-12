@@ -1706,6 +1706,62 @@ time back. After the upgrade, two cases differ in what they stop:
 A run of the journal whose later frame mends the rule replays whole, so the server serves that
 zone, and a cut is refused for it.
 
+## A zone clock that holds
+
+The zone clock is the clock that the expiry sweep of a record reads. While it holds, no record
+expires, and `dns_zone_clock_held` reads 1. A record past its expiry time then stays in the zone.
+Each of these holds it, with a warning in the log:
+
+| What happened | The log says | What ends the hold |
+| ------------- | ------------ | ------------------ |
+| A step of the wall clock of more than 5 minutes | `the wall clock stepped, so the zone clock holds for one quiet hour` | One quiet hour with a time client that set the clock, or the resume |
+| Small changes of the wall clock that add up to more than 5 minutes | `the wall clock ran more than 5 minutes away from the zone clock` | The same |
+| A start after a crash, or with the wall clock more than 5 minutes before the last time of the clock | `the last run did not stop cleanly`, or `the wall clock is more than 5 minutes before the time of aging.clock` | The same |
+| Clocks of the host that gave no coherent reading, at a start or a tick, such as in a pause of a virtual machine | `the clocks of the host gave no coherent reading` | The same |
+| A start that finds the hold in the file of the last run | `the zone clock is held, as the file of the last run says`, with its end | The end that the file names: a quiet hour, or the resume alone |
+| A start that finds no `aging.clock`, and a zone with `record_expiry` | `aging.clock is missing and a zone has record_expiry` | The resume alone |
+| A start that finds an `aging.clock` that does not read | `aging.clock does not read`, with the reason | The resume alone |
+| A write of `aging.clock` that failed | `a write of aging.clock failed`, with `detail` | The resume alone |
+| A panic in the clock | `the zone clock broke after a panic` | A restart, which then holds for one quiet hour |
+
+A quiet hour is an hour with no step, counted by the boot-time clock of the host. At its end, the
+hold ends where the time client of the host set the clock. The gate of the clock says so in
+`tadoru health`. Without a time client, only the resume ends it. Set the clock of the host, then
+resume:
+
+```bash
+tadoru zone clock resume
+# resumed the zone clock: it trusts the wall clock now, and holds no record back
+```
+
+A restore onto another machine, or a lost `aging.clock`, holds the clock the same way, because
+nothing says how far the clock moved. A damaged `aging.clock` stays as it is until the resume,
+which keeps it as `aging.clock.damaged`.
+
+The resume, `tadoru zone clock resume` or `POST /api/zone-clock/resume`, refuses in these cases:
+
+| The refusal | What to change |
+| ----------- | -------------- |
+| `409`, `/problems/clock-wrong`: the wall clock reads earlier than this build | Set the clock of the host, then resume |
+| `503`, `/problems/clock-unsampled`: the clocks of the host gave no coherent reading | Try again. A host that pauses again and again, such as an overloaded virtual machine, gives this |
+| `500`, `/problems/clock-unwritten`: the write of the zone clock failed | Read the `detail`, and the section below where it names the sync of the directory |
+| `503`, `/problems/clock-off`: the zone clock does not run | The server stops. Run the command again with the server stopped |
+| `500`, `/problems/clock-broken`: a panic broke the zone clock | Read the log for the panic, and restart the server. The next start holds for one quiet hour |
+
+### The directory of the state root refuses a sync
+
+Every write of `aging.clock` syncs the directory of the state root after its rename, so a power loss
+cannot bring back the file before it. Some mounts, such as some network file systems, refuse the
+sync of a directory. Then every write of the file fails, the clock holds until the resume, and the
+resume fails too. The answer of the route and the command, with the server running or stopped, say:
+
+```
+aging.clock is written, and the directory of the state root could not be synced, so a power loss can bring back the file before it. Some mounts refuse the sync of a directory, and then every write of the file fails, so the zone clock still holds until a resume
+```
+
+Put the state root on a file system that syncs a directory, such as ext4, XFS or Btrfs on a local
+disk, then resume.
+
 ## A target that is an alias
 
 An NS, MX, SRV or PTR record names a host. A target that is an alias in your zones is refused: a

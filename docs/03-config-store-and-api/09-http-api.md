@@ -199,7 +199,9 @@ nine of them:
 
 The tenth is `PUT /api/zones/{id}/import`, the import of a master file (ADR-150). The eleventh is
 the checkpoint of a zone, `POST /api/zones/{id}/checkpoint` (ADR-098). The twelfth is the change of
-records, `POST /api/zones/{id}/records` (ADR-095 Decision 8). ADR-093 adds the routes of
+records, `POST /api/zones/{id}/records` (ADR-095 Decision 8). ADR-334 names two more. The
+resume of the zone clock, `POST /api/zone-clock/resume`, takes it. The merge of a zone file into a
+zone, `POST /api/zones/{id}/records/import`, takes it when that route lands. ADR-093 adds the routes of
 `blocking.toml` and `clients.toml`, as each one lands. `GET /api/blocking` is the first,
 `PATCH /api/blocking` the second, `PUT /api/blocking` the third, `POST /api/blocking/check` the
 fourth, `GET /api/clients` the fifth, `PATCH /api/clients` the sixth, `PUT /api/clients` the

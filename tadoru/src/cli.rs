@@ -425,6 +425,23 @@ pub enum ZoneCommand {
         #[command(subcommand)]
         what: ZoneWitnessCommand,
     },
+    /// The zone clock, which the expiry sweep of a record reads.
+    Clock {
+        #[command(subcommand)]
+        what: ZoneClockCommand,
+    },
+}
+
+/// What a `zone clock` command asks for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ZoneClockCommand {
+    /// End a hold of the zone clock: trust the wall clock as it is, so a record past its expiry
+    /// time goes at the next sweep.
+    ///
+    /// While the server runs, the server resumes its clock over the socket. With the server
+    /// stopped, the command takes the state root and writes `aging.clock` itself. A wall clock
+    /// that reads earlier than this build is refused.
+    Resume,
 }
 
 /// The value of `--old-serials`: two serials, `A..B`, the arc from A forward to B (ADR-322).
@@ -647,6 +664,15 @@ pub fn zone(
         ZoneCommand::Disable { zone } => (
             "disable",
             roots().and_then(|roots| turn_zone(&roots, &zone, false)),
+        ),
+        ZoneCommand::Clock {
+            what: ZoneClockCommand::Resume,
+        } => (
+            "clock resume",
+            roots().and_then(|roots| match answering(&roots)? {
+                Some(server) => resume_clock_online(&server),
+                None => resume_clock(&roots),
+            }),
         ),
         ZoneCommand::Journal {
             what: ZoneJournalCommand::Remake { zone },
@@ -1498,6 +1524,70 @@ fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
         ),
     }
     Ok(())
+}
+
+/// What `zone clock resume` says where nothing answers on the socket and another command holds the
+/// state root.
+const ZONE_CLOCK_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                  Wait for that command to finish, then run this again";
+
+/// `zone clock resume` with the server stopped: the lock of the state root, then the resume of the
+/// file (task 18 of `11-console-parity/01-zone-editing.md`). The gate is the floor of this build
+/// alone, which is the one verdict that refuses a resume.
+fn resume_clock(roots: &Roots) -> Result<(), String> {
+    let _claim = claim(roots, ZONE_CLOCK_WAY_OUT)?;
+    let sample = config::zone_clock::Reading::now();
+    let gate = match sample.reading().wall() < crate::clock::floor() {
+        true => tadoru_core::Clock::Wrong,
+        false => tadoru_core::Clock::Assumed,
+    };
+    let resumed = config::zone_clock::resume_stopped(&roots.state.path, sample, gate)
+        .map_err(|refused| resume_refused(&refused))?;
+    println!("{}", resumed_line(resumed.held_before));
+    Ok(())
+}
+
+/// `zone clock resume` against a server that is running: `POST /api/zone-clock/resume` over the
+/// socket, whose kernel's word proves an operator (ADR-334 point 7).
+fn resume_clock_online(server: &crate::socket::Running) -> Result<(), String> {
+    let answer = asking(server.change("POST", "/api/zone-clock/resume", "", None))?;
+    if !answer.ok() {
+        return Err(answer.problem());
+    }
+    let held_before = serde_json::from_str::<serde_json::Value>(&answer.body)
+        .ok()
+        .and_then(|resumed| resumed.get("held_before")?.as_bool())
+        .ok_or_else(|| {
+            format!(
+                "the server answered {} and did not say whether a hold ended: {}",
+                answer.status,
+                answer.body.trim()
+            )
+        })?;
+    println!("{}", resumed_line(held_before));
+    Ok(())
+}
+
+/// The line of a resume that ended a hold, or found none.
+fn resumed_line(held_before: bool) -> &'static str {
+    match held_before {
+        true => "resumed the zone clock: it trusts the wall clock now, and holds no record back",
+        false => "the zone clock was not held, and it trusts the wall clock now",
+    }
+}
+
+/// The words of a refused resume with the server stopped.
+fn resume_refused(refused: &config::zone_clock::ResumeRefused) -> String {
+    use config::zone_clock::ResumeRefused;
+    match refused {
+        ResumeRefused::Unwritten(error) => format!("{}\n{}", error.still_held(), error.error()),
+        ResumeRefused::Unfinished(error) => format!(
+            "the resume is written, and {}\n{}",
+            error.clear_detail(),
+            error.error()
+        ),
+        other => other.to_string(),
+    }
 }
 
 /// `zone freeze`, against a server that is running: `POST /api/zones/{id}/freeze` over the socket,

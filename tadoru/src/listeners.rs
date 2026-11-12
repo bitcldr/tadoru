@@ -5200,6 +5200,7 @@ pub(crate) mod tests {
             search: None,
             signatures: None,
             clock: None,
+            zone_clock: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,

@@ -1515,6 +1515,42 @@ curl -s --unix-socket $S -H "$A" \
 
 ## Zones
 
+### POST /api/zone-clock/resume
+
+Resume the zone clock: trust the wall clock as it is, and end a hold of the clock and an open
+outage of a stopped server. The clock then holds back no record past its expiry time.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ZoneClockResumed`](#schema-zoneclockresumed) as `application/json` | Resumed. The clock takes the wall time, and runs |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The wall clock reads earlier than this build (`clock-wrong`), so the resume would trust a wrong time. Nothing changes |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zone-clock/resume
+```
+
+```json
+{
+  "held_before": true,
+  "resumed_at": 1794409200
+}
+```
+
 ### GET /api/zones
 
 The zones of an operator, by id.
@@ -6069,6 +6105,17 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
+
+<a id="schema-zoneclockresumed"></a>
+
+### ZoneClockResumed
+
+What a resume answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `held_before` | boolean | yes | Whether a hold of the clock ended. False can still mean that the resume ended an open outage of a stopped server. |
+| `resumed_at` | integer | yes | The wall time that the clock took, in seconds since 1970. |
 
 <a id="schema-zonedefaults"></a>
 
