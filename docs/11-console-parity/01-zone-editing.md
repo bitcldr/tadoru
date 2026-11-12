@@ -458,7 +458,9 @@ ADR-156 point 15 holds for the new name.
 ### The expiry sweep
 
 A writer of the journal removes each record at its expiry time. The exit criterion of the phase
-holds it: at the expiry time the record leaves the zone, and the journal holds the change.
+holds it: at the expiry time the record leaves the zone, and the journal holds the change. As built
+in task 19, a record of a delegation leaves with its group, at the latest expiry time of the timed
+records of the delegation (decision 496, below).
 
 **The pure part.** `Zone::remove_expired(limit)` gives the change of one sweep: every record, served
 or off, whose expiry time is at or before `limit`, oldest first, then in canonical order. The
@@ -476,10 +478,32 @@ latest expiry time of its members, so the glue of a cut that expires before its 
 Each other record is a group alone. The groups go oldest first, then by their least member in
 canonical order. A group goes whole or waits: the first group that does not fit stops the sweep,
 and a first group past the bound goes alone. So the bound never cuts a delegation that its glue
-ties into a zone that `DsPlace`, `BelowCut` or `NoGlue` refuses. A zone that the operator timed against a rule, such as a timed NS of a
-cut whose glue has no time, is refused at each sweep until the operator changes a time. The frame
-lists the records in the order of the zone, as the sweep of aging does. A zone without
-`record_expiry` is `NotSwept::ExpiryOff`, whatever a replay left in it.
+ties into a zone that `DsPlace`, `BelowCut` or `NoGlue` refuses. The frame lists the records in the
+order of the zone, as the sweep of aging does. A zone without `record_expiry` is
+`NotSwept::ExpiryOff`, whatever a replay left in it.
+
+The groups do not see every rule that ties two records. An MX whose target a wildcard CNAME covers
+once the address of the target goes (`TargetIsAlias`, review ZE-A-001), and two cuts whose servers
+sit below each other with no glue (`NoGlue`, review ZE-001), can fall on both sides of the bound.
+So where the zone after a sweep breaks a rule and the bound left groups, the sweep tries each
+shorter prefix of its groups, the longest first, and takes the first that passes (decisions 503 and
+507). Whether a prefix passes is not monotone in its length: a prefix can pass between two that
+fail, so a search that skips a prefix, such as a binary search, can miss every one that passes and
+refuse the zone at each try (review ZE-F-001). The scan misses none. So where any prefix of the
+groups passes, the sweep takes the longest, removes at least one group, and the next sweep starts
+again from the oldest group that is left. Each prefix that it takes passes every rule of a zone in
+the rebuild, so each sweep stays all or nothing. The scan costs up to 999 rebuilds of the zone more
+than the sweep, once per try, and only where the bound left groups and the whole prefix breaks a
+rule. Where no prefix passes, the sweep is refused with the change and the error of the whole
+prefix, and is due again after 1 hour.
+Where every due group fits and the zone after breaks a rule, the zone as the operator timed it
+breaks the rule, such as a timed NS of a cut whose glue has no time. That sweep is refused, with no
+scan, until the operator changes a time.
+
+`Zone::next_expiry` gives the earliest due time of a group of the zone by the same groups: a record
+alone at its expiry time, and a delegation at the latest expiry time of its timed records (review
+ZE-A-002). The wakes and `next_at` below read it, so a delegation whose glue is past its time and
+whose NS is not wakes no sweep that removes nothing.
 
 **The writer.** `Payload::RecordExpiry` has the origin `expiry`. It goes through the journal path
 under the lock of the applier, as the sweep of aging does (ADR-156 point 13). The task A6b of
@@ -498,8 +522,9 @@ under the lock of the applier, as the sweep of aging does (ADR-156 point 13). Th
 **The wakes (review ZE-P-009).** A task of `tadoru` keeps four kinds of wake, and sleeps until the
 earliest of them:
 
-1. The deadline of a zone, where the zone can sweep now: the earliest expiry time of a record that
-   the outage rule does not hold, but not before the retry time of the zone.
+1. The deadline of a zone, where the zone can sweep now: the earliest due time of a group
+   (`Zone::next_expiry`) that the outage rule does not hold, but not before the retry time of the
+   zone.
 2. The retry of a zone: after a failure or a refusal (below).
 3. The tick of the clock: every 60 seconds. It samples the clock for a step, reads the gate, and
    ends a hold that its quiet hour ended. The clock of aging ticks the same way.
@@ -523,8 +548,10 @@ A sweep can fail, such as at a write of the journal. The zone is then due again 
 and after twice the wait each time, up to 1 hour. A zone that a rule refused is due again after 1 hour.
 
 **What blocks a sweep (review ZE-P-013).** `expiry` of `GET /api/zones/{id}` holds `next_at`, the earliest
-expiry time of the zone. A record can be past its time and still in the zone. Then `blocked` names
-the first reason, and `retry_at` gives the time of the next try where one is set:
+due time of a group of the zone (`Zone::next_expiry`). A record of a delegation can be past its
+own time and wait for its group, and that is no block: `next_at` names the time of the group. A
+group can be past its time and still in the zone. Then `blocked` names the first reason, and
+`retry_at` gives the time of the next try where one is set:
 
 - `gate`: the clock gate says `Wrong` or `Unconfirmed`
 - `clock`: a step or a start holds the clock, and the quiet hour or the resume ends it
@@ -1211,7 +1238,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       rule, `tadoru zone clock resume`, and `dns_zone_clock_held`. `manual/api.md`,
       `manual/cli.md`, `manual/observability.md` and `manual/troubleshooting.md`. Tests: a resume
       refused under the gate `Wrong`, a resume that ends a hold, and a caller with no role.
-- [ ] 19. `zone`: `Zone::remove_expired(limit)`, pure: the records served and off whose expiry time
+- [x] 19. `zone`: `Zone::remove_expired(limit)`, pure: the records served and off whose expiry time
       is at or before `limit`, oldest first, the bound of one sweep, and the serial. A new fuzz
       target `record_expiry` holds it to a model of its own, with seeds from
       `cargo test -p zone seeds`. `AGENTS.md` lists the target. Tests:
@@ -1237,9 +1264,19 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             `record_expiry` holds the sweep to a model of its own, with a second sweep after a
             removal and the same refusal again after a refusal (ZE-P-002), and the notes and the
             times of each record checked apart from the replay (ZE-P-003).
-      - [ ] 19b. The shrink of a refused prefix (decision 503, reviews ZE-001 and ZE-A-001), and
+      - [x] 19b. The shrink of a refused prefix (decision 503, reviews ZE-001 and ZE-A-001), and
             `Zone::next_expiry`, the due time of the earliest group, for the wakes of task 21 and
             `next_at` of task 22 (ZE-A-002).
+
+            What it built: a refused sweep whose bound left groups scans its shorter prefixes, the
+            longest first, and takes the first that passes, as the Design says (decision 507, in
+            place of the binary search that review ZE-F-001 found can miss every prefix that
+            passes), and `Zone::next_expiry` reads the groups of the sweep. Tests: an MX whose target a wildcard CNAME covers, and two cuts
+            with no glue, each across the bound with the control of 998 records, a prefix that
+            passes between two that fail (ZE-F-001), a prefix that never passes, the next expiry
+            time of a delegation, and glue below one cut that the NS of another names (ZE-A-005).
+            The fuzz target holds a shrink and a refusal to every prefix between them and the
+            bound, and a refusal to its own change and frame (ZE-002, ZE-A-004, ZE-F-001).
 - [ ] 20. `config` and `state`: the writer of the sweep, `Payload::RecordExpiry` of the origin
       `expiry`. It computes its change before its row, writes no row for an empty sweep, and is all
       or nothing with the checks across files. It writes its row of the witness before its append,
@@ -1260,8 +1297,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
 - [ ] 22. `api` and `tadoru`: what blocks a sweep. `expiry` of `GET /api/zones/{id}` with each
       reason, `dns_records_expired_total` and `dns_record_expiry_blocked`, the warnings and
       `tadoru health`. `manual/zones.md`, `manual/api.md`, `manual/observability.md` and
-      `manual/troubleshooting.md`. Tests: each of these gives its reason in the API, the gauge and
-      the health report.
+      `manual/troubleshooting.md`. `manual/zones.md` also says that the timed records of a
+      delegation leave together, at the latest of their times, and that `next_at` names that time
+      (decision 496, review ZE-A-003). Tests: each of these gives its reason in the API, the gauge
+      and the health report.
       - the gates `Wrong` and `Unconfirmed`, and a held clock
       - an outage, and a listed zone
       - a refusal, and a failed write

@@ -12,7 +12,8 @@ engine of a later phase stays with that phase, and the list at the end of this f
 
 - [ ] A record carries a comment and an expiry time through the API, in a zone that turns the
       expiry times on. At the expiry time, the record leaves the zone, and the journal of the zone
-      holds the change. After a jump of the clock or a restart, no record leaves before its time
+      holds the change. A record of a delegation leaves with the last timed record of the
+      delegation (decision 496). After a jump of the clock or a restart, no record leaves before its time
       until the clock ends a quiet hour with a time client or the operator resumes it.
 - [ ] A zone file imports through the API, as a new zone and into a zone that exists.
 - [ ] A list file uploads through the API and blocks its names in the next revision. A source of
