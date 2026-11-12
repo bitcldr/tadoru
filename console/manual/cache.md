@@ -113,7 +113,8 @@ The table has one row for each record type that the cache holds at the name:
 
 - "Type": the record type, such as A, AAAA or MX. A type with a dotted line under it has a short
   description: tap it, click it, or press Enter on it to see what the type holds. "TTL" and
-  "DNSSEC" in the header open their description in the same way.
+  "DNSSEC" in the header open their description in the same way. The description of "DNSSEC"
+  opens only on a tap, a click or a key, and not when the pointer rests on the word.
 - "What": what the entry holds.
   - "Records": the cache holds records of the type.
   - "No records": the name has no record of the type.

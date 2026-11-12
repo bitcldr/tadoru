@@ -4,17 +4,16 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/compone
 import { VALIDATION_STATES } from "@/features/cache/view"
 
 // The word DNSSEC, with a popup that says what DNSSEC tells, and then what
-// each state means, one line each (the maintainer, 2026-11-07). It opens as
-// CodeTip does: on a resting pointer, a tap, a click, Enter or Space. A
-// dotted line under the word says that it opens. The popup scrolls inside
+// each state means, one line each (the maintainer, 2026-11-07). A tap, a
+// click, Enter or Space opens it, and a resting pointer opens nothing, as for
+// every popup of help (decision 536). A dotted line under the word says that
+// it opens. The popup scrolls inside
 // where it is taller than the screen.
 export function DnssecTip() {
   const { t } = useTranslation()
   return (
     <Popover>
       <PopoverTrigger
-        openOnHover
-        delay={300}
         render={
           <button
             type="button"
