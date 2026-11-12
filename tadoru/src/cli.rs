@@ -8488,7 +8488,10 @@ const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually 
 /// anything is adopted, because an adoption reads by the walk and so leaves the file out.
 fn skipped_names(manager: &ConfigManager) -> Option<config::SkippedFiles> {
     manager.skipped_in_current().unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not read the record of the running revision");
+        tracing::warn!(
+            error = %error.logged(),
+            "could not read the record of the running revision"
+        );
         None
     })
 }

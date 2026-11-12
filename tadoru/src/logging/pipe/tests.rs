@@ -322,7 +322,7 @@ fn log_all(dispatch: &Dispatch, sink: &Sink, messages: &[&'static str]) {
     bounded(sink, "a producer", move || {
         tracing::dispatcher::with_default(&dispatch, || {
             for message in messages {
-                tracing::error!(target: "elsewhere", "{message}");
+                tracing::error!(target: "tadoru::test", "{message}");
             }
         });
     });
@@ -1050,9 +1050,9 @@ fn log_at(dispatch: &Dispatch, sink: &Sink, level: tracing::Level) {
     let dispatch = dispatch.clone();
     bounded(sink, "a producer", move || {
         tracing::dispatcher::with_default(&dispatch, || match level {
-            tracing::Level::ERROR => tracing::error!(target: "elsewhere", count = 3, "an event"),
-            tracing::Level::WARN => tracing::warn!(target: "elsewhere", count = 3, "an event"),
-            _ => tracing::info!(target: "elsewhere", count = 3, "an event"),
+            tracing::Level::ERROR => tracing::error!(target: "tadoru::test", count = 3, "an event"),
+            tracing::Level::WARN => tracing::warn!(target: "tadoru::test", count = 3, "an event"),
+            _ => tracing::info!(target: "tadoru::test", count = 3, "an event"),
         });
     });
 }
@@ -1107,7 +1107,7 @@ fn an_event_carries_its_level_its_target_and_its_time() {
                 panic!("not an event: {one:?}");
             };
             assert_eq!(meta.level, level, "{format:?}");
-            assert_eq!(&*meta.target, "elsewhere");
+            assert_eq!(&*meta.target, "tadoru::test");
             assert!(
                 (before..=after).contains(&meta.time),
                 "{} {before} {after}",
@@ -1116,7 +1116,7 @@ fn an_event_carries_its_level_its_target_and_its_time() {
         }
         let written = sink.text();
         assert!(
-            written.contains("an event") && written.contains("elsewhere"),
+            written.contains("an event") && written.contains("tadoru::test"),
             "{written}"
         );
         assert_eq!(pipe.shared().reserved(), 0);
@@ -1260,7 +1260,7 @@ fn a_record_of_the_log_crate_keeps_its_target() {
                     .args(format_args!("a record"))
                     .build();
                 tracing_log::format_trace(&record).unwrap();
-                tracing::info!(target: "elsewhere", "after");
+                tracing::info!(target: "tadoru::test", "after");
             });
         });
         assert_eq!(pipe.drain(DEADLINE), Drained::Written);
@@ -1270,7 +1270,7 @@ fn a_record_of_the_log_crate_keeps_its_target() {
         };
         assert_eq!(&*first.target, "rustls::client::hs", "{format:?}");
         assert_eq!(first.level, tracing::Level::WARN);
-        assert_eq!(&*second.target, "elsewhere", "{format:?}");
+        assert_eq!(&*second.target, "tadoru::test", "{format:?}");
         assert_eq!(pipe.shared().reserved(), 0);
     }
 }

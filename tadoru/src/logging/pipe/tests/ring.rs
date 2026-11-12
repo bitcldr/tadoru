@@ -43,7 +43,7 @@ fn events(dispatch: &Dispatch, sink: &Sink, count: usize, text: String) {
     bounded(sink, "a producer", move || {
         tracing::dispatcher::with_default(&dispatch, || {
             for _ in 0..count {
-                tracing::error!(target: "elsewhere", "{text}");
+                tracing::error!(target: "tadoru::test", "{text}");
             }
         });
     });
@@ -238,7 +238,7 @@ fn a_long_line_under_a_held_ring_pins_nothing() {
 /// counted at its drop.
 #[test]
 fn each_refusal_counts_once_in_lost() {
-    // A pipe of 64 octets: a target of 100, and a line of 200.
+    // A pipe of 64 octets: a target of 92, and a line of 200.
     let sink = Sink::new(true, Mode::Fine);
     let pipe = Pipe::with_bounds(
         Bounds {
@@ -258,7 +258,7 @@ fn each_refusal_counts_once_in_lost() {
     bounded(&sink, "a producer", move || {
         tracing::dispatcher::with_default(&wide, || {
             tracing::error!(
-                target: "a.target.of.one.hundred.octets.that.the.pipe.of.sixty.four.octets.has.no.room.for.at.all.xxxxxx",
+                target: "tadoru::a_target_of_one_hundred_octets_that_the_pipe_of_sixty_four_octets_has_no_room_for_at",
                 "x"
             );
         });
@@ -404,7 +404,7 @@ fn each_event_reaches_the_ring_or_its_count() {
                         for i in 0..each {
                             let size = usize::try_from(10 + draws.next(300)).unwrap();
                             tracing::error!(
-                                target: "elsewhere",
+                                target: "tadoru::test",
                                 "{phase} {thread}-{i} {}",
                                 "x".repeat(size)
                             );
@@ -450,4 +450,340 @@ fn each_event_reaches_the_ring_or_its_count() {
         reader.lost(),
         lost(&pipe, Loss::RingBusy) + lost(&pipe, Loss::QueueFull) + lost(&pipe, Loss::TooLarge)
     );
+}
+
+/// The messages of the lines that the ring holds, oldest first.
+fn messages(reader: &Reader) -> Vec<String> {
+    let mut lines: Vec<String> = newest(reader)
+        .lines()
+        .iter()
+        .map(|entry| String::from_utf8_lossy(entry.line()).into_owned())
+        .collect();
+    lines.reverse();
+    lines
+}
+
+/// Log through `dispatch` on a thread of its own, then wait until standard output wrote `count`
+/// lines, so every event of `logging` reached the thread `log` and the ring.
+fn logged_lines(dispatch: &Dispatch, sink: &Sink, count: usize, logging: fn()) {
+    let dispatch = dispatch.clone();
+    bounded(sink, "a producer", move || {
+        tracing::dispatcher::with_default(&dispatch, logging);
+    });
+    let lines = sink.clone();
+    waits(sink, "standard output", move || {
+        lines.lines().len() >= count
+    });
+}
+
+/// The log of a pipe of a test under the filter `value` of `TADORU_LOG`, in `format`.
+fn logged_by(pipe: &Pipe, value: &str, format: LogFormat) -> (Dispatch, crate::logging::Log) {
+    let filter = crate::logging::env_filter(Some(value)).0;
+    assert!(filter.is_some(), "{value} reads as a filter");
+    let (subscriber, log) =
+        crate::logging::build_from(filter, None, (LogLevel::Info, format), pipe.clone());
+    let dispatch = Dispatch::new(subscriber);
+    pipe.shared().dispatch.set(dispatch.downgrade()).unwrap();
+    (dispatch, log)
+}
+
+/// Whether the ring holds a line with `case`, and standard output wrote it, for the message of a
+/// failed assert.
+fn seen(held: &[String], written: &str, case: &str) -> (bool, bool) {
+    (
+        held.iter().any(|line| line.contains(case)),
+        written.contains(case),
+    )
+}
+
+/// The ring takes the events of the crates of the server alone (task 8s, kind K7, reviews
+/// LR-8S3-001 and LS4-A-002), in both forms, under a filter that names `hyper`, so its spans exist.
+/// An event of `tadoru` inside a span of `hyper`, a root event while that span is current, an event
+/// with an explicit parent of `tadoru` while it is current, an event with an explicit parent of
+/// `hyper` outside any span and inside a span of `tadoru`, an event of `rustls`, and a record of
+/// the `log` bridge from `rustls` stay out of the ring, and standard output writes each. The
+/// allowed controls: the same event of `tadoru` in a span of `tadoru`, and with no span, reach the
+/// ring. Breaks: the target of the event alone, with no spans read; the scope read and not the
+/// current span; the current span read and not the scope.
+#[test]
+fn the_ring_takes_the_events_of_the_server_alone() {
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queues(64, 1 << 20, &sink);
+        let (dispatch, _log) = logged_by(&pipe, "info,hyper=info", format);
+        let reader = pipe.logs();
+        logged_lines(&dispatch, &sink, 9, || {
+            let foreign = tracing::info_span!(target: "hyper::proto", "a request of hyper");
+            let ours = tracing::info_span!(target: "tadoru::api", "a request of the server");
+            assert!(!foreign.is_disabled(), "the filter names hyper");
+            tracing::error!(target: "tadoru::test", "allowed with no span");
+            ours.in_scope(|| tracing::error!(target: "tadoru::test", "allowed in a span of ours"));
+            foreign.in_scope(|| {
+                tracing::error!(target: "tadoru::test", "refused in a span of hyper");
+                tracing::error!(target: "tadoru::test", parent: None, "refused as a root event");
+                tracing::error!(target: "tadoru::test", parent: &ours, "refused with a parent of ours");
+            });
+            tracing::error!(target: "tadoru::test", parent: &foreign, "refused with a parent of hyper");
+            ours.in_scope(|| {
+                tracing::error!(target: "tadoru::test", parent: &foreign, "refused with a parent of hyper in ours");
+            });
+            tracing::error!(target: "rustls::conn", "refused of rustls");
+            tracing::error!(target: "log", { log.target = "rustls::conn" }, "refused of the bridge");
+        });
+        let held = messages(&reader);
+        assert_eq!(held.len(), 2, "{format:?}: {held:?}");
+        assert!(
+            held[0].contains("allowed with no span"),
+            "{format:?}: {held:?}"
+        );
+        assert!(
+            held[1].contains("allowed in a span of ours"),
+            "{format:?}: {held:?}"
+        );
+        assert!(
+            held.iter().all(|line| !line.contains("refused")),
+            "{held:?}"
+        );
+        let written = sink.text();
+        for case in [
+            "refused in a span of hyper",
+            "refused as a root event",
+            "refused with a parent of ours",
+            "refused with a parent of hyper",
+            "refused with a parent of hyper in ours",
+            "refused of rustls",
+            "refused of the bridge",
+        ] {
+            assert!(written.contains(case), "{format:?} {case}: {written}");
+        }
+    }
+}
+
+/// Under a bare `debug` or `trace`, of `log_level` or of `TADORU_LOG`, the spans of the libraries
+/// do not exist, so an event of the server that runs inside one, as the warning of a ticket key
+/// does in the handshake that the driver of quinn polls in its `debug` span `drive`, reaches the
+/// ring, in both forms, with no field of that span (task 8s, review LS4-001). The span of h2 at
+/// `trace` and an explicit parent of quinn too. A warning of quinn in the span stays out of the
+/// ring, and standard output writes it. Breaks: the cap that lets every span through; the cap that
+/// holds the spans of the server.
+#[test]
+fn an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_level() {
+    let settings: [(&str, Option<&str>, LogLevel); 4] = [
+        ("log_level debug", None, LogLevel::Debug),
+        ("log_level trace", None, LogLevel::Trace),
+        ("TADORU_LOG=debug", Some("debug"), LogLevel::Info),
+        ("TADORU_LOG=trace", Some("trace"), LogLevel::Info),
+    ];
+    for (name, value, level) in settings {
+        for format in [LogFormat::Text, LogFormat::Json] {
+            let sink = Sink::new(true, Mode::Fine);
+            let pipe = queues(64, 1 << 20, &sink);
+            let (dispatch, _log) = match value {
+                Some(value) => logged_by(&pipe, value, format),
+                None => logged(&pipe, level, format),
+            };
+            let reader = pipe.logs();
+            logged_lines(&dispatch, &sink, 5, || {
+                let ours = tracing::info_span!(target: "tadoru::listeners", "a door of the server", door = 4);
+                let drive = tracing::debug_span!(target: "quinn::connection", "drive", id = 7_777);
+                let frames =
+                    tracing::trace_span!(target: "h2::proto", "Connection", peer = "hunter2");
+                assert!(!ours.is_disabled(), "the span of the server is enabled");
+                assert!(drive.is_disabled(), "no span of quinn");
+                assert!(frames.is_disabled(), "no span of h2");
+                drive.in_scope(|| {
+                    tracing::warn!(target: "tadoru::tickets", "allowed in the span of quinn");
+                    tracing::warn!(target: "quinn::connection", "refused of quinn in its span");
+                });
+                frames.in_scope(
+                    || tracing::error!(target: "tadoru::test", "allowed in a span of h2"),
+                );
+                tracing::warn!(target: "tadoru::test", parent: &drive, "allowed with a parent of quinn");
+                ours.in_scope(
+                    || tracing::warn!(target: "tadoru::test", "allowed in a span of ours"),
+                );
+            });
+            let held = messages(&reader);
+            let written = sink.text();
+            for case in [
+                "allowed in the span of quinn",
+                "allowed in a span of h2",
+                "allowed with a parent of quinn",
+                "allowed in a span of ours",
+            ] {
+                assert_eq!(
+                    seen(&held, &written, case),
+                    (true, true),
+                    "{name} {format:?} {case}: {held:?}"
+                );
+            }
+            assert_eq!(
+                seen(&held, &written, "refused of quinn in its span"),
+                (false, true),
+                "{name} {format:?}: {held:?}"
+            );
+            for line in &held {
+                assert!(!line.contains("drive"), "{name} {format:?}: {line}");
+                assert!(!line.contains("7777"), "{name} {format:?}: {line}");
+                assert!(!line.contains("hunter2"), "{name} {format:?}: {line}");
+            }
+            assert!(
+                held.iter()
+                    .any(|line| line.contains("a door of the server") && line.contains('4')),
+                "{name} {format:?}: the span of the server is in its line: {held:?}"
+            );
+        }
+    }
+}
+
+/// A filter that names a library, or that has a directive of a span, keeps the spans of the
+/// libraries, as the operator asked: an event of the server inside such a span stays out of the
+/// ring and goes to standard output with the span, in both forms (task 8s, review LS4-001). The
+/// control: the same event with no span reaches the ring. Break: the ring rule that reads no span.
+#[test]
+fn an_event_in_a_span_that_the_filter_asked_for_stays_out_of_the_ring() {
+    for value in [
+        "info,quinn=debug",
+        "warn,quinn::connection=debug",
+        "debug,[drive]=trace",
+    ] {
+        for format in [LogFormat::Text, LogFormat::Json] {
+            let sink = Sink::new(true, Mode::Fine);
+            let pipe = queues(64, 1 << 20, &sink);
+            let (dispatch, _log) = logged_by(&pipe, value, format);
+            let reader = pipe.logs();
+            let enabled = tracing::dispatcher::with_default(&dispatch, || {
+                !tracing::debug_span!(target: "quinn::connection", "drive", id = 7_777)
+                    .is_disabled()
+            });
+            assert!(enabled, "{value}: the span of quinn is enabled");
+            logged_lines(&dispatch, &sink, 2, || {
+                let drive = tracing::debug_span!(target: "quinn::connection", "drive", id = 7_777);
+                assert!(!drive.is_disabled(), "the span of quinn is enabled");
+                tracing::warn!(target: "tadoru::test", "allowed with no span");
+                drive.in_scope(
+                    || tracing::warn!(target: "tadoru::tickets", "refused in the span of quinn"),
+                );
+            });
+            let held = messages(&reader);
+            let written = sink.text();
+            assert_eq!(
+                seen(&held, &written, "allowed with no span"),
+                (true, true),
+                "{value} {format:?}: {held:?}"
+            );
+            assert_eq!(
+                seen(&held, &written, "refused in the span of quinn"),
+                (false, true),
+                "{value} {format:?}: {held:?}"
+            );
+            assert!(written.contains("drive"), "{value} {format:?}: {written}");
+        }
+    }
+}
+
+/// The marks of an event are put back after an event inside it (task 8s, review LS4-A-003): a
+/// `with_event` inside another sets its own target and its own word on the ring, and the outer
+/// writer still reads its own after it. Break: the marks of the outer event cleared, not put back,
+/// after the inner one.
+#[test]
+fn the_marks_of_an_event_come_back_after_an_event_inside_it() {
+    let take = || {
+        (
+            super::super::LOG_TARGET.with(|own| own.borrow_mut().take()),
+            super::super::RING_TAKES.with(std::cell::Cell::take),
+        )
+    };
+    let (inner, outer) =
+        super::super::with_event(Some(String::from("rustls::conn")), false, || {
+            let inner = super::super::with_event(Some(String::from("tadoru::test")), true, take);
+            (inner, take())
+        });
+    assert_eq!(inner, (Some(String::from("tadoru::test")), Some(true)));
+    assert_eq!(outer, (Some(String::from("rustls::conn")), Some(false)));
+    let inner = super::super::with_event(None, true, take);
+    assert_eq!(
+        inner,
+        (None, Some(true)),
+        "an inner event with no target of its own"
+    );
+    assert_eq!(
+        take(),
+        (None, None),
+        "no mark is left after the outer event"
+    );
+}
+
+/// An event logged in the `Debug` of a field of another event goes to no subscriber, because
+/// tracing does not enter a dispatcher again from inside it. The outer events keep their own marks:
+/// an event of rustls whose field logs an event of `tadoru` stays out of the ring, and an event of
+/// `tadoru` whose field logs one of rustls reaches it, in both forms (task 8s, review LS4-A-003).
+/// Break: a mark taken from the field rather than the event.
+#[test]
+fn an_event_inside_the_debug_of_a_field_leaves_the_marks_of_the_outer_one() {
+    struct Logs(&'static str, &'static str);
+    impl std::fmt::Debug for Logs {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.0 {
+                "rustls" => tracing::error!(target: "rustls::conn", "{}", self.1),
+                _ => tracing::error!(target: "tadoru::test", "{}", self.1),
+            }
+            f.write_str("a field")
+        }
+    }
+    for format in [LogFormat::Text, LogFormat::Json] {
+        let sink = Sink::new(true, Mode::Fine);
+        let pipe = queues(64, 1 << 20, &sink);
+        let (dispatch, _log) = logged(&pipe, LogLevel::Info, format);
+        let reader = pipe.logs();
+        logged_lines(&dispatch, &sink, 2, || {
+            tracing::error!(target: "rustls::conn", field = ?Logs("tadoru", "inside rustls"), "refused around tadoru");
+            tracing::error!(target: "tadoru::test", field = ?Logs("rustls", "inside tadoru"), "allowed around rustls");
+        });
+        let held = messages(&reader);
+        let written = sink.text();
+        assert_eq!(
+            seen(&held, &written, "allowed around rustls"),
+            (true, true),
+            "{format:?}: {held:?}"
+        );
+        assert_eq!(
+            seen(&held, &written, "refused around tadoru"),
+            (false, true),
+            "{format:?}: {held:?}"
+        );
+        assert!(
+            !written.contains("inside rustls") && !written.contains("inside tadoru"),
+            "{format:?}: {written}"
+        );
+    }
+}
+
+/// The list of the crates of the server is the list of the members of the workspace, by the name
+/// of each crate as a target names it.
+#[test]
+fn the_crates_of_the_server_are_the_members_of_the_workspace() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut manifests = vec![root.join("tadoru/Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let manifest = entry.unwrap().path().join("Cargo.toml");
+        if manifest.is_file() {
+            manifests.push(manifest);
+        }
+    }
+    let mut members: Vec<String> = manifests
+        .iter()
+        .map(|manifest| {
+            let text = std::fs::read_to_string(manifest).unwrap();
+            let table: toml::Table = toml::from_str(&text).unwrap();
+            table["package"]["name"].as_str().unwrap().replace('-', "_")
+        })
+        .collect();
+    members.sort();
+    let mut listed: Vec<String> = crate::logging::SERVER_CRATES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, members);
 }

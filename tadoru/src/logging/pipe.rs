@@ -154,7 +154,7 @@ pub(crate) enum Drained {
 
 /// The longest target of an event that the queue keeps, in bytes. A longer one is cut at a
 /// character boundary, because the `log` crate lets a library name any target. The target of a
-/// record of the `log` crate is its own, which the form hands over through [`with_log_target`].
+/// record of the `log` crate is its own, which the form hands over through [`with_event`].
 const TARGET: usize = 128;
 
 /// One item of the pipe, of one of three kinds (ADR-339 point 1).
@@ -602,6 +602,7 @@ impl Held {
         shared: &Arc<Shared>,
         metadata: &Metadata<'_>,
         target: &str,
+        ring: bool,
     ) -> Result<(Self, Meta), Loss> {
         let mut end = target.len().min(TARGET);
         while !target.is_char_boundary(end) {
@@ -610,11 +611,14 @@ impl Held {
         let target = target.get(..end).unwrap_or_default();
         shared.pipe.reserve(target.len(), 0).inspect_err(|&loss| {
             shared.lose(loss);
-            shared.ring_lost.count();
+            if ring {
+                shared.ring_lost.count();
+            }
         })?;
         let mut held = Self::new(shared);
         held.target = target.len();
-        held.ring = true;
+        // An event that the ring does not take is no line of the ring, and its loss is not one.
+        held.ring = ring;
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| {
@@ -748,21 +752,48 @@ thread_local! {
     /// formatted on this thread. The event of the bridge has the target `log`.
     static LOG_TARGET: RefCell<Option<String>> = const { RefCell::new(None) };
 
+    /// Whether the ring takes the event being formatted on this thread, as the layer of the forms
+    /// decided (task 8s, kind K7). `None` outside that layer: the ring then refuses the event, and
+    /// a test of the pipe alone writes into it (review LS4-A-003).
+    static RING_TAKES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+
     /// On the thread `log-out`, while it writes the warning of a loss: the bytes of that warning.
     /// A line made there goes here rather than into the queue, so the warning needs no room in it.
     static DIRECT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
 
-/// Run `format` with `target` as the target of the event that it writes, and clear it after, whether
-/// or not a writer asked for it.
-pub(super) fn with_log_target<T>(target: Option<String>, format: impl FnOnce() -> T) -> T {
-    if target.is_none() {
-        return format();
+/// Run `format` with `target` as the target of the event that it writes, and `ring` as whether the
+/// ring takes it, and put back after the marks that were there, whether or not a writer asked for
+/// them, and on a panic too. An event logged while the fields of another are formatted, such as
+/// in a `Debug` of a field, sets its own marks and leaves those of the outer event as they were
+/// (review LS4-A-003).
+pub(super) fn with_event<T>(target: Option<String>, ring: bool, format: impl FnOnce() -> T) -> T {
+    let _outer = Marks::set(target, ring);
+    format()
+}
+
+/// The marks of the event that a [`with_event`] around this one set, put back when this one ends.
+struct Marks {
+    target: Option<String>,
+    ring: Option<bool>,
+}
+
+impl Marks {
+    /// Set the marks of an event, and keep those that were there.
+    fn set(target: Option<String>, ring: bool) -> Self {
+        Self {
+            target: LOG_TARGET.with(|own| own.replace(target)),
+            ring: RING_TAKES.with(|takes| takes.replace(Some(ring))),
+        }
     }
-    LOG_TARGET.with(|own| *own.borrow_mut() = target);
-    let done = format();
-    LOG_TARGET.with(|own| *own.borrow_mut() = None);
-    done
+}
+
+impl Drop for Marks {
+    fn drop(&mut self) {
+        let target = self.target.take();
+        LOG_TARGET.with(|own| *own.borrow_mut() = target);
+        RING_TAKES.with(|takes| takes.set(self.ring));
+    }
 }
 
 /// The pipe of the log, which both forms of the log write to. A clone is another handle to the
@@ -1060,11 +1091,14 @@ impl<'a> MakeWriter<'a> for Pipe {
     /// moment, so no line is formatted twice.
     fn make_writer_for(&'a self, metadata: &Metadata<'_>) -> Self::Writer {
         let own = LOG_TARGET.with(|own| own.borrow_mut().take());
+        // Outside the layer of the forms, an event fails closed for the ring. A test of the pipe
+        // alone writes events with no layer, so a test build takes them.
+        let ring = RING_TAKES.with(|takes| takes.take()).unwrap_or(cfg!(test));
         if Self::is_direct() {
             return self.make_writer();
         }
         let target = own.as_deref().unwrap_or_else(|| metadata.target());
-        let state = match Held::of_event(&self.shared, metadata, target) {
+        let state = match Held::of_event(&self.shared, metadata, target, ring) {
             Ok((held, meta)) => State::Queued(held, Some(meta)),
             Err(_) => State::Refused,
         };
@@ -1410,7 +1444,9 @@ fn hand(
         shared.track(&line, size);
         shared.cover(size);
     }
-    if let Some((writer, meta)) = ring {
+    if held.ring
+        && let Some((writer, meta)) = ring
+    {
         let pushed = writer.push(logs::NewLine {
             at_ms: meta.time,
             level: meta.level.into(),

@@ -52,6 +52,34 @@ code that panicked. A panic inside a task names the task too, as `in the task 42
 the log that says the task ended, `the task 42 panicked; its message is on standard error`, names
 the same number. The commands other than the server write standard error at once, as before.
 
+### What a line never holds
+
+A line holds no text from outside the code of the server that no check bounded. The server keeps
+the recent lines in memory, in the ring:
+
+- A refusal of a file names the file, the setting, the line and the rule, and not the value.
+  `tadoru config validate` of the file gives the whole reason.
+- A URL shows its scheme and its host alone, such as `https://lists.example`, never its path, its
+  query or a user and a password.
+- A problem of an ACME authority names its step and its type, never its detail.
+- A failed TLS handshake names the kind of the failure, such as `the name does not match`, never a
+  name that the certificate of the peer presents.
+- A task that panicked or stopped is named by its id, as `the task 42 panicked; its message is on
+  standard error`. The message of the panic goes to standard error alone, as the paragraph above
+  says.
+- A failed login names a name only where an account has that name, and says `an unknown name`
+  otherwise. It never holds a password.
+- The ring takes the lines of the server alone. A line of a library, such as rustls, hyper or
+  quinn, never reaches the ring, at any level.
+- A span of a library exists only where `TADORU_LOG` names that library, or names a span. A
+  `log_level` or a `TADORU_LOG` of `debug` or `trace` alone makes no span of a library, so each
+  line of the server reaches the ring at those levels too. Where a span of a library exists, a line
+  of the server inside it stays out of the ring. Standard output keeps such lines, because the
+  operator of the machine asked for them there, and they can hold what a peer sent.
+
+An error that stops the start goes to standard error whole, as the message of a panic does, and
+never to standard output or the ring.
+
 ## What a line looks like
 
 Each line holds five parts: the time in UTC, the level, the part of the server that wrote it, the
