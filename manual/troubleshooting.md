@@ -230,6 +230,9 @@ running, and the log line says which source and why:
 | `the least this source may keep`        | The body lost too many of the rules this source had before                                                          |
 | `and one set is allowed`                | The body compiles to more than one set may hold                                                                     |
 | `did not accept a connection`           | The publisher's server, this machine's own network, or a resolver that is not answering yet                         |
+| `is not https`, `carries a user`        | A redirect named another scheme, or a user and a password. The line shows its scheme and host alone                 |
+| `an encoding other than gzip`           | The publisher sent the body in an encoding that the server does not read                                            |
+| `the TLS handshake failed`              | A few words follow, such as `the certificate does not name the host`. No name of the certificate shows              |
 
 A pass reads the list file of a `path` source from the running revision, so a link or a pipe in the
 config root is a hand edit that the watcher refuses, and the pass keeps the file of the revision.
@@ -2132,11 +2135,14 @@ change of `acme_names`, `acme_directory`, `acme_challenge`, `acme_contact` or `a
 ends the wait, and the server decides again at once. After you fix the router, or `acme_http_listen`, restart the server
 to try again at once.
 
-A refusal of the authority reads `the <step> step failed with <type>: <detail>`. The type is a name
-that RFC 8555 defines, such as `urn:ietf:params:acme:error:connection`. The detail is the text of
-the authority, and it usually names the address it tried.
+A refusal of the authority reads `the <step> step failed with the problem <type> of the
+authority`. The type is a name that RFC 8555 defines, such as `connection`. The server does not
+show the detail text of the authority, in the log or in the health report, because it is text that
+the server did not write. The type and the step say where to look, as the table below says. Where
+they do not, try the order against the staging directory of the authority with a client of your
+own, which shows the whole answer, or ask the authority.
 
-| The type ends in     | What it means, and what to do                                                                                                     |
+| The type             | What it means, and what to do                                                                                                     |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `connection`         | The authority did not reach the server. Forward port 80, or 443 for `tls-alpn-01`, to this server, and open the firewall          |
 | `unauthorized`       | Another server answered the check. The forward or the name points somewhere else, such as a reverse proxy on port 80              |
@@ -2145,6 +2151,13 @@ the authority, and it usually names the address it tried.
 | `tls`                | The `tls-alpn-01` handshake failed. Port 443 reaches another server                                                               |
 | `rejectedIdentifier` | The authority does not issue for this name, such as a name under `.local`                                                         |
 | `rateLimited`        | A limit of the authority. The server waits for the time the authority names, where that is longer than its own wait, up to 7 days |
+
+Two more forms carry no type that the server knows:
+
+| The problem says                           | What it means, and what to do                                                                                                 |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `a problem that this server does not know` | The authority named a type outside RFC 8555, or none. Check `acme_directory`, and that the authority speaks RFC 8555          |
+| `HTTP <status> and no problem document`    | The answer was not a success and held no problem document. Check `acme_directory`: it often names a page that is no directory |
 
 Other failures name what went wrong on the way:
 

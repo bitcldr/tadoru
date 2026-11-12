@@ -845,6 +845,27 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
 - **The environment:** a `TADORU_LOG` or a `TADORU_LOG_FORMAT` that does not read is warned about
   by its name and its rule, never its value.
 
+8s2 built the side of the remote servers:
+
+- **A problem of the ACME authority shows its step and a category.** Where the problem came from
+  is kept in a type that only the crate builds: a failure of the client, with its own words; a
+  problem document of the authority, by its type; or an answer with no document, by its own
+  status. No text of the authority selects the first. A type of RFC 8555 section 6.7 or RFC 9773
+  shows by its name. Any other type, the type of the client sent by the authority, a status
+  written as a type and a document with no type read `a problem that this server does not know`.
+  The detail of the authority never shows, in the log or in the problem of the health report. The
+  `Debug` of a problem shows the same parts.
+- **A problem of the client names no text of the authority:** not the names of an order or of an
+  authorization, and not the message of the JSON parser, which gives way to its line and column.
+- **A URL and a host of the ACME client and of the blocklist fetch show through `shown`**: a
+  refused URL, a redirect, the host of a failed connection and the directory in the lines of the
+  task. A relative redirect shows the host it stays on. A refused encoding names no word of the
+  publisher.
+- **A failed TLS handshake names a category** in the crate's own words, such as `the certificate
+  does not name the host`, and no part of the certificate.
+- **The `Debug` of a refusal shows no more than its `Display`.** `ForwarderError` keeps what it
+  refused in `tadoru_core::Withheld`, and `OtherNames` of the ACME store holds no names.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |

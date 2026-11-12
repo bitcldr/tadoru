@@ -243,7 +243,7 @@ fn a_name_whose_last_label_is_digits_is_refused() {
     );
     assert_eq!(
         refused("tls://resolver.123", None),
-        ClientTargetError::Entry(ForwarderError::BadName("resolver.123".to_owned()))
+        ClientTargetError::Entry(ForwarderError::BadName("resolver.123".into()))
     );
     // The control: one letter in the last label makes it a name.
     assert_eq!(parts(&read("resolver.12a", None)).4, Some("resolver.12a"));
@@ -296,15 +296,15 @@ fn every_other_refusal_names_its_rule() {
         ),
         (
             "dns.google:x",
-            ClientTargetError::Entry(ForwarderError::BadPort("dns.google:x".to_owned())),
+            ClientTargetError::Entry(ForwarderError::BadPort("dns.google:x".into())),
         ),
         (
             "dns.google:65536",
-            ClientTargetError::Entry(ForwarderError::BadPort("dns.google:65536".to_owned())),
+            ClientTargetError::Entry(ForwarderError::BadPort("dns.google:65536".into())),
         ),
         (
             "udp://dns.google",
-            ClientTargetError::Entry(ForwarderError::BadScheme("udp".to_owned())),
+            ClientTargetError::Entry(ForwarderError::BadScheme("udp".into())),
         ),
         (
             "tls://192.0.2.1",
@@ -822,38 +822,38 @@ fn a_path_with_parentheses_is_a_path_and_a_list_written_wrong_is_refused() {
         // A list after a space that holds no address.
         (
             "https://dns.example/q (v1)",
-            ForwarderError::BadAddress("v1".to_owned()),
+            ForwarderError::BadAddress("v1".into()),
         ),
         // A list that names an address and something else.
         (
             "https://dns.example/q(192.0.2.1,v1)",
-            ForwarderError::BadAddress("v1".to_owned()),
+            ForwarderError::BadAddress("v1".into()),
         ),
         (
             "https://dns.example/q(192.0.2.1:853)",
-            ForwarderError::BadAddress("192.0.2.1:853".to_owned()),
+            ForwarderError::BadAddress("192.0.2.1:853".into()),
         ),
         // The same lists with a space or a tab after them (review CT-C2-001).
         (
             "https://dns.example/q(v1,192.0.2.1) ",
-            ForwarderError::BadAddress("v1".to_owned()),
+            ForwarderError::BadAddress("v1".into()),
         ),
         (
             "https://dns.example/q(192.0.2.1:853) ",
-            ForwarderError::BadAddress("192.0.2.1:853".to_owned()),
+            ForwarderError::BadAddress("192.0.2.1:853".into()),
         ),
         (
             "https://dns.example/q(192.0.2.1,v1)\t",
-            ForwarderError::BadAddress("v1".to_owned()),
+            ForwarderError::BadAddress("v1".into()),
         ),
         (
             "https://dns.example/q(192.0.2.1:853)\t",
-            ForwarderError::BadAddress("192.0.2.1:853".to_owned()),
+            ForwarderError::BadAddress("192.0.2.1:853".into()),
         ),
         // A transport with no path, where the parenthesis lands in the name.
         (
             "tls://dns.example(v1)",
-            ForwarderError::BadAddress("v1".to_owned()),
+            ForwarderError::BadAddress("v1".into()),
         ),
         // The wildcard in a list.
         (

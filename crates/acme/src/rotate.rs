@@ -37,7 +37,8 @@ pub enum RotateError {
     NoAccount { directory: String },
     #[error("the authority could not be reached: {0}")]
     Client(#[from] ClientError),
-    #[error("the {} step failed with {}: {}", .0.step, .0.kind, .0.detail)]
+    /// The step and a category, never the text of the authority (task 8s, kind K4).
+    #[error("{0}")]
     Problem(Problem),
     #[error(
         "the authority answered {status} to the key change, so it may hold either key. The new \
@@ -198,7 +199,7 @@ async fn find_account(
             .ok_or_else(|| RotateError::Answer(String::from("an account with no Location")));
     }
     let problem = problem_of("account", &answer);
-    if problem.kind == ACCOUNT_DOES_NOT_EXIST {
+    if problem.is(ACCOUNT_DOES_NOT_EXIST) {
         return Ok(None);
     }
     Err(RotateError::Problem(problem))
@@ -226,7 +227,7 @@ async fn post(
             })
             .await?;
         let bad_nonce =
-            !(200..300).contains(&answer.status) && problem_of("nonce", &answer).kind == BAD_NONCE;
+            !(200..300).contains(&answer.status) && problem_of("nonce", &answer).is(BAD_NONCE);
         match (bad_nonce, answer.nonce.clone()) {
             (true, Some(next)) if retries < BAD_NONCE_RETRIES => {
                 retries += 1;
@@ -394,7 +395,7 @@ mod tests {
         let Err(RotateError::Problem(problem)) = refused else {
             panic!("the refusal was lost: {refused:?}");
         };
-        assert_eq!(problem.kind, "urn:ietf:params:acme:error:malformed");
+        assert_eq!(problem.kind(), Some("urn:ietf:params:acme:error:malformed"));
         assert_eq!(store.account(&directory).unwrap().unwrap().key, old_pkcs8);
         assert_eq!(store.next_account_key(&directory).unwrap(), None);
     }

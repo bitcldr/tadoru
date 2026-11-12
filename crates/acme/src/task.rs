@@ -442,7 +442,11 @@ impl Task {
                 state.failures = 0;
                 state.retry_at = None;
                 state.served_at = Some(now);
-                tracing::info!(%serial, %directory, "an ACME certificate serves");
+                tracing::info!(
+                    %serial,
+                    directory = %config::url::shown(&directory),
+                    "an ACME certificate serves"
+                );
                 (self.report)(Event::Issued);
                 // The directory that served last stays, so an operator can go back to it.
                 let previous = current.map(|current| current.serial.as_str());
@@ -470,7 +474,13 @@ impl Task {
                 }
                 let at = now.saturating_add(secs(wait));
                 state.retry_at = Some(at);
-                tracing::warn!(%error, %directory, retry_in = wait.as_secs(), "an ACME order failed");
+                // The directory by its scheme and its host alone (decision 478).
+                tracing::warn!(
+                    %error,
+                    directory = %config::url::shown(&directory),
+                    retry_in = wait.as_secs(),
+                    "an ACME order failed"
+                );
                 // A plan that changed while the order ran, such as another challenge, keeps the
                 // generation. Its problem belongs to the old plan, so the health report does not
                 // get it, and the next turn starts the new plan.
@@ -483,7 +493,7 @@ impl Task {
                         problem: error.to_string(),
                         rate_limited: matches!(
                             &error,
-                            RunError::Problem(problem) if problem.kind == Problem::RATE_LIMITED
+                            RunError::Problem(problem) if problem.is(Problem::RATE_LIMITED)
                         ),
                     });
                 }
@@ -522,7 +532,11 @@ impl Task {
                 ask_again: now.saturating_add(secs(MAX_ASK)),
             },
             Err(error) => {
-                tracing::warn!(%error, %directory, "the ACME renewal information could not be read");
+                tracing::warn!(
+                    %error,
+                    directory = %config::url::shown(directory),
+                    "the ACME renewal information could not be read"
+                );
                 // A window the authority gave before stays, so a failed request does not lose
                 // an early renewal that the authority asked for.
                 Renewal {
@@ -620,7 +634,15 @@ fn json_of(status: u16, body: &[u8], what: &str) -> Result<serde_json::Value, St
     if status != 200 {
         return Err(format!("{what} answered {status}"));
     }
-    serde_json::from_slice(body).map_err(|error| format!("{what} is not JSON: {error}"))
+    // The place of the error alone: the message of `serde_json` can quote a value of the
+    // authority (task 8s, review LS2-003).
+    serde_json::from_slice(body).map_err(|error| {
+        format!(
+            "{what} is not JSON, at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    })
 }
 
 /// The wait after the `failures`-th failed order in a row: 1 hour, doubled after each failure, up
@@ -631,7 +653,7 @@ pub fn backoff(failures: u32, error: &RunError) -> Duration {
         .saturating_mul(2u32.saturating_pow(failures.saturating_sub(1)))
         .min(MAX_BACKOFF);
     match error {
-        RunError::Problem(problem) if problem.kind == Problem::RATE_LIMITED => problem
+        RunError::Problem(problem) if problem.is(Problem::RATE_LIMITED) => problem
             .retry_after
             .map_or(doubled, |wait| wait.max(doubled).min(MAX_RATE_LIMIT)),
         _ => doubled,
@@ -732,7 +754,9 @@ mod tests {
     use super::*;
     use crate::order::ChallengeKind;
     use crate::store::OrderRecord;
-    use crate::testing::{Authority, Fixture, answers, canned, decode, fixture, hook, plan};
+    use crate::testing::{
+        Authority, Canned, Fixture, answers, canned, decode, fixture, hook, plan,
+    };
     use config::command::acme::AcmeOutcome;
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -986,12 +1010,11 @@ mod tests {
             [1, 2, 4, 16, 24, 24]
         );
         let limited = |retry_after| {
-            RunError::Problem(Problem {
-                step: "newOrder",
-                kind: Problem::RATE_LIMITED.to_owned(),
-                detail: String::new(),
+            RunError::Problem(Problem::of_kind(
+                "newOrder",
+                Problem::RATE_LIMITED,
                 retry_after,
-            })
+            ))
         };
         assert_eq!(
             backoff(1, &limited(Some(Duration::from_secs(3 * 86_400)))),
@@ -1075,6 +1098,54 @@ mod tests {
         let wake = task.turn(&mut State::default()).await;
         assert_eq!(wake, now + 3600);
         assert!(authority.seen().is_empty(), "{:?}", authority.seen());
+    }
+
+    /// A directory or renewal information that is not JSON is logged by its line and column
+    /// through the real warning, in the text form and the JSON form, and no text of the answer
+    /// shows (review LS2-003). The line is there, so the capture reads it. Break: the message of
+    /// the parser kept.
+    #[tokio::test(flavor = "current_thread")]
+    async fn renewal_information_that_is_not_json_is_logged_by_its_place() {
+        for json in [false, true] {
+            for (at, said) in [
+                (0, "the directory is not JSON, at line 1 column"),
+                (1, "the renewal information is not JSON, at line 1 column"),
+            ] {
+                let authority = Authority::start(Vec::new()).await;
+                let dir = tempfile::tempdir().unwrap();
+                let now = JANUARY + 14 * DAY;
+                let wall = Arc::new(AtomicI64::new(now));
+                let (task, _fixture) = task(&authority, dir.path(), &wall);
+                serve_certificate(&task.store, &authority.url("/dir"));
+                let mut index = canned(
+                    200,
+                    json!({ "renewalInfo": authority.url("/renewal-info/") }),
+                );
+                index.headers.clear();
+                let broken = Canned {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: b"{\"hunter2\": hunter2-value}".to_vec(),
+                };
+                *authority.answers.lock().unwrap() = match at {
+                    0 => vec![broken],
+                    _ => vec![index, broken],
+                };
+                let (guard, log) = crate::testing::captured_as(json);
+                task.turn(&mut State::default()).await;
+                drop(guard);
+                let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+                assert!(
+                    log.contains("the ACME renewal information could not be read"),
+                    "{json}: {log}"
+                );
+                assert!(log.contains(said), "{json}: {log}");
+                assert!(!log.contains("hunter2"), "{json}: {log}");
+                // The message of the parser, which reads "expected value at ..." here, is not in
+                // the line, though this parser quotes no input (review LS2-003).
+                assert!(!log.contains("expected"), "{json}: {log}");
+            }
+        }
     }
 
     /// A renewal window that ended renews now. The task asks for the window, writes it, picks a
@@ -1259,6 +1330,134 @@ mod tests {
         );
         assert_eq!(events[1..], vec![Event::NextAttempt(Some(now + 3600)); 3]);
         assert_eq!(authority.seen().len(), sent, "the wait sent a request");
+    }
+
+    /// An order that the authority refuses is logged by its step and a category, in the text form
+    /// and the JSON form, and so is the problem of the health report. Each answer holds a detail
+    /// with a URL of its own and a user and a password, which never shows (task 8s, kind K4). A
+    /// known type shows by its name. A type that no list names, the type of this client sent by
+    /// the authority, a status that the authority names as a type, and a document with no type all
+    /// read as a problem that this server does not know, at the account, the challenge, the
+    /// authorization and the finalize (reviews LS2-001, LS2-002). An answer with no document shows
+    /// its own status. The line is there, so the capture reads it. Breaks: the detail in the text
+    /// of a problem; a type of this client that the authority sends read as one; a status read
+    /// from the type.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_refusal_of_the_authority_is_logged_by_its_category() {
+        const DETAIL: &str = "hunter2-detail at https://user:hunter2@ca.test/x";
+        let refused = |kind: &'static str| -> Box<dyn Fn() -> Canned> {
+            Box::new(move || {
+                canned(403, json!({ "type": kind, "detail": DETAIL }))
+                    .with("content-type", "application/problem+json")
+            })
+        };
+        let at_account = |answer: Box<dyn Fn() -> Canned>| {
+            move |authority: &Authority| {
+                let mut answers = answers(authority, "http-01");
+                answers.truncate(2);
+                answers.push(answer());
+                answers
+            }
+        };
+        let replaced = |at: usize, body: Value| {
+            move |authority: &Authority| {
+                let mut answers = answers(authority, "http-01");
+                answers[at] = canned(200, body.clone());
+                answers
+            }
+        };
+        let unknown = "a problem that this server does not know";
+        /// The answers of the authority for one case.
+        type Answered = Box<dyn Fn(&Authority) -> Vec<Canned>>;
+        let cases: Vec<(Answered, String)> = vec![
+            (
+                Box::new(at_account(refused(
+                    "urn:ietf:params:acme:error:unauthorized",
+                ))),
+                String::from(
+                    "the account step failed with the problem unauthorized of the authority",
+                ),
+            ),
+            (
+                Box::new(at_account(refused("urn:hunter2:kind"))),
+                format!("the account step failed with {unknown}"),
+            ),
+            (
+                Box::new(at_account(refused("tadoru:acme:client"))),
+                format!("the account step failed with {unknown}"),
+            ),
+            (
+                Box::new(at_account(refused("http:12345678901234567890"))),
+                format!("the account step failed with {unknown}"),
+            ),
+            (
+                Box::new(at_account(refused("http:200"))),
+                format!("the account step failed with {unknown}"),
+            ),
+            (
+                Box::new(at_account(Box::new(|| Canned {
+                    status: 403,
+                    headers: Vec::new(),
+                    body: format!("not a document: {DETAIL}").into_bytes(),
+                }))),
+                String::from("the account step failed with HTTP 403 and no problem document"),
+            ),
+            (
+                Box::new(replaced(
+                    5,
+                    json!({ "status": "invalid", "error": { "detail": DETAIL } }),
+                )),
+                format!("the challenge step failed with {unknown}"),
+            ),
+            (
+                Box::new(replaced(
+                    6,
+                    json!({
+                        "status": "invalid",
+                        "identifier": { "type": "dns", "value": "dns.example.net" },
+                        "challenges": [{
+                            "type": "http-01",
+                            "url": "https://ca.test/chall/1",
+                            "token": "tok_1",
+                            "error": { "detail": DETAIL },
+                        }],
+                    }),
+                )),
+                format!("the authorization step failed with {unknown}"),
+            ),
+            (
+                Box::new(replaced(
+                    8,
+                    json!({ "status": "invalid", "error": { "detail": DETAIL } }),
+                )),
+                format!("the finalize step failed with {unknown}"),
+            ),
+        ];
+        for json in [false, true] {
+            for (answered, said) in &cases {
+                let authority = Authority::start(Vec::new()).await;
+                let dir = tempfile::tempdir().unwrap();
+                let wall = Arc::new(AtomicI64::new(JANUARY + DAY));
+                let (task, fixture) = task(&authority, dir.path(), &wall);
+                *authority.answers.lock().unwrap() = answered(&authority);
+                let (guard, log) = crate::testing::captured_as(json);
+                task.turn(&mut State::default()).await;
+                drop(guard);
+                let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+                assert!(log.contains("an ACME order failed"), "{json}: {log}");
+                assert!(log.contains(said.as_str()), "{json}: {said}: {log}");
+                assert!(!log.contains("hunter2"), "{json}: {log}");
+                let events = fixture.events.lock().unwrap().clone();
+                assert!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        Event::Failed { problem, .. }
+                            if problem.contains(said.as_str()) && !problem.contains("hunter2")
+                    )),
+                    "{said}: {events:?}"
+                );
+            }
+        }
     }
 
     /// A wall clock earlier than the floor holds the task: it sends nothing and looks again in a

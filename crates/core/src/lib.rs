@@ -57,7 +57,7 @@ pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
 pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
     Addresses, EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName,
-    ListedAddresses, PeerName, UrlPath,
+    ListedAddresses, PeerName, UrlPath, Withheld,
 };
 pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};

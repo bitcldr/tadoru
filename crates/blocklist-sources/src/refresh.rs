@@ -2659,6 +2659,84 @@ mod tests {
             .expect("the list file of the revision reads")
     }
 
+    /// A source whose publisher answers with outside text cannot be reached, and the line that
+    /// says so shows a URL by its scheme and its host alone and names no word of the publisher, in
+    /// the text form and the JSON form (decision 478, task 8s). Each case has its own sentinels: a
+    /// redirect to `ftp` with a user, a password, a path and a query; a redirect to `https` with
+    /// a user and a password; an encoding of its own name; and a loop of redirects to a path and a
+    /// query. The line is there, so the capture reads it. Breaks: the URL of the redirect quoted
+    /// whole; the word of the encoding quoted.
+    #[tokio::test]
+    async fn a_publisher_that_cannot_be_followed_is_logged_with_no_text_of_it() {
+        use crate::fetch::tests::{Canned, Origin};
+        let looped = || {
+            (0..crate::fetch::MAX_REDIRECTS + 2)
+                .map(|_| Canned::status(302).with("location", "/hunter2-f?t=hunter2-g"))
+                .collect::<Vec<_>>()
+        };
+        let cases: Vec<(Vec<Canned>, &str)> = vec![
+            (
+                vec![Canned::status(302).with(
+                    "location",
+                    "ftp://user:hunter2-a@example.test/hunter2-b?t=hunter2-c",
+                )],
+                "ftp://example.test is not https",
+            ),
+            (
+                vec![Canned::status(302).with("location", "https://user:hunter2-d@example.test/x")],
+                "https://example.test carries a user or a password",
+            ),
+            (
+                vec![Canned::ok(b"ads.example\n").with("content-encoding", "hunter2-e")],
+                "an encoding other than gzip",
+            ),
+            (looped(), "and the last one named https://localhost:"),
+        ];
+        for (answers, said) in cases {
+            let origin = Origin::start(answers).await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("config");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("blocking.toml"),
+                format!("[[source]]\nid = \"ours\"\nurl = {:?}\n", origin.url("/l")),
+            )
+            .unwrap();
+            let decided = |at: std::path::PathBuf| config::Decided {
+                path: at,
+                source: config::Source::Flag,
+            };
+            let roots = Roots {
+                config: decided(root.clone()),
+                state: decided(dir.path().join("state")),
+                runtime: decided(dir.path().join("run")),
+            };
+            let blocking = config::blocking::Blocking::read(&root.join("blocking.toml"))
+                .expect("a checked file");
+            let source = blocking.sources().first().expect("the source").clone();
+            let manager = adopted(&roots);
+            let fetcher = origin.fetcher();
+            let (outcome, _) = pass_now(
+                &manager,
+                Some(&fetcher),
+                &source,
+                None,
+                gate::Limits::published(),
+            )
+            .await;
+            let Outcome::Unreachable(why) = &outcome else {
+                panic!("{said}: {outcome:?}");
+            };
+            assert!(why.contains(said), "{why}");
+            for json in [false, true] {
+                let logged = crate::store::tests::logged_as(json, || say(&source, &outcome));
+                assert!(logged.contains("could not be reached"), "{json}: {logged}");
+                assert!(logged.contains(said), "{json}: {logged}");
+                assert!(!logged.contains("hunter2"), "{json}: {logged}");
+            }
+        }
+    }
+
     /// A body far short of the count its own header declares is refused, with both numbers.
     ///
     /// The sampled fixture is that shape already: a published header over a sample of the body
