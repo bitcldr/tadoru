@@ -798,14 +798,26 @@ impl ConfigManager {
                 )));
             }
             Ok(Some(true)) => {
-                return store(Refusal {
-                    rule: "zone-listed",
-                    status: 409,
-                    detail: format!(
+                // A zone with no journal at all takes no checkpoint, as after a restore onto a new
+                // machine, so its way out is the remake (decision 538, review MJ-A-001).
+                let missing = std::fs::symlink_metadata(self.journal_path(id))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                let detail = match missing {
+                    true => format!(
+                        "zone {id} has no journal, and nothing says which updates its files hold. \
+                         Stop the server, run tadoru zone journal remake {id}, then tadoru zone \
+                         journal settle-freeze {id} --not-frozen, and start the server"
+                    ),
+                    false => format!(
                         "nothing says which updates the files of zone {id} hold. Run tadoru zone \
                          checkpoint {id}, and where its journal is not whole, tadoru zone journal \
                          remake {id} first"
                     ),
+                };
+                return store(Refusal {
+                    rule: "zone-listed",
+                    status: 409,
+                    detail,
                     line: None,
                 });
             }
