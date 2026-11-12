@@ -2158,6 +2158,17 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
         ));
     }
 
+    // The file of the zone clock, under each of its names and below them: `aging.clock`, its `.new`
+    // and its `.damaged` copy. It belongs to the node, no backup writes it, and a restore keeps it
+    // (`05-storage-layout.md`). A planted entry could end a hold of the resume, or replace the copy
+    // that a person keeps (decision 517, review ZC2-A-008). Compared case-blind, as the locks are.
+    if first.starts_with(ZONE_CLOCK_FILE) {
+        return Err(refused(
+            "is the file of the zone clock of the node, which no archive holds and a restore \
+             keeps",
+        ));
+    }
+
     // The times of records, under each name of the store, its side files and the names that a
     // start moves it to: they are this node's, no backup writes them, and a restore deletes them
     // (ADR-307 point 8). A planted entry would put rows of another installation in place, as times
@@ -2192,6 +2203,10 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     }
     Ok(())
 }
+
+/// The name of the file of the zone clock in the state root, `config::zone_clock::FILE`. `state`
+/// cannot depend on `config`, so a test of `config` holds the two names equal.
+pub const ZONE_CLOCK_FILE: &str = "aging.clock";
 
 /// Why an archive that holds a name of the times of records is refused, after the name.
 const RECORD_TIMES_REFUSAL: &str = "is the store of the times of records of a node, which no \
@@ -3422,6 +3437,64 @@ mod tests {
         }
         staged_with("witness-copy/serials.sqlite").unwrap();
         assert_eq!(std::fs::read(&witness).unwrap(), before);
+    }
+
+    /// No archive unpacks the file of the zone clock, at any of its names or spellings, so a
+    /// restore never puts a file in its place (decision 517). The control: a backup of a node
+    /// whose state root holds the file carries none of it, and its archive stages, and the file
+    /// of the node keeps its octets.
+    #[test]
+    fn no_archive_unpacks_the_file_of_the_zone_clock() {
+        let (dir, what) = a_server();
+        let clock = what.state_root.join(ZONE_CLOCK_FILE);
+        std::fs::write(&clock, "version = 1\n").unwrap();
+        std::fs::write(what.state_root.join("aging.clock.damaged"), "kept\n").unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let backed = write(&what, &archive).unwrap();
+        assert!(
+            backed
+                .manifest
+                .entries
+                .iter()
+                .all(|entry| !entry.path.to_string_lossy().contains("aging")),
+            "a backup carries no file of the zone clock"
+        );
+        stage(&archive, "0.1.0", what.passphrase.as_ref()).unwrap();
+        let control = PathBuf::from(crate::control::FILE);
+        let carried = backed
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == control)
+            .unwrap()
+            .clone();
+        let staged_with = |name: &str| {
+            let mut manifest = backed.manifest.clone();
+            let mut planted = carried.clone();
+            planted.path = PathBuf::from(name);
+            manifest.entries.push(planted);
+            let crafted = dir.path().join("crafted.tar.gz");
+            let added = [(inside(Path::new(name)), inside(&control))];
+            rewrite(&archive, &crafted, &manifest, &added);
+            stage(&crafted, "0.1.0", what.passphrase.as_ref())
+        };
+        for name in [
+            "aging.clock",
+            "AGING.CLOCK",
+            "Aging.Clock",
+            "aging.clock.new",
+            "aging.clock.damaged",
+            "Aging.Clock.Damaged",
+            "aging.clock.damaged/x",
+            "aging.clocks",
+        ] {
+            let error = staged_with(name).expect_err("the file of the zone clock");
+            assert!(
+                error.to_string().contains("file of the zone clock"),
+                "{name}: {error}"
+            );
+        }
+        assert_eq!(std::fs::read(&clock).unwrap(), b"version = 1\n");
     }
 
     /// The checks of a path compare one identity, folded to lowercase, since a volume that ignores

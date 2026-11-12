@@ -1,6 +1,7 @@
 //! The file of the zone clock, `STATE_ROOT/aging.clock`, at version 1 (ADR-156 point 10).
 //!
-//! It holds the last time of the clock, the running mark and the hold. The server writes it whole:
+//! It holds the time of the file, the running mark and the hold. The time is the start of an open
+//! outage of expiry, and otherwise the last time of the clock (ADR-355). The server writes it whole:
 //! `aging.clock.new`, a sync, a rename over the file and a sync of the directory. The name of the
 //! `.new` is fixed, because a start reads one that it finds as a crash during a write. The graces of
 //! aging add their fields as version 2 (task A6a of `10-dynamic-updates-later.md`).
@@ -20,6 +21,10 @@ pub const FILE: &str = "aging.clock";
 
 /// The name of a write that has not reached its rename yet.
 pub const NEW: &str = "aging.clock.new";
+
+/// The name of a file that did not read, which the resume keeps for a person. One copy: a later
+/// one replaces it.
+pub const DAMAGED: &str = "aging.clock.damaged";
 
 /// The one version that this build reads and writes.
 const VERSION: i64 = 1;
@@ -336,13 +341,62 @@ fn stage(new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     hook::after(WriteStep::Sync, new)
 }
 
-/// The four steps of a write, for the hooks of the tests.
+/// Move a file that did not read to `aging.clock.damaged`, replacing an older copy, and sync the
+/// directory. A file that is already gone has nothing to move, so the sync and the write go on
+/// (review ZC2-A-001). A failure of the rename moves nothing, and names the copy where the copy is
+/// in the way. A failure of the sync comes after the rename: the file is then aside, and a power
+/// loss can bring it back.
+pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
+    let path = state_root.join(FILE);
+    let damaged = state_root.join(DAMAGED);
+    hook::io(WriteStep::Aside)
+        .and_then(|()| std::fs::rename(&path, &damaged))
+        .or_else(|error| match error.kind() {
+            ErrorKind::NotFound if std::fs::symlink_metadata(&path).is_err() => Ok(()),
+            _ => Err(error),
+        })
+        .map_err(|error| {
+            let in_the_way = std::fs::symlink_metadata(&damaged).is_ok_and(|meta| meta.is_dir());
+            let named = match in_the_way {
+                true => &damaged,
+                false => &path,
+            };
+            Aside::Unmoved(ConfigError::unwritable(named, &error))
+        })?;
+    hook::after(WriteStep::Aside, &path).map_err(Aside::Unsynced)?;
+    hook::io(WriteStep::AsideSync)
+        .and_then(|()| File::open(state_root)?.sync_all())
+        .map_err(|error| {
+            let why = format!(
+                "aging.clock is moved to aging.clock.damaged, and the directory could not be \
+                 synced, so a power loss can bring it back: {error}"
+            );
+            Aside::Unsynced(ConfigError::unwritable(
+                state_root,
+                &std::io::Error::new(error.kind(), why),
+            ))
+        })?;
+    hook::after(WriteStep::AsideSync, state_root).map_err(Aside::Unsynced)
+}
+
+/// Why a move aside failed.
+#[derive(Debug)]
+pub(super) enum Aside {
+    /// The rename failed, and the file is where it was.
+    Unmoved(ConfigError),
+    /// The file is aside, and the sync of the directory failed.
+    Unsynced(ConfigError),
+}
+
+/// The steps of a write, and of the move aside, for the hooks of the tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteStep {
     Write,
     Sync,
     Rename,
     SyncDirectory,
+    Aside,
+    AsideSync,
 }
 
 /// A whole second inside the range of the file, rounded down.
