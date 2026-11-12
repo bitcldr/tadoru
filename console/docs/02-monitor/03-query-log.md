@@ -193,7 +193,7 @@ rule of ADR-019.
   the page above it, with the same filters, sort and size. Each read sends the `from` of the range
   at the time of the read.
 - The walk is the list of the cursors of the older pages, from the page under the newest one to the
-  page that shows (`Walk` in `features/query-log/paging.ts`). The newest page has no cursor, so on
+  page that shows (`Walk` in `lib/page-walk.ts`). The newest page has no cursor, so on
   the newest page the walk is empty (`NEWEST`). "Older" adds the `before` of the page that shows
   (`olderWalk`). "Newer" takes the last cursor off (`newerWalk`). "Back to newest" empties it. The
   walk is in the state of the panel, not in the address. A reload opens the newest page, and so do a
@@ -212,8 +212,9 @@ rule of ADR-019.
   `before`, the count of dropped rows, and the count of new rows. `pageParts(page, newest)` gives
   what the page shows: `rows`, or for a page with no row `empty`, `next` or `end`.
 
-The pager sits under the table, in a `<nav>` with the label "Pages of queries". It follows the
-pager of the records of a zone (`docs/06-serve/01-zones.md`).
+The pager sits under the table, in a `<nav>` with the label "Pages of queries". It is `Pager` of
+`components/tables/pager.tsx`, and it follows the pager of the records of a zone
+(`docs/06-serve/01-zones.md`).
 
 - At the left, "Rows per page" with 50, 100 and 250, in the native select of the records of a zone.
   A new size puts `?size=` in the address, with `resetScroll: false`, and opens the newest page.
@@ -549,12 +550,12 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.fresh.sortedMore`          | More than {{size}} new queries. Sort again               |
 | `queries.pages.label`               | Pages of queries                                         |
 | `queries.pages.size`                | Rows per page                                            |
-| `queries.pages.newer`               | Newer                                                    |
-| `queries.pages.older`               | Older                                                    |
-| `queries.pages.newest`              | Back to newest                                           |
-| `queries.pages.previous`            | Previous                                                 |
-| `queries.pages.next`                | Next                                                     |
-| `queries.pages.first`               | Back to the first page                                   |
+| `pages.newer`                       | Newer                                                    |
+| `pages.older`                       | Older                                                    |
+| `pages.newest`                      | Back to newest                                           |
+| `pages.previous`                    | Previous                                                 |
+| `pages.next`                        | Next                                                     |
+| `pages.first`                       | Back to the first page                                   |
 | `queries.pages.empty`               | No queries on this page. Try the next page.              |
 | `queries.pages.end`                 | No more queries in this time range.                      |
 | `queries.sorted.time.desc`          | Sorted by time, newest first.                            |
@@ -734,7 +735,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
   numbers, and a row that a privacy setting cleared.
 - `tests/features/query-log/paging.test.ts`: `pageRead` of the newest page sends no `to` and no
   cursor, and an older page sends its `before` with the size, the range, the device and the sort.
-  `olderWalk`, `newerWalk` and `afterProblem`, with a refused cursor and with another problem.
+  `afterProblem`, with a refused cursor and with another problem. `tests/lib/page-walk.test.ts`
+  holds `olderWalk` and `newerWalk`.
 - `tests/features/query-log/log.test.ts`: `firstLog` and `pageParts` on the newest page, a page
   that carries `before` with no row, and the last page. `pollPlan` at the top of the newest page,
   further down, on an older page, under a sort, and after a full count. `applyCount` with a count

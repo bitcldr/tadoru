@@ -272,9 +272,9 @@ will use, so a wrong guess changes one line.
 ## The query log
 
 The console shows the query log one page at a time, on the cursors `before` and `after` of
-`GET /api/queries` (ADR-053). The pure functions of `features/query-log/paging.ts` and
-`features/query-log/log.ts` hold the walk of the pages and the rule of the poll. The page only
-sends the reads. The table keeps only the
+`GET /api/queries` (ADR-053). `lib/page-walk.ts` holds the walk of the pages. The pure functions
+of `features/query-log/paging.ts` and `features/query-log/log.ts` hold the reads, the refused
+cursor and the rule of the poll. The page only sends the reads. The table keeps only the
 visible rows in the DOM, with TanStack Virtual and the spacer sizes of `lib/virtual.ts`.
 
 ## Charts

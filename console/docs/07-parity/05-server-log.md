@@ -399,7 +399,7 @@ and `feedback.tryAgain`. The manual names each control by these words.
 
 ## Tasks
 
-- [ ] 1. Move the walk and the pager of the query log to the core (ADR-048.3). `Walk`, `NEWEST`,
+- [x] 1. Move the walk and the pager of the query log to the core (ADR-048.3). `Walk`, `NEWEST`,
       `olderWalk` and `newerWalk` go to `lib/page-walk.ts`. `Pager` goes to
       `components/tables/pager.tsx`. It takes the label of its `<nav>`, the label of its select
       and its sizes. Six keys of `queries.pages.*` become `pages.*`, with the same words: `newest`,

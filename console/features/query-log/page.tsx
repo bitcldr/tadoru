@@ -8,26 +8,28 @@ import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
 import { Filters } from "@/features/query-log/filters"
-import { Pager } from "@/features/query-log/pager"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
 import { NavLink } from "@/components/nav/link"
+import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/address-form"
+import { NEWEST, newerWalk, olderWalk, type Walk } from "@/lib/page-walk"
 import {
   type LogFilters,
   logHref,
   type LogSort,
   newestFirst,
   nextSort,
+  PAGE_SIZES,
   type PageSize,
   parseFilters,
 } from "@/lib/polling/log-filters"
 import { type LogPage, pageParts } from "@/features/query-log/log"
-import { afterProblem, NEWEST, newerWalk, olderWalk, type Walk } from "@/features/query-log/paging"
+import { afterProblem } from "@/features/query-log/paging"
 import { leaveNewest, newestOf, pageQuery, pollLog, readNewest, restartLog } from "@/features/query-log/reads"
 
 // The query log: the title with Clear, the time range, one row with the
@@ -234,6 +236,8 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
       </div>
       {pager ? (
         <Pager
+          words={{ label: t("queries.pages.label"), size: t("queries.pages.size") }}
+          sizes={PAGE_SIZES}
           size={filters.size}
           {...sizing}
           byTime={byTime}

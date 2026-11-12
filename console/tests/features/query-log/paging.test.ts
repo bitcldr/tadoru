@@ -1,9 +1,11 @@
-// The read of each page and the walk of the pages (ADR-053).
+// The read of each page of the query log, and what a refused cursor does to
+// the walk (ADR-053). tests/lib/page-walk.test.ts holds the walk itself.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { afterProblem, NEWEST, newerWalk, olderWalk, pageRead } from "../../../features/query-log/paging.ts"
+import { afterProblem, pageRead } from "../../../features/query-log/paging.ts"
 import { BAD_CURSOR_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
+import { NEWEST } from "../../../lib/page-walk.ts"
 import type { LogFilters } from "../../../lib/polling/log-filters.ts"
 
 const NOW = 1_760_000_000_000
@@ -43,20 +45,6 @@ test("a sort sends its sort and order on each page, and newest first sends neith
   assert.deepEqual(pageRead(slowest, "v1.2", NOW), { limit: 100, sort: "duration", order: "desc", before: "v1.2" })
   const oldest = filters({ range: "all", sort: "time", order: "asc" })
   assert.deepEqual(pageRead(oldest, null, NOW), { limit: 100, sort: "time", order: "asc" })
-})
-
-test("Older goes on with the before of the page that shows, and stops on the last page", () => {
-  const one = olderWalk(NEWEST, "a")
-  assert.deepEqual(one, ["a"])
-  assert.deepEqual(olderWalk(["a"], "b"), ["a", "b"])
-  assert.equal(olderWalk(["a"], null), null)
-  assert.equal(olderWalk(NEWEST, null), null)
-})
-
-test("Newer takes the last page off, and stops on the newest page", () => {
-  assert.deepEqual(newerWalk(["a", "b"]), ["a"])
-  assert.deepEqual(newerWalk(["a"]), NEWEST)
-  assert.equal(newerWalk(NEWEST), null)
 })
 
 test("a refused cursor shows the newest page and restarts the log, and any other problem keeps the walk", () => {
