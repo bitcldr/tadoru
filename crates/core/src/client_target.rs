@@ -395,7 +395,7 @@ fn named_plain(
         Some(Transport::Https) => return Err(ClientTargetError::HttpsWithoutUrl),
     };
     let (name, port) =
-        forwarder::split_port(text).ok_or_else(|| ForwarderError::BadPort(text.to_owned()))?;
+        forwarder::split_port(text).ok_or_else(|| ForwarderError::BadPort(text.into()))?;
     // A name in brackets is an IPv6 address or nothing. Text that `Forwarder::parse` did not read
     // as an address is no address, so it is refused too.
     let Some(PeerName::Host(name)) = PeerName::parse(name).filter(|_| !text.starts_with('['))

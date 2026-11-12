@@ -308,9 +308,15 @@ impl Fetcher {
                 Answer::Done(fetched) => return Ok(fetched),
                 Answer::Elsewhere(next) => {
                     if hop == MAX_REDIRECTS {
+                        // The location as the next hop would read it, by its scheme and its
+                        // host alone, so a relative one names the host it stays on.
+                        let named = address.beside(&next).map_or_else(
+                            |_| config::url::shown(&next),
+                            |url| config::url::shown(&url),
+                        );
                         return Err(Problem::Unreachable(format!(
                             "the fetch was redirected more than {MAX_REDIRECTS} times, \
-                             and the last one named {next}"
+                             and the last one named {named}"
                         )));
                     }
                     url = address.beside(&next)?;
@@ -336,13 +342,13 @@ impl Fetcher {
             tokio::net::lookup_host((address.host.as_str(), address.port))
                 .await
                 .map_err(|error| {
-                    Problem::Unreachable(format!("{} did not resolve: {error}", address.host))
+                    Problem::Unreachable(format!("{} did not resolve: {error}", address.shown()))
                 })?
                 .collect();
         if found.is_empty() {
             return Err(Problem::Unreachable(format!(
                 "{} resolved to no address",
-                address.host
+                address.shown()
             )));
         }
 
@@ -365,7 +371,7 @@ impl Fetcher {
                         "the fetch was redirected to {}, which is {}, and a redirect leaves \
                          this network or it ends: a publisher choosing where this server \
                          connects is a scan of the house with the answers thrown away",
-                        address.host,
+                        address.shown(),
                         named.map(|at| at.to_string()).unwrap_or_default()
                     )));
                 }
@@ -381,7 +387,7 @@ impl Fetcher {
             }
         }
         Err(Problem::Unreachable(refused.unwrap_or_else(|| {
-            format!("{} did not accept a connection", address.host)
+            format!("{} did not accept a connection", address.shown())
         })))
     }
 
@@ -401,13 +407,14 @@ impl Fetcher {
         let name = ServerName::try_from(address.host.clone()).map_err(|error| {
             Problem::Unreachable(format!(
                 "{} is not a name TLS can verify: {error}",
-                address.host
+                address.shown()
             ))
         })?;
-        let stream =
-            self.tls.connect(name, stream).await.map_err(|error| {
-                Problem::Unreachable(format!("the TLS handshake failed: {error}"))
-            })?;
+        // The failure by its category alone: a `rustls` error can hold the names of the
+        // certificate of the peer (task 8s, kind K10).
+        let stream = self.tls.connect(name, stream).await.map_err(|error| {
+            Problem::Unreachable(format!("the TLS handshake failed: {}", tls_failure(&error)))
+        })?;
 
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
@@ -429,7 +436,7 @@ impl Fetcher {
                 driving.abort();
                 return Err(Problem::Unreachable(format!(
                     "{} answered nothing that could be read: {error}",
-                    address.host
+                    address.shown()
                 )));
             }
         };
@@ -509,9 +516,10 @@ impl Fetcher {
         let gzip = match gzip.as_deref() {
             None | Some("") | Some("identity") => false,
             Some("gzip" | "x-gzip") => true,
-            Some(other) => {
-                return Err(Problem::Unreachable(format!(
-                    "the body is {other} encoded, and this reads gzip or nothing"
+            // The word is the publisher's, so the refusal names none (task 8s).
+            Some(_) => {
+                return Err(Problem::Unreachable(String::from(
+                    "the body has an encoding other than gzip, and this reads gzip or nothing",
                 )));
             }
         };
@@ -554,11 +562,14 @@ impl Address {
         let text = url.trim();
         let (scheme, rest) = text
             .split_once("://")
-            .ok_or_else(|| Problem::Unreachable(format!("{text} is not a url")))?;
+            .ok_or_else(|| Problem::Unreachable(String::from("the url does not read")))?;
+        // A URL can come from a redirect, and any part past its host can hold a credential, so
+        // each refusal shows it by its scheme and its host alone (decision 478).
+        let shown = config::url::shown(text);
         // A scheme is case-insensitive (RFC 3986 section 3.1).
         if !scheme.eq_ignore_ascii_case("https") {
             return Err(Problem::Unreachable(format!(
-                "{text} is {scheme}, and a blocklist is fetched over https only: a list \
+                "{shown} is not https, and a blocklist is fetched over https only: a list \
                  anybody on the path can edit decides what this server refuses to answer"
             )));
         }
@@ -568,7 +579,7 @@ impl Address {
         };
         if authority.contains('@') {
             return Err(Problem::Unreachable(format!(
-                "{text} carries a user or a password, and a blocklist url holds no credential"
+                "{shown} carries a user or a password, and a blocklist url holds no credential"
             )));
         }
 
@@ -584,27 +595,26 @@ impl Address {
                     Some(port) => (address, Some(port)),
                     None => {
                         return Err(Problem::Unreachable(format!(
-                            "{authority} has {after} after the address, and a host ends at its \
-                             bracket"
+                            "{shown} has more after the address, and a host ends at its bracket"
                         )));
                     }
                 },
-                None => return Err(Problem::Unreachable(format!("{authority} is not a host"))),
+                None => return Err(Problem::Unreachable(format!("{shown} names no host"))),
             },
             None => match authority.split_once(':') {
                 Some((host, port)) if !port.contains(':') => (host, Some(port)),
-                Some(_) => return Err(Problem::Unreachable(format!("{authority} is not a host"))),
+                Some(_) => return Err(Problem::Unreachable(format!("{shown} names no host"))),
                 None => (authority, None),
             },
         };
         if host.is_empty() {
-            return Err(Problem::Unreachable(format!("{text} names no host")));
+            return Err(Problem::Unreachable(format!("{shown} names no host")));
         }
         let port = match port {
             None => Self::HTTPS,
-            Some(port) => port
-                .parse()
-                .map_err(|_| Problem::Unreachable(format!("{port} is not a port")))?,
+            Some(port) => port.parse().map_err(|_| {
+                Problem::Unreachable(format!("{shown} names a port that does not read"))
+            })?,
         };
 
         Ok(Self {
@@ -612,6 +622,13 @@ impl Address {
             port,
             target: String::from(if target.is_empty() { "/" } else { target }),
         })
+    }
+
+    /// This address as an error or a log line shows it: its scheme and host alone (decision
+    /// 478). A host that came from a redirect is text of the publisher, so it is shown only where
+    /// it reads as a host.
+    fn shown(&self) -> String {
+        config::url::shown(&format!("https://{}", self.authority()))
     }
 
     /// What the `host` header says, which keeps a port that is not the default.
@@ -664,6 +681,39 @@ impl Address {
         };
         Ok(format!("https://{}{base}{location}", self.authority()))
     }
+}
+
+/// The category of a failed TLS handshake, in this crate's own words. The `Display` of a `rustls`
+/// error can hold the names of the certificate of the peer, so a refusal names the kind of the
+/// failure and no part of the certificate (task 8s, kind K10).
+fn tls_failure(error: &std::io::Error) -> String {
+    use tokio_rustls::rustls::{CertificateError, Error};
+    let Some(tls) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Error>())
+    else {
+        return match error.kind() {
+            std::io::ErrorKind::UnexpectedEof => String::from("the connection closed"),
+            kind => format!("the connection failed ({kind:?})"),
+        };
+    };
+    String::from(match tls {
+        Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        ) => "the certificate does not name the host",
+        Error::InvalidCertificate(
+            CertificateError::Expired | CertificateError::ExpiredContext { .. },
+        ) => "the certificate expired",
+        Error::InvalidCertificate(
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. },
+        ) => "the certificate is not valid yet",
+        Error::InvalidCertificate(CertificateError::UnknownIssuer) => {
+            "the certificate comes from an authority this server does not trust"
+        }
+        Error::InvalidCertificate(_) => "another failure of the certificate",
+        Error::AlertReceived(_) => "the server ended the handshake with an alert",
+        _ => "another failure of TLS",
+    })
 }
 
 /// Whether this reference starts with a scheme of its own.
@@ -843,9 +893,14 @@ pub(crate) mod tests {
 
     impl Origin {
         pub(crate) async fn start(answers: Vec<Canned>) -> Self {
+            Self::start_named("localhost", answers).await
+        }
+
+        /// An origin whose certificate names `name` alone, for a test of a certificate for
+        /// another name.
+        pub(crate) async fn start_named(name: &str, answers: Vec<Canned>) -> Self {
             let key = rcgen::KeyPair::generate().unwrap();
-            let mut params =
-                rcgen::CertificateParams::new(vec![String::from("localhost")]).unwrap();
+            let mut params = rcgen::CertificateParams::new(vec![String::from(name)]).unwrap();
             params.distinguished_name = rcgen::DistinguishedName::new();
             let certificate = params.self_signed(&key).unwrap();
             let der = certificate.der().to_vec();
@@ -1440,7 +1495,10 @@ pub(crate) mod tests {
             .fetch(&origin.asking("/l"))
             .await
             .expect_err("brotli is not read");
-        assert!(problem.to_string().contains("br"), "{problem}");
+        assert!(
+            problem.to_string().contains("an encoding other than gzip"),
+            "{problem}"
+        );
     }
 
     /// A certificate this fetcher does not trust ends the fetch. The origin above is trusted
@@ -1458,6 +1516,65 @@ pub(crate) mod tests {
             .await
             .expect_err("a self-signed certificate is not trusted");
         assert!(problem.to_string().contains("handshake"), "{problem}");
+        assert!(
+            problem
+                .to_string()
+                .contains("an authority this server does not trust"),
+            "{problem}"
+        );
+    }
+
+    /// A certificate for another name ends the fetch with the category of the failure, and no
+    /// name that the certificate presents, though the error of `rustls` names it (task 8s, kind
+    /// K10). Break: the error of `rustls` quoted.
+    #[tokio::test]
+    async fn a_certificate_for_another_name_is_named_by_its_category() {
+        let origin = Origin::start_named(
+            "hunter2-presented.example",
+            vec![Canned::ok(b"x.example\n")],
+        )
+        .await;
+        let problem = origin
+            .fetcher()
+            .fetch(&origin.asking("/l"))
+            .await
+            .expect_err("a certificate for another name is refused");
+        let said = problem.to_string();
+        assert!(
+            said.contains("the certificate does not name the host"),
+            "{said}"
+        );
+        assert!(!said.contains("hunter2"), "{said}");
+    }
+
+    /// Each refusal of a URL, from the configuration or from a redirect, shows its scheme and its
+    /// host alone (decision 478). Break: the URL quoted whole.
+    #[test]
+    fn a_refused_url_shows_its_scheme_and_host_alone() {
+        for (url, said) in [
+            (
+                "ftp://user:hunter2@example.test/hunter2",
+                "ftp://example.test is not https",
+            ),
+            (
+                "https://user:hunter2@example.test/x",
+                "https://example.test carries a user",
+            ),
+            (
+                "https://[::1]hunter2/x",
+                "a URL that does not read has more after the address",
+            ),
+            (
+                "https://example.test:hunter2/x",
+                "names a port that does not read",
+            ),
+            ("https://exa%6Dple.test:1:2/hunter2", "names no host"),
+            ("hunter2", "the url does not read"),
+        ] {
+            let refused = Address::of(url).unwrap_err().to_string();
+            assert!(refused.contains(said), "{url}: {refused}");
+            assert!(!refused.contains("hunter2"), "{url}: {refused}");
+        }
     }
 
     /// The real thing, against the list this feature is built for.

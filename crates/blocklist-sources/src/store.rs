@@ -755,7 +755,7 @@ fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use blocklist::{Checksum, Compiler, Exceptions, Line, Name, Reading};
 
@@ -900,7 +900,7 @@ mod tests {
     }
 
     /// The log under `f`, in the text form or the JSON form.
-    fn logged_as(json: bool, f: impl FnOnce()) -> String {
+    pub(crate) fn logged_as(json: bool, f: impl FnOnce()) -> String {
         #[derive(Clone, Default)]
         struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Kept {

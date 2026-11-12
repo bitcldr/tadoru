@@ -62,7 +62,7 @@ impl Encryption {
     pub fn https(path: &str) -> Result<Self, ForwarderError> {
         UrlPath::parse(path)
             .map(|path| Self::Https { path })
-            .ok_or_else(|| ForwarderError::BadPath(path.to_owned()))
+            .ok_or_else(|| ForwarderError::BadPath(path.into()))
     }
 
     /// The port an entry of this transport takes where it names none: 853 for TLS and QUIC, 443
@@ -302,7 +302,7 @@ pub enum ForwarderError {
     /// An HTTPS path that does not start with `/`, or that holds a query, a fragment or a space.
     /// The text names no part of the path, which can hold a token (task 8s, review LS1-A-003).
     #[error("has a path that does not read, and a path starts with / and holds no ?, # or space")]
-    BadPath(String),
+    BadPath(Withheld),
     /// A plain entry that is not an IP address, with a port or without.
     #[error(
         "{0:?} is not an address. Write an IP address, with a port after it or left out to use \
@@ -327,7 +327,7 @@ pub enum ForwarderError {
     #[error(
         "has a scheme other than tls, https and quic, and an encrypted forwarder takes one of them"
     )]
-    BadScheme(String),
+    BadScheme(Withheld),
     /// The entry has no list of addresses in parentheses.
     #[error(
         "names no addresses. The server never looks a forwarder up, because at a cold start the \
@@ -343,7 +343,7 @@ pub enum ForwarderError {
         "names something in its addresses that is not an IP address with no port, and each one \
          is an IP address with no port"
     )]
-    BadAddress(String),
+    BadAddress(Withheld),
     /// An item of the list is the wildcard address.
     #[error("names {0}, which is every address rather than one. Name the address of the resolver")]
     WildcardAddress(IpAddr),
@@ -365,19 +365,37 @@ pub enum ForwarderError {
     /// The port is not a number from 1 to 65535. The text names no part of the entry, which can
     /// hold a user and a password before its host (review LS1-A-003).
     #[error("names a port that does not read, and a port is a number from 1 to 65535")]
-    BadPort(String),
+    BadPort(Withheld),
     /// An entry with no addresses, through a SOCKS5 proxy, whose HTTPS path holds a `(`.
     #[error(
         "has a path that holds a (. An entry with no addresses takes no ( in its path, because \
          the last ( of an entry starts its list of addresses"
     )]
-    ParenthesisInPath(String),
+    ParenthesisInPath(Withheld),
     /// The name is neither a host name nor an IP address.
     #[error(
         "names a host that is neither a host name nor an IP address. A host name holds letters, \
          digits and hyphens, and its last label is not digits alone"
     )]
-    BadName(String),
+    BadName(Withheld),
+}
+
+/// The text of an entry that a [`ForwarderError`] refused, kept for a test to compare. Neither its
+/// `Display` nor its `Debug` shows it: an entry can hold a user, a password or a path token, and an
+/// error can reach a log line through either (task 8s of `11-console-parity/04-logs-and-stats.md`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Withheld(String);
+
+impl std::fmt::Debug for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Withheld(..)")
+    }
+}
+
+impl From<&str> for Withheld {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
 }
 
 impl ForwarderError {
@@ -489,7 +507,7 @@ pub(crate) fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
 fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderError> {
     // The scheme is refused before the list is read, so its refusal wins over the others.
     if !matches!(scheme, "tls" | "https" | "quic") {
-        return Err(ForwarderError::BadScheme(scheme.to_owned()));
+        return Err(ForwarderError::BadScheme(scheme.into()));
     }
     // The addresses: the server never looks the name up, so they are written here. The list
     // is the last parenthesis, because a DoH path can hold one and an address cannot. Found by
@@ -504,7 +522,7 @@ fn encrypted(scheme: &str, rest: &str) -> Result<EncryptedForwarder, ForwarderEr
     for item in list.split(',') {
         let item = item.trim();
         let Ok(address) = item.parse::<IpAddr>() else {
-            return Err(ForwarderError::BadAddress(item.to_owned()));
+            return Err(ForwarderError::BadAddress(item.into()));
         };
         // `to_canonical`, because `::ffff:0.0.0.0` is the IPv4 wildcard too. Found by review.
         if address.to_canonical().is_unspecified() {
@@ -528,7 +546,7 @@ pub(crate) fn encrypted_head(
     let https = match scheme {
         "tls" | "quic" => false,
         "https" => true,
-        other => return Err(ForwarderError::BadScheme(other.to_owned())),
+        other => return Err(ForwarderError::BadScheme(other.into())),
     };
     // A space can stand before the parenthesis, and nowhere else in this part.
     let head = head.trim_end();
@@ -557,9 +575,9 @@ pub(crate) fn encrypted_head(
         }
     };
     let (name, port) =
-        split_port(authority).ok_or_else(|| ForwarderError::BadPort(authority.to_owned()))?;
+        split_port(authority).ok_or_else(|| ForwarderError::BadPort(authority.into()))?;
     let Some(name) = PeerName::parse(name) else {
-        return Err(ForwarderError::BadName(name.to_owned()));
+        return Err(ForwarderError::BadName(name.into()));
     };
     Ok((protocol, name, port))
 }
@@ -632,7 +650,7 @@ impl EncryptedForwarder {
         if let Encryption::Https { path } = &protocol
             && path.as_str().contains('(')
         {
-            return Err(ForwarderError::ParenthesisInPath(path.as_str().to_owned()));
+            return Err(ForwarderError::ParenthesisInPath(path.as_str().into()));
         }
         Ok(Self {
             protocol,
@@ -839,7 +857,7 @@ mod tests {
         ] {
             assert_eq!(
                 Encryption::https(path),
-                Err(ForwarderError::BadPath(path.to_owned())),
+                Err(ForwarderError::BadPath(path.into())),
                 "{path:?}"
             );
         }
@@ -971,13 +989,13 @@ mod tests {
         ));
         assert_eq!(
             refused("udp://x (192.0.2.1)"),
-            ForwarderError::BadScheme("udp".to_owned())
+            ForwarderError::BadScheme("udp".into())
         );
         assert_eq!(refused("tls://x"), ForwarderError::NoAddressList);
         assert_eq!(refused("tls://x (192.0.2.1"), ForwarderError::UnclosedList);
         assert_eq!(
             refused("tls://x (192.0.2.1:853)"),
-            ForwarderError::BadAddress("192.0.2.1:853".to_owned())
+            ForwarderError::BadAddress("192.0.2.1:853".into())
         );
         assert_eq!(refused("tls:// (192.0.2.1)"), ForwarderError::NoName);
         assert_eq!(refused("https://x (192.0.2.1)"), ForwarderError::NoPath);
@@ -1094,7 +1112,7 @@ mod tests {
         for path in ["/dns-query(v1)", "/(", "/a(b)c"] {
             assert_eq!(
                 EncryptedForwarder::by_proxy(https(path), host_name("dns.example"), None),
-                Err(ForwarderError::ParenthesisInPath(path.to_owned())),
+                Err(ForwarderError::ParenthesisInPath(path.into())),
                 "{path}"
             );
         }
@@ -1244,5 +1262,42 @@ mod tests {
         for (error, follows) in cases {
             assert_eq!(error.follows_entry(), follows, "{error}");
         }
+    }
+
+    /// A refused entry holds a sentinel in each part that a refusal keeps, and neither the
+    /// `Display` nor the `Debug` of the refusal shows it, though the refusal still compares by it
+    /// (review LS1F of task 8s). Break: `Withheld` with a derived `Debug`.
+    #[test]
+    fn a_refusal_shows_no_part_of_its_entry_in_either_form() {
+        for (entry, refused) in [
+            (
+                "user:hunter2-a@://dns.example (192.0.2.1)",
+                ForwarderError::BadScheme("user:hunter2-a@".into()),
+            ),
+            (
+                "tls://dns.example:hunter2-b (192.0.2.1)",
+                ForwarderError::BadPort("dns.example:hunter2-b".into()),
+            ),
+            (
+                "tls://hunter2-c_x (192.0.2.1)",
+                ForwarderError::BadName("hunter2-c_x".into()),
+            ),
+            (
+                "https://dns.example/a#hunter2-d (192.0.2.1)",
+                ForwarderError::BadPath("/a#hunter2-d".into()),
+            ),
+            (
+                "tls://dns.example (hunter2-e)",
+                ForwarderError::BadAddress("hunter2-e".into()),
+            ),
+        ] {
+            let error = Forwarder::parse(entry).unwrap_err();
+            assert_eq!(error, refused, "{entry}");
+            for shown in [error.to_string(), format!("{error:?}")] {
+                assert!(!shown.contains("hunter2"), "{entry}: {shown}");
+            }
+        }
+        let error = ForwarderError::ParenthesisInPath("/hunter2-f(".into());
+        assert!(!format!("{error:?} {error}").contains("hunter2"));
     }
 }

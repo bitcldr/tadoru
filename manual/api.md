@@ -3964,7 +3964,7 @@ dashboard alerts on `ok` going false.
 | `expires_at` | integer | no | When the certificate that serves now expires, in seconds since the Unix epoch. Absent while the server waits for its first ACME certificate. |
 | `file` | string | yes | The certificate file that `node.toml` names, or `pki/acme/current` for ACME. |
 | `ok` | boolean | yes | Whether `state` is `ok`. |
-| `problem` | string | no | Why the last read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step, the problem type and its detail. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
+| `problem` | string | no | Why the last read of the files was refused, or why the last ACME order failed. A refusal of the authority names the step and a category: the problem type where RFC 8555 names it, the HTTP status where the answer held no problem document, or "a problem that this server does not know". It never holds the detail text of the authority. A failure on the way, such as an authority that does not answer, names that. The certificate before it keeps serving. Absent where the last attempt worked. |
 | `state` | [`CertificateHealthState`](#schema-certificatehealthstate) | yes | `ok`; `expires_soon`, inside 14 days for files and inside a sixth of the lifetime for ACME; `reload_failed` where the last read of the files was refused; `renewal_failing` where the last ACME order failed; `waiting_for_acme` before the first ACME certificate; or `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or `renewal_failing`, and `expires_soon`. |
 
 <a id="schema-certificatehealthstate"></a>

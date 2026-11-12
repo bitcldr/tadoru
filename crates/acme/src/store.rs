@@ -50,14 +50,12 @@ pub enum StoreError {
     /// The leaf was issued for another key than the key of the order.
     #[error("the leaf names another key than the key of the order")]
     OtherKey,
-    /// The leaf names other names than the order. The text names neither list: the names of the
-    /// leaf come from the authority, and those of the order from `order.toml`, a file of the state
-    /// root (reviews LS1-001 and LS1F-001).
+    /// The leaf names other names than the order. The variant holds neither list, so neither its
+    /// `Display` nor its `Debug` shows one: the names of the leaf come from the authority, and
+    /// those of the order from `order.toml`, a file of the state root (reviews LS1-001 and
+    /// LS1F-001).
     #[error("the leaf names other names than the order")]
-    OtherNames {
-        found: Vec<String>,
-        ordered: Vec<String>,
-    },
+    OtherNames,
     /// A file of the tree does not hold what the store wrote.
     #[error("{path} does not read: {detail}")]
     Unreadable { path: PathBuf, detail: String },
@@ -701,7 +699,7 @@ fn checked_chain(
     found.dedup();
     ordered.sort();
     if found != ordered || read.other_names > 0 {
-        return Err(StoreError::OtherNames { found, ordered });
+        return Err(StoreError::OtherNames);
     }
     Ok((certificates, read))
 }
@@ -1148,14 +1146,18 @@ mod tests {
             store.write_certificate(&chain_for(&other, &names), &key, &order(&names)),
             Err(StoreError::OtherKey)
         );
-        assert!(matches!(
-            store.write_certificate(
+        let other_names = store
+            .write_certificate(
                 &chain_for(&key, &["dns.example.net", "evil.example.net"]),
                 &key,
-                &order(&names)
-            ),
-            Err(StoreError::OtherNames { .. })
-        ));
+                &order(&names),
+            )
+            .unwrap_err();
+        assert_eq!(other_names, StoreError::OtherNames);
+        // Neither form of the error names a name of the leaf or of the order (task 8s).
+        for shown in [other_names.to_string(), format!("{other_names:?}")] {
+            assert!(!shown.contains("example.net"), "{shown}");
+        }
         // The ordered name, and an IP address that the order did not name.
         assert!(matches!(
             store.write_certificate(
@@ -1163,7 +1165,7 @@ mod tests {
                 &key,
                 &order(&names)
             ),
-            Err(StoreError::OtherNames { .. })
+            Err(StoreError::OtherNames)
         ));
         assert_eq!(
             store.write_certificate(b"not a chain", &key, &order(&names)),

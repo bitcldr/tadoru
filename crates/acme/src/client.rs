@@ -33,10 +33,12 @@ const MAX_ANSWER: usize = 1024 * 1024;
 /// Why a request got no answer.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClientError {
-    /// A URL that is not `https://`, or that does not read.
+    /// A URL that is not `https://`, or that does not read, by its scheme and its host alone: an
+    /// endpoint of the authority can hold a path and a query of its own (decision 478).
     #[error("{0} is not an https URL this client can ask")]
     Url(String),
-    /// The name did not resolve, or no address took the connection.
+    /// The name did not resolve, or no address took the connection. Each `host` of this type is
+    /// the place of the URL as [`config::url::shown`] gives it.
     #[error("could not connect to {host}: {detail}")]
     Connect { host: String, detail: String },
     /// The TLS handshake failed, for example on a certificate the trust store does not hold.
@@ -88,7 +90,7 @@ struct Target {
 
 impl Target {
     fn of(url: &str) -> Result<Self, ClientError> {
-        let refused = || ClientError::Url(url.to_owned());
+        let refused = || ClientError::Url(config::url::shown(url));
         let rest = url
             .strip_prefix("https://")
             .filter(|rest| !rest.is_empty())
@@ -123,6 +125,11 @@ impl Target {
             return Err(refused());
         }
         Ok(Self { host, port, path })
+    }
+
+    /// This target by its scheme and its host alone, as an error shows it (decision 478).
+    fn shown(&self) -> String {
+        config::url::shown(&format!("https://{}", self.authority()))
     }
 
     /// The value of the `Host` header field.
@@ -161,12 +168,14 @@ impl Client {
         let target = Target::of(&request.url)?;
         match tokio::time::timeout(REQUEST_TIMEOUT, self.exchange(&target, request)).await {
             Ok(answer) => answer,
-            Err(_) => Err(ClientError::TimedOut { host: target.host }),
+            Err(_) => Err(ClientError::TimedOut {
+                host: target.shown(),
+            }),
         }
     }
 
     async fn exchange(&self, target: &Target, request: &Request) -> Result<Answer, ClientError> {
-        let host = target.host.clone();
+        let host = target.shown();
         let stream = connect(target).await?;
         let _ = stream.set_nodelay(true);
         let name = ServerName::try_from(target.host.clone()).map_err(|error| ClientError::Tls {
@@ -179,7 +188,7 @@ impl Client {
             .await
             .map_err(|error| ClientError::Tls {
                 host: host.clone(),
-                detail: error.to_string(),
+                detail: tls_failure(&error),
             })?;
         let http = |error: hyper::Error| ClientError::Http {
             host: host.clone(),
@@ -256,10 +265,43 @@ impl Client {
     }
 }
 
+/// The category of a failed TLS handshake, in this crate's own words. The `Display` of a `rustls`
+/// error can hold the names of the certificate of the peer, so the error names the kind of the
+/// failure and no part of the certificate (task 8s, kind K10).
+fn tls_failure(error: &std::io::Error) -> String {
+    use tokio_rustls::rustls::{CertificateError, Error};
+    let Some(tls) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Error>())
+    else {
+        return match error.kind() {
+            std::io::ErrorKind::UnexpectedEof => String::from("the connection closed"),
+            kind => format!("the connection failed ({kind:?})"),
+        };
+    };
+    String::from(match tls {
+        Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        ) => "the certificate does not name the host",
+        Error::InvalidCertificate(
+            CertificateError::Expired | CertificateError::ExpiredContext { .. },
+        ) => "the certificate expired",
+        Error::InvalidCertificate(
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. },
+        ) => "the certificate is not valid yet",
+        Error::InvalidCertificate(CertificateError::UnknownIssuer) => {
+            "the certificate comes from an authority this server does not trust"
+        }
+        Error::InvalidCertificate(_) => "another failure of the certificate",
+        Error::AlertReceived(_) => "the server ended the handshake with an alert",
+        _ => "another failure of TLS",
+    })
+}
+
 /// A connection to the first address of `target` that takes one.
 async fn connect(target: &Target) -> Result<tokio::net::TcpStream, ClientError> {
     let failed = |detail: String| ClientError::Connect {
-        host: target.host.clone(),
+        host: target.shown(),
         detail,
     };
     let found: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
@@ -333,6 +375,7 @@ mod tests {
             "https://",
             "https://user@ca.test/",
             "https://ca.test:0/",
+            "http://user:hunter2@ca.test/hunter2?t=hunter2",
         ] {
             let refused = Client::new(RootCertStore::empty(), "test")
                 .send(&Request {
@@ -341,7 +384,17 @@ mod tests {
                     body: None,
                 })
                 .await;
-            assert_eq!(refused, Err(ClientError::Url(url.to_owned())), "{url}");
+            assert_eq!(
+                refused,
+                Err(ClientError::Url(config::url::shown(url))),
+                "{url}"
+            );
+            // A URL shows its scheme and its host alone (decision 478, task 8s).
+            let said = refused.unwrap_err().to_string();
+            assert!(
+                !said.contains("hunter2") && !said.contains("user"),
+                "{said}"
+            );
         }
         let large = Canned {
             status: 200,
@@ -360,7 +413,7 @@ mod tests {
         assert_eq!(
             refused,
             Err(ClientError::TooLarge {
-                host: "localhost".to_owned()
+                host: config::url::shown(&authority.url("/"))
             })
         );
 
@@ -373,9 +426,13 @@ mod tests {
                 body: None,
             })
             .await;
-        assert!(
-            matches!(refused, Err(ClientError::Tls { .. })),
-            "{refused:?}"
+        // The failure by its category, with no name of the certificate (task 8s, kind K10).
+        let Err(ClientError::Tls { detail, .. }) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(
+            detail,
+            "the certificate comes from an authority this server does not trust"
         );
     }
 

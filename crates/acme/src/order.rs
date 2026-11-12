@@ -161,32 +161,181 @@ pub struct Issued {
 }
 
 /// Why an order ended without a certificate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Display` and its `Debug` give the step and a category alone (task 8s, kind K4). Where the
+/// problem came from is kept in a type that only this crate builds, so no answer of the authority
+/// can pass for a problem of this client (ADR-011, review LS2-001). A problem of this client shows
+/// its own words. A problem document of the authority shows its type where RFC 8555 section 6.7 or
+/// RFC 9773 names it, and "a problem that this server does not know" otherwise: the detail of the
+/// authority and a type that no list names never show, because both are text of the authority. An
+/// answer with no problem document shows the status of the real answer.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Problem {
     /// The step the order was at, for the warning in the log.
     pub step: &'static str,
-    /// The problem type, such as `urn:ietf:params:acme:error:rateLimited`, or a type of this
-    /// client for a failure the authority did not name.
-    pub kind: String,
-    /// The detail text.
-    pub detail: String,
+    /// Where the problem came from.
+    origin: Origin,
     /// The `Retry-After` of the answer, where one came with the problem.
     pub retry_after: Option<Duration>,
+}
+
+/// Where a [`Problem`] came from. Only [`Problem::client`] makes `Client`.
+#[derive(Clone, PartialEq, Eq)]
+enum Origin {
+    /// A failure that this client found, in its own words, which hold no text of the authority.
+    Client(String),
+    /// A problem document of the authority: its type, `about:blank` where it names none (RFC
+    /// 7807 section 4.2), and its detail, which never shows.
+    Authority { kind: String, detail: String },
+    /// An answer that is not a success and holds no problem document, by the status of the
+    /// answer itself.
+    Status(u16),
 }
 
 impl Problem {
     /// The problem type of a rate limit, which the task waits out (RFC 8555 section 6.7).
     pub const RATE_LIMITED: &'static str = "urn:ietf:params:acme:error:rateLimited";
-    /// The type of a failure that this client found, rather than one the authority reported.
-    pub const CLIENT: &'static str = "tadoru:acme:client";
+
+    /// The types of RFC 8555 section 6.7 and of the renewal information of RFC 9773, by the part
+    /// after `urn:ietf:params:acme:error:`.
+    const KNOWN: [&'static str; 25] = [
+        "accountDoesNotExist",
+        "alreadyReplaced",
+        "alreadyRevoked",
+        "badCSR",
+        "badNonce",
+        "badPublicKey",
+        "badRevocationReason",
+        "badSignatureAlgorithm",
+        "caa",
+        "compound",
+        "connection",
+        "dns",
+        "externalAccountRequired",
+        "incorrectResponse",
+        "invalidContact",
+        "malformed",
+        "orderNotReady",
+        "rateLimited",
+        "rejectedIdentifier",
+        "serverInternal",
+        "tls",
+        "unauthorized",
+        "unsupportedContact",
+        "unsupportedIdentifier",
+        "userActionRequired",
+    ];
 
     fn client(step: &'static str, detail: impl Into<String>) -> Self {
         Self {
             step,
-            kind: Self::CLIENT.to_owned(),
-            detail: detail.into(),
+            origin: Origin::Client(detail.into()),
             retry_after: None,
         }
+    }
+
+    /// The problem document of the authority at `step`.
+    fn authority(
+        step: &'static str,
+        document: ProblemDocument,
+        retry_after: Option<Duration>,
+    ) -> Self {
+        Self {
+            step,
+            origin: Origin::Authority {
+                kind: document.kind.unwrap_or_else(|| String::from("about:blank")),
+                detail: document.detail.unwrap_or_default(),
+            },
+            retry_after,
+        }
+    }
+
+    /// The problem of an answer of `status` with no problem document, at `step`.
+    fn status(step: &'static str, status: u16, retry_after: Option<Duration>) -> Self {
+        Self {
+            step,
+            origin: Origin::Status(status),
+            retry_after,
+        }
+    }
+
+    /// Whether the authority named this problem with the type `kind`.
+    #[must_use]
+    pub fn is(&self, kind: &str) -> bool {
+        matches!(&self.origin, Origin::Authority { kind: named, .. } if named == kind)
+    }
+
+    /// The type of this problem in words that hold no text of the authority.
+    fn category(&self) -> String {
+        match &self.origin {
+            Origin::Client(_) => String::from("a failure that this client found"),
+            Origin::Authority { kind, .. } => match kind
+                .strip_prefix("urn:ietf:params:acme:error:")
+                .filter(|name| Self::KNOWN.contains(name))
+            {
+                Some(name) => format!("the problem {name} of the authority"),
+                None => String::from("a problem that this server does not know"),
+            },
+            Origin::Status(status) => format!("HTTP {status} and no problem document"),
+        }
+    }
+
+    /// The detail of the problem, of this client or of the authority, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn detail(&self) -> &str {
+        match &self.origin {
+            Origin::Client(detail) | Origin::Authority { detail, .. } => detail,
+            Origin::Status(_) => "",
+        }
+    }
+
+    /// The type that the authority named, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn kind(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Authority { kind, .. } => Some(kind),
+            Origin::Client(_) | Origin::Status(_) => None,
+        }
+    }
+
+    /// Whether this client found the problem, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn is_client(&self) -> bool {
+        matches!(self.origin, Origin::Client(_))
+    }
+
+    /// A problem of `kind` from the authority with no detail, for a test of a caller.
+    #[cfg(test)]
+    pub(crate) fn of_kind(step: &'static str, kind: &str, retry_after: Option<Duration>) -> Self {
+        Self {
+            step,
+            origin: Origin::Authority {
+                kind: kind.to_owned(),
+                detail: String::new(),
+            },
+            retry_after,
+        }
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.origin {
+            Origin::Client(detail) => write!(f, "the {} step failed: {detail}", self.step),
+            Origin::Authority { .. } | Origin::Status(_) => {
+                write!(f, "the {} step failed with {}", self.step, self.category())
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Problem")
+            .field("step", &self.step)
+            .field("category", &self.category())
+            .field("retry_after", &self.retry_after)
+            .finish_non_exhaustive()
     }
 }
 
@@ -353,17 +502,9 @@ struct ProblemDocument {
 /// The problem of an answer that is not a success, at `step` (RFC 8555 section 6.7). A body that is
 /// not a problem document gives the HTTP status as the type.
 pub(crate) fn problem_of(step: &'static str, answer: &Answer) -> Problem {
-    let document: Option<ProblemDocument> = serde_json::from_slice(&answer.body).ok();
-    Problem {
-        step,
-        kind: document
-            .as_ref()
-            .and_then(|document| document.kind.clone())
-            .unwrap_or_else(|| format!("http:{}", answer.status)),
-        detail: document
-            .and_then(|document| document.detail)
-            .unwrap_or_default(),
-        retry_after: answer.retry_after,
+    match serde_json::from_slice::<ProblemDocument>(&answer.body) {
+        Ok(document) => Problem::authority(step, document, answer.retry_after),
+        Err(_) => Problem::status(step, answer.status, answer.retry_after),
     }
 }
 
@@ -544,7 +685,7 @@ impl<'a> Order<'a> {
                 "directory",
                 format!(
                     "{} requires external account binding, which this server does not support",
-                    self.plan.directory
+                    config::url::shown(&self.plan.directory)
                 ),
             ));
         }
@@ -575,15 +716,8 @@ impl<'a> Order<'a> {
     /// An answer that is not a success: `badNonce` sends the request again, a missing account
     /// creates it, and anything else ends the order.
     fn on_error(&mut self, stage: Stage, answer: &Answer) -> Result<Step, Problem> {
-        let document: Option<ProblemDocument> = serde_json::from_slice(&answer.body).ok();
-        let kind = document
-            .as_ref()
-            .and_then(|document| document.kind.clone())
-            .unwrap_or_else(|| format!("http:{}", answer.status));
-        let detail = document
-            .and_then(|document| document.detail)
-            .unwrap_or_default();
-        if kind == BAD_NONCE && self.bad_nonces < BAD_NONCE_RETRIES {
+        let problem = problem_of(stage.name(), answer);
+        if problem.is(BAD_NONCE) && self.bad_nonces < BAD_NONCE_RETRIES {
             self.bad_nonces += 1;
             let (stage, post) = self
                 .post
@@ -591,7 +725,7 @@ impl<'a> Order<'a> {
                 .ok_or_else(|| Problem::client(stage.name(), "no request to send again"))?;
             return self.post(stage, post.url, post.payload, post.by_key);
         }
-        if stage == Stage::FindAccount && kind == ACCOUNT_DOES_NOT_EXIST {
+        if stage == Stage::FindAccount && problem.is(ACCOUNT_DOES_NOT_EXIST) {
             let mut payload = json!({ "termsOfServiceAgreed": true });
             if !self.plan.contact.is_empty() {
                 payload["contact"] = json!(self.plan.contact);
@@ -604,12 +738,7 @@ impl<'a> Order<'a> {
                 true,
             );
         }
-        Err(Problem {
-            step: stage.name(),
-            kind,
-            detail,
-            retry_after: answer.retry_after,
-        })
+        Err(problem)
     }
 
     fn on_account(&mut self, answer: &Answer) -> Result<Step, Problem> {
@@ -662,9 +791,10 @@ impl<'a> Order<'a> {
                 "order",
                 match named.is_empty() {
                     true => String::from("the order names no identifiers"),
+                    // The names of the order are text of the authority, so the problem names the
+                    // ones this server asked for alone (task 8s).
                     false => format!(
-                        "the order is for {}, and this server asked for {}",
-                        named.join(", "),
+                        "the order is for other names than this server asked for, which are {}",
                         planned.join(", ")
                     ),
                 },
@@ -716,17 +846,14 @@ impl<'a> Order<'a> {
         if object.identifier.value.contains('*') {
             return Err(Problem::client(
                 "authorization",
-                format!(
-                    "an authorization names {}, and an identifier holds no wildcard",
-                    object.identifier.value
-                ),
+                String::from("an authorization names a wildcard, and an identifier holds none"),
             ));
         }
         let name = planned_name(&object);
         if !self.plan.names.contains(&name) {
             return Err(Problem::client(
                 "authorization",
-                format!("an authorization for {name}, which the order did not ask for"),
+                String::from("an authorization for a name that the order did not ask for"),
             ));
         }
         self.match_authorization(index, &name)?;
@@ -772,19 +899,17 @@ impl<'a> Order<'a> {
                     .iter()
                     .find(|challenge| challenge.kind == self.plan.challenge.wire())
                     .and_then(|challenge| challenge.error.clone());
-                Err(Problem {
-                    step: "authorization",
-                    kind: error
-                        .as_ref()
-                        .and_then(|error| error.kind.clone())
-                        .unwrap_or_else(|| Problem::CLIENT.to_owned()),
-                    detail: error.and_then(|error| error.detail).unwrap_or_else(|| {
+                // The error of the authority where it sent one, and the words of this client,
+                // with the name of the plan, where it sent none (reviews LS2-001, LS2-A-007).
+                Err(match error {
+                    Some(error) => Problem::authority("authorization", error, None),
+                    None => Problem::client(
+                        "authorization",
                         format!(
                             "the authorization of {} is {status:?}",
-                            object.identifier.value
-                        )
-                    }),
-                    retry_after: None,
+                            planned_name(&object)
+                        ),
+                    ),
                 })
             }
         }
@@ -902,16 +1027,9 @@ impl<'a> Order<'a> {
         let checked: ChallengeAnswer = serde_json::from_slice(&answer.body).unwrap_or_default();
         if checked.status.as_deref() == Some("invalid") {
             let error = checked.error;
-            return Err(Problem {
-                step: "challenge",
-                kind: error
-                    .as_ref()
-                    .and_then(|error| error.kind.clone())
-                    .unwrap_or_else(|| Problem::CLIENT.to_owned()),
-                detail: error
-                    .and_then(|error| error.detail)
-                    .unwrap_or_else(|| "the authority calls the challenge invalid".to_owned()),
-                retry_after: None,
+            return Err(match error {
+                Some(error) => Problem::authority("challenge", error, None),
+                None => Problem::client("challenge", "the authority calls the challenge invalid"),
             });
         }
         // After the records of DNS-01 stand, each check is asked for in turn, and the
@@ -985,16 +1103,9 @@ impl<'a> Order<'a> {
             }
             OrderStatus::Invalid => {
                 let error = object.error.clone();
-                Err(Problem {
-                    step: self.stage.name(),
-                    kind: error
-                        .as_ref()
-                        .and_then(|error| error.kind.clone())
-                        .unwrap_or_else(|| Problem::CLIENT.to_owned()),
-                    detail: error
-                        .and_then(|error| error.detail)
-                        .unwrap_or_else(|| "the order is invalid".to_owned()),
-                    retry_after: None,
+                Err(match error {
+                    Some(error) => Problem::authority(self.stage.name(), error, None),
+                    None => Problem::client(self.stage.name(), "the order is invalid"),
                 })
             }
             _ => {
@@ -1109,7 +1220,18 @@ impl<'a> Order<'a> {
 /// `body` as the JSON object of `step`.
 fn read<T: for<'de> Deserialize<'de>>(body: &[u8], step: &'static str) -> Result<T, Problem> {
     serde_json::from_slice(body)
-        .map_err(|error| Problem::client(step, format!("the {step} does not read: {error}")))
+        // The place of the error alone: the message of `serde_json` can quote a value of the
+        // authority (task 8s).
+        .map_err(|error| {
+            Problem::client(
+                step,
+                format!(
+                    "the {step} does not read as JSON of its kind, at line {} column {}",
+                    error.line(),
+                    error.column()
+                ),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -1313,8 +1435,8 @@ mod tests {
         let one = ["https://ca.test/authz/1"];
         for (identifiers, says) in [
             (
-                serde_json::json!([{ "type": "dns", "value": "other.example.net" }]),
-                "is for other.example.net",
+                serde_json::json!([{ "type": "dns", "value": "hunter2.example.net" }]),
+                "is for other names than this server asked for, which are dns.example.net",
             ),
             (serde_json::json!([]), "names no identifiers"),
         ] {
@@ -1324,7 +1446,13 @@ mod tests {
             let Step::Failed(problem) = at_order(&mut order, object) else {
                 panic!("{says}: the order is refused");
             };
-            assert!(problem.detail.contains(says), "{}", problem.detail);
+            assert!(problem.detail().contains(says), "{}", problem.detail());
+            // The names of the order are text of the authority (task 8s).
+            assert!(
+                !problem.detail().contains("hunter2"),
+                "{}",
+                problem.detail()
+            );
         }
         let mut order = Order::new(two_planned(), &account_key, &certificate_key);
         let mut object = two_names("pending", &one);
@@ -1344,10 +1472,10 @@ mod tests {
         assert_eq!(problem.step, "finalize");
         assert!(
             problem
-                .detail
+                .detail()
                 .contains("no authorization of it is for doh.example.net"),
             "{}",
-            problem.detail
+            problem.detail()
         );
 
         // A new order that is ready at once reads its authorization before the finalize.
@@ -1378,9 +1506,9 @@ mod tests {
             panic!("an authorization does not change its name");
         };
         assert!(
-            problem.detail.contains("is now for doh.example.net"),
+            problem.detail().contains("is now for doh.example.net"),
             "{}",
-            problem.detail
+            problem.detail()
         );
     }
 
@@ -1569,11 +1697,11 @@ mod tests {
         let Step::Failed(problem) = order.step(&answer(200, order_object("pending"))) else {
             panic!("ready to pending is not a move");
         };
-        assert_eq!(problem.kind, Problem::CLIENT);
+        assert!(problem.is_client());
         assert!(
-            problem.detail.contains("Ready to Pending"),
+            problem.detail().contains("Ready to Pending"),
             "{}",
-            problem.detail
+            problem.detail()
         );
 
         let mut order = Order::new(plan(), &account_key, &certificate_key);
@@ -1599,10 +1727,119 @@ mod tests {
             panic!("pending to revoked is not a move");
         };
         assert!(
-            problem.detail.contains("Pending to Revoked"),
+            problem.detail().contains("Pending to Revoked"),
             "{}",
-            problem.detail
+            problem.detail()
         );
+    }
+
+    /// A problem shows its step and a category alone, in its `Display` and its `Debug`, whatever
+    /// the authority sends: the detail of each document holds a sentinel, and the type of this
+    /// client, a status written as a type and a document with no type read as unknown (reviews
+    /// LS2-001, LS2-002, LS2-A-004). Breaks: the arm of a status read from the type; the filter of
+    /// the known types; a derived `Debug`.
+    #[test]
+    fn a_problem_shows_its_step_and_a_category_alone() {
+        let document = |kind: Option<&str>| ProblemDocument {
+            kind: kind.map(str::to_owned),
+            detail: Some(String::from("hunter2 at https://user:hunter2@ca.test/x")),
+        };
+        let unknown = "a problem that this server does not know";
+        let cases = [
+            (
+                Problem::authority(
+                    "order",
+                    document(Some("urn:ietf:params:acme:error:rateLimited")),
+                    None,
+                ),
+                String::from("the order step failed with the problem rateLimited of the authority"),
+            ),
+            (
+                Problem::authority(
+                    "order",
+                    document(Some("urn:ietf:params:acme:error:hunter2")),
+                    None,
+                ),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::authority("order", document(Some("urn:example:hunter2")), None),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::authority("order", document(Some("tadoru:acme:client")), None),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::authority("order", document(Some("http:403")), None),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::authority("order", document(Some("http:12345678901234567890")), None),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::authority("order", document(None), None),
+                format!("the order step failed with {unknown}"),
+            ),
+            (
+                Problem::status("directory", 403, None),
+                String::from("the directory step failed with HTTP 403 and no problem document"),
+            ),
+            (
+                Problem::client("order", "the order is invalid"),
+                String::from("the order step failed: the order is invalid"),
+            ),
+        ];
+        for (problem, said) in &cases {
+            assert_eq!(&problem.to_string(), said);
+            let debug = format!("{problem:?}");
+            assert!(!debug.contains("hunter2"), "{debug}");
+            assert!(debug.starts_with("Problem { step: "), "{debug}");
+        }
+        assert_eq!(
+            format!("{:?}", Problem::status("directory", 403, None)),
+            "Problem { step: \"directory\", category: \"HTTP 403 and no problem document\", \
+             retry_after: None, .. }"
+        );
+        // An answer that holds no document has the status of the answer, not of its body.
+        let problem = problem_of("order", &answer(403, serde_json::json!("http:200")));
+        assert_eq!(
+            problem.to_string(),
+            "the order step failed with HTTP 403 and no problem document"
+        );
+    }
+
+    /// An invalid challenge, authorization or order whose error names no type is a problem of the
+    /// authority, never one of this client, so its detail stays out of both forms (review
+    /// LS2-001). Break: an error with no type read as a problem of this client.
+    #[test]
+    fn an_error_with_no_type_is_the_authoritys() {
+        let (account_key, certificate_key) = keys();
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        order.step(&answer(200, authorization("pending")));
+        order.step(&answer(200, Value::Null));
+        let mut invalid = authorization("invalid");
+        invalid["challenges"][1]["error"] = serde_json::json!({ "detail": "hunter2" });
+        let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
+            panic!("an invalid authorization ends the order");
+        };
+        assert!(!problem.is_client());
+        assert_eq!(problem.kind(), Some("about:blank"));
+        for shown in [problem.to_string(), format!("{problem:?}")] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+        // With no error at all, the words are the client's, and name the name of the plan.
+        let mut order = Order::new(plan(), &account_key, &certificate_key);
+        at_authorization(&mut order);
+        order.step(&answer(200, authorization("pending")));
+        order.step(&answer(200, Value::Null));
+        let Step::Failed(problem) = order.step(&answer(200, authorization("invalid"))) else {
+            panic!("an invalid authorization ends the order");
+        };
+        assert!(problem.is_client());
+        assert!(problem.to_string().contains("dns.example.net"), "{problem}");
     }
 
     /// An invalid authorization ends the order with the error of its challenge.
@@ -1621,8 +1858,11 @@ mod tests {
         let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
             panic!("an invalid authorization ends the order");
         };
-        assert_eq!(problem.kind, "urn:ietf:params:acme:error:connection");
-        assert_eq!(problem.detail, "port 80 timed out");
+        assert_eq!(
+            problem.kind(),
+            Some("urn:ietf:params:acme:error:connection")
+        );
+        assert_eq!(problem.detail(), "port 80 timed out");
         assert_eq!(problem.step, "authorization");
     }
 
@@ -1647,7 +1887,7 @@ mod tests {
         else {
             panic!("the fourth badNonce ends the order");
         };
-        assert_eq!(problem.kind, BAD_NONCE);
+        assert_eq!(problem.kind(), Some(BAD_NONCE));
     }
 
     /// A rate limit ends the order with its `Retry-After`, which the task waits out.
@@ -1667,7 +1907,7 @@ mod tests {
         let Step::Failed(problem) = order.step(&limited) else {
             panic!("a rate limit ends the order");
         };
-        assert_eq!(problem.kind, Problem::RATE_LIMITED);
+        assert_eq!(problem.kind(), Some(Problem::RATE_LIMITED));
         assert_eq!(problem.retry_after, Some(Duration::from_secs(3600)));
         assert_eq!(problem.step, "order");
     }
@@ -1707,9 +1947,9 @@ mod tests {
             panic!("external account binding is not built");
         };
         assert!(
-            problem.detail.contains("external account binding"),
+            problem.detail().contains("external account binding"),
             "{}",
-            problem.detail
+            problem.detail()
         );
 
         for (field, value) in [
@@ -1723,7 +1963,11 @@ mod tests {
             let Step::Failed(problem) = order.step(&answer(200, object)) else {
                 panic!("a token that is not base64url");
             };
-            assert!(problem.detail.contains("base64url"), "{}", problem.detail);
+            assert!(
+                problem.detail().contains("base64url"),
+                "{}",
+                problem.detail()
+            );
         }
 
         for status in ["pending", "valid"] {
@@ -1735,9 +1979,9 @@ mod tests {
                 panic!("a {status} authorization for a name the order did not ask for");
             };
             assert!(
-                problem.detail.contains("did not ask for"),
+                problem.detail().contains("did not ask for"),
                 "{}",
-                problem.detail
+                problem.detail()
             );
         }
 
@@ -1916,9 +2160,9 @@ mod tests {
     #[test]
     fn a_wildcard_authorization_matches_the_wildcard_of_the_plan() {
         let (account_key, certificate_key) = keys();
-        for (names, wildcard, refused) in [
-            (&["example.net"][..], true, "*.example.net"),
-            (&["*.example.net"][..], false, "example.net,"),
+        for (names, wildcard) in [
+            (&["example.net"][..], true),
+            (&["*.example.net"][..], false),
         ] {
             let mut order = Order::new(dns01_plan(names), &account_key, &certificate_key);
             sent(at_order(&mut order, order_for(names)));
@@ -1928,9 +2172,11 @@ mod tests {
                 panic!("{names:?}: the authorization is not one the order asked for");
             };
             assert!(
-                problem.detail.contains(&format!("for {refused}")),
+                problem
+                    .detail()
+                    .contains("a name that the order did not ask for"),
                 "{names:?}: {}",
-                problem.detail
+                problem.detail()
             );
         }
     }
@@ -1963,7 +2209,11 @@ mod tests {
             panic!("the first check is invalid, so the second is not asked for");
         };
         assert_eq!(
-            (problem.step, problem.kind.as_str(), problem.detail.as_str()),
+            (
+                problem.step,
+                problem.kind().unwrap_or_default(),
+                problem.detail()
+            ),
             (
                 "challenge",
                 "urn:ietf:params:acme:error:incorrectResponse",
@@ -1976,7 +2226,7 @@ mod tests {
         let Step::Failed(problem) = order.step(&answer(200, invalid)) else {
             panic!("the last check is invalid, so nothing is polled");
         };
-        assert_eq!(problem.detail, "no TXT");
+        assert_eq!(problem.detail(), "no TXT");
     }
 
     /// The first poll after the checks waits for the longest `Retry-After` of their answers, at
@@ -2017,9 +2267,9 @@ mod tests {
             panic!("no DNS-01 challenge to answer");
         };
         assert!(
-            problem.detail.contains("offers no dns-01"),
+            problem.detail().contains("offers no dns-01"),
             "{}",
-            problem.detail
+            problem.detail()
         );
 
         let mut order = Order::new(plan, &account_key, &certificate_key);
@@ -2033,7 +2283,7 @@ mod tests {
             panic!("the authorization turned invalid");
         };
         assert_eq!(
-            (problem.kind.as_str(), problem.detail.as_str()),
+            (problem.kind().unwrap_or_default(), problem.detail()),
             ("urn:ietf:params:acme:error:dns", "SERVFAIL")
         );
     }
@@ -2056,9 +2306,16 @@ mod tests {
                 panic!("an identifier with a star is refused, wildcard {wildcard}");
             };
             assert!(
-                problem.detail.contains("holds no wildcard"),
+                problem
+                    .detail()
+                    .contains("names a wildcard, and an identifier holds none"),
                 "{}",
-                problem.detail
+                problem.detail()
+            );
+            assert!(
+                !problem.detail().contains("example.net"),
+                "{}",
+                problem.detail()
             );
         }
         let mut order = Order::new(

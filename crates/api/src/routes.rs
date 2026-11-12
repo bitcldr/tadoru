@@ -518,9 +518,11 @@ pub struct CertificateHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
     /// Why the last read of the files was refused, or why the last ACME order failed. A
-    /// refusal of the authority names the step, the problem type and its detail. A failure on the
-    /// way, such as an authority that does not answer, names that. The certificate before it keeps
-    /// serving. Absent where the last attempt worked.
+    /// refusal of the authority names the step and a category: the problem type where RFC 8555
+    /// names it, the HTTP status where the answer held no problem document, or "a problem that
+    /// this server does not know". It never holds the detail text of the authority. A failure on
+    /// the way, such as an authority that does not answer, names that. The certificate before it
+    /// keeps serving. Absent where the last attempt worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

@@ -198,7 +198,8 @@ pub struct Issuance {
 pub enum RunError {
     #[error("the authority could not be reached: {0}")]
     Client(#[from] ClientError),
-    #[error("the {} step failed with {}: {}", .0.step, .0.kind, .0.detail)]
+    /// The step and a category, never the text of the authority (task 8s, kind K4).
+    #[error("{0}")]
     Problem(Problem),
     #[error("the store failed: {0}")]
     Store(#[from] StoreError),
@@ -2109,7 +2110,10 @@ mod tests {
         let Err(RunError::Problem(problem)) = refused else {
             panic!("the refusal was lost: {refused:?}");
         };
-        assert_eq!(problem.kind, "urn:ietf:params:acme:error:connection");
+        assert_eq!(
+            problem.kind(),
+            Some("urn:ietf:params:acme:error:connection")
+        );
         assert_eq!(
             fixture.sinks.http01.get("tok_1"),
             None,
