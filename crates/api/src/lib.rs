@@ -577,7 +577,15 @@ async fn serve_on(
     state: ApiState,
     owner: Option<u32>,
 ) -> std::io::Result<()> {
-    let app = router(state, Door::Socket);
+    serve_app_on(listener, router(state, Door::Socket), owner).await
+}
+
+/// [`serve_on`], with the router `app`, which a test can give a route of its own.
+async fn serve_app_on(
+    listener: tokio::net::UnixListener,
+    app: Router,
+    owner: Option<u32>,
+) -> std::io::Result<()> {
     // No accept error ends the loop: an error about one peer, or a run of too many open files,
     // would otherwise end the management API with it (gap S5). The rule is the one of the doors.
     let mut failures = tcp::Failures::default();
@@ -605,29 +613,71 @@ async fn serve_on(
         let service = app.clone();
         tokio::spawn(async move {
             let io = hyper_util::rt::TokioIo::new(stream);
+            // The deadline of each page of the log that this connection serves (task 8b).
+            let watch = logs::Watch::new();
+            let watched = watch.clone();
             // One connection, one task. `hyper` serves the router directly rather
             // than through a TCP-shaped helper, because this listener has no
             // addresses and no TLS.
-            let served = hyper::server::conn::http1::Builder::new()
-                .serve_connection(
-                    io,
-                    hyper::service::service_fn(move |mut request| {
-                        let service = service.clone();
-                        if let Some(local) = local {
-                            request.extensions_mut().insert(local);
+            let served = hyper::server::conn::http1::Builder::new().serve_connection(
+                io,
+                hyper::service::service_fn(move |mut request| {
+                    let service = service.clone();
+                    if let Some(local) = local {
+                        request.extensions_mut().insert(local);
+                    }
+                    if let Some(peer) = peer {
+                        request.extensions_mut().insert(peer);
+                    }
+                    request.extensions_mut().insert(watched.clone());
+                    async move {
+                        use tower::ServiceExt as _;
+                        service.oneshot(request).await
+                    }
+                }),
+            );
+            tokio::pin!(served);
+            // Set once a body was not taken in time. At this instant the connection drops,
+            // whatever the client reads.
+            let mut ends: Option<tokio::time::Instant> = None;
+            loop {
+                tokio::select! {
+                    done = served.as_mut() => {
+                        if let Err(error) = done {
+                            tracing::debug!(%error, "an API connection ended");
                         }
-                        if let Some(peer) = peer {
-                            request.extensions_mut().insert(peer);
+                        break;
+                    }
+                    // A body that is not taken within its deadline loses its bytes at once, and
+                    // the connection closes after its answer, within the shutdown bound of a
+                    // door (decisions 473, 474 and 521). The task holds the connection, so this
+                    // works whatever the client reads. The arm stays live while the connection
+                    // closes, and an expiry shortens a close and never lengthens it (review
+                    // LB1-F-001).
+                    () = watch.expired() => {
+                        let now = tokio::time::Instant::now();
+                        let dropped = watch.drop_overdue(now);
+                        tracing::debug!(
+                            dropped,
+                            "a body was not taken within its deadline, so its API connection \
+                             closes"
+                        );
+                        let bound = now + tcp::SHUTDOWN_BOUND;
+                        match ends {
+                            None => {
+                                ends = Some(bound);
+                                served.as_mut().graceful_shutdown();
+                            }
+                            Some(at) => ends = Some(at.min(bound)),
                         }
-                        async move {
-                            use tower::ServiceExt as _;
-                            service.oneshot(request).await
-                        }
-                    }),
-                )
-                .await;
-            if let Err(error) = served {
-                tracing::debug!(%error, "an API connection ended");
+                    }
+                    () = tokio::time::sleep_until(ends.unwrap_or_else(tokio::time::Instant::now)),
+                        if ends.is_some() =>
+                    {
+                        tracing::debug!("an API connection outlived its close");
+                        break;
+                    }
+                }
             }
         });
     }
@@ -798,6 +848,118 @@ pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
+    /// A router of a test for the deadline of a delivery (task 8b): `GET /page` gives 8 MiB to the
+    /// [`crate::logs::Watch`] of its connection with the deadline `deadline` from now, and answers
+    /// the body that the watch hands back. `GET /page?ms=N` takes a deadline of `N` milliseconds.
+    /// `GET /hold` answers once the test lets it, and `GET /ok` at once. The test reads whether the
+    /// bytes of a page are alive through [`Stall::page`] and [`Stall::pages`].
+    pub(crate) struct Stall {
+        pages: std::sync::Arc<std::sync::Mutex<Vec<std::sync::Weak<()>>>>,
+        release: std::sync::Arc<tokio::sync::Notify>,
+        deadline: std::time::Duration,
+    }
+
+    /// The bytes of `GET /page`, and the token that says whether they are alive.
+    struct Owned {
+        octets: Vec<u8>,
+        _alive: std::sync::Arc<()>,
+    }
+
+    impl AsRef<[u8]> for Owned {
+        fn as_ref(&self) -> &[u8] {
+            &self.octets
+        }
+    }
+
+    impl Stall {
+        /// The octets of a page, far past the buffers of a socket and the windows of HTTP/2.
+        pub(crate) const PAGE: usize = 8 * 1024 * 1024;
+
+        pub(crate) fn new(deadline: std::time::Duration) -> Self {
+            Self {
+                pages: std::sync::Arc::default(),
+                release: std::sync::Arc::default(),
+                deadline,
+            }
+        }
+
+        /// The token of the last page that `GET /page` built. Panics where none was built yet.
+        pub(crate) fn page(&self) -> std::sync::Weak<()> {
+            self.pages
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .expect("a page was built")
+        }
+
+        /// The tokens of the pages that `GET /page` built, in the order of their builds.
+        pub(crate) fn pages(&self) -> Vec<std::sync::Weak<()>> {
+            self.pages.lock().unwrap().clone()
+        }
+
+        /// Let the requests of `GET /hold` answer.
+        pub(crate) fn release(&self) {
+            self.release.notify_waiters();
+        }
+
+        pub(crate) fn router(&self) -> axum::Router {
+            use axum::routing::get;
+            let page = std::sync::Arc::clone(&self.pages);
+            let release = std::sync::Arc::clone(&self.release);
+            let deadline = self.deadline;
+            axum::Router::new()
+                .route(
+                    "/page",
+                    get(
+                        move |axum::Extension(watch): axum::Extension<crate::logs::Watch>,
+                              axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                            let page = std::sync::Arc::clone(&page);
+                            let deadline = query
+                                .as_deref()
+                                .and_then(|query| query.strip_prefix("ms="))
+                                .and_then(|ms| ms.parse().ok())
+                                .map_or(deadline, std::time::Duration::from_millis);
+                            async move {
+                                let alive = std::sync::Arc::new(());
+                                page.lock().unwrap().push(std::sync::Arc::downgrade(&alive));
+                                let owned = Owned {
+                                    octets: vec![b'x'; Self::PAGE],
+                                    _alive: alive,
+                                };
+                                axum::body::Body::new(
+                                    watch
+                                        .register_by(owned, tokio::time::Instant::now() + deadline),
+                                )
+                            }
+                        },
+                    ),
+                )
+                .route(
+                    "/hold",
+                    get(move || {
+                        let release = std::sync::Arc::clone(&release);
+                        async move {
+                            release.notified().await;
+                            "held"
+                        }
+                    }),
+                )
+                .route("/ok", get(|| async { "ok" }))
+        }
+    }
+
+    /// Wait, within `at_most`, until `done` holds, and say whether it did.
+    pub(crate) async fn within(at_most: std::time::Duration, done: impl Fn() -> bool) -> bool {
+        tokio::time::timeout(at_most, async {
+            while !done() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
     /// [`crate::router`] for a test, with a TCP peer of `192.0.2.9` in every request of a TCP door
     /// that carries none, as the accept loop of the door gives one. A test of a missing peer builds
     /// the router itself.
@@ -1817,6 +1979,148 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
         assert!(answer.contains(r#""live":true"#), "{answer}");
 
+        task.abort();
+    }
+
+    /// A request of `path` on a connection of a client of HTTP/1.1.
+    fn asked(path: &str) -> hyper::Request<axum::body::Body> {
+        hyper::Request::builder()
+            .uri(path)
+            .header("host", "localhost")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// A client of HTTP/1.1 on the socket at `path`, and the task of its connection.
+    async fn client_of(
+        path: &std::path::Path,
+    ) -> (
+        hyper::client::conn::http1::SendRequest<axum::body::Body>,
+        tokio::task::JoinHandle<hyper::Result<()>>,
+    ) {
+        let stream = tokio::net::UnixStream::connect(path).await.unwrap();
+        let (sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                .await
+                .unwrap();
+        (sender, tokio::spawn(connection))
+    }
+
+    /// A body that a client of the socket does not take within its deadline loses its bytes at
+    /// the deadline and not before, and its connection closes within the shutdown bound (task 8b,
+    /// decisions 473, 474 and 521, review LB-P-003). The body is 8 MiB, far past what a Unix
+    /// socket holds in its buffers (on Linux the send buffer of the server bounds it), and the
+    /// client reads no byte, so the server is held back. The rest of the body does not read.
+    /// Another connection answers while the first is held, and after it closed. Break: no wait on
+    /// the watch in the task of a socket connection, and the bytes stay alive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_page_not_taken_in_time_ends_its_socket_connection() {
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let stall = testing::Stall::new(DEADLINE);
+        let task = tokio::spawn(serve_app_on(listener, stall.router(), None));
+
+        let (mut stalled, connection) = client_of(&path).await;
+        let sent = tokio::time::Instant::now();
+        let answer = stalled.send_request(asked("/page")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let page = stall.page();
+        tokio::time::sleep(DEADLINE / 10).await;
+        assert!(
+            page.strong_count() > 0,
+            "the page went out before its deadline, so the test holds nothing back"
+        );
+
+        let (mut other, _other) = client_of(&path).await;
+        let ok = other.send_request(asked("/ok")).await.unwrap();
+        assert_eq!(
+            ok.status(),
+            hyper::StatusCode::OK,
+            "a second connection answers"
+        );
+
+        assert!(
+            testing::within(AT_MOST, || page.strong_count() == 0).await,
+            "the page is alive past its deadline"
+        );
+        let dropped = sent.elapsed();
+        assert!(dropped >= DEADLINE, "the bytes went after {dropped:?}");
+        assert!(
+            dropped < DEADLINE + tcp::SHUTDOWN_BOUND,
+            "the bytes went at the close, not at the deadline: {dropped:?}"
+        );
+        // The rest of the body does not read: the bytes are gone, and then the connection.
+        let read = tokio::time::timeout(
+            AT_MOST,
+            http_body_util::BodyExt::collect(answer.into_body()),
+        )
+        .await;
+        assert!(
+            matches!(read, Ok(Err(_))),
+            "the body of the stalled page read whole, or did not end"
+        );
+        let ended = tokio::time::timeout(AT_MOST, connection).await;
+        assert!(
+            matches!(ended, Ok(Ok(_))),
+            "the stalled connection did not end, or its task failed: {ended:?}"
+        );
+
+        let (mut after, _after) = client_of(&path).await;
+        let ok = after.send_request(asked("/ok")).await.unwrap();
+        assert_eq!(
+            ok.status(),
+            hyper::StatusCode::OK,
+            "the socket answers after the close"
+        );
+        task.abort();
+    }
+
+    /// The control (review LB1-A-002): a page that the client reads whole leaves its connection
+    /// open past the deadline, and the next request on the same connection answers. Break: a close
+    /// at the deadline whether or not the body went out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_page_taken_in_time_keeps_its_socket_connection() {
+        const DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taken.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let stall = testing::Stall::new(DEADLINE);
+        let task = tokio::spawn(serve_app_on(listener, stall.router(), None));
+        let (mut client, connection) = client_of(&path).await;
+        let answer = tokio::time::timeout(AT_MOST, client.send_request(asked("/page")))
+            .await
+            .unwrap()
+            .unwrap();
+        let read = tokio::time::timeout(
+            AT_MOST,
+            http_body_util::BodyExt::collect(answer.into_body()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+        assert_eq!(read.len(), testing::Stall::PAGE);
+        assert_eq!(
+            stall.page().strong_count(),
+            0,
+            "the bytes outlived the body"
+        );
+        tokio::time::sleep(DEADLINE + DEADLINE / 2).await;
+        assert!(
+            !connection.is_finished(),
+            "the connection closed at the deadline"
+        );
+        let ok = tokio::time::timeout(AT_MOST, client.send_request(asked("/ok")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok.status(), hyper::StatusCode::OK);
         task.abort();
     }
 

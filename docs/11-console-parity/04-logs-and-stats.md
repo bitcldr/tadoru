@@ -408,8 +408,20 @@ The times are filters and the cursors are the order. Lines of one millisecond ke
 - A page stops at 1000 lines or 1 MiB of JSON, whichever comes first, measured after the escapes of
   JSON. So a page of short lines and a page of long lines each stop, and `more_newer` or `older`
   says that more match. The ring holds 4 MiB, so the bound of 1 MiB is reachable (review LG-P-020).
-- The permit of a read lives until the body of the answer is sent, so a slow reader holds its permit
-  and no other copy. A client that goes away frees the permit.
+- The permit of a read lives with the bytes of its page until the body of the answer is sent, so a
+  slow reader holds its permit and no other copy. A client that goes away frees the permit.
+- A page waits 30 seconds at most from the moment it is built (decisions 473, 474 and 521). The
+  bytes of the page are held by the watch of its connection (`api::logs::Watch`), which the
+  socket and the doors put in each request. A page still not sent at its deadline loses its bytes
+  and its permit at once, and its connection closes gracefully: a GOAWAY on HTTP/2, so the other
+  streams in flight get up to the shutdown bound of 10 seconds to finish, and a close after the
+  answer on HTTP/1.1. At the bound the connection drops, and a stream that has not finished loses
+  its answer. A client that holds back the credit of its whole connection can keep a stream from
+  finishing, and the server cannot override that (review LB1-G-001). The deadline bounds how long the server keeps
+  the bytes of a page, from its build, however fast they go. The buffers of the transport can
+  still hold its last chunks after the deadline, so a client can finish a page a moment later. A
+  client that reads less than about 47 KiB a second can lose a page of 1.38 MiB, and asks for
+  fewer lines with `limit` (review LB1-F-004).
 
 **The rest.**
 
@@ -1202,16 +1214,26 @@ top. The estimate of each is in brackets.
       events of the crates of the server alone. A failed login names an account that exists, or
       "an unknown name". Four commits, 8s1 to 8s4. Each test goes through the real source, in the
       text and the JSON form [about 1600]
-- [ ] 8b. `api` and `tadoru`: `GET /api/logs`, after 8s: its row in the role guard, its two reads at
-      a time with the permit in the owner of the bytes, the deadline of 30 seconds of a delivery,
-      the abort of queued work, and the wiring. `manual/api.md`, `manual/observability.md`,
-      `manual/troubleshooting.md` and `manual/accounts.md`. Tests:
+- [x] 8b1. `api`: the deadline of a delivery, with no route. `api::logs::Watch` holds the bytes of
+      each body that a route gives it, and hands back a `Delivery`, the body that copies them out
+      in chunks. The socket and the doors put the watch of each connection in its requests, and
+      wait on it beside the connection: a body not taken within 30 seconds loses its bytes at once,
+      and its connection closes gracefully within the shutdown bound (decisions 473, 474 and 521).
+      Task 8b is split into 8b1 and 8b2 (Q1 of the plan of 8b). Tests:
+      - a stalled body on the socket, and on a stream of HTTP/2 beside a stream in flight that
+        still gets its answer: the bytes go at the deadline, and the connection closes
+      - the control: a body read whole leaves its connection open past the deadline
+      - the watch on a paused clock, a body registered in the gap before the wait (review
+        LB1-001), and the chunks of a body [about 350]
+- [ ] 8b2. `api` and `tadoru`: `GET /api/logs`, after 8s: its row in the role guard, its two reads
+      at a time with the permit in the bytes that the watch holds, the abort of queued work, and
+      the wiring. `manual/api.md`, `manual/observability.md`, `manual/troubleshooting.md` and
+      `manual/accounts.md`. Tests:
       - the guard refuses before the route, on each door, for `GET` and `HEAD`
       - a page by level and by time, the pages of `before`, the polls of `after`, `reset` and `gap`
       - a distributor that panicked: `stopped`, and `lost` with `writer_gone`
       - two snapshots held across the turn of the ring (review LR-8P-010), a third read `429`, and
-        the permit that lives with the last slice of a page (review LR-8P-003)
-      - a stalled delivery on the socket and a stalled stream of HTTP/2 end their connections
+        the permit that lives with the bytes of a page (review LR-8P-003)
       - a queued, a running and a panicking read give their permits back (review LR-8P-009)
       - a viewer `403`, the socket with no token `401`, and each `400` [about 350]
 - [ ] 9. `tadoru`: the file sink, with no setting: the thread `log-file`, the directory and the file
