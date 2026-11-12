@@ -1705,7 +1705,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             `LinePlace` of a list or of the file. Both reads of a row read `kind` and the counts, and
             a row that breaks their pairing does not read, an unchanged merge that adds or removes
             among them.
-      - [ ] 24a2. `config`: the command of a merge, its plan under the lock, and the recovery.
+      - [x] 24a2. `config`: the command of a merge, its plan under the lock, and the recovery.
 
             What it built: `config::RecordWork` is the lines, a file that the route did not read, or
             an `ImportWork`, which only `ImportWork::read` makes. `RecordSubmission::import` names a

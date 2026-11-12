@@ -138,6 +138,11 @@ pub enum ChangeResult<'a> {
 /// before `replace` and `notes` are always there, an empty one as `[]`. `replace` and then `notes`
 /// follow `set_ttl`, each only where the change holds a line of it, so the body of a change with
 /// neither keeps the octets of that build (ADR-334 point 8).
+///
+/// The body of a merge of a zone file, whose outcomes are its counts, is `RecordsImported`:
+/// `{"command","result","version","serial","added","removed","in_effect","skipped"}`. So each
+/// writer of a body, the recovery included, writes the body of the route of the row from what the
+/// row keeps.
 pub fn change_body(
     command: &CommandId,
     result: ChangeResult<'_>,
@@ -154,6 +159,17 @@ pub fn change_body(
     );
     if let Some(version) = version {
         out.push_str(&format!(",\"version\":{}", string(version)));
+    }
+    if let Some(counts) = outcomes.counts() {
+        out.push_str(&format!(
+            ",\"serial\":{},\"added\":{},\"removed\":{},\"in_effect\":{},\"skipped\":{}}}",
+            outcomes.serial(),
+            counts.added,
+            counts.removed,
+            counts.in_effect,
+            counts.skipped
+        ));
+        return out.into_bytes();
     }
     out.push_str(&format!(
         ",\"serial\":{},\"outcomes\":{{",
@@ -402,6 +418,76 @@ unknown The outcome of the change is not known";
         }
         assert_eq!(TITLES.lines().count(), 34);
         assert_eq!(title("no-such-rule"), None);
+    }
+
+    /// The golden bytes of the bodies of a merge of a zone file: `RecordsImported` applied, applied
+    /// with no version as a recovery can have it, and unchanged, and a problem of a line of the
+    /// file, with `"list":"file"` and `"line"` and no `"index"`. Break: the counts written in
+    /// another order, or the index of a list written for a line of a file.
+    #[test]
+    fn the_bodies_of_a_merge_have_their_bytes() {
+        let id = command();
+        let ids = id.as_str();
+        let version = "0f".repeat(16);
+        let counts = |added, removed| state::RecordCounts {
+            added,
+            removed,
+            in_effect: 4,
+            skipped: 4294967295,
+        };
+        let applied = change_body(
+            &id,
+            ChangeResult::Applied {
+                version: Some(&version),
+            },
+            &state::RecordOutcomes::counted(counts(3, 1), 7),
+        );
+        assert_eq!(
+            String::from_utf8(applied).unwrap(),
+            format!(
+                "{{\"command\":\"{ids}\",\"result\":\"applied\",\"version\":\"{version}\",\
+                 \"serial\":7,\"added\":3,\"removed\":1,\"in_effect\":4,\"skipped\":4294967295}}"
+            )
+        );
+        let recovered = change_body(
+            &id,
+            ChangeResult::Applied { version: None },
+            &state::RecordOutcomes::counted(counts(0, 0), 1),
+        );
+        assert_eq!(
+            String::from_utf8(recovered).unwrap(),
+            format!(
+                "{{\"command\":\"{ids}\",\"result\":\"applied\",\"serial\":1,\"added\":0,\
+                 \"removed\":0,\"in_effect\":4,\"skipped\":4294967295}}"
+            )
+        );
+        let unchanged = change_body(
+            &id,
+            ChangeResult::Unchanged { version: &version },
+            &state::RecordOutcomes::counted(counts(0, 0), 9),
+        );
+        assert_eq!(
+            String::from_utf8(unchanged).unwrap(),
+            format!(
+                "{{\"command\":\"{ids}\",\"result\":\"unchanged\",\"version\":\"{version}\",\
+                 \"serial\":9,\"added\":0,\"removed\":0,\"in_effect\":4,\"skipped\":4294967295}}"
+            )
+        );
+        let refused = state::RefusedLine::in_file(
+            70_000,
+            state::Excerpt::new("www 300 IN A 192.0.2.1").unwrap(),
+        )
+        .unwrap();
+        let line = problem_body("lifetime-differs", 422, "a test", &id, Some(&refused)).unwrap();
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            format!(
+                "{{\"type\":\"/problems/lifetime-differs\",\"title\":\"The lifetime of the add \
+                 is not the lifetime of its set\",\"status\":422,\"detail\":\"a test\",\"rule\":\
+                 \"lifetime-differs\",\"command\":\"{ids}\",\"list\":\"file\",\"line\":70000,\
+                 \"excerpt\":\"www 300 IN A 192.0.2.1\"}}"
+            )
+        );
     }
 
     /// The golden bytes of each class of body: a change applied, one applied with no version as a

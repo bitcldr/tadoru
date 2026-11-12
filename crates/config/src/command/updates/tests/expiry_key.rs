@@ -1068,3 +1068,36 @@ fn a_note_that_times_every_apex_ns_is_apex_ns_expiry() {
     assert_eq!(value["index"], 1);
     assert_eq!(www_in(&live).1, None, "nothing of the change lands");
 }
+
+/// A merge with `replace` that gives the one NS record of the apex an expiry time is the stored
+/// `422` `apex-ns-expiry`, which names the line of the file of its note and quotes that line
+/// (task 24). Break: the line of a refusal of a merge taken from the edit in place of the file.
+#[test]
+fn a_merge_that_times_the_last_apex_ns_is_apex_ns_expiry() {
+    use crate::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
+    let (_dir, manager, _live) = keyed_zone();
+    let line = "@ IN NS ns.example.test. ;expires=2099-01-01T00:00:00Z";
+    let sent = RecordSubmission::import(
+        zone::ZoneId::new("example-test").unwrap(),
+        CallerId::new("acct-1").unwrap(),
+        &IdempotencyKey::new("k1").unwrap(),
+        (Arc::from(format!("$TTL 300\n{line}\n")), true),
+        None,
+        String::from("op"),
+        QuotaScope::Shared,
+    )
+    .read_import(dns_proto::Name::from_text("example.test.").unwrap())
+    .unwrap();
+    let refused = stored_of(&manager, &sent, 200);
+    let value: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(
+        (refused.status, &value["rule"]),
+        (422, &serde_json::json!("apex-ns-expiry")),
+        "{value}"
+    );
+    assert_eq!(
+        (&value["list"], &value["line"]),
+        (&serde_json::json!("file"), &serde_json::json!(2))
+    );
+    assert_eq!(value["excerpt"], line);
+}

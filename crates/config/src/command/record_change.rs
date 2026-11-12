@@ -6,6 +6,13 @@
 //! item, so a stored refusal quotes the line it names. [`Payload::RecordChange`](super::Payload)
 //! holds the four things of Decision 1, and the submission holds the rest of the request, which a
 //! command does not name.
+//!
+//! The merge of a zone file (`11-console-parity/01-zone-editing.md`, "The import into a zone that
+//! exists") is a change of records too. [`RecordSubmission::import`] names it by the text of the
+//! file, before any parse, and [`RecordSubmission::read_import`] reads the file against the apex
+//! of the zone, outside the lock. Its fingerprint is [`import_fingerprint`].
+
+use std::sync::Arc;
 
 use sha2::Digest as _;
 
@@ -203,14 +210,93 @@ pub enum QuotaScope {
     CallerOnly,
 }
 
-/// The command of a change of records: the zone, the caller, the checked lines and the
-/// fingerprint of Decision 4 (ADR-095 Decision 1). Only [`RecordSubmission::new`] makes one.
+/// The command of a change of records: the zone, the caller, the work and the fingerprint of
+/// Decision 4 (ADR-095 Decision 1). Only [`RecordSubmission::new`] and
+/// [`RecordSubmission::import`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordChange {
     zone: zone::ZoneId,
     caller: CallerId,
-    edit: zone::Edit,
+    work: RecordWork,
     fingerprint: [u8; 32],
+}
+
+/// What a change of records does: the checked lines of a request, or a zone file to merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordWork {
+    /// The lines of a request, checked alone.
+    Lines(zone::Edit),
+    /// A zone file that the route did not read, because the snapshot that it read held no zone
+    /// of the id. The gates answer `not-held` first, and a zone that came since is a `503`.
+    FileUnread { text: Arc<str>, replace: bool },
+    /// A zone file, read against the apex of the zone.
+    File(ImportWork),
+}
+
+/// A zone file to merge, read and checked alone against the apex of the zone as the route found
+/// it. Only [`ImportWork::read`] makes one, so the text, the apex, `replace` and the parse always
+/// describe one file. Under the lock, an apex that is not the apex of the zone now is a `503`, so
+/// a retry reads the file again (the plan of task 24, Q2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportWork {
+    text: Arc<str>,
+    apex: dns_proto::Name<'static>,
+    replace: bool,
+    import: zone::RecordImport,
+}
+
+impl ImportWork {
+    /// Read `text` against `apex`, with `replace`, as `zone::RecordImport::read` does, or the
+    /// refusal of the file alone, which no row keeps, with the excerpt of its line.
+    pub fn read(
+        text: Arc<str>,
+        apex: dns_proto::Name<'static>,
+        replace: bool,
+    ) -> Result<Self, ImportRefused> {
+        match zone::RecordImport::read(&text, &apex, replace) {
+            Ok(import) => Ok(Self {
+                text,
+                apex,
+                replace,
+                import,
+            }),
+            Err(error) => Err(ImportRefused {
+                excerpt: error.line().and_then(|line| line_excerpt(&text, line)),
+                error,
+            }),
+        }
+    }
+
+    /// The text of the file, as sent.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The apex that the file was read against.
+    pub fn apex(&self) -> &dns_proto::Name<'static> {
+        &self.apex
+    }
+
+    pub fn import(&self) -> &zone::RecordImport {
+        &self.import
+    }
+}
+
+/// The refusal of a zone file alone, before any lock, which no row keeps (ADR-095 Decision 3),
+/// with the excerpt of the line that it names, where it names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRefused {
+    pub error: zone::ImportRefusal,
+    pub excerpt: Option<String>,
+}
+
+/// Line `line` of `text`, from 1, without its line end, LF or CRLF, cut at the last character
+/// boundary at or before [`state::MAX_EXCERPT`] octets, as the excerpt of a line of a request.
+/// `None` for line 0 and past the end of the text.
+pub fn line_excerpt(text: &str, line: usize) -> Option<String> {
+    let found = text.split('\n').nth(line.checked_sub(1)?)?;
+    let found = found.strip_suffix('\r').unwrap_or(found);
+    Some(excerpt(found))
 }
 
 impl RecordChange {
@@ -222,8 +308,25 @@ impl RecordChange {
         &self.caller
     }
 
+    pub fn work(&self) -> &RecordWork {
+        &self.work
+    }
+
+    /// The edit of a change of lines. A test alone reads it, of a change that it made of lines.
+    #[cfg(test)]
     pub fn edit(&self) -> &zone::Edit {
-        &self.edit
+        match &self.work {
+            RecordWork::Lines(edit) => edit,
+            other => panic!("a merge of a file has no edit of its own: {other:?}"),
+        }
+    }
+
+    /// The route of the change, which its row keeps.
+    pub fn kind(&self) -> state::RecordKind {
+        match self.work {
+            RecordWork::Lines(_) => state::RecordKind::Change,
+            RecordWork::FileUnread { .. } | RecordWork::File(_) => state::RecordKind::Import,
+        }
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -245,7 +348,17 @@ impl RecordChange {
             .iter()
             .map(|octet| format!("{octet:02x}"))
             .collect();
-        format!("change the records of zone {} ({digest})", self.zone)
+        match self.kind() {
+            state::RecordKind::Change => {
+                format!("change the records of zone {} ({digest})", self.zone)
+            }
+            state::RecordKind::Import => {
+                format!(
+                    "merge a file into the records of zone {} ({digest})",
+                    self.zone
+                )
+            }
+        }
     }
 }
 
@@ -339,13 +452,59 @@ impl RecordSubmission {
             change: RecordChange {
                 zone,
                 caller,
-                edit,
+                work: RecordWork::Lines(edit),
                 fingerprint,
             },
             key,
             precondition,
             user,
             scope,
+        })
+    }
+
+    /// The submission of the merge of the zone file `text` into zone `zone` by `caller` under
+    /// `key`, with `replace`, named by the text as sent before any parse, so a retry finds its row
+    /// whatever the zone is now (the plan of task 24, ZI2-P-001). The file is unread: the route
+    /// reads it next with [`RecordSubmission::read_import`], where it finds the zone. It takes no
+    /// lock.
+    pub fn import(
+        zone: zone::ZoneId,
+        caller: CallerId,
+        key: &IdempotencyKey,
+        (text, replace): (Arc<str>, bool),
+        precondition: Option<Precondition>,
+        user: String,
+        scope: QuotaScope,
+    ) -> Self {
+        let fingerprint = import_fingerprint(&zone, replace, &text);
+        let key = key_id(&caller, key);
+        Self {
+            change: RecordChange {
+                zone,
+                caller,
+                work: RecordWork::FileUnread { text, replace },
+                fingerprint,
+            },
+            key,
+            precondition,
+            user,
+            scope,
+        }
+    }
+
+    /// This submission with its zone file read against `apex`, or the refusal of the file alone.
+    /// The fingerprint and the key stay. A submission that holds no unread file stays as it is.
+    pub fn read_import(self, apex: dns_proto::Name<'static>) -> Result<Self, ImportRefused> {
+        let RecordWork::FileUnread { text, replace } = self.change.work else {
+            return Ok(self);
+        };
+        let work = ImportWork::read(text, apex, replace)?;
+        Ok(Self {
+            change: RecordChange {
+                work: RecordWork::File(work),
+                ..self.change
+            },
+            ..self
         })
     }
 
@@ -400,6 +559,19 @@ pub fn fingerprint(zone: &zone::ZoneId, edit: &zone::Edit) -> [u8; 32] {
             field(line, &mut hasher);
         }
     }
+    hasher.finalize().into()
+}
+
+/// The fingerprint of the merge of a zone file: `SHA-256("tadoru/record-import/v1" ‖ field(zone
+/// id) ‖ replace as one octet, 0 or 1 ‖ field(text))`, of the text as sent, before any parse. Its
+/// prefix is not the prefix of a change of lines, so a key that one route used and the other sends
+/// again is `key-reused` both ways (the plan of task 24, 2.2).
+pub fn import_fingerprint(zone: &zone::ZoneId, replace: bool, text: &str) -> [u8; 32] {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/record-import/v1");
+    field(zone.as_str().as_bytes(), &mut hasher);
+    hasher.update([u8::from(replace)]);
+    field(text.as_bytes(), &mut hasher);
     hasher.finalize().into()
 }
 
@@ -1270,5 +1442,130 @@ mod tests {
             digest(&again),
             "another key, the same command"
         );
+    }
+
+    /// The submission of a merge of `text` into zone example-test by acct-1 under the key `k`,
+    /// unread.
+    fn unread(text: &str, replace: bool) -> RecordSubmission {
+        RecordSubmission::import(
+            zone::ZoneId::new("example-test").unwrap(),
+            CallerId::new("acct-1").unwrap(),
+            &IdempotencyKey::new("k").unwrap(),
+            (Arc::from(text), replace),
+            None,
+            String::from("operator"),
+            QuotaScope::Shared,
+        )
+    }
+
+    /// The fingerprint of a merge is the known answer of Python's hashlib, over the text as sent:
+    /// another zone, `replace`, a blank and a line end each change it, and the read of the file
+    /// keeps it and the key. Its command is another command than the change of a line of the
+    /// same key, and its summary says it merges. Break: the octet of `replace` left out, or the
+    /// text hashed after the parse.
+    #[test]
+    fn the_fingerprint_of_a_merge_is_the_known_answer() {
+        //     def fp(zone, replace, text):
+        //         return hashlib.sha256(b'tadoru/record-import/v1' + field(zone.encode())
+        //             + bytes([replace]) + field(text.encode())).hexdigest()
+        let text = "new 300 IN A 192.0.2.9\n";
+        let zone = |name: &str| zone::ZoneId::new(name).unwrap();
+        let cases = [
+            (
+                zone("example-test"),
+                false,
+                text,
+                "3f4627dd8b5bf4b09b3ad18bf57481a6e930f41d82430db7e2ce365d49858569",
+            ),
+            (
+                zone("example-test"),
+                true,
+                text,
+                "53e484ee5ef00f265588f458d6f3d3c835e5bb9c61c1b23d77a58e4953291be9",
+            ),
+            (
+                zone("other-test"),
+                false,
+                text,
+                "99e63fd9f2138707beea41e6a699d479b9c76a2f6e93e47124c00851a4117ffa",
+            ),
+            (
+                zone("example-test"),
+                false,
+                "new 300 IN A 192.0.2.9 \n",
+                "897f048942baecd039e4d091026cb889afaa44e1bcf13ab4f6aca35005422903",
+            ),
+            (
+                zone("example-test"),
+                false,
+                "new 300 IN A 192.0.2.9\r\n",
+                "b5c336ee0aa6263fb0ecff90547a1328513629dad56fc722289b1627762ae6d9",
+            ),
+            (
+                zone("example-test"),
+                false,
+                "",
+                "fe35d24c68aa7e6717fa8669ddca539e80470729ae46b934988037230efcd18a",
+            ),
+        ];
+        for (zone, replace, text, expected) in &cases {
+            assert_eq!(
+                hex(&import_fingerprint(zone, *replace, text)),
+                *expected,
+                "{text:?}"
+            );
+        }
+        let sent = unread(text, false);
+        assert_eq!(hex(&sent.change().fingerprint()), cases[0].3);
+        assert_eq!(sent.change().kind(), state::RecordKind::Import);
+        let key = sent.key();
+        let read = sent
+            .read_import(dns_proto::Name::from_text("example.test.").unwrap())
+            .unwrap();
+        assert_eq!(hex(&read.change().fingerprint()), cases[0].3);
+        assert_eq!(read.key(), key);
+        assert!(matches!(read.change().work(), RecordWork::File(_)));
+        assert_eq!(read.change().kind(), state::RecordKind::Import);
+        assert!(
+            read.change()
+                .summary()
+                .starts_with("merge a file into the records of zone example-test (")
+        );
+        // The key of a change of lines is the same key id, and its fingerprint another.
+        let lines = submit("example-test", "acct-1", "k", lists());
+        assert_eq!(lines.key(), key);
+        assert_ne!(lines.change().fingerprint(), read.change().fingerprint());
+    }
+
+    /// A file that does not read is refused with the excerpt of its line, without its line end,
+    /// and a file of a zone that the route did not find stays unread. Break: the excerpt taken
+    /// with its CR, or line 1 read as the second line.
+    #[test]
+    fn a_file_that_does_not_read_is_refused_with_its_line() {
+        let apex = || dns_proto::Name::from_text("example.test.").unwrap();
+        let refused = unread("ok 300 IN A 192.0.2.1\r\nbad 300 IN A nowhere\r\n", false)
+            .read_import(apex())
+            .unwrap_err();
+        assert_eq!(refused.error.line(), Some(2));
+        assert_eq!(refused.error.rule(), Some("invalid-import"));
+        assert_eq!(refused.excerpt.as_deref(), Some("bad 300 IN A nowhere"));
+        let none = unread("$TTL 300\n", false).read_import(apex()).unwrap_err();
+        assert_eq!((none.error.line(), none.excerpt), (None, None));
+    }
+
+    /// The excerpt of a line of a file: from line 1, without LF or CRLF, a CR inside the line
+    /// kept, cut at the last character boundary at or before octet 200, and none for line 0 or
+    /// past the end. A text that ends with a line end has an empty line after it.
+    #[test]
+    fn the_excerpt_of_a_line_of_a_file() {
+        let long = format!("{}é", "a".repeat(199));
+        let text = format!("one\r\ntwo\rhalf\n{long}\nlast");
+        assert_eq!(line_excerpt(&text, 0), None);
+        assert_eq!(line_excerpt(&text, 1).as_deref(), Some("one"));
+        assert_eq!(line_excerpt(&text, 2).as_deref(), Some("two\rhalf"));
+        assert_eq!(line_excerpt(&text, 3), Some("a".repeat(199)));
+        assert_eq!(line_excerpt(&text, 4).as_deref(), Some("last"));
+        assert_eq!(line_excerpt(&text, 5), None);
+        assert_eq!(line_excerpt("one\n", 2).as_deref(), Some(""));
     }
 }

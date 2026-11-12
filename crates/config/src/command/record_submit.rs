@@ -14,6 +14,8 @@ use tadoru_core::CommandId;
 
 #[cfg(test)]
 mod crashes;
+#[cfg(test)]
+mod imports;
 mod settle;
 
 pub(in crate::command) use settle::Barrier;
@@ -27,7 +29,7 @@ pub(in crate::command) use settle::{CRASH_AFTER, FAULT, Fault, LandStep};
 
 use super::ConfigManager;
 use super::record_answer::{self, Repeat, Stored};
-use super::record_change::{QuotaScope, RecordSubmission};
+use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
 
 /// `count` as a quota, where it is at least 1.
@@ -140,7 +142,7 @@ fn request_of<'a>(
         zone: change.zone().as_str(),
         user: submission.user(),
         counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
-        kind: state::RecordKind::Change,
+        kind: change.kind(),
         summary,
     }
 }
@@ -863,10 +865,43 @@ impl ConfigManager {
             Ok(settings) => settings,
             Err(answer) => return answered(answer),
         };
-        let edit = change.edit();
+        // A merge plans its edit against the zone now, from the file read against its apex
+        // outside the lock (the plan of task 24, 7.1).
+        let planned;
+        let (edit, merge) = match change.work() {
+            RecordWork::Lines(edit) => (edit, None),
+            RecordWork::FileUnread { .. } => {
+                return answered(RecordChangeAnswer::again(format!(
+                    "zone {id} came while the file was read. Send the file again"
+                )));
+            }
+            RecordWork::File(work) => {
+                if work.apex() != zone.apex() {
+                    return answered(RecordChangeAnswer::again(format!(
+                        "the apex of zone {id} moved while the file was read. Send the file again"
+                    )));
+                }
+                planned = match zone::Edit::of_import(work.import(), zone) {
+                    Ok(planned) => planned,
+                    Err(error) => {
+                        return answered(RecordChangeAnswer::Internal {
+                            rule: "internal",
+                            detail: format!(
+                                "the merge of a file into zone {id} makes no edit: {error}"
+                            ),
+                        });
+                    }
+                };
+                (&planned.0, Some((work, &planned.1)))
+            }
+        };
+        let effect = |outcomes: &zone::Outcomes, serial: u32| match merge {
+            None => record_outcomes(outcomes.lines(), serial),
+            Some((work, _)) => import_counts(outcomes, work.import(), serial),
+        };
         let (applied, outcomes) = match zone.edit(edit, scheme, lifetimes, at) {
             Ok(zone::Edited::Unchanged { outcomes, serial }) => {
-                let outcomes = match record_outcomes(outcomes.lines(), serial) {
+                let outcomes = match effect(&outcomes, serial) {
                     Ok(outcomes) => outcomes,
                     Err(answer) => return answered(answer),
                 };
@@ -889,7 +924,11 @@ impl ConfigManager {
                 (applied, outcomes)
             }
             Err(error) => {
-                return match refusal_of_edit(error, edit, id) {
+                let refusal = match merge {
+                    None => refusal_of_edit(error, edit, id),
+                    Some((work, lines)) => refusal_of_import(error, (lines, work.text()), id),
+                };
+                return match refusal {
                     Ok(refusal) => store(refusal),
                     Err(answer) => answered(answer),
                 };
@@ -977,7 +1016,13 @@ impl ConfigManager {
         // line, the next sequence of the journal, and the frame of the change, written with a
         // stand-in of the digest, which has the length of the digest of the command that the
         // start draws.
-        let outcomes = match acting_outcomes(outcomes.lines(), applied.zone.soa().serial) {
+        // A merge that the engine applied is pending whatever its counts: a change of notes
+        // alone adds and removes nothing (ZI2-P-005).
+        let outcomes = match merge {
+            None => acting_outcomes(outcomes.lines(), applied.zone.soa().serial),
+            Some((work, _)) => import_counts(&outcomes, work.import(), applied.zone.soa().serial),
+        };
+        let outcomes = match outcomes {
             Ok(outcomes) => outcomes,
             Err(answer) => return answered(answer),
         };
@@ -1245,6 +1290,29 @@ impl ConfigManager {
             })
     }
 
+    /// The answer that the row of the key of `submission` gives now, read whatever the bound of the
+    /// lookups: its stored answer, `key-reused`, `unsettled` for a row still pending, or the
+    /// answer of a ledger that does not answer, which says "send it again" where it can. `None`
+    /// only where the ledger says that the key has no row. The merge of a file asks it before it
+    /// answers a refusal of the file, which depends on the apex of the zone now, so a settled row
+    /// of an exact retry is never hidden behind a parse (review ZI24-001). It writes nothing and
+    /// holds nothing.
+    pub fn record_answer_now(
+        &self,
+        submission: &RecordSubmission,
+        now: i64,
+    ) -> Option<RecordChangeAnswer> {
+        let change = submission.change();
+        match self.control.stored_record_change(&submission.key(), now) {
+            Err(error) => Some(store_answer(&error)),
+            Ok(row) => answer_of(repeat_of(
+                row.as_ref(),
+                change.caller().as_str(),
+                change.fingerprint(),
+            )),
+        }
+    }
+
     /// The repeat lookup before the lock, alone, for a route that asks it before it takes a place
     /// among the writers, and again where every place is taken (ADR-095 Decision 5): a settled row
     /// of the same caller and request answers, and another request under the key is `key-reused`.
@@ -1382,18 +1450,45 @@ fn refusal_of_edit(
     edit: &zone::Edit,
     id: &zone::ZoneId,
 ) -> Result<Refusal, RecordChangeAnswer> {
+    refusal_of(error, id, &|line| {
+        let text = edit.text(line)?;
+        let index = u16::try_from(line.index()).ok()?;
+        let excerpt = state::Excerpt::new(&text)?;
+        state::RefusedLine::new(record_list(line.list()), index, excerpt)
+    })
+}
+
+/// [`refusal_of_edit`] for the edit of a merge, whose line of the edit `lines` maps to the line
+/// of the file `text` where its record starts. The row keeps that line of the file, as `file`,
+/// and the excerpt of it, cut at 200 octets. A file can hold a NUL inside a quoted string, which no
+/// row keeps, so the excerpt shows each NUL as U+FFFD, and the refusal is stored all the same.
+fn refusal_of_import(
+    error: zone::EditError,
+    (lines, text): (&zone::ImportLines, &str),
+    id: &zone::ZoneId,
+) -> Result<Refusal, RecordChangeAnswer> {
+    refusal_of(error, id, &|line| {
+        let at = lines.line_of(line)?;
+        let quoted = record_change::line_excerpt(text, at)?.replace('\0', "\u{fffd}");
+        let excerpt = state::Excerpt::new(&quoted)?;
+        state::RefusedLine::in_file(u32::try_from(at).ok()?, excerpt)
+    })
+}
+
+/// What a failure of `Zone::edit` on zone `id` stores, with `kept` giving the line of a refusal as
+/// the row keeps it.
+fn refusal_of(
+    error: zone::EditError,
+    id: &zone::ZoneId,
+    kept: &dyn Fn(zone::EditLine) -> Option<state::RefusedLine>,
+) -> Result<Refusal, RecordChangeAnswer> {
     match error {
         zone::EditError::Refused(refused) => {
             // The line as the row keeps it, its excerpt cut once, so the body quotes the row.
             let line = match refused.line() {
                 None => None,
                 Some(line) => {
-                    let kept = edit.text(line).and_then(|text| {
-                        let index = u16::try_from(line.index()).ok()?;
-                        let excerpt = state::Excerpt::new(&text)?;
-                        state::RefusedLine::new(record_list(line.list()), index, excerpt)
-                    });
-                    let Some(kept) = kept else {
+                    let Some(kept) = kept(line) else {
                         return Err(RecordChangeAnswer::Internal {
                             rule: "internal",
                             detail: format!(
@@ -1481,6 +1576,44 @@ fn acting_outcomes(
             detail: String::from("the engine applied a change in which no line acts"),
         }),
     }
+}
+
+/// The counts of a merge for its row, with the serial after it: the adds that acted, the served
+/// records that its replace items take, the adds in effect already, and the records of the file
+/// that it skips. Each fits a `u32`, because the file holds 10,000 records at most, so one past it
+/// is a defect, a `500`.
+fn import_counts(
+    outcomes: &zone::Outcomes,
+    import: &zone::RecordImport,
+    serial: u32,
+) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
+    let adds = || {
+        outcomes
+            .lines()
+            .iter()
+            .filter(|(list, _)| *list == zone::EditList::Add)
+    };
+    let count = |count: usize| {
+        u32::try_from(count).map_err(|_| RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: format!("a merge counts {count} records, which no row keeps"),
+        })
+    };
+    let counts = state::RecordCounts {
+        added: count(
+            adds()
+                .filter(|(_, outcome)| *outcome == zone::Outcome::Acted)
+                .count(),
+        )?,
+        removed: count(outcomes.taken())?,
+        in_effect: count(
+            adds()
+                .filter(|(_, outcome)| *outcome == zone::Outcome::InEffect)
+                .count(),
+        )?,
+        skipped: count(import.skipped())?,
+    };
+    Ok(state::RecordOutcomes::counted(counts, serial))
 }
 
 /// [`record_answer::repeat_of`], for the rows of the store.
@@ -1683,7 +1816,7 @@ pub(super) mod tests {
             zone: sent.change().zone().as_str(),
             user: "op",
             counts_shared_quotas: true,
-            kind: state::RecordKind::Change,
+            kind: sent.change().kind(),
             summary: &summary,
         };
         let bases = manager.journal_bases(revision).unwrap();
