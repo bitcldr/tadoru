@@ -331,7 +331,19 @@ So the revision of a restore cannot say which updates the restored files hold. I
 zone where the archive's revision marked or listed it. It also lists a zone whose journal ends
 short of what the restored `control.sqlite` knows, or is gone, as on a new machine. A listed
 zone serves the records of the restored files and takes no update. Every update in its journal
-that the restored files do not hold is gone from it. A rollback reads a zone with updates the same
+that the restored files do not hold is gone from it. On a new machine such a zone has no journal at
+all, and it comes back in two steps:
+
+1. The first start stops the zone with `freeze-uncertain`, because its journal is gone and it can
+   have held a freeze. Stop the server, run `tadoru zone journal settle-freeze <zone-id>
+   --not-frozen`, and start the server again.
+2. The zone then serves its files, and its reason is `the journal is missing, and the revision lists
+   the zone as unmarked`. It takes no checkpoint and no update. Stop the server, run `tadoru zone
+   journal remake <zone-id>`, then `tadoru zone journal settle-freeze <zone-id> --not-frozen` again,
+   because the remake cannot read the journal that it replaced, and start the server.
+
+The zone then serves its journal and takes updates again. A zone at its files keeps a record past its
+expiry time until then, because the expiry sweep passes over it. A rollback reads a zone with updates the same
 way. [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state of a zone means.
 

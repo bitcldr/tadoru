@@ -10365,6 +10365,8 @@ mod tests {
     /// The frozen journals here held to the rows of the serial witness after a restore (18b).
     mod restore_frozen;
     mod restore_ledger;
+    /// The notes of records and the zone clock over a backup and a restore (11.01 task 25).
+    mod restore_notes;
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
     #[cfg(debug_assertions)]
     mod restore_query_log;

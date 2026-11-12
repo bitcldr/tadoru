@@ -933,9 +933,15 @@ The archive carries the generations and no journal (`manual/backup.md`). So:
   the last checkpoint is not. A restore loses it.
 - A restore lists a zone whose journal the restored revision cannot bind. A listed zone serves the
   restored files and takes no change, and the sweep passes over it, so a record past its time
-  stays. `expiry` says `blocked: state`, with `state: listed`.
-- The way out is the way out of a listed zone today: `tadoru zone checkpoint <zone>`. After it,
-  the next sweep removes each record past its time.
+  stays. The zone is at its files (`ZoneState::AtFiles`, and the sweep gives
+  `PassedOver::AtFiles`), so `expiry` says `blocked: state`, with the state at its files.
+- The way out is the way out of a listed zone today. A zone with its journal takes
+  `tadoru zone checkpoint <zone>`. A zone with no journal, as after a restore onto a new machine,
+  takes no checkpoint: its reason says that the journal is missing, and its way out is
+  `tadoru zone journal remake <zone>`, then `tadoru zone journal settle-freeze <zone> --not-frozen`,
+  and a start (decision 538). After it, the next sweep removes each record past its time. A record
+  whose time fell inside the outage of a stopped server waits for the quiet hour or the resume, as
+  "The zone clock" says.
 - A restore onto another state root has no `aging.clock`. A zone with `record_expiry` then holds the
   clock until the resume, by the rule of failing closed.
 
@@ -1719,7 +1725,16 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             and the three manual pages. A refusal of the file asks the row of the key first, so a
             settled exact retry gets its stored answer whatever the apex now (review ZI24-001).
 - [ ] 25. Tests and docs: the backup boundary, and the way back of "A downgrade". It changes no code
-      that runs. `manual/backup.md` says what "The backup boundary" and "A downgrade" say. Tests:
+      that runs, but the fix below, which its test found. `manual/backup.md` says what "The backup
+      boundary" and "A downgrade" say. Tests:
+      - [x] The fix of decision 538: a zone that the revision lists as unmarked and that has no
+            journal, as after a restore onto a new machine, gives the reason whose way out is a
+            remake (`the journal is missing, and the revision lists the zone as unmarked`), not the
+            one that names a checkpoint, which such a zone refuses. So does the `409`
+            `zone-listed` of a change of records. `manual/troubleshooting.md` and
+            `manual/backup.md` name the steps, in their order. Test: a restore onto a new root, the reason, the
+            checkpoint refused, the sweep passing over the zone, then the remake, the statement, a
+            start and the resume of the clock, and the sweep removes the record.
       - a backup before and after a checkpoint of a note, and what the restore holds
       - a restore onto another state root, which holds the clock until the resume
       - a listed zone with a record past its time, which stays, and goes after the checkpoint

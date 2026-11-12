@@ -2709,7 +2709,8 @@ impl ConfigManager {
 
     /// Each zone that `record`, the record of `revision`, lists as unmarked and that has no
     /// anchor, the last remake made under the revision (ADR-079), with the reason that names it at
-    /// its files. With `strict`, a chain of a listed zone that the ledger cannot give is an error,
+    /// its files: [`AtFilesReason::MissingUnmarked`] where its journal is missing, whose way out
+    /// is a remake, and [`AtFilesReason::Unmarked`] otherwise, whose way out is a checkpoint. With `strict`, a chain of a listed zone that the ledger cannot give is an error,
     /// and without it a warning, and the zone counts as at its files.
     pub(super) fn listed_in(
         &self,
@@ -2735,13 +2736,16 @@ impl ConfigManager {
                 }
             };
             if !anchored {
-                listed.push((
-                    id,
-                    Arc::from(
-                        "the revision lists the zone as unmarked, so nothing says which \
-                         transactions its files hold",
-                    ),
-                ));
+                // A zone with no journal at all, as after a restore onto a new machine, takes no
+                // checkpoint, so its reason is the one whose way out is a remake (decision 538). A
+                // file that cannot be looked at is no missing journal.
+                let missing = std::fs::symlink_metadata(self.journal_path(&id))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                let reason = match missing {
+                    true => AtFilesReason::MissingUnmarked,
+                    false => AtFilesReason::Unmarked,
+                };
+                listed.push((id, Arc::from(reason.to_string())));
             }
         }
         Ok(listed)
