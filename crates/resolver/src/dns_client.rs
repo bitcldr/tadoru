@@ -3,9 +3,9 @@
 //!
 //! This holds the query and its server ([`ClientQuery`]), the rule that each attempt meets before
 //! its socket opens ([`Gate`]), the rules of a reply on its octets ([`Sent::judge`]), and what the
-//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempt over UDP
-//! ([`over_udp`]) is the one that opens a socket, with what [`Transports`] holds. The attempts of
-//! the other transports come with the later tasks of the feature.
+//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempts over UDP and TCP
+//! open a socket, with what [`Transports`] holds, and [`ask_plain`] asks a plain server with them.
+//! The attempts of DoT, DoH and DoQ come with the later tasks of the feature, and `ask` with them.
 //!
 //! Nothing here is the forwarder's. The query carries the bits that the person asks for, and the
 //! name in the case that they wrote. No case is chosen at random and none is written back, no OPT
@@ -25,18 +25,21 @@ use crate::request::Recursion;
 
 mod attempt;
 mod gate;
+mod plain;
 mod reply;
+mod step;
+mod tcp;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
 mod transports;
 mod udp;
 
-pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, Timeout};
+pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, NotRetried, Timeout};
 pub use gate::Gate;
+pub use plain::ask_plain;
 pub use reply::{Answer, Broken};
 pub use transports::Transports;
-pub use udp::over_udp;
 
 /// The OPT record of a query. A query carries one only where it has this, so the DO bit, which
 /// lives in the record, cannot be asked without it.
@@ -280,8 +283,8 @@ fn padded(padded: Padded) -> Result<(), Unsent> {
 }
 
 /// Why the query of an attempt was not written or not sent. A checked query reaches neither
-/// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`] is a call that no correct
-/// caller makes. Nothing panics for any of them.
+/// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`], [`Unsent::NotTcp`] and
+/// [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unsent {
     /// The writer refused the message.
@@ -294,6 +297,13 @@ pub enum Unsent {
     /// caller does this, and nothing is written or sent for it.
     #[error("the query is for a server that is not asked over UDP, so it was not sent over UDP")]
     NotUdp,
+    /// The attempt over TCP was given a query whose transport is not TCP.
+    #[error("the query is not one for TCP, so it was not sent over TCP")]
+    NotTcp,
+    /// The query of a plain server was asked of a server over DoT, DoH or DoQ, whose attempts come
+    /// with later tasks.
+    #[error("the server is not asked over plain DNS, so it was not asked over UDP or TCP")]
+    NotPlain,
 }
 
 /// The query that one attempt sends: its ID, its transport, its padding, its question and its

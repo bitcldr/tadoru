@@ -20,13 +20,14 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::SocketBudget;
+use crate::dns_client::Broken;
 use crate::dns_client::{AfterTruncation, ClientServer};
 use crate::request::Recursion;
 
 /// Run `test` on a runtime of its own, on a thread of its own, and fail where it does not end within
 /// `seconds`. A loop that never yields, or a deadline that is not kept, then fails rather than
 /// hanging the suite. `paused` starts the clock of the runtime paused.
-fn watchdog<F>(seconds: u64, paused: bool, test: impl FnOnce() -> F + Send + 'static)
+pub(crate) fn watchdog<F>(seconds: u64, paused: bool, test: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()>,
 {
@@ -49,7 +50,7 @@ where
 }
 
 /// A query of `www.Example.com` A IN, with no OPT record, to a plain server over UDP at `address`.
-fn query_to(address: SocketAddr) -> ClientQuery {
+pub(crate) fn query_to(address: SocketAddr) -> ClientQuery {
     let target = ClientTarget::parse(&address.to_string(), None).unwrap();
     ClientQuery {
         question: ClientQuestion::new(
@@ -67,17 +68,17 @@ fn query_to(address: SocketAddr) -> ClientQuery {
     }
 }
 
-fn transports() -> Transports {
+pub(crate) fn transports() -> Transports {
     Transports::new(SocketBudget::new(8))
 }
 
-fn soon(millis: u64) -> Instant {
+pub(crate) fn soon(millis: u64) -> Instant {
     Instant::now() + Duration::from_millis(millis)
 }
 
 /// The reply to `query`, the octets of a query with one question and no other record: QR, RD and
 /// RA, and one A record of `address`, owned by the question.
-fn answer(query: &[u8], address: [u8; 4]) -> Vec<u8> {
+pub(crate) fn answer(query: &[u8], address: [u8; 4]) -> Vec<u8> {
     let mut out = query.to_vec();
     out[2..4].copy_from_slice(&[0x81, 0x80]);
     out[6..8].copy_from_slice(&[0, 1]);
@@ -87,7 +88,7 @@ fn answer(query: &[u8], address: [u8; 4]) -> Vec<u8> {
 }
 
 /// The same reply with another ID.
-fn other_id(reply: &[u8]) -> Vec<u8> {
+pub(crate) fn other_id(reply: &[u8]) -> Vec<u8> {
     let mut out = reply.to_vec();
     out[1] ^= 0xff;
     out
@@ -95,7 +96,7 @@ fn other_id(reply: &[u8]) -> Vec<u8> {
 
 /// The same reply to the question of type AAAA. The type of the question sits 4 octets past its
 /// name, `www.Example.com` of 17 octets at 12, so at 29.
-fn other_question(reply: &[u8]) -> Vec<u8> {
+pub(crate) fn other_question(reply: &[u8]) -> Vec<u8> {
     let mut out = reply.to_vec();
     out[29..31].copy_from_slice(&[0, 28]);
     out
@@ -103,7 +104,7 @@ fn other_question(reply: &[u8]) -> Vec<u8> {
 
 /// The reply to `query`, with a record of an unknown type in the additional section of the size
 /// that makes the whole reply `length` octets.
-fn answer_of_length(query: &[u8], length: usize, address: [u8; 4]) -> Vec<u8> {
+pub(crate) fn answer_of_length(query: &[u8], length: usize, address: [u8; 4]) -> Vec<u8> {
     let mut out = answer(query, address);
     out[11] = 1;
     let fill = length - out.len() - 11;
@@ -116,7 +117,7 @@ fn answer_of_length(query: &[u8], length: usize, address: [u8; 4]) -> Vec<u8> {
 
 /// A fake server that reads one query and answers it with what `reply` gives, datagram by datagram,
 /// and tells the test the query and the address that it came from.
-async fn serve(
+pub(crate) async fn serve(
     reply: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
 ) -> (SocketAddr, oneshot::Receiver<(Vec<u8>, SocketAddr)>) {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -139,21 +140,28 @@ async fn serve(
 /// A socket that nothing reads, which tells how many datagrams the kernel holds for it. It reads the
 /// queue of the kernel itself, nonblocking, so a datagram that arrived is never missed for want of a
 /// wake of tokio (review DU-P-003).
-struct Silent(std::net::UdpSocket);
+pub(crate) struct Silent(std::net::UdpSocket);
+
+impl From<std::net::UdpSocket> for Silent {
+    fn from(socket: std::net::UdpSocket) -> Self {
+        socket.set_nonblocking(true).unwrap();
+        Self(socket)
+    }
+}
 
 impl Silent {
-    fn bind() -> Self {
+    pub(crate) fn bind() -> Self {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         Self(socket)
     }
 
-    fn address(&self) -> SocketAddr {
+    pub(crate) fn address(&self) -> SocketAddr {
         self.0.local_addr().unwrap()
     }
 
     /// Read every datagram that the kernel holds, and give their count.
-    fn queued(&self) -> usize {
+    pub(crate) fn queued(&self) -> usize {
         let mut buffer = [0u8; 4097];
         let mut count = 0;
         loop {
@@ -168,7 +176,7 @@ impl Silent {
 
 /// 127.0.0.2, where this machine holds it. Linux holds all of 127/8, so there the test needs it, and
 /// only another system, such as macOS, skips it (review DU-A-007).
-fn second_loopback() -> Option<IpAddr> {
+pub(crate) fn second_loopback() -> Option<IpAddr> {
     let address: IpAddr = "127.0.0.2".parse().unwrap();
     let held = std::net::UdpSocket::bind((address, 0)).is_ok();
     assert!(held || !cfg!(target_os = "linux"), "Linux holds 127.0.0.2");
@@ -524,7 +532,7 @@ fn the_attempt_holds_its_place_until_it_ends() {
 }
 
 /// A port of 127.0.0.1 that a socket held and let go.
-fn closed_port() -> SocketAddr {
+pub(crate) fn closed_port() -> SocketAddr {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     socket.local_addr().unwrap()
 }
@@ -806,8 +814,14 @@ fn each_kind_of_socket_error_has_its_outcome() {
         ErrorKind::NetworkUnreachable,
         ErrorKind::ConnectionReset,
     ] {
-        assert_eq!(before_send(kind, &none), AttemptOutcome::Unreachable(kind));
-        assert_eq!(at_read(kind, &none), AttemptOutcome::Unreachable(kind));
+        assert_eq!(
+            socket_failed(kind, &none),
+            AttemptOutcome::Unreachable(kind)
+        );
+        assert_eq!(
+            datagram_read_failed(kind, &none),
+            AttemptOutcome::Unreachable(kind)
+        );
     }
     for kind in [
         ErrorKind::PermissionDenied,
@@ -815,44 +829,44 @@ fn each_kind_of_socket_error_has_its_outcome() {
         ErrorKind::Other,
     ] {
         assert_eq!(
-            before_send(kind, &none),
+            socket_failed(kind, &none),
             AttemptOutcome::Local(Local::Socket(kind))
         );
-        assert_eq!(at_read(kind, &none), AttemptOutcome::Unreachable(kind));
+        assert_eq!(
+            datagram_read_failed(kind, &none),
+            AttemptOutcome::Unreachable(kind)
+        );
     }
     assert_eq!(
-        before_send(ErrorKind::TimedOut, &none),
+        socket_failed(ErrorKind::TimedOut, &none),
         AttemptOutcome::Timeout(Timeout::Silent)
     );
-    assert_eq!(before_send(ErrorKind::TimedOut, &some), after_one);
+    assert_eq!(socket_failed(ErrorKind::TimedOut, &some), after_one);
     assert_eq!(
-        at_read(ErrorKind::TimedOut, &none),
+        datagram_read_failed(ErrorKind::TimedOut, &none),
         AttemptOutcome::Timeout(Timeout::Silent)
     );
-    assert_eq!(at_read(ErrorKind::TimedOut, &some), after_one);
+    assert_eq!(datagram_read_failed(ErrorKind::TimedOut, &some), after_one);
 }
 
-/// A send in time goes on to the read. A send that returned after the deadline sent its query, so
-/// the attempt times out as one that went out, with its drops. A send that the deadline cut, or that
-/// failed after it, sent nothing, so no time was left (review DU-A-002).
+/// A send in time goes on to the read. A send that the deadline cut, or that returned at the
+/// deadline or after it, is the timeout of the attempt, with its drops: no time left is only for an
+/// attempt that makes no step (reviews DU-A-002 and DT-A-001, decision 515).
 #[test]
 fn a_send_after_the_deadline_is_the_timeout_of_a_sent_query() {
     let none = Heard::default();
     let mut some = Heard::default();
     some.record(Broken::NotResponse);
+    let silent = Some(AttemptOutcome::Timeout(Timeout::Silent));
     assert_eq!(after_send(Within::Done(Ok(30)), &none), None);
-    assert_eq!(
-        after_send(Within::Late(Ok(30)), &none),
-        Some(AttemptOutcome::Timeout(Timeout::Silent))
-    );
+    assert_eq!(after_send(Within::Late(Ok(30)), &none), silent);
     assert!(matches!(
         after_send(Within::Late(Ok(30)), &some),
         Some(AttemptOutcome::Timeout(Timeout::AfterDropped { .. }))
     ));
-    let no_time = Some(AttemptOutcome::Timeout(Timeout::NoTimeLeft));
-    assert_eq!(after_send(Within::Expired, &none), no_time);
-    let refused = || Err(std::io::Error::from(ErrorKind::PermissionDenied));
-    assert_eq!(after_send(Within::Late(refused()), &none), no_time);
+    assert_eq!(after_send::<usize>(Within::Expired, &none), silent);
+    let refused = || Err::<usize, _>(std::io::Error::from(ErrorKind::PermissionDenied));
+    assert_eq!(after_send(Within::Late(refused()), &none), silent);
     assert_eq!(
         after_send(Within::Done(refused()), &none),
         Some(AttemptOutcome::Local(Local::Socket(

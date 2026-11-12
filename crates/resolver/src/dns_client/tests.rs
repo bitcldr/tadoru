@@ -1140,6 +1140,7 @@ fn kind(verdict: &Result<Answer, Broken>) -> &'static str {
         Err(Broken::Unreadable(_)) => "unreadable",
         Err(Broken::Keepalive) => "keepalive",
         Err(Broken::Framing { .. }) => "framing",
+        Err(Broken::Closed { .. }) => "closed",
     }
 }
 
@@ -1457,22 +1458,22 @@ fn a_retry_follows_a_truncated_udp_answer_alone() {
     assert!(ClientReply::retried(cut(), tcp()).is_ok_and(|reply| reply.attempts().count() == 2));
     let tls = attempt(Transport::Tls, answered(Transport::Tls, REPLY_FLAGS | TC));
     assert_eq!(
-        ClientReply::retried(tls, tcp()),
+        ClientReply::retried(tls, tcp()).map_err(|refused| refused.why),
         Err(NoRetry::FirstNotUdp(Transport::Tls))
     );
     let whole = attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS));
     assert_eq!(
-        ClientReply::retried(whole, tcp()),
+        ClientReply::retried(whole, tcp()).map_err(|refused| refused.why),
         Err(NoRetry::FirstNotTruncated)
     );
     let silent = attempt(Transport::Udp, AttemptOutcome::Timeout(Timeout::Silent));
     assert_eq!(
-        ClientReply::retried(silent, tcp()),
+        ClientReply::retried(silent, tcp()).map_err(|refused| refused.why),
         Err(NoRetry::FirstNotTruncated)
     );
     let again = attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS));
     assert_eq!(
-        ClientReply::retried(cut(), again),
+        ClientReply::retried(cut(), again).map_err(|refused| refused.why),
         Err(NoRetry::RetryNotTcp(Transport::Udp))
     );
 }

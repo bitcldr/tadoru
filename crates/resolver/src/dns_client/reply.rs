@@ -96,6 +96,12 @@ pub enum Broken {
         /// The octets that the stream held.
         got: usize,
     },
+    /// The stream ended before a whole reply: before the length field, inside it, or inside the
+    /// message that it names.
+    Closed {
+        /// The octets that came before the end, the 2 octets of the length field included.
+        got: usize,
+    },
 }
 
 impl fmt::Display for Broken {
@@ -139,6 +145,10 @@ impl fmt::Display for Broken {
             Self::Framing { declared, got } => write!(
                 f,
                 "the length field names {declared} octets, and the stream held {got}"
+            ),
+            Self::Closed { got } => write!(
+                f,
+                "the server closed the stream after {got} octets, before a whole reply"
             ),
         }
     }
