@@ -1634,11 +1634,17 @@ fn count_frames(_: &rusqlite::hooks::Wal, frames: std::ffi::c_int) -> rusqlite::
 /// reaches `Ready`: the stop then writes the queue, and no row is lost. The free pages of the
 /// chunks that did not run stay. Break: the stop closure without `stopping`, and the give-back
 /// runs to its end, so no page is free.
+///
+/// The scrub that a start owes also gives free pages back, in the first turn of the writer and
+/// before it reads the stop, as much as its budget of time allows. On a fast host that is all of
+/// them, so the test counts the free pages while a gate holds the scrub at its first chunk. A
+/// give-back that ran to its end leaves no free page, and the scrub then never reaches its chunk.
 #[test]
 fn a_stop_within_its_wait_ends_the_give_back_and_writes_the_queue() {
     let dir = tempfile::tempdir().unwrap();
     at_nine_folded(dir.path());
     let gate = Gate::hold(dir.path(), Point::GiveBack).unwrap();
+    let scrub = Gate::hold(dir.path(), Point::ScrubChunk).unwrap();
     let Telemetry { log, store, writer } = TelemetryStore::start(dir.path(), Retention::default());
     assert!(gate.reached(OUTER), "the give-back never ran");
     log.record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
@@ -1653,18 +1659,22 @@ fn a_stop_within_its_wait_ends_the_give_back_and_writes_the_queue() {
         std::thread::sleep(Duration::from_millis(5));
     }
     gate.release();
+    let scrubbing = scrub.reached(OUTER);
+    let free = free_pages(dir.path());
+    scrub.release();
     stop.join().unwrap();
 
+    assert!(
+        scrubbing,
+        "the give-back ran past the stop: the scrub found no free page"
+    );
+    assert!(free > 0, "the give-back ran past the stop");
     assert_eq!(store.lifecycle(), Lifecycle::Ready);
     assert_eq!(log.dropped(), 0);
     let count: i64 = raw(dir.path())
         .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 30_002);
-    assert!(
-        free_pages(dir.path()) > 0,
-        "the give-back ran past the stop"
-    );
 }
 
 /// The prune gives back what a give-back that a reader cut short left, in chunks, and never
