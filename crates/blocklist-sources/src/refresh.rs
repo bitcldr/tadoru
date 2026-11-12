@@ -594,6 +594,11 @@ impl Passing {
         acquire.await
     }
 
+    /// [`Passing::hold`] as an owned permit, for a pass that runs in a task of its own.
+    pub async fn hold_owned(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.one).acquire_owned().await.ok()
+    }
+
     /// Take the pass where nobody else has it, and answer `None` where somebody has.
     ///
     /// What a refresh somebody asked for calls, so the answer to "refresh this now" during a sweep
@@ -690,6 +695,28 @@ pub enum Refreshed {
     },
     /// The configuration moved while the pass ran, so nothing was kept for it.
     Superseded,
+}
+
+/// What [`Refresher::accept_after`] did by its deadline.
+#[derive(Debug)]
+pub enum Accepting {
+    /// The guard of the pass was not free by the deadline, so no pass started, and none starts
+    /// for this accept (review UA-P-004).
+    NotStarted,
+    /// The pass started, in a task of its own that holds the guard, and runs to its end whether
+    /// or not anybody waits for it.
+    Started(AcceptPass),
+}
+
+/// An accept pass that runs.
+#[derive(Debug)]
+pub struct AcceptPass(tokio::sync::oneshot::Receiver<Refreshed>);
+
+impl AcceptPass {
+    /// What the pass did, once it ends: `Failed` where it panicked.
+    pub async fn finished(self) -> Refreshed {
+        self.0.await.unwrap_or(Refreshed::Failed)
+    }
 }
 
 /// What a refresh of every source did.
@@ -875,6 +902,82 @@ impl Refresher {
             .unwrap_or(Refreshed::Failed)
     }
 
+    /// The pass of an upload that names `accept` (`11-console-parity/02-allow-and-block-lists.md`,
+    /// "A smaller list"): one pass over `id` that takes the body `checksum`, pinned to `revision`,
+    /// the revision of the upload.
+    ///
+    /// It waits for the guard of the pass by `deadline`, where [`Refresher::one`] refuses at once,
+    /// and reads the clock before the wait and once it holds the guard, because a wait with a timer
+    /// takes a free guard after the deadline too (review UA-P-005). With no guard by the deadline it
+    /// is [`Accepting::NotStarted`], and nothing runs. With the guard, the pass runs in a task of its
+    /// own, and its end comes through [`AcceptPass::finished`].
+    ///
+    /// It does not look for a refusal of `checksum` in the record, as an accept of `one` does: the
+    /// check of the upload was that refusal (review AB-A-004). It publishes nothing and records
+    /// nothing where another revision runs, where the file does not hash to `checksum`, or where the
+    /// revision moves during the pass, and then answers `Superseded`. Its disk output replaces the
+    /// pair on disk only when its set is published (review UA-P-002).
+    pub async fn accept_after(
+        self: &Arc<Self>,
+        id: &blocklist::SourceId,
+        revision: u64,
+        checksum: blocklist::Checksum,
+        deadline: tokio::time::Instant,
+    ) -> Accepting {
+        if tokio::time::Instant::now() >= deadline {
+            return Accepting::NotStarted;
+        }
+        let pass = match tokio::time::timeout_at(deadline, self.passing.hold_owned()).await {
+            Ok(Some(pass)) => pass,
+            Ok(None) | Err(_) => return Accepting::NotStarted,
+        };
+        // A guard that was free comes back from the wait even past its deadline.
+        if tokio::time::Instant::now() >= deadline {
+            drop(pass);
+            return Accepting::NotStarted;
+        }
+        let refresher = Arc::clone(self);
+        let id = id.clone();
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let done = refresher.pass_pinned(&id, revision, checksum).await;
+            drop(pass);
+            let _ = answer.send(done);
+        });
+        Accepting::Started(AcceptPass(wait))
+    }
+
+    /// The pass of [`Refresher::accept_after`], with the guard held by its task.
+    async fn pass_pinned(
+        &self,
+        id: &blocklist::SourceId,
+        revision: u64,
+        checksum: blocklist::Checksum,
+    ) -> Refreshed {
+        let Some((source, limits, running)) = self.named(id) else {
+            return Refreshed::Unknown;
+        };
+        if running != revision {
+            return Refreshed::Superseded;
+        }
+        let records = self.records().await;
+        match self
+            .pass_named(
+                &source,
+                limits,
+                revision,
+                records,
+                Some(checksum),
+                None,
+                Some(revision),
+            )
+            .await
+        {
+            Passed::Ran(attempt) => Refreshed::Ran(attempt),
+            Passed::Superseded => Refreshed::Superseded,
+        }
+    }
+
     /// One pass over every source, now, because somebody asked for it.
     ///
     /// The pass is held once, for the whole run, so the timer cannot start a sweep in the middle of
@@ -917,7 +1020,15 @@ impl Refresher {
                 Some((source, limits, revision)) => {
                     let records = self.records().await;
                     match self
-                        .pass_named(&source, limits, revision, records, None, Some(&mut bodies))
+                        .pass_named(
+                            &source,
+                            limits,
+                            revision,
+                            records,
+                            None,
+                            Some(&mut bodies),
+                            None,
+                        )
                         .await
                     {
                         Passed::Ran(attempt) => SourceRefreshed::Ran(attempt),
@@ -1006,7 +1117,7 @@ impl Refresher {
             }
         }
         match self
-            .pass_named(&source, limits, revision, records, accept, None)
+            .pass_named(&source, limits, revision, records, accept, None, None)
             .await
         {
             Passed::Ran(attempt) => Refreshed::Ran(attempt),
@@ -1021,6 +1132,12 @@ impl Refresher {
     /// refresh of one source passes none and writes no duplicate: that comparison is over the
     /// sources of one run, which is when every checksum is fresh, and carrying an older answer
     /// forward would keep saying "the same body as X" about a body that just changed. Found by review.
+    ///
+    /// `pin` is the revision that an accept of an upload is held to
+    /// ([`Refresher::accept_after`]): the publish keeps the set only where that revision still
+    /// runs, its disk output replaces the pair on disk only then, and a body that does not hash to
+    /// the checksum it accepts is no change of the record (reviews UA-P-001, UA-P-002, UA-P-006).
+    #[allow(clippy::too_many_arguments)]
     async fn pass_named(
         &self,
         source: &Source,
@@ -1029,6 +1146,7 @@ impl Refresher {
         mut records: record::Records,
         accepting: Option<blocklist::Checksum>,
         bodies: Option<&mut Bodies>,
+        pin: Option<u64>,
     ) -> Passed {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if self.panic_at.get() == Some(source.id()) {
@@ -1044,6 +1162,7 @@ impl Refresher {
         let id = source.id();
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = self.held.load().get(&key).map(|set| set.rules.clone());
+        let mut prepared = None;
         let passed = pass_over(
             self.fetcher.as_ref(),
             source,
@@ -1054,6 +1173,7 @@ impl Refresher {
             serving.as_ref(),
             limits,
             accepting,
+            pin.map(|_| &mut prepared),
         )
         .await;
         // A list file that did not read under a revision that no longer runs: the caller is told
@@ -1066,10 +1186,26 @@ impl Refresher {
             );
             return Passed::Superseded;
         };
+        // A pinned accept whose file does not hash to the checksum it accepts: the body is not the
+        // one the upload checked, so nothing of it is kept, not even a record (review UA-P-006).
+        if pin.is_some()
+            && matches!(
+                &outcome,
+                Outcome::Refused {
+                    why: gate::Refusal::Changed { .. },
+                    ..
+                }
+            )
+        {
+            return Passed::Superseded;
+        }
 
         let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
         let (still_wanted, replaced) = self.live.while_current(|snapshot| {
-            let wanted = names_as_read(snapshot, source, limits);
+            // Pinned, the revision itself: a change of any file during the pass, the same list and
+            // settings included, is another revision, whose own pass judges it (review UA-P-001).
+            let wanted = names_as_read(snapshot, source, limits)
+                && pin.is_none_or(|pinned| snapshot.revision == pinned);
             let mut replaced = None;
             if wanted
                 && publishing
@@ -1082,7 +1218,48 @@ impl Refresher {
             }
             (wanted, replaced)
         });
+        let published = replaced.is_some();
         drop(replaced);
+        // The prepared pair of a pinned pass, named where its set was published and removed where it
+        // was not, off the runtime and after the lock, while this pass still holds the guard of the
+        // passes, so no other pass writes the pair meanwhile (review UA2-001). A crash between the
+        // publish and the rename leaves the pair before the accept on disk: the next start serves
+        // nothing for the source, and its first pass refuses the list against that pair, so the
+        // accept is asked again.
+        let committed = match prepared {
+            None => None,
+            Some(prepared) => {
+                #[cfg(test)]
+                let held_at = self.manager.roots().state.path.clone();
+                tokio::task::spawn_blocking(move || {
+                    #[cfg(test)]
+                    hooks::commit(&held_at);
+                    match published {
+                        true => Some(prepared.commit()),
+                        false => {
+                            drop(prepared);
+                            None
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Some(Err(Problem::Unreachable(String::from(
+                        "the write of the pair of the accept did not end",
+                    ))))
+                })
+            }
+        };
+        let mut outcome = outcome;
+        if let (Some(Err(problem)), Outcome::Read { stored, .. }) = (&committed, &mut outcome) {
+            tracing::warn!(
+                source = id.as_str(),
+                reason = %problem,
+                "a blocklist source was read and not written to disk, so the next start reads it \
+                 again"
+            );
+            *stored = false;
+        }
         say(source, &outcome);
 
         // The interval the sweep is using, which this pass does not change: a refresh somebody asks
@@ -1131,6 +1308,41 @@ impl Refresher {
             );
         }
         Passed::Ran(Box::new(attempt))
+    }
+}
+
+/// Where a test holds the rename of the pair of a pinned accept, by the state root of its server.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender};
+
+    /// A held commit: the state root it is for, who hears that it started, and what lets it go.
+    type Hold = (PathBuf, Sender<()>, Receiver<()>);
+
+    static HOLDS: Mutex<Vec<Hold>> = Mutex::new(Vec::new());
+
+    /// Hold the next commit under `state_root`. The first receiver hears that it started, and the
+    /// sender lets it go; a commit not let go within 5 seconds goes on by itself.
+    pub(crate) fn hold_commit(state_root: &Path) -> (Receiver<()>, Sender<()>) {
+        let (started, heard) = std::sync::mpsc::channel();
+        let (release, waits) = std::sync::mpsc::channel();
+        if let Ok(mut holds) = HOLDS.lock() {
+            holds.push((state_root.to_path_buf(), started, waits));
+        }
+        (heard, release)
+    }
+
+    pub(super) fn commit(state_root: &Path) {
+        let taken = HOLDS.lock().ok().and_then(|mut holds| {
+            let at = holds.iter().position(|(root, _, _)| root == state_root)?;
+            Some(holds.remove(at))
+        });
+        if let Some((_, started, waits)) = taken {
+            let _ = started.send(());
+            let _ = waits.recv_timeout(std::time::Duration::from_secs(5));
+        }
     }
 }
 
@@ -1366,6 +1578,7 @@ pub async fn keep_current(
                 },
                 serving.as_ref(),
                 limits,
+                None,
                 None,
             )
             .await;
@@ -1820,6 +2033,7 @@ pub(crate) async fn pass_over(
     serving: Option<&Rules>,
     limits: gate::Limits,
     accepting: Option<blocklist::Checksum>,
+    staged: Option<&mut Option<store::Prepared>>,
 ) -> Result<(Outcome, Option<Compiled>), Unread> {
     let roots = revision.manager.roots();
     // What this source has on disk. Reading it is a file of tens of megabytes and a hash over it,
@@ -1880,7 +2094,7 @@ pub(crate) async fn pass_over(
     if let Some(body) = stored {
         // No baseline for the continuity gate: the set on disk was compiled under other settings,
         // so its rules are not comparable with the ones this body is about to become.
-        return Ok(read_and_publish(
+        let (outcome, compiled, _) = read_and_publish(
             source,
             roots,
             Arrived::Stored {
@@ -1891,8 +2105,10 @@ pub(crate) async fn pass_over(
             None,
             limits,
             None,
+            false,
         )
-        .await);
+        .await;
+        return Ok((outcome, compiled));
     }
 
     // No validators for a pass that is accepting a body either. A 304 answers "the body you have is
@@ -2056,7 +2272,21 @@ pub(crate) async fn pass_over(
         }
     };
 
-    Ok(read_and_publish(source, roots, fetched, named, baseline, limits, accepting).await)
+    let (outcome, compiled, prepared) = read_and_publish(
+        source,
+        roots,
+        fetched,
+        named,
+        baseline,
+        limits,
+        accepting,
+        staged.is_some(),
+    )
+    .await;
+    if let Some(slot) = staged {
+        *slot = prepared;
+    }
+    Ok((outcome, compiled))
 }
 ///
 /// A file in the config root differs from a published list in one number: the floor. Three names
@@ -2065,7 +2295,9 @@ pub(crate) async fn pass_over(
 /// Read a body, gate it, compile it, and write the pair.
 ///
 /// The second half of a pass, and its own function because two doors reach it: a body that
-/// arrived, and a body already on disk that this build has to compile again.
+/// arrived, and a body already on disk that this build has to compile again. With `staged`, the
+/// pair is prepared into it and not named, for a caller that names it under its own condition.
+#[allow(clippy::too_many_arguments)]
 async fn read_and_publish(
     source: &Source,
     roots: &Roots,
@@ -2074,7 +2306,8 @@ async fn read_and_publish(
     current: Option<Rules>,
     limits: gate::Limits,
     accepting: Option<blocklist::Checksum>,
-) -> (Outcome, Option<Compiled>) {
+    stage: bool,
+) -> (Outcome, Option<Compiled>, Option<store::Prepared>) {
     // Whether this pass asked the source for these bytes. A stored body is one this server already
     // had, so nothing was asked and the record says so.
     let asked = !matches!(arrived, Arrived::Stored { .. });
@@ -2153,6 +2386,7 @@ async fn read_and_publish(
                 expires: declared_for,
             },
             None,
+            None,
         );
     }
     // And the gates an operator answered are not asked again. The two byte limits stay: they are
@@ -2190,6 +2424,7 @@ async fn read_and_publish(
                     expires: declared_for,
                 },
                 None,
+                None,
             );
         }
         // A set that outgrew what a `u32` addresses. A gate refuses a source long before this, so
@@ -2197,6 +2432,7 @@ async fn read_and_publish(
         Ok(Err(error)) => {
             return (
                 Outcome::Failed(format!("this build could not compile the body: {error}")),
+                None,
                 None,
             );
         }
@@ -2208,6 +2444,7 @@ async fn read_and_publish(
                     "this build could not read the body: {}",
                     ended(&error)
                 )),
+                None,
                 None,
             );
         }
@@ -2246,6 +2483,7 @@ async fn read_and_publish(
                 expires: declared_for,
             },
             None,
+            None,
         );
     }
 
@@ -2264,10 +2502,19 @@ async fn read_and_publish(
     // When this body arrived, kept before the record moves into the writer. It is what a report
     // says about the age of the content, beside when a pass last worked.
     let fetched = record.fetched;
-    let written =
-        tokio::task::spawn_blocking(move || store::publish(&state, &stored, &record, &body)).await;
+    // A pass that its caller may still not keep prepares the pair, and the caller names it under its
+    // condition (review UA-P-002). Every other pass writes it now.
+    let written = tokio::task::spawn_blocking(move || match stage {
+        true => store::prepare(&state, &stored, &record, &body).map(Some),
+        false => store::publish(&state, &stored, &record, &body).map(|_| None),
+    })
+    .await;
+    let mut prepared = None;
     let kept = match written {
-        Ok(Ok(_)) => true,
+        Ok(Ok(staged)) => {
+            prepared = staged;
+            true
+        }
         Ok(Err(problem)) => {
             tracing::warn!(
                 source = source.id().as_str(),
@@ -2297,6 +2544,7 @@ async fn read_and_publish(
             fetched,
         },
         Some(compiled),
+        prepared,
     )
 }
 
@@ -2667,7 +2915,7 @@ mod tests {
             manager,
             number: current(manager),
         };
-        pass_over(fetcher, source, revision, serving, limits, None)
+        pass_over(fetcher, source, revision, serving, limits, None, None)
             .await
             .expect("the list file of the revision reads")
     }
@@ -3403,7 +3651,7 @@ mod tests {
         let limits = blocking.limits_for(source);
         let roots = manager.roots();
         let named = named_origin(source);
-        read_and_publish(source, roots, arrived, named, None, limits, None)
+        read_and_publish(source, roots, arrived, named, None, limits, None, false)
             .await
             .0
     }
@@ -5312,5 +5560,433 @@ mod tests {
         bench.until(|bench| !held(bench, "b")).await;
         assert!(held(&bench, "a"));
         sweeping.abort();
+    }
+
+    /// A source `ours` that reads `blocklists/ours.txt` and keeps 75 percent of its rules, with a
+    /// refresher over a running manager (`11-console-parity/02-allow-and-block-lists.md`, "A smaller
+    /// list").
+    struct Accepts {
+        _dir: tempfile::TempDir,
+        roots: Roots,
+        live: Arc<Live>,
+        manager: Arc<config::ConfigManager>,
+        held: Arc<ArcSwap<Sources>>,
+        reported: Arc<ArcSwap<record::Records>>,
+        passing: Arc<Passing>,
+        refresher: Arc<Refresher>,
+    }
+
+    /// The `blocking.toml` of [`Accepts`], with `extra` lines at its top.
+    fn accepting_file(extra: &str) -> String {
+        format!(
+            "{extra}min_rules = 1\n[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\n\
+             min_share_percent = 75\n"
+        )
+    }
+
+    /// `count` names, one a line.
+    fn ours(count: usize) -> String {
+        (0..count)
+            .map(|at| format!("n{at}.example.com\n"))
+            .collect()
+    }
+
+    fn accepts(first: usize) -> Accepts {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        std::fs::create_dir_all(root.join("blocklists")).unwrap();
+        std::fs::write(root.join("blocklists/ours.txt"), ours(first)).unwrap();
+        std::fs::write(root.join("blocking.toml"), accepting_file("")).unwrap();
+        let decided = |at: std::path::PathBuf| config::Decided {
+            path: at,
+            source: config::Source::Flag,
+        };
+        let roots = Roots {
+            config: decided(root),
+            state: decided(dir.path().join("state")),
+            runtime: decided(dir.path().join("run")),
+        };
+        let (live, manager) = running(&roots);
+        let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
+        let passing = Arc::new(Passing::new());
+        let refresher = Arc::new(Refresher::new(
+            Arc::clone(&live),
+            Arc::clone(&manager),
+            None,
+            Arc::clone(&held),
+            Arc::clone(&reported),
+            Arc::clone(&passing),
+        ));
+        Accepts {
+            _dir: dir,
+            roots,
+            live,
+            manager,
+            held,
+            reported,
+            passing,
+            refresher,
+        }
+    }
+
+    impl Accepts {
+        fn id(&self) -> blocklist::SourceId {
+            blocklist::SourceId::new("ours").unwrap()
+        }
+
+        /// The rules that serve `ours` under the revision that runs, where a set serves.
+        fn serving(&self) -> Option<usize> {
+            let snapshot = self.live.snapshot();
+            let source = snapshot.blocking.sources().first()?.clone();
+            let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+            self.held.load().get(&key).map(|set| set.rules.len())
+        }
+
+        /// A revision whose list file is `count` names.
+        fn list(&self, count: usize) -> u64 {
+            revised(&self.manager, &[("blocklists/ours.txt", &ours(count))]).0
+        }
+
+        /// The rules of the set on disk, where one is there.
+        fn on_disk(&self) -> Option<usize> {
+            store::stored(&self.roots.state.path, &self.id()).map(|artifact| artifact.rules.len())
+        }
+
+        fn later() -> tokio::time::Instant {
+            tokio::time::Instant::now() + Duration::from_secs(20)
+        }
+    }
+
+    fn blake(text: &str) -> blocklist::Checksum {
+        blocklist::Checksum::new(*blake3::hash(text.as_bytes()).as_bytes())
+    }
+
+    async fn bounded<T>(wait: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .expect("waited 30 seconds")
+    }
+
+    /// An accept pass before any pass of the timer publishes the list, with no refusal in the
+    /// record to look for (review AB-A-004).
+    #[tokio::test]
+    async fn an_accept_before_any_pass_of_the_timer_publishes_the_list() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        let Refreshed::Ran(attempt) = bounded(pass.finished()).await else {
+            panic!("the pass ran");
+        };
+        assert_eq!(attempt.state, record::State::Read, "{attempt:?}");
+        assert_eq!(attempt.refused, None, "{attempt:?}");
+        assert_eq!(bench.serving(), Some(40));
+        assert_eq!(bench.on_disk(), Some(40));
+    }
+
+    /// After the timer refused an older body of the list, an accept of the new one publishes it and
+    /// clears the refusal of the record (review AB-A-004).
+    #[tokio::test]
+    async fn an_accept_after_the_refusal_of_an_older_body_publishes_the_new_one() {
+        let bench = accepts(100);
+        bounded(bench.refresher.one(&bench.id(), None)).await;
+        assert_eq!(bench.serving(), Some(100));
+        bench.list(30);
+        let Refreshed::Ran(refused) = bounded(bench.refresher.one(&bench.id(), None)).await else {
+            panic!("the pass ran");
+        };
+        assert_eq!(refused.refused, Some(blake(&ours(30))), "{refused:?}");
+        let revision = bench.list(40);
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        let Refreshed::Ran(attempt) = bounded(pass.finished()).await else {
+            panic!("the pass ran");
+        };
+        assert_eq!(attempt.refused, None, "{attempt:?}");
+        assert_eq!(bench.serving(), Some(40));
+    }
+
+    /// A revision that moves during the accept pass, with the same list and the same settings of
+    /// the source, publishes nothing, writes no record, and leaves the pair on disk as it was
+    /// (reviews UA-P-001, UA-P-002). After a restart, an ordinary pass over a list that keeps 75
+    /// percent of the list that was not accepted, and 30 percent of the one on disk, is refused.
+    #[tokio::test]
+    async fn a_revision_that_moves_during_an_accept_keeps_memory_and_disk_as_they_were() {
+        let bench = accepts(100);
+        bounded(bench.refresher.one(&bench.id(), None)).await;
+        let revision = bench.list(40);
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .wait_at(bench.id(), Arc::clone(&entered), Arc::clone(&gate));
+        let before = bench.reported.load().get(&bench.id()).cloned();
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        bounded(entered.acquire()).await.unwrap().forget();
+        revised(
+            &bench.manager,
+            &[("blocking.toml", &accepting_file("refresh_hours = 12\n"))],
+        );
+        gate.add_permits(1);
+        assert!(matches!(
+            bounded(pass.finished()).await,
+            Refreshed::Superseded
+        ));
+        assert_eq!(bench.serving(), Some(100));
+        assert_eq!(bench.on_disk(), Some(100), "the pair of the old list stays");
+        assert_eq!(bench.reported.load().get(&bench.id()).cloned(), before);
+
+        // A restart: nothing serves, and the pair on disk is the baseline of the next pass.
+        let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+        let restarted = Arc::new(Refresher::new(
+            Arc::clone(&bench.live),
+            Arc::clone(&bench.manager),
+            None,
+            Arc::clone(&held),
+            Arc::new(ArcSwap::from_pointee(record::Records::new())),
+            Arc::new(Passing::new()),
+        ));
+        bench.list(30);
+        let Refreshed::Ran(attempt) = bounded(restarted.one(&bench.id(), None)).await else {
+            panic!("the pass ran");
+        };
+        assert_eq!(attempt.state, record::State::Refused, "{attempt:?}");
+        assert_eq!(attempt.refused, Some(blake(&ours(30))), "{attempt:?}");
+        assert!(held.load().is_empty());
+    }
+
+    /// A guard that a pass holds past the deadline starts nothing, and so does a free guard with a
+    /// deadline that passed. The control: a free guard with a deadline ahead starts the pass
+    /// (reviews UA-P-004, UA-P-005).
+    #[tokio::test]
+    async fn an_accept_with_no_guard_by_its_deadline_starts_nothing() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let holding = bench.passing.try_hold().expect("the guard is free");
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+        let answer = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), deadline)
+            .await;
+        assert!(matches!(answer, Accepting::NotStarted), "{answer:?}");
+        assert!(tokio::time::Instant::now() >= deadline);
+        // A task that the accept left waiting for the guard runs, and joins the queue, before the
+        // guard goes.
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        drop(holding);
+        assert!(
+            bench.passing.try_hold().is_some(),
+            "a wait that gave up holds no guard"
+        );
+        let past = tokio::time::Instant::now();
+        let answer = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), past)
+            .await;
+        assert!(matches!(answer, Accepting::NotStarted), "{answer:?}");
+        assert_eq!(bench.serving(), None);
+        assert!(bench.reported.load().get(&bench.id()).is_none());
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        assert!(matches!(bounded(pass.finished()).await, Refreshed::Ran(_)));
+        assert_eq!(bench.serving(), Some(40));
+    }
+
+    /// A guard that comes free before the deadline, to a wait that runs again only after it, starts
+    /// nothing and gives the guard back: the wait with a timer takes the free guard, and the clock
+    /// read after it refuses (review UA2-A-004).
+    #[tokio::test(start_paused = true)]
+    async fn a_guard_taken_after_the_deadline_starts_nothing() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let holding = bench.passing.try_hold().expect("the guard is free");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let refresher = Arc::clone(&bench.refresher);
+        let (id, checksum) = (bench.id(), blake(&ours(40)));
+        let waiting = tokio::spawn(async move {
+            refresher
+                .accept_after(&id, revision, checksum, deadline)
+                .await
+        });
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished(), "the accept waits for the guard");
+        drop(holding);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let answer = waiting.await.unwrap();
+        assert!(matches!(answer, Accepting::NotStarted), "{answer:?}");
+        assert!(
+            bench.passing.try_hold().is_some(),
+            "the guard is free again"
+        );
+        assert_eq!(bench.serving(), None);
+    }
+
+    /// The pass of an accept runs on in its own task with the guard while its caller waits, and
+    /// publishes once it is let go. Nothing else passes meanwhile (review UA-P-004).
+    #[tokio::test]
+    async fn an_accept_pass_runs_on_with_its_guard_and_publishes() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let (entered, gate) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(0)),
+        );
+        bench
+            .refresher
+            .wait_at(bench.id(), Arc::clone(&entered), Arc::clone(&gate));
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        bounded(entered.acquire()).await.unwrap().forget();
+        assert!(
+            bench.passing.try_hold().is_none(),
+            "the accept holds the guard"
+        );
+        assert!(matches!(
+            bench.refresher.one(&bench.id(), None).await,
+            Refreshed::Busy
+        ));
+        assert_eq!(bench.serving(), None);
+        gate.add_permits(1);
+        assert!(matches!(bounded(pass.finished()).await, Refreshed::Ran(_)));
+        assert_eq!(bench.serving(), Some(40));
+        assert!(
+            bench.passing.try_hold().is_some(),
+            "the guard is free again"
+        );
+    }
+
+    /// The disk write of an accept runs off the runtime: with the write held, a timeout on the one
+    /// thread of the runtime still fires, and the pass publishes once the write is let go (review
+    /// UA2-001). A write on the runtime thread blocks it for the 5 seconds of the hold, and the
+    /// timeout then finds the pass finished.
+    #[tokio::test]
+    async fn a_held_disk_write_of_an_accept_leaves_the_runtime_free() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let (started, release) = hooks::hold_commit(&bench.roots.state.path);
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        let heard = tokio::task::spawn_blocking(move || {
+            started.recv_timeout(Duration::from_secs(10)).is_ok()
+        });
+        assert!(bounded(heard).await.unwrap(), "the write started");
+        let mut pass = Box::pin(pass.finished());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut pass)
+                .await
+                .is_err(),
+            "the pass waits for its write, and the timeout fires meanwhile"
+        );
+        assert_eq!(bench.serving(), Some(40), "the set serves before the write");
+        assert!(
+            bench.passing.try_hold().is_none(),
+            "the write holds the guard"
+        );
+        release.send(()).unwrap();
+        assert!(matches!(bounded(pass).await, Refreshed::Ran(_)));
+        assert_eq!(bench.on_disk(), Some(40));
+        assert!(bench.passing.try_hold().is_some());
+    }
+
+    /// A checksum that the file of the pinned revision does not hash to publishes nothing and
+    /// writes no record (review UA-P-006).
+    #[tokio::test]
+    async fn an_accept_of_another_checksum_is_superseded_with_no_record() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(41)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        assert!(matches!(
+            bounded(pass.finished()).await,
+            Refreshed::Superseded
+        ));
+        assert_eq!(bench.serving(), None);
+        assert!(bench.reported.load().get(&bench.id()).is_none());
+        assert_eq!(bench.on_disk(), None);
+    }
+
+    /// An accept pinned to a revision that no longer runs starts and publishes nothing.
+    #[tokio::test]
+    async fn an_accept_of_an_older_revision_is_superseded() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        bench.list(41);
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        assert!(matches!(
+            bounded(pass.finished()).await,
+            Refreshed::Superseded
+        ));
+        assert_eq!(bench.serving(), None);
+    }
+
+    /// An accept pass that panics answers `Failed`, and the guard is free again.
+    #[tokio::test]
+    async fn an_accept_pass_that_panics_gives_the_guard_back() {
+        let bench = accepts(40);
+        let revision = current(&bench.manager);
+        bench.refresher.panic_at(bench.id());
+        let Accepting::Started(pass) = bench
+            .refresher
+            .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
+            .await
+        else {
+            panic!("the guard was free");
+        };
+        assert!(matches!(bounded(pass.finished()).await, Refreshed::Failed));
+        bounded(async {
+            while bench.passing.try_hold().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 }

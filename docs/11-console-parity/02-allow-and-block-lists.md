@@ -666,7 +666,8 @@ revision is made. The client sends the same request again with `accept=<checksum
   unreadable lines, the drift and the byte bounds to the same bytes.
 - After the revision applies, the route runs the pass of the source with the accept of that
   checksum. A new function `Refresher::accept_after(id, revision, checksum, deadline)` waits for
-  the pass guard with `hold`, by the deadline, where `one` takes it with `try_hold`.
+  the pass guard with `hold_owned`, by the deadline, where `one` takes it with `try_hold`. The
+  guard is owned, so the task of the pass holds it until the pass ends.
 - `pass_once` with an accept today needs a record of a refusal of that checksum, and answers
   `NothingRefused` or `NotThatBody` otherwise (`refresh.rs`). The accept pass of an upload can take
   the guard before any pass of the timer refuses the file (review AB-A-004). So `accept_after`
@@ -678,6 +679,25 @@ revision is made. The client sends the same request again with `accept=<checksum
   the route applied the three other than continuity to the same bytes. The two byte bounds stay.
 - Its record is the record of a pass that read and published, as an accept writes today. It
   clears the `refused` checksum of the record.
+- As built in 19b: `accept_after` answers `Accepting::NotStarted` where the guard was not free by
+  the deadline, with the clock read before the wait and once the guard is held, and
+  `Accepting::Started(AcceptPass)` once its pass runs in a task of its own (reviews UA-P-004 and
+  UA-P-005). The pass is pinned through the last check of the publish: the revision that runs
+  must be the revision of the upload (review UA-P-001). Its body and artifact are written to their
+  temporary names first, and renamed only where the set is published, so a pass that is not kept
+  leaves the pair on disk as it was (`store::prepare`, review UA-P-002). A file that does not hash
+  to the checksum is `Superseded`, with no record (review UA-P-006).
+- The pin is checked, and the set swapped in memory, under the lock of the revision that runs.
+  The renames and the flush of the directory, or the removal of a pair that is not kept, come
+  after the lock, on a blocking thread, while the task of the pass still holds the guard, so no
+  other pass writes the pair meanwhile (review UA2-001). Two plans were open: all of it on a
+  blocking thread, or this one. This one keeps the lock as short as a swap in memory, and holds no
+  file IO under a lock that a thread of the runtime waits for. A crash between the swap and the
+  renames leaves the pair from before the accept on disk. Then the next start serves nothing for
+  the source, and its first pass refuses the list against that pair, so the accept is asked
+  again, as after a stop before the accept.
+- A temporary file of a write that a server left at its stop carries the number of that process.
+  The pass that removes the files of sources nobody names removes those too (review UA2-A-003).
 - Where the pass does not finish by the deadline, the answer is `202 pass-running` with the
   revision, and `GET /api/blocking/sources` says what the pass did. The operator can still accept
   the body with `POST /api/blocking/sources/{id}/accept`, as for any refused body.
@@ -1464,15 +1484,18 @@ AB-A-021).
       - the same request with `accept`: it lands, the pass refuses it, and the accept serves it
       - a checksum of another list: `422`, and an `accept` that is not a checksum: `400`
       - a keyed `list-shrinks` and its retry: `409 already-refused`
-- [ ] 19b. `blocklist-sources`: `Refresher::accept_after`, pinned to the revision and the checksum
+- [x] 19b. `blocklist-sources`: `Refresher::accept_after`, pinned to the revision and the checksum
       through the last check before the publish (review UA-P-001), with the disk output of an
-      accept prepared apart and committed under the pin (review UA-P-002). It waits for the guard
+      accept prepared apart, and committed off the runtime where the pass publishes under the pin
+      (reviews UA-P-002 and UA2-001). It waits for the guard
       by the deadline, with the clock read before and after (review UA-P-005), and answers that it
       did not start apart from a pass that it started (review UA-P-004). A checksum that the file
       of the revision does not hash to publishes nothing and records nothing (review UA-P-006).
       Tests: an accept pass before any pass of the timer, and one after the refusal of an older
       body (review AB-A-004); a revision that moves during the pass; the race of the disk output
-      and a restart after it; a guard taken past its deadline; a pass that panics
+      and a restart after it; a guard taken past its deadline, and one that comes free after it;
+      a disk write held while the runtime runs on; a pass that panics; a rename that fails, and
+      the temporary files of another process
 - [ ] 19c. `api`: the accept pass after the submit, `accepted` and `pass_running`, and the answers
       of each outcome. `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
       - a list half as long: `409 list-shrinks`, then the same request with `accept` serves it
