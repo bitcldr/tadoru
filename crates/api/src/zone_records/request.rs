@@ -18,18 +18,19 @@ use zone::{EditList, Line, RequestError};
 use super::RecordProblem;
 use crate::auth;
 
-/// The most lines and `set_ttl` items of one request, all lists together (ADR-095 Decision 3).
+/// The most lines and items of one request, all seven lists together (ADR-095 Decision 3, ADR-334
+/// point 8).
 pub const MAX_LINES: usize = state::MAX_RECORD_LINES;
 
-/// The body of a change of records: the records that the operator wants, in five lists. Each line
+/// The body of a change of records: the records that the operator wants, in seven lists. Each line
 /// is one record in the form that `GET /api/zones/{id}/records` gives in `record`, every name
 /// absolute. An absent list is empty, and any other field is a `400`.
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(example = json!({"add": ["www.example.com. 300 IN A 192.0.2.10", "api.example.com. IN A 192.0.2.11"], "remove": ["old.example.com. 300 IN A 192.0.2.9"], "turn_off": ["test.example.com. 300 IN A 192.0.2.7"], "turn_on": [], "set_ttl": [{"owner": "www.example.com.", "type": "A", "ttl": 600}]}))]
 pub struct RecordChange {
-    /// Records to add. A line with no lifetime takes the lifetime of its set; a line with one must
-    /// have the lifetime of its set.
+    /// Records to add. A line with no lifetime takes the lifetime of its set. A line with one must
+    /// have the lifetime of its set, unless `replace` names the set, which then takes it.
     #[serde(default)]
     #[schema(value_type = Vec<String>)]
     pub add: Lines<String>,
@@ -45,11 +46,173 @@ pub struct RecordChange {
     #[serde(default)]
     #[schema(value_type = Vec<String>)]
     pub turn_on: Lines<String>,
-    /// The lifetime of a whole set, the one way to change the lifetime of a record that the zone
-    /// serves.
+    /// The lifetime of a whole set. For a set that the zone serves and `replace` does not name,
+    /// it is the one way to change its lifetime.
     #[serde(default)]
     #[schema(value_type = Vec<SetTtl>)]
     pub set_ttl: Lines<SetTtl>,
+    /// The sets to replace, each by its owner and its type: a record that the zone serves in the
+    /// set leaves it where no line of `add`, `remove`, `turn_off` or `turn_on` names it. So `add`
+    /// and `replace` of one set replace its records. The records of the set turned off stay off.
+    // Each item is read apart, so an item of another form is refused at its index.
+    #[serde(default)]
+    #[schema(value_type = Vec<ReplaceItem>)]
+    pub replace: Lines<SentItem>,
+    /// The notes of records that the change leaves in the zone, served or off: a comment and an
+    /// expiry time each.
+    #[serde(default)]
+    #[schema(value_type = Vec<NoteItem>)]
+    pub notes: Lines<SentItem>,
+}
+
+/// An item of `replace` or `notes` as sent, read apart from the body so an item of another form is
+/// refused at its index: an object with each member in the order sent, a key sent twice kept
+/// twice, or any other JSON value. A `serde_json::Value` keeps the last of two members of one key,
+/// where every other object of the body refuses the second (review RL14-A-001).
+#[derive(Debug)]
+pub enum SentItem {
+    Object(Vec<(String, serde_json::Value)>),
+    Other(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for SentItem {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SentItem;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("an item")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<SentItem, A::Error> {
+                let mut members = Vec::new();
+                while let Some(member) = map.next_entry()? {
+                    members.push(member);
+                }
+                Ok(SentItem::Object(members))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<SentItem, A::Error> {
+                let reader = serde::de::value::SeqAccessDeserializer::new(seq);
+                serde_json::Value::deserialize(reader).map(SentItem::Other)
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<SentItem, E> {
+                Ok(SentItem::Other(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<SentItem, E> {
+                Ok(SentItem::Other(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<SentItem, E> {
+                Ok(SentItem::Other(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<SentItem, E> {
+                Ok(SentItem::Other(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<SentItem, E> {
+                Ok(SentItem::Other(value.into()))
+            }
+            fn visit_unit<E>(self) -> Result<SentItem, E> {
+                Ok(SentItem::Other(serde_json::Value::Null))
+            }
+        }
+        reader.deserialize_any(Visitor)
+    }
+}
+
+impl SentItem {
+    /// The string of member `key`, the first where the item sends it twice.
+    fn text(&self, key: &str) -> Option<&str> {
+        match self {
+            Self::Object(members) => members
+                .iter()
+                .find(|(name, _)| name == key)
+                .and_then(|(_, value)| value.as_str()),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// The item as `T`, or why it is not one: a key sent twice is a `duplicate field`, as serde
+    /// names it for the other objects of the body.
+    fn read<T: serde::de::DeserializeOwned>(self) -> Result<T, String> {
+        let value = match self {
+            Self::Object(members) => {
+                let mut object = serde_json::Map::new();
+                for (key, value) in members {
+                    if object.contains_key(&key) {
+                        return Err(format!("duplicate field `{key}`"));
+                    }
+                    object.insert(key, value);
+                }
+                serde_json::Value::Object(object)
+            }
+            Self::Other(value) => value,
+        };
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+}
+
+/// The set of `owner` and `type`, whose served records the change replaces.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceItem {
+    /// The owner of the set, an absolute name.
+    pub owner: String,
+    /// The type of the set, such as `A`, or `TYPE65280`.
+    #[serde(rename = "type")]
+    pub rtype: String,
+}
+
+/// The notes of one record: its comment and its expiry time.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteItem {
+    /// The record, in the form of a line, with or without its lifetime, as a removal names it. A
+    /// lifetime is read and dropped, because a note names a record by its identity.
+    pub record: String,
+    /// The comment: absent keeps it, `null` clears it, and a string of 1 to 1,024 octets sets it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub comment: Option<Option<String>>,
+    /// The expiry time, in seconds since 1970: absent keeps it, `null` clears it, and a time sets
+    /// it, in a zone with `record_expiry`.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<u64>, nullable)]
+    pub expires_at: Option<Option<u64>>,
+}
+
+/// A field that is in the item, `null` or a value, as `Some`, so `#[serde(default)]` leaves an
+/// absent field `None`. A plain `Option` reads `null` and absent alike.
+fn present<'de, D, T>(reader: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(reader).map(Some)
+}
+
+/// What a field of a note does: absent keeps, `null` clears, and a value sets.
+fn note_field<T>(field: Option<Option<T>>) -> zone::NoteField<T> {
+    match field {
+        None => zone::NoteField::Keep,
+        Some(None) => zone::NoteField::Clear,
+        Some(Some(value)) => zone::NoteField::Set(value),
+    }
+}
+
+/// The text of an item of `replace` or `notes` for the excerpt of a refusal of the route: the
+/// owner and the type of a replace item, and the record of a note, each where the item holds it as
+/// a string. Never the comment of a note (review RL14-P-001).
+fn item_text(list: EditList, item: &SentItem) -> String {
+    let text = |key: &str| item.text(key);
+    match list {
+        EditList::Replace => [text("owner"), text("type")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => text("record").unwrap_or_default().to_owned(),
+    }
 }
 
 /// The lifetime of the set of `owner` and `type`.
@@ -151,8 +314,8 @@ fn too_many(count: usize) -> RecordProblem {
         "too-many-lines",
         "The request holds too many lines",
         format!(
-            "the request holds {count} lines and set_ttl items or more, and a request holds \
-             {MAX_LINES} at most. Send the change in more requests"
+            "the request holds {count} lines and items of all seven lists or more, and a request \
+             holds {MAX_LINES} at most. Send the change in more requests"
         ),
     )
 }
@@ -186,6 +349,8 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         sent.turn_off.0.len(),
         sent.turn_on.0.len(),
         sent.set_ttl.0.len(),
+        sent.replace.0.len(),
+        sent.notes.0.len(),
     ]
     .iter()
     .sum::<usize>();
@@ -255,6 +420,71 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
             })?;
         set_ttl.push(zone::SetTtl { owner, rtype, ttl });
     }
+    // An item of `replace` or `notes` reads apart from the body, so an item of another form is a
+    // `400` at its index, with an excerpt that never quotes a comment (review RL14-P-001).
+    let item_of = |list: EditList, index: usize, item: &SentItem| {
+        let text = item_text(list, item);
+        let refused = move |detail: String| {
+            RecordProblem::unreadable(detail).with_line(list, index, excerpt(&text))
+        };
+        (refused, item_text(list, item))
+    };
+    let mut replace = Vec::with_capacity(sent.replace.0.len());
+    for (index, value) in sent.replace.0.into_iter().enumerate() {
+        let (refused, text) = item_of(EditList::Replace, index, &value);
+        let item: ReplaceItem = value.read().map_err(&refused)?;
+        let owner = zone::read_owner(&item.owner).map_err(|error| refused(error.to_string()))?;
+        if item.rtype.eq_ignore_ascii_case("ANAME") {
+            taken.get_or_insert_with(|| not_taken("aname", EditList::Replace, index, &text));
+            continue;
+        }
+        let rtype = RecordType::parse(&item.rtype)
+            .ok_or_else(|| refused(format!("{} is not a record type", item.rtype)))?;
+        replace.push(zone::Replace { owner, rtype });
+    }
+    let mut notes = Vec::with_capacity(sent.notes.0.len());
+    for (index, value) in sent.notes.0.into_iter().enumerate() {
+        let (refused, _) = item_of(EditList::Notes, index, &value);
+        let item: NoteItem = value.read().map_err(&refused)?;
+        // The excerpt of a `422` of the note, in the form that `zone::Edit::text` gives a note,
+        // with the record as sent, which reads as no record here (review RL14-A-004).
+        let noted = || {
+            let state = |field: &Option<Option<String>>| match field {
+                None => String::from("keep"),
+                Some(None) => String::from("clear"),
+                Some(Some(_)) => String::from("set"),
+            };
+            let expires_at = match item.expires_at {
+                None => String::from("keep"),
+                Some(None) => String::from("clear"),
+                Some(Some(seconds)) => seconds.to_string(),
+            };
+            format!(
+                "{} comment={} expires_at={expires_at}",
+                item.record,
+                state(&item.comment)
+            )
+        };
+        // A lifetime on the line is read and dropped: a note names its record by its identity.
+        let record =
+            match zone::read_line(&item.record).map_err(|error| refused(error.to_string()))? {
+                Line::Record { owner, rdata, .. } => zone::Item::new(owner, rdata),
+                Line::Aname | Line::Signed(_) if taken.is_some() => continue,
+                Line::Aname => {
+                    taken = Some(not_taken("aname", EditList::Notes, index, &noted()));
+                    continue;
+                }
+                Line::Signed(_) => {
+                    taken = Some(not_taken("signer-type", EditList::Notes, index, &noted()));
+                    continue;
+                }
+            };
+        notes.push(zone::Note {
+            item: record,
+            comment: note_field(item.comment),
+            expires_at: note_field(item.expires_at),
+        });
+    }
     if let Some(problem) = taken {
         return Err(problem);
     }
@@ -264,8 +494,8 @@ fn lists_of(sent: RecordChange) -> Result<zone::Lists, RecordProblem> {
         turn_off,
         turn_on,
         set_ttl,
-        replace: Vec::new(),
-        notes: Vec::new(),
+        replace,
+        notes,
     })
 }
 

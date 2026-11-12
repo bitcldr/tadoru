@@ -986,8 +986,9 @@ has each line that says it did not work.
 
 `POST /api/zones/{id}/records` changes the records of one zone with no update rule: an account
 with the role `operator` or `admin` sends it, or the user that the server runs as, or root, on the
-socket. The body states the records that you want, in five lists: `add`, `remove`, `turn_off`,
-`turn_on`, and `set_ttl` for the lifetime of a whole set. Each line is one record as `GET
+socket. The body states the records that you want, in seven lists: `add`, `remove`, `turn_off`,
+`turn_on`, `set_ttl` for the lifetime of a whole set, `replace` for the sets to replace, and
+`notes` for the comment and the expiry time of a record. Each line is one record as `GET
 /api/zones/{id}/records` gives it, with every name absolute:
 
 ```bash
@@ -1010,6 +1011,59 @@ with it gets the first answer for 24 hours. `If-Match` takes the `ETag` of the r
 read, so a change made while you looked is a `409`, and nothing is lost. The change goes into the
 journal of the zone, as an update does. [API Reference](api.md) has every field, and
 [When something is refused](troubleshooting.md) says what each refusal means.
+
+### Replace the records of a set
+
+`replace` names a set by its owner and its type. Each record that the zone serves in the set
+leaves it, unless a line of `add`, `remove`, `turn_off` or `turn_on` of the same request names it.
+So `add` and `replace` of one set make the set hold exactly the records of the adds:
+
+```json
+{
+  "add":     ["www.home.arpa. 300 IN A 192.168.1.20", "www.home.arpa. 300 IN A 192.168.1.21"],
+  "replace": [{ "owner": "www.home.arpa.", "type": "A" }]
+}
+```
+
+- A replace is in effect where the set already holds only the records that the request names, at
+  the lifetime that the request gives it.
+- The lifetime of a replaced set is that of its `set_ttl` item, else that of its adds that state one,
+  which must agree, else the lifetime that the zone served it with, else the default of a new set.
+  So an add with a lifetime gives the replaced set that lifetime.
+- The records of the set that the zone holds turned off stay off. Only `remove` deletes one.
+- A replace of the SOA is `soa`, of an ANAME `aname`, and of a type that a signer makes
+  `signer-type`. A set in two items is `named-twice`.
+
+### The notes of a record
+
+`notes` sets the comment and the expiry time of a record that the request leaves in the zone,
+served or turned off. `record` names the record as a removal does, with or without its lifetime:
+
+```json
+{
+  "notes": [{ "record": "www.home.arpa. IN A 192.168.1.20",
+              "comment": "the web server", "expires_at": 1796083200 }]
+}
+```
+
+- Each field works the same way: absent keeps it, `null` clears it, and a value sets it.
+  `expires_at` is in seconds since 1970.
+- A note is in effect where the record already has those notes. A change whose only lines that act
+  are notes keeps the serial.
+- A comment is 1 to 1,024 octets of UTF-8, with no control character, no blank at either end, and no
+  word that starts with `;refreshed=` or `;expires=`: else `comment-form`.
+- An expiry time needs a zone with `record_expiry` (`expiry-off`). A time past
+  `9999-12-31T23:59:59Z`, and a time that the note changes to one at or before the time of the change,
+  are `expiry-time`. A change that leaves no NS record of the apex without an expiry time is
+  `apex-ns-expiry`.
+- A note of a record that the request does not leave in the zone is `absent`. A record in two notes
+  is `named-twice`.
+- A note of the SOA is `soa`, of an ANAME `aname`, and of a type that a signer makes
+  `signer-type`.
+
+The answer gives one outcome for each item of `replace` and of `notes`, as for the other lists, in
+`outcomes.replace` and `outcomes.notes`. Each of the two is left out where the request holds no item
+of it. The 1,000 items of one request count all seven lists.
 
 ## Turning a zone off
 

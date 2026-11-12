@@ -155,12 +155,12 @@ fn a_list_writes_the_word_of_its_body() {
         (EditList::TurnOff, "turn_off"),
         (EditList::TurnOn, "turn_on"),
         (EditList::SetTtl, "set_ttl"),
+        (EditList::Replace, "replace"),
+        (EditList::Notes, "notes"),
     ];
-    assert_eq!(lists.map(|(list, _)| list), EditList::V3);
+    assert_eq!(lists.map(|(list, _)| list), EditList::ALL);
     for (list, literal) in lists {
-        let of = RecordList::of(list);
-        assert!(of.is_some(), "{list:?} has a word of the body");
-        assert_eq!(word(of).as_deref(), Some(literal));
+        assert_eq!(word(Some(RecordList::of(list))).as_deref(), Some(literal));
         assert_eq!(list.label(), literal);
     }
     // Each word that the schema lists reads back to the list whose label it is.
@@ -170,18 +170,15 @@ fn a_list_writes_the_word_of_its_body() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(listed.len(), EditList::V3.len());
+    assert_eq!(listed.len(), EditList::ALL.len());
     for written in listed {
         let written = written.as_str().unwrap();
-        let list = EditList::V3
+        let list = EditList::ALL
             .into_iter()
             .find(|list| list.label() == written)
             .unwrap_or_else(|| panic!("no list is {written}"));
-        assert_eq!(word(RecordList::of(list)).as_deref(), Some(written));
+        assert_eq!(word(Some(RecordList::of(list))).as_deref(), Some(written));
     }
-    // The route takes no `replace` and no `notes` yet, so no problem names them (task 14).
-    assert_eq!(RecordList::of(EditList::Replace), None);
-    assert_eq!(RecordList::of(EditList::Notes), None);
 }
 
 /// A problem goes out as `application/problem+json` with its members and its `Retry-After`, and
@@ -521,8 +518,10 @@ fn no_body_or_header_makes_the_reader_panic() {
         "/problems/aname",
         "/problems/signer-type",
         "/problems/replaces-itself",
+        "/problems/comment-form",
+        "/problems/expiry-time",
     ];
-    let body = br#"{"add": ["w.example.test. 300 IN A 192.0.2.1", "c.example.test. CNAME t.example.test."], "remove": ["o.example.test. MX 10 m.example.test."], "turn_off": ["x.example.test. TXT \"a;b\""], "turn_on": ["y.example.test. ANAME z.example.net."], "set_ttl": [{"owner": "w.example.test.", "type": "A", "ttl": 60}]}"#.to_vec();
+    let body = br#"{"add": ["w.example.test. 300 IN A 192.0.2.1", "c.example.test. CNAME t.example.test."], "remove": ["o.example.test. MX 10 m.example.test."], "turn_off": ["x.example.test. TXT \"a;b\""], "turn_on": ["y.example.test. ANAME z.example.net."], "set_ttl": [{"owner": "w.example.test.", "type": "A", "ttl": 60}], "replace": [{"owner": "w.example.test.", "type": "A"}], "notes": [{"record": "w.example.test. IN A 192.0.2.1", "comment": "the w", "expires_at": 1796083200}, {"record": "c.example.test. CNAME t.example.test.", "comment": null}]}"#.to_vec();
     let alphabet: &[u8] = b"\"\\[]{},:; ()@$.\x00\xc3\xa9aA0 \t\n";
     let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = || {
@@ -580,4 +579,307 @@ fn no_body_or_header_makes_the_reader_panic() {
             assert!(closed.contains(&problem.kind.as_str()), "{problem:?}");
         }
     }
+}
+
+/// `replace` and `notes` read into their lists: the owner and the type of a replace item, and the
+/// record of a note with its lifetime dropped, and for each field of a note absent as a keep,
+/// `null` as a clear and a value as a set (task 14).
+#[test]
+fn replace_and_notes_read_into_their_lists() {
+    let submission = sent(
+        r#"{"add": ["www.example.test. 300 IN A 192.0.2.10"],
+            "replace": [{"owner": "WWW.example.test.", "type": "a"}],
+            "notes": [{"record": "www.example.test. 300 IN A 192.0.2.10", "comment": "the web"},
+                      {"record": "old.example.test. IN A 192.0.2.9", "comment": null,
+                       "expires_at": 1796083200},
+                      {"record": "api.example.test. A 192.0.2.11", "expires_at": null}]}"#,
+    )
+    .unwrap();
+    let lists = submission.change().edit().lists();
+    assert_eq!(lists.replace.len(), 1);
+    assert_eq!(lists.replace[0].rtype, RecordType::A);
+    assert_eq!(lists.replace[0].owner.to_string(), "WWW.example.test.");
+    let fields: Vec<(zone::NoteField<String>, zone::NoteField<u64>)> = lists
+        .notes
+        .iter()
+        .map(|note| (note.comment.clone(), note.expires_at.clone()))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (
+                zone::NoteField::Set(String::from("the web")),
+                zone::NoteField::Keep
+            ),
+            (zone::NoteField::Clear, zone::NoteField::Set(1_796_083_200)),
+            (zone::NoteField::Keep, zone::NoteField::Clear),
+        ]
+    );
+}
+
+/// The fingerprint of a note is the same with and without the lifetime on its record, and a body
+/// that leaves `replace` and `notes` out has the fingerprint of one that sends them empty: the
+/// fingerprint `v3` of a request of today (task 14, review RL14-P-003).
+#[test]
+fn a_note_names_its_record_by_its_identity() {
+    let print = |body: &str| sent(body).unwrap().change().fingerprint();
+    assert_eq!(
+        print(
+            r#"{"notes": [{"record": "www.example.test. 300 IN A 192.0.2.10", "comment": "a"}]}"#
+        ),
+        print(r#"{"notes": [{"record": "www.example.test. IN A 192.0.2.10", "comment": "a"}]}"#),
+    );
+    let today = r#"{"add": ["www.example.test. 300 IN A 192.0.2.10"]}"#;
+    assert_eq!(
+        print(today),
+        print(r#"{"add": ["www.example.test. 300 IN A 192.0.2.10"], "replace": [], "notes": []}"#),
+    );
+    assert_ne!(
+        print(today),
+        print(
+            r#"{"add": ["www.example.test. 300 IN A 192.0.2.10"], "notes": [{"record": "www.example.test. IN A 192.0.2.10"}]}"#
+        ),
+        "a note of no field is still a line of v4"
+    );
+}
+
+/// An item of `replace` or `notes` of another form is a `400` at its list and its index, with an
+/// excerpt that quotes the owner and the type, or the record, and never the comment. Such an item
+/// answers before an ANAME that came earlier, as a line of another form does (review RL14-P-001).
+#[test]
+fn an_item_of_another_form_names_its_index() {
+    for (body, list, index, text, words) in [
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "comment": 7}]}"#,
+            "notes",
+            1,
+            "b.example.test. A 192.0.2.2",
+            "invalid type",
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "expires_at": "soon"}]}"#,
+            "notes",
+            1,
+            "b.example.test. A 192.0.2.2",
+            "invalid type",
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "expires_at": -1}]}"#,
+            "notes",
+            1,
+            "b.example.test. A 192.0.2.2",
+            "invalid value",
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "comment": "a secret", "colour": 1}]}"#,
+            "notes",
+            1,
+            "b.example.test. A 192.0.2.2",
+            "unknown field",
+        ),
+        (
+            r#"{"notes": [{"record": "x.example.test. ANAME lb.example.net."}, {"record": "b A 192.0.2.2", "comment": "a secret"}]}"#,
+            "notes",
+            1,
+            "b A 192.0.2.2",
+            "absolute",
+        ),
+        (
+            r#"{"replace": [{"owner": "a.example.test.", "type": "A"}, {"owner": "b.example.test.", "type": "FOO"}]}"#,
+            "replace",
+            1,
+            "b.example.test. FOO",
+            "is not a record type",
+        ),
+        (
+            r#"{"replace": [{"owner": "a.example.test.", "type": "A"}, {"owner": "b", "type": "A"}]}"#,
+            "replace",
+            1,
+            "b A",
+            "absolute",
+        ),
+        (
+            r#"{"replace": [{"owner": "a.example.test.", "type": "A"}, {"owner": "b.example.test."}]}"#,
+            "replace",
+            1,
+            "b.example.test.",
+            "missing field",
+        ),
+        // A key sent twice is refused, as in every other object of the body, and never read as
+        // the last of the two (review RL14-A-001).
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1"}, {"record": "b.example.test. A 192.0.2.2", "comment": "one", "comment": "two"}]}"#,
+            "notes",
+            1,
+            "b.example.test. A 192.0.2.2",
+            "duplicate field `comment`",
+        ),
+        (
+            r#"{"replace": [{"owner": "a.example.test.", "type": "A"}, {"owner": "b.example.test.", "type": "A", "type": "AAAA"}]}"#,
+            "replace",
+            1,
+            "b.example.test. A",
+            "duplicate field `type`",
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1", "record": "b.example.test. A 192.0.2.2"}]}"#,
+            "notes",
+            0,
+            "a.example.test. A 192.0.2.1",
+            "duplicate field `record`",
+        ),
+        (
+            r#"{"replace": ["a.example.test. A"]}"#,
+            "replace",
+            0,
+            "",
+            "invalid type",
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(
+            (problem.status, problem.rule.as_deref()),
+            (400, None),
+            "{body}"
+        );
+        assert_eq!(word(problem.list).as_deref(), Some(list), "{body}");
+        assert_eq!(problem.index, Some(index), "{body}");
+        assert_eq!(problem.excerpt.as_deref(), Some(text), "{body}");
+        assert!(problem.detail.contains(words), "{body}: {}", problem.detail);
+        assert!(
+            !serde_json::to_string(&problem).unwrap().contains("secret"),
+            "{body}"
+        );
+    }
+}
+
+/// A replace item of the type ANAME, a note of an ANAME record and a note of a type that a signer
+/// makes are a `422` with their rule at their index. The rules of the request alone hold in the two
+/// lists too: `soa`, `signer-type`, `named-twice`, `comment-form` and an expiry time past the range
+/// of a mark, `expiry-time`, with the title written out (review RL14-P-005).
+#[test]
+fn an_item_that_no_change_takes_is_its_rule() {
+    for (body, rule, list, index) in [
+        (
+            r#"{"replace": [{"owner": "a.example.test.", "type": "A"}, {"owner": "x.example.test.", "type": "ANAME"}]}"#,
+            "aname",
+            "replace",
+            1,
+        ),
+        (
+            r#"{"notes": [{"record": "x.example.test. ANAME lb.example.net."}]}"#,
+            "aname",
+            "notes",
+            0,
+        ),
+        (
+            r#"{"notes": [{"record": "x.example.test. TYPE46 \\# 0"}]}"#,
+            "signer-type",
+            "notes",
+            0,
+        ),
+        (
+            r#"{"replace": [{"owner": "example.test.", "type": "SOA"}]}"#,
+            "soa",
+            "replace",
+            0,
+        ),
+        (
+            r#"{"replace": [{"owner": "x.example.test.", "type": "RRSIG"}]}"#,
+            "signer-type",
+            "replace",
+            0,
+        ),
+        (
+            r#"{"replace": [{"owner": "x.example.test.", "type": "A"}, {"owner": "X.example.test.", "type": "a"}]}"#,
+            "named-twice",
+            "replace",
+            1,
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1", "comment": " padded"}]}"#,
+            "comment-form",
+            "notes",
+            0,
+        ),
+        (
+            r#"{"notes": [{"record": "a.example.test. A 192.0.2.1", "expires_at": 253402300800}]}"#,
+            "expiry-time",
+            "notes",
+            0,
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(
+            (
+                problem.status,
+                problem.rule.as_deref(),
+                problem.kind.clone()
+            ),
+            (422, Some(rule), format!("/problems/{rule}")),
+            "{body}"
+        );
+        assert_eq!(
+            (word(problem.list).as_deref(), problem.index),
+            (Some(list), Some(index)),
+            "{body}"
+        );
+        assert_eq!(Some(problem.title.as_str()), title(rule), "{body}");
+    }
+    let time = refused(
+        r#"{"notes": [{"record": "a.example.test. A 192.0.2.1", "expires_at": 253402300800}]}"#,
+    );
+    assert_eq!(time.title, "The expiry time is outside the allowed range");
+    assert_eq!(
+        time.excerpt.as_deref(),
+        Some("a.example.test. IN A 192.0.2.1 comment=keep expires_at=253402300800")
+    );
+    // A note that no change takes quotes the record as sent with the states of its fields, as
+    // every other `422` of a note does, and never its comment (review RL14-A-004).
+    for (body, expected) in [
+        (
+            r#"{"notes": [{"record": "x.example.test. ANAME lb.example.net.", "comment": "a secret"}]}"#,
+            "x.example.test. ANAME lb.example.net. comment=set expires_at=keep",
+        ),
+        (
+            r#"{"notes": [{"record": "x.example.test. TYPE46 \\# 0", "comment": null, "expires_at": 7}]}"#,
+            "x.example.test. TYPE46 \\# 0 comment=clear expires_at=7",
+        ),
+    ] {
+        let problem = refused(body);
+        assert_eq!(problem.excerpt.as_deref(), Some(expected), "{body}");
+        assert!(!serde_json::to_string(&problem).unwrap().contains("secret"));
+    }
+}
+
+/// The 1,000 lines and items count all seven lists: 1,000 across them read, and one more is a
+/// `413`.
+#[test]
+fn the_items_of_replace_and_notes_count_toward_1000() {
+    let line = |at: usize| format!("h{at}.example.test. A 192.0.2.1");
+    let body = |notes: usize| {
+        serde_json::json!({
+            "add": (0..400).map(line).collect::<Vec<_>>(),
+            "replace": (0..300).map(|at| serde_json::json!({"owner": format!("r{at}.example.test."), "type": "A"})).collect::<Vec<_>>(),
+            "notes": (0..notes).map(|at| serde_json::json!({"record": line(at), "comment": "n"})).collect::<Vec<_>>(),
+        })
+        .to_string()
+    };
+    assert!(sent(&body(300)).is_ok());
+    let problem = refused(&body(301));
+    assert_eq!(
+        (problem.status, problem.kind.as_str()),
+        (413, "/problems/too-many-lines")
+    );
+    // A request of notes alone is counted and named by the same words (review RL14-002).
+    let notes = serde_json::json!({
+        "notes": (0..1001).map(|at| serde_json::json!({"record": line(at)})).collect::<Vec<_>>(),
+    });
+    let problem = refused(&notes.to_string());
+    assert_eq!(problem.status, 413);
+    assert_eq!(
+        problem.detail,
+        "the request holds 1001 lines and items of all seven lists or more, and a request holds \
+         1000 at most. Send the change in more requests"
+    );
 }

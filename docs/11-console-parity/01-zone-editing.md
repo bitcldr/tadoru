@@ -381,7 +381,9 @@ names it by its identity, as a removal does, with or without its lifetime.
 - The text of a note for a refusal is
   `<owner> IN <TYPE> <data> comment=<state> expires_at=<state>`, rendered from the parsed item,
   as the text of a `set_ttl` item is. The state of the comment is `keep`, `clear` or `set`, so the
-  text quotes no comment. The state of the time is `keep`, `clear` or its seconds.
+  text quotes no comment. The state of the time is `keep`, `clear` or its seconds. A note of an
+  ANAME or of a type that a signer makes gives the record as sent in place of the three parts,
+  because the route reads no record of it (review RL14-A-004).
 
 The answer. `RecordOutcomes` gains `replace` and `notes`, one outcome for each item. Each is absent
 where the request holds no such list. So the answer of a request of today keeps its octets, and a
@@ -1419,7 +1421,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       in silence (review RC-A-003). After the step commits, the open of the store gives the pages
       of the old table back with `incremental_vacuum`, in chunks, and empties the write-ahead log,
       best effort (review RC-A-002). `manual/troubleshooting.md` names the free disk of the step.
-- [ ] 14. `api` and `config`: the route takes the two lists and answers their outcomes. It computes
+- [x] 14. `api` and `config`: the route takes the two lists and answers their outcomes. It computes
       the fingerprint `v4` where they are not empty. `manual/api.md`, `manual/zones.md` and
       `manual/troubleshooting.md` for each new rule token. Tests:
       - a request of today keeps its fingerprint and its answer, octet by octet
@@ -1434,7 +1436,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             fingerprint `v4` with `v3` kept for a change of neither list, the body that holds
             their outcomes, the titles of the new rules, a note alone through a crash after its
             append, and the tests of the expiry key above.
-      - [ ] 14b. `api`: the two lists in the body, each item read apart and refused at its index,
+      - [x] 14b. `api`: the two lists in the body, each item read apart and refused at its index,
             their outcomes in the answer and their schemas, the 1,000 items across seven lists,
             and the three manual pages.
 - [ ] 15. `api`: `comment` and `expires_at` on each `RecordLine`. `manual/api.md` and
