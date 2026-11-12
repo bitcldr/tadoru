@@ -22,6 +22,16 @@ const FEATURE = "docs/06-serve/01-zones.md"
 const FILES_FEATURE = "docs/06-serve/02-zone-files-and-stubs.md"
 const FIELDS_FEATURE = "docs/06-serve/03-record-fields.md"
 const REPLICATION_FEATURE = "docs/06-serve/04-zone-replication.md"
+const REPLACE_FEATURE = "docs/06-serve/05-replace-and-notes.md"
+
+// The keys of the table of 05-replace-and-notes.md that the landed tasks use.
+// Each task adds its keys here, so the table can name keys of later tasks.
+const REPLACE_LANDED = [
+  "zones.replaceSet.box",
+  "zones.replaceSet.help",
+  "zones.replaceSet.already",
+  "zones.replaceSet.ttlHelp",
+]
 
 // The rows of the table of zone replication that the page of a zone uses.
 // The other rows are the words of the DNS page and of History.
@@ -591,4 +601,12 @@ test("each problem of PEM text has a text", async () => {
   }
   assert.equal(new Set(keys).size, texts.length)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
+})
+
+test("each landed key of the table of the replace and the notes has the text of the table", () => {
+  const rows = new Map(wordsTable(REPLACE_FEATURE))
+  assert.ok(rows.size >= 30, `the table gave only ${rows.size} rows`)
+  for (const key of REPLACE_LANDED) {
+    assert.equal(english(key), rows.get(key), key)
+  }
 })
