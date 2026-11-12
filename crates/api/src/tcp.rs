@@ -167,9 +167,21 @@ pub async fn serve_with(
     stop: impl std::future::Future<Output = ()>,
     limits: Limits,
 ) -> io::Result<()> {
+    serve_app(bound, door, router(state, door), tls, exempt, stop, limits).await
+}
+
+/// [`serve_with`], with the router `app`, which a test can give a route of its own.
+async fn serve_app(
+    bound: Bound,
+    door: Door,
+    app: axum::Router,
+    tls: crate::tls::Live,
+    exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static,
+    stop: impl std::future::Future<Output = ()>,
+    limits: Limits,
+) -> io::Result<()> {
     let exempt: Exempt = Arc::new(exempt);
     let listener = tokio::net::TcpListener::from_std(bound.listener)?;
-    let app = router(state, door);
     let places = Arc::new(tokio::sync::Semaphore::new(limits.connections));
     let peers = Peers::new(limits.per_peer);
     let (closing, closed) = tokio::sync::watch::channel(false);
@@ -299,7 +311,9 @@ async fn connection(
         }
     };
     let activity = Arc::new(Activity::new(limits.idle));
-    let handler = handler(app, peer, exempt, Arc::clone(&activity));
+    // The deadline of each page of the log that this connection serves (task 8b).
+    let watch = crate::logs::Watch::new();
+    let handler = handler(app, peer, exempt, Arc::clone(&activity), watch.clone());
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -326,6 +340,38 @@ async fn connection(
                     tracing::debug!(%peer, %error, "a connection of a door ended with an error");
                 }
                 break;
+            }
+            // A body that is not taken within its deadline loses its bytes at once, and the
+            // connection closes gracefully: a GOAWAY on HTTP/2, so the other streams in flight get
+            // up to the shutdown bound to finish, and a close after the answer on HTTP/1.1. At the
+            // bound the arm of the sleep drops the connection, and a stream that has not finished
+            // loses its answer. A shared proxy of `api_trust` keeps the answers of its other users
+            // where it gives their streams credit (decisions 473, 474 and 521). A client that
+            // holds back the credit of its whole connection can keep a stream from finishing, and
+            // the server cannot override that (review LB1-G-001).
+            //
+            // The arm stays live while the connection closes, so a body due later, or one due
+            // during the drain of a proxy that left `api_trust`, still loses its bytes at its own
+            // deadline. A close that runs already keeps its end where that comes first, and ends
+            // no later than the bound of this expiry: an expiry shortens a close and never
+            // lengthens it (review LB1-F-001).
+            () = watch.expired() => {
+                let now = Instant::now();
+                let dropped = watch.drop_overdue(now);
+                tracing::debug!(
+                    %peer,
+                    dropped,
+                    "a body was not taken within its deadline, so its connection closes"
+                );
+                let bound = now + limits.shutdown;
+                match ends {
+                    None => {
+                        ends = Some(bound);
+                        activity.close();
+                        served.as_mut().graceful_shutdown();
+                    }
+                    Some(at) => ends = Some(at.min(bound)),
+                }
             }
             _ = closed.changed(), if ends.is_none() => {
                 ends = Some(Instant::now() + limits.shutdown);
@@ -387,6 +433,7 @@ fn handler(
     peer: tadoru_core::PeerAddress,
     exempt: Option<Exempt>,
     activity: Arc<Activity>,
+    watch: crate::logs::Watch,
 ) -> impl hyper::service::Service<
     hyper::Request<hyper::body::Incoming>,
     Response = axum::response::Response,
@@ -395,6 +442,7 @@ fn handler(
 > + Clone {
     hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
         request.extensions_mut().insert(TcpPeer(peer));
+        request.extensions_mut().insert(watch.clone());
         let app = app.clone();
         let activity = Arc::clone(&activity);
         let dropped = exempt.as_ref().is_some_and(|exempt| !exempt(peer.ip()));
@@ -742,6 +790,59 @@ mod tests {
         (address, stop, task)
     }
 
+    /// A door on loopback that serves the router `app` of a test with `limits`, until the sender
+    /// drops.
+    fn door_of(
+        app: axum::Router,
+        tls: crate::tls::Live,
+        limits: Limits,
+    ) -> (
+        SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve_app(
+            bound,
+            Door::Api,
+            app,
+            tls,
+            |_| false,
+            async {
+                let _ = stopped.await;
+            },
+            limits,
+        ));
+        (address, stop, task)
+    }
+
+    /// [`door_of`], whose peer is a proxy of `api_trust` while `trusted` holds.
+    fn door_of_trusting(
+        app: axum::Router,
+        tls: crate::tls::Live,
+        limits: Limits,
+        trusted: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+        let trust = Arc::clone(trusted);
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_app(
+            bound,
+            Door::Api,
+            app,
+            tls,
+            move |_| trust.load(Ordering::SeqCst),
+            async {
+                let _ = stopped.await;
+            },
+            limits,
+        ));
+        (address, stop)
+    }
+
     /// A TLS connection to `address` that offers `alpn`.
     async fn connect(
         address: SocketAddr,
@@ -808,6 +909,338 @@ mod tests {
         let answer = sender.send_request(request).await.unwrap();
         assert_eq!(answer.status(), hyper::StatusCode::OK);
         assert_eq!(answer.version(), hyper::Version::HTTP_11);
+    }
+
+    /// A request of `path` on a door, over HTTP/2.
+    fn asked(path: &str) -> hyper::Request<axum::body::Body> {
+        hyper::Request::builder()
+            .uri(format!("https://console.example.test{path}"))
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// A client of HTTP/2 on the door at `address` whose windows are the smallest that HTTP/2
+    /// starts with, and the task of its connection.
+    async fn small_window(
+        address: SocketAddr,
+        root: &CertificateDer<'static>,
+    ) -> (
+        hyper::client::conn::http2::SendRequest<axum::body::Body>,
+        tokio::task::JoinHandle<hyper::Result<()>>,
+    ) {
+        let stream = connect(address, root, b"h2").await;
+        let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .initial_stream_window_size(65_535)
+            .initial_connection_window_size(65_535)
+            .adaptive_window(false)
+            .handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        (sender, tokio::spawn(connection))
+    }
+
+    /// A client of HTTP/2 on the door at `address` whose stream window is 64 KiB and whose
+    /// connection window is 16 MiB, so one stream that reads nothing stalls itself and no other
+    /// stream, as a proxy with one slow client of its own does, and the task of its connection.
+    async fn stream_window(
+        address: SocketAddr,
+        root: &CertificateDer<'static>,
+    ) -> (
+        hyper::client::conn::http2::SendRequest<axum::body::Body>,
+        tokio::task::JoinHandle<hyper::Result<()>>,
+    ) {
+        let stream = connect(address, root, b"h2").await;
+        let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .initial_stream_window_size(65_535)
+            .initial_connection_window_size(16 * 1024 * 1024)
+            .adaptive_window(false)
+            .handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        (sender, tokio::spawn(connection))
+    }
+
+    /// A body that a stream of HTTP/2 does not take within its deadline loses its bytes at the
+    /// deadline, and its connection closes gracefully, so a stream of it that is still in flight
+    /// gets its answer (task 8b, decisions 473, 474 and 521, review LB-P-003). The client keeps its
+    /// stream window at 64 KiB and reads no byte of the page of 8 MiB, so the server is held back
+    /// on that stream, and its connection window of 16 MiB lets the other streams through. A
+    /// second stream of the same connection waits on a route that answers only when the test lets
+    /// it, and the idle bound of the door is past the deadline. Before the deadline the bytes are
+    /// alive and the second stream waits. At the deadline the bytes go at once, well before the
+    /// shutdown bound. The test then lets the second stream answer, and it gets its answer. Within
+    /// the shutdown bound the connection ends. Another connection answers before and after.
+    /// Breaks: no wait on the watch in the task of a door connection (the bytes stay); a drop of
+    /// the connection at the deadline (the second stream fails).
+    #[tokio::test]
+    async fn a_page_not_taken_in_time_closes_its_connection_on_http2() {
+        const DEADLINE: Duration = Duration::from_secs(2);
+        const AT_MOST: Duration = Duration::from_secs(30);
+        let stall = crate::testing::Stall::new(DEADLINE);
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            shutdown: Duration::from_secs(4),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_of(stall.router(), tls, limits);
+
+        let (mut stalled, connection) = stream_window(address, &root).await;
+        let sent = Instant::now();
+        let answer = stalled.send_request(asked("/page")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let page = stall.page();
+        let held = tokio::spawn(stalled.send_request(asked("/hold")));
+
+        let (mut other, _other) = small_window(address, &root).await;
+        let ok = other.send_request(asked("/ok")).await.unwrap();
+        assert_eq!(
+            ok.status(),
+            hyper::StatusCode::OK,
+            "another connection answers"
+        );
+
+        tokio::time::sleep(DEADLINE / 10).await;
+        assert!(
+            page.strong_count() > 0,
+            "the page went out before its deadline, so the test holds nothing back"
+        );
+        assert!(
+            !held.is_finished(),
+            "the second stream ended before the deadline"
+        );
+
+        assert!(
+            crate::testing::within(AT_MOST, || page.strong_count() == 0).await,
+            "the page is alive past its deadline"
+        );
+        let dropped = sent.elapsed();
+        assert!(dropped >= DEADLINE, "the bytes went after {dropped:?}");
+        assert!(
+            dropped < DEADLINE + limits.shutdown,
+            "the bytes went at the end of the close, not at the deadline: {dropped:?}"
+        );
+        stall.release();
+        let held = tokio::time::timeout(AT_MOST, held).await;
+        let Ok(Ok(Ok(held))) = held else {
+            panic!("the stream in flight lost its answer at the close: {held:?}");
+        };
+        assert_eq!(held.status(), hyper::StatusCode::OK);
+        // The whole answer, not its head alone (review LB1-F-002).
+        let body =
+            tokio::time::timeout(AT_MOST, http_body_util::BodyExt::collect(held.into_body())).await;
+        let Ok(Ok(body)) = body else {
+            panic!("the body of the stream in flight did not read whole: {body:?}");
+        };
+        assert_eq!(&body.to_bytes()[..], b"held");
+        let ended = tokio::time::timeout(AT_MOST, connection).await;
+        assert!(
+            matches!(ended, Ok(Ok(_))),
+            "the stalled connection did not end, or its task failed: {ended:?}"
+        );
+        drop(answer);
+
+        let ok = other.send_request(asked("/ok")).await.unwrap();
+        assert_eq!(
+            ok.status(),
+            hyper::StatusCode::OK,
+            "the other connection goes on"
+        );
+    }
+
+    /// A client that holds back the credit of its whole connection (review LB1-G-001): with a
+    /// connection window of 64 KiB, the stalled page takes all of it, so a sibling stream in
+    /// flight cannot send its body, and the server cannot override that. The bytes of the page
+    /// still go at its deadline, and the close still ends within the shutdown bound of 4 s. The
+    /// test makes no promise about the sibling stream. Breaks: no wait on the watch in the task of
+    /// a door connection; a close that waits for the streams with no bound.
+    #[tokio::test]
+    async fn a_page_not_taken_in_time_on_a_shut_connection_window_ends_in_its_bound() {
+        const DEADLINE: Duration = Duration::from_secs(2);
+        const AT_MOST: Duration = Duration::from_secs(30);
+        let stall = crate::testing::Stall::new(DEADLINE);
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            shutdown: Duration::from_secs(4),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_of(stall.router(), tls, limits);
+        let (mut stalled, connection) = small_window(address, &root).await;
+        let sent = Instant::now();
+        let answer = stalled.send_request(asked("/page")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let page = stall.page();
+        let held = tokio::spawn(stalled.send_request(asked("/hold")));
+        assert!(
+            crate::testing::within(AT_MOST, || page.strong_count() == 0).await,
+            "the page is alive past its deadline"
+        );
+        let dropped = sent.elapsed();
+        assert!(dropped >= DEADLINE, "the bytes went after {dropped:?}");
+        assert!(
+            dropped < DEADLINE + limits.shutdown,
+            "the bytes went at the end of the close, not at the deadline: {dropped:?}"
+        );
+        stall.release();
+        let ended = tokio::time::timeout(AT_MOST, connection).await;
+        assert!(
+            matches!(ended, Ok(Ok(_))),
+            "the connection did not end, or its task failed: {ended:?}"
+        );
+        let closed = sent.elapsed();
+        assert!(
+            closed < DEADLINE + limits.shutdown + Duration::from_secs(2),
+            "the close outlived its bound: {closed:?}"
+        );
+        // Whatever became of the sibling, its task ended with the connection.
+        let _ = tokio::time::timeout(AT_MOST, held).await;
+        drop(answer);
+    }
+
+    /// The control (review LB1-A-002): a page that a stream of HTTP/2 reads whole leaves its
+    /// connection open past the deadline, and the next request on it answers. Break: a close at
+    /// the deadline whether or not the body went out.
+    #[tokio::test]
+    async fn a_page_taken_in_time_keeps_its_connection_on_http2() {
+        use http_body_util::BodyExt as _;
+        const DEADLINE: Duration = Duration::from_secs(1);
+        const AT_MOST: Duration = Duration::from_secs(30);
+        let stall = crate::testing::Stall::new(DEADLINE);
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_of(stall.router(), tls, limits);
+        let (mut client, connection) = small_window(address, &root).await;
+        let answer = tokio::time::timeout(AT_MOST, client.send_request(asked("/page")))
+            .await
+            .unwrap()
+            .unwrap();
+        let read = tokio::time::timeout(AT_MOST, answer.into_body().collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes();
+        assert_eq!(read.len(), crate::testing::Stall::PAGE);
+        assert_eq!(
+            stall.page().strong_count(),
+            0,
+            "the bytes outlived the body"
+        );
+        tokio::time::sleep(DEADLINE + DEADLINE / 2).await;
+        assert!(
+            !connection.is_finished(),
+            "the connection closed at the deadline"
+        );
+        let ok = tokio::time::timeout(AT_MOST, client.send_request(asked("/ok")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok.status(), hyper::StatusCode::OK);
+    }
+
+    /// A close keeps expiry live (review LB1-F-001): on one connection of HTTP/2, a stalled page
+    /// due at 2 s starts the close, with its end at 2 s plus the shutdown bound of 10 s, and a
+    /// second stalled page due at 4 s still loses its bytes at 4 s, well before that end, and the
+    /// close still ends at 12 s. Breaks: no expiry while the connection closes, and the second
+    /// page keeps its bytes to the end of the close; an expiry that moves the end later.
+    #[tokio::test]
+    async fn a_page_due_during_a_close_still_loses_its_bytes() {
+        const AT_MOST: Duration = Duration::from_secs(30);
+        let stall = crate::testing::Stall::new(Duration::from_secs(2));
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_of(stall.router(), tls, limits);
+        let (mut stalled, connection) = small_window(address, &root).await;
+        let sent = Instant::now();
+        let first = stalled.send_request(asked("/page?ms=2000")).await.unwrap();
+        let second = stalled.send_request(asked("/page?ms=4000")).await.unwrap();
+        assert_eq!(first.status(), hyper::StatusCode::OK);
+        assert_eq!(second.status(), hyper::StatusCode::OK);
+        let pages = stall.pages();
+        assert_eq!(pages.len(), 2);
+        assert!(
+            crate::testing::within(AT_MOST, || pages[0].strong_count() == 0).await,
+            "the first page is alive past its deadline"
+        );
+        assert!(
+            crate::testing::within(AT_MOST, || pages[1].strong_count() == 0).await,
+            "the second page is alive past its deadline"
+        );
+        let second_went = sent.elapsed();
+        assert!(second_went >= Duration::from_secs(4), "{second_went:?}");
+        assert!(
+            second_went < Duration::from_secs(2) + limits.shutdown,
+            "the second page kept its bytes to the end of the close: {second_went:?}"
+        );
+        let ended = tokio::time::timeout(AT_MOST, connection).await;
+        assert!(matches!(ended, Ok(Ok(_))), "{ended:?}");
+        // The second expiry did not move the end of the close later: it ends at 2 s plus the
+        // bound, not at 4 s plus the bound.
+        let closed = sent.elapsed();
+        assert!(
+            closed < Duration::from_secs(2) + limits.shutdown + Duration::from_secs(1),
+            "an expiry lengthened the close: {closed:?}"
+        );
+        drop((first, second));
+    }
+
+    /// An expiry during the drain of a proxy that left `api_trust` (review LB1-F-001): the drain
+    /// gives the streams in flight the time of a request, 35 s, and a stalled page due during it
+    /// still loses its bytes at its deadline, and the end of the close moves to the deadline plus
+    /// the shutdown bound of 4 s. Breaks: no expiry while the connection closes (the bytes stay to
+    /// the end of the drain); an expiry that leaves the end of the drain as it is.
+    #[tokio::test]
+    async fn a_page_due_during_the_drain_of_a_proxy_loses_its_bytes() {
+        const AT_MOST: Duration = Duration::from_secs(30);
+        let stall = crate::testing::Stall::new(Duration::from_secs(3));
+        let (tls, root) = certificate();
+        let trusted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            shutdown: Duration::from_secs(4),
+            ..Limits::default()
+        };
+        let (address, _stop) = door_of_trusting(stall.router(), tls, limits, &trusted);
+        let (mut stalled, connection) = small_window(address, &root).await;
+        let sent = Instant::now();
+        let page = stalled.send_request(asked("/page")).await.unwrap();
+        assert_eq!(page.status(), hyper::StatusCode::OK);
+        let bytes = stall.page();
+        // The proxy leaves `api_trust`, and its next request starts the drain of 35 s.
+        trusted.store(false, Ordering::SeqCst);
+        let refused = stalled.send_request(asked("/ok")).await;
+        assert!(
+            refused.is_err(),
+            "a request of a proxy that left was answered"
+        );
+        assert!(
+            crate::testing::within(AT_MOST, || bytes.strong_count() == 0).await,
+            "the page is alive past its deadline"
+        );
+        let went = sent.elapsed();
+        assert!(went >= Duration::from_secs(3), "{went:?}");
+        assert!(
+            went < Duration::from_secs(3) + limits.shutdown,
+            "the page kept its bytes into the drain: {went:?}"
+        );
+        // The end of the close moved to the deadline plus the bound, well before the 35 s drain.
+        let ended = tokio::time::timeout(AT_MOST, connection).await;
+        assert!(
+            matches!(ended, Ok(Ok(_))),
+            "the connection did not end before the drain: {ended:?}"
+        );
+        assert!(
+            sent.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            sent.elapsed()
+        );
+        drop(page);
     }
 
     /// Small limits on a real clock, for the tests of caps and of time.
@@ -1116,7 +1549,7 @@ mod tests {
         let activity = Arc::new(Activity::new(SMALL.idle));
         activity.close();
         let peer = tadoru_core::PeerAddress::new("127.0.0.1:1".parse().unwrap()).unwrap();
-        let service = handler(app, peer, None, activity);
+        let service = handler(app, peer, None, activity, crate::logs::Watch::new());
         let (near, far) = tokio::io::duplex(1 << 16);
         tokio::spawn(
             hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(far), service),

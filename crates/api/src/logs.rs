@@ -29,10 +29,12 @@ mod hooks;
 pub use hooks::{Hold, Seen};
 mod page;
 mod read;
+mod watch;
 pub use page::{
     LogLevel, LogLine, LogPage, LogsQuery, Miscounted, PAGE_BYTES, Paged, decode, page,
 };
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
+pub use watch::{DELIVERY, Delivery, NotTaken, Watch};
 
 /// The end of a line that the ring cut, after its first octets.
 const MARK: &[u8] = b" [cut at 64 KiB]\n";
