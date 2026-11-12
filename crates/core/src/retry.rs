@@ -128,11 +128,15 @@ fn century_of(year: i64, date: (i64, i64, i64), now: u64) -> Option<i64> {
     }
 }
 
-/// The date of a count of days since 1970-01-01, by the algorithm of Howard Hinnant's
-/// `civil_from_days`, as the year, the month from 1 and the day from 1. The inverse of
-/// [`days_from_civil`], for a count where the steps cannot overflow an `i64`.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
+/// The date of a count of days since 1970-01-01 in the proleptic Gregorian calendar, by the
+/// algorithm of Howard Hinnant's `civil_from_days`, as the year, the month from 1 and the day from 1.
+/// The inverse of [`days_from_civil`].
+///
+/// Every `i64` count has its date: the steps run in `i128`, which none of them can leave, and the
+/// year of an `i64` count of days is far inside an `i64` (task 11.04-9, decision 531).
+#[must_use]
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = i128::from(days) + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
     let year_of_era =
@@ -145,8 +149,13 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     } else {
         month_index - 9
     };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+    let year = year_of_era + era * 400 + i128::from(month <= 2);
+    // The year is at most a 365th of the count, and the month and the day are small, so each fits.
+    (
+        i64::try_from(year).unwrap_or(i64::MAX),
+        i64::try_from(month).unwrap_or(1),
+        i64::try_from(day).unwrap_or(1),
+    )
 }
 
 /// Days since 1970-01-01 of a date of the proleptic Gregorian calendar, by the algorithm of Howard

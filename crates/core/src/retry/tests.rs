@@ -1068,3 +1068,32 @@ fn a_retry_after_of_any_size_waits_at_most_a_day() {
     );
     assert_eq!(wait("Sun, 06 Nov 1994 08:48:37 GMT"), hours(1));
 }
+
+/// The date of a count of days, over the whole range of an `i64`, with no overflow, and the inverse
+/// of `days_from_civil` where the date has a count (task 11.04-9, review LF9-P-007). Break: the
+/// arithmetic in `i64`, which overflows at the ends of the range.
+#[test]
+fn the_date_of_each_day() {
+    assert_eq!(civil_from_days(0), (1970, 1, 1));
+    assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    assert_eq!(civil_from_days(19_000), (2022, 1, 8));
+    let leap = days_from_civil(2000, 2, 29).unwrap();
+    assert_eq!(civil_from_days(leap), (2000, 2, 29));
+    assert_eq!(civil_from_days(leap + 1), (2000, 3, 1));
+    assert_eq!(days_from_civil(2100, 2, 29), None, "2100 is no leap year");
+    let march = days_from_civil(2100, 3, 1).unwrap();
+    assert_eq!(civil_from_days(march - 1), (2100, 2, 28));
+    let last = days_from_civil(9999, 12, 31).unwrap();
+    assert_eq!(civil_from_days(last), (9999, 12, 31));
+    assert_eq!(civil_from_days(last + 1), (10_000, 1, 1));
+    for days in [i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX] {
+        let (year, month, day) = civil_from_days(days);
+        assert!((1..=12).contains(&month), "{days}: {month}");
+        assert!((1..=31).contains(&day), "{days}: {day}");
+        assert_eq!((year > 0), (days > 0), "{days}: {year}");
+    }
+    for days in [-800_000, -1, 0, 1, 59, 60, 365, 11_016, 2_932_896] {
+        let (year, month, day) = civil_from_days(days);
+        assert_eq!(days_from_civil(year, month, day), Some(days), "{days}");
+    }
+}

@@ -131,8 +131,10 @@ a thread that logs --try_send--> Pipe (16,384 items, 8 MiB) --> log (never waits
   `ring_busy`. `queue_full` and `too_large` stay the reasons of the pipe. `write_failed` stays the
   failure of standard output. A new label was rejected, because it changes the series that a
   dashboard reads. Each reason comes with its sink, so the page never shows a reason that nothing
-  counts: `stdout_full` with task 5b, `ring_busy` with task 7, `file_full` and `file_write_failed`
-  with tasks 9 and 10.
+  counts: `stdout_full` with task 5b, `ring_busy` with task 7, and `file_full`, `file_write_failed`
+  and a reason of a full file queue with task 11, which turns the file on (decision 531). Until
+  then the sink of tasks 9 and 10 keeps counts of its own, which no metric shows. A full file
+  queue gets a reason of its own, and `queue_full` stays the pipe's.
 - The count of a stalled standard output moves (review LG-A-013). Today a reader of standard output
   that stops reading fills the pipe, and its lines count as `queue_full`. After this feature they
   count as `stdout_full`, and `queue_full` counts only a pipe that the distributor cannot drain. So
@@ -560,6 +562,33 @@ thread never waits on standard output.
 
 `log_file_days = 0` after a time with files stops the file. The files stay as they are, until the
 prune of a later revision with a number of days.
+
+As built in task 9 (`tadoru/src/logging/file.rs`, plan pass LF9-P, decision 531), with no setting
+yet:
+
+- One worker, the thread `log-file`, opens the directory and each file on its own thread, so no call
+  of the file system runs on the distributor or on a thread that serves. Nobody joins it, so a
+  shutdown never waits on a write that stalls, and the lines in its queue at the exit are lost with
+  no count. Task 11 starts it once and sends its later changes to the same worker, so no two
+  writers ever append to one file.
+- The worker takes a queue of its own, not that of `log-out`: the bytes of a line and the barrier
+  of a drain. The budget of that queue, and its claim that settles once on each outcome, are task
+  11's.
+- The trust boundary: the start checks the state root, the worker opens it by its path, and root
+  and each process of the service's uid are trusted. A directory or a file whose mode is open to
+  others is narrowed through its held descriptor (0700 and 0600), with no promise to revoke a
+  descriptor opened before. A directory of another owner, or a failed narrowing, is refused. A
+  refused directory is opened again at each new day, with a warning that names `logs`, so a short
+  failure does not turn the file off for the life of the process.
+- The day of a line is the day at which the worker takes it from its queue, so a line of an event
+  just before midnight can land in the file of the next day. Task 11's manual says so. The days run
+  from 1970-01-01 to 9999-12-31, and a later day refuses its file. The name comes from
+  `tadoru_core::retry::civil_from_days`, which is public now.
+- The last octet of a file is read through a second descriptor of the same inode, once, retried
+  after an interrupt. An end of file there, an error, or a name that moved to another inode refuses
+  the file for the day, with nothing appended. A repair of the tail is the line end that the next
+  write starts with, so it is written once, also after a failure.
+- A refused or failed line fails the next barrier, also where the day changes in between.
 
 ### Local time (decision 4, Zeus decision 284)
 
@@ -1237,7 +1266,7 @@ top. The estimate of each is in brackets.
         the permit that lives with the bytes of a page (review LR-8P-003)
       - a queued, a running and a panicking read give their permits back (review LR-8P-009)
       - a viewer `403`, the socket with no token `401`, and each `400` [about 350]
-- [ ] 9. `tadoru`: the file sink, with no setting: the thread `log-file`, the directory and the file
+- [x] 9. `tadoru`: the file sink, with no setting: the thread `log-file`, the directory and the file
       opened with their checks, the whole writes and the end of a cut line, and the line end added
       at an open. Tests with a directory of the test:
       - a link at the name of a file, a pipe there, a file of two links, and a file of mode 0644
