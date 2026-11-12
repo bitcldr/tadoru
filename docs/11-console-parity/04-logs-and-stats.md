@@ -887,6 +887,28 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
   the reason phrase of the peer. `UpstreamError` keeps its category in the error itself, so a copy
   of the pool says the same, and its source is in no form of the error.
 
+8s4 built the side of the ring and of the requests:
+
+- **The ring takes the events of the crates of the server alone.** The layer of the forms admits
+  an event where its target, or the target of a record of the `log` bridge, starts with a crate of
+  `SERVER_CRATES`, and each span of its scope and of the current span belongs to one too. So a
+  warning of rustls and a record of the bridge stay out at every level. A test holds the list to
+  the members of the workspace.
+- **The spans of libraries exist only where the filter asks for them** (review LS4-001, ADR-356).
+  The cap lets a span through where it belongs to the server, where the filter names the family of
+  its library, or where the filter has a directive of a span, which needs the spans it names (review
+  QL-C3-001). So under a bare `debug` or `trace` an event of the server that runs inside a span of a
+  library, such as the warning of a ticket key in the handshake that quinn drives in its `debug`
+  span `drive`, reaches the ring, with no field of that span. Where the filter asks for the span,
+  the event stays out of the ring, and standard output keeps it.
+- **A mark of the ring fails closed.** The layer of the forms sets the target and the word on the
+  ring of each event, and puts back those of an event around it. A writer with no mark refuses
+  the event for the ring outside a test.
+- **A failed login names a name only where an account has that name**, and `an unknown name`
+  otherwise (decision 475).
+- **The bodies of setup, of a login and of a new password** have a `Debug` of their own, which
+  writes `<redacted>` for the token, the name and the passwords.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |
@@ -1171,7 +1193,7 @@ top. The estimate of each is in brackets.
       - a page after a cursor of another epoch takes the rules of the newest page
       - a poll with `level=warn` across 20,000 lines of `info`: no `gap` (review LG-A-002)
         [about 300]
-- [ ] 8s. `config`, `acme`, `blocklist-sources`, `api`, `core` and `tadoru`: an audit, so that no
+- [x] 8s. `config`, `acme`, `blocklist-sources`, `api`, `core` and `tadoru`: an audit, so that no
       log line holds unchecked text from outside the server before the route serves the log
       (decisions 469, 475 and 478, review LR-8S). A refusal of the configuration is logged by its
       file, setting, line and rule. A failed read of a file of the state root names its line. A

@@ -126,6 +126,12 @@ answer in time, counts no failure. A good password or token clears the count of 
 token. The count of the address stays until its minute ends. So a stranger who guesses at your
 name from another address does not lock you out.
 
+Each failed login writes the line `a login failed` at `INFO`, with the door, the client and the
+uid. The line names a name only where an account has that name, as the stored name of that
+account. Where no account has the name, the line says `an unknown name`. It never holds a
+password, or a name that no account has, because such a name can be a password that went into
+the wrong field.
+
 ## Names and passwords
 
 A name is lower case letters, digits, and `-` `_` `.` at most 64 characters. Anything else

@@ -22,6 +22,20 @@ Over the API the same refusal is a 422 with a problem document, and the document
 file, the setting and the line. `tadoru config validate <file>` gives you the same answer
 before the server sees the file.
 
+The log holds a summary of the refusal, not its whole text, because a rule can quote the value
+that it refused. The line
+`an edit was refused` names the file, the setting and the line, with the token of the rule where
+the refusal has one:
+
+```
+reason=./data/config/server.toml, setting latency_alpha, line 4: refused
+reason=/etc/tadoru/node.toml, setting record_expiry: refused by the rule expiry-held
+```
+
+A refusal that names no setting, no line and no rule says `the file could not be used`. A refusal that the
+ledger answered says `refused before, as the ledger says`. For the reason, run
+`tadoru config validate <file>`, or read the revision in the audit trail.
+
 ### Hourly counts that do not fit the room of the query log
 
 ```

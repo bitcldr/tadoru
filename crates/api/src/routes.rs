@@ -3404,7 +3404,9 @@ pub(crate) fn replace_payload(file: SettingsFile, body: &[u8]) -> Result<Payload
 }
 
 /// What a first boot is asked for: the token, and who the first administrator is.
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+// Its `Debug` shows neither the token, nor the name, nor the password (task 8s, kind K9). The
+// name is text of the caller, which can be a password typed into the wrong field (LS4-A-004).
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Setup {
     /// The token from the file in the state root.
     pub token: String,
@@ -3414,6 +3416,16 @@ pub struct Setup {
     /// Their password, at least 12 characters. There are no rules about which
     /// characters: length is what makes a password hard to guess.
     pub password: String,
+}
+
+impl std::fmt::Debug for Setup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Setup")
+            .field("token", &"<redacted>")
+            .field("user", &"<redacted>")
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Who somebody is, after they proved it.
@@ -3769,12 +3781,22 @@ impl From<state::StoreError> for Refusal {
 }
 
 /// What a login is asked for.
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+// Its `Debug` shows neither the name nor the password (task 8s, kind K9, review LS4-A-004).
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Login {
     /// The name the account logs in with.
     pub user: String,
     /// The password. A wrong one costs the same time as a name that does not exist.
     pub password: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("user", &"<redacted>")
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Log in, and get a session cookie.
@@ -3859,6 +3881,9 @@ async fn log_in(
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
     };
+    // The name of the stored account, which the line of a failed login names. The typed name is
+    // text of the caller, so the line never holds it (decision 475, task 8s, kind K8).
+    let stored = account.as_ref().map(|account| account.name.clone());
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         // A name with no account, or an account with no password, is hashed against a
@@ -3890,9 +3915,8 @@ async fn log_in(
 
     let account = match checked {
         Ok(Ok(account)) => account,
-        // Logged here, answered below as a wrong password. The name is the stored row's. The
-        // typed name is left out of this line, and the line of the failed login holds it
-        // escaped and cut.
+        // Logged here, answered below as a wrong password. The name is the stored row's, and the
+        // typed name is in no line.
         Ok(Err(Checked::Damaged { account, problem })) => {
             tracing::error!(
                 %account,
@@ -3909,18 +3933,15 @@ async fn log_in(
 
     let Some(account) = account.filter(|account| account.can_log_in()) else {
         attempt.failed();
-        // The client on a TCP door, and the uid on the socket. Never the password.
-        // The name is the caller's and nothing bounds it here, so the line holds it escaped and
-        // cut to the longest name an account can have, with its length where it was cut.
+        // The client on a TCP door, and the uid on the socket. Never the password, and never
+        // the typed name: the name of the stored account where the login found one, and "an
+        // unknown name" where it found none (decision 475).
         let uid = from.map(|local| local.uid);
-        let cut = name.char_indices().nth(tadoru_core::account::NAME_LIMIT);
-        let shown = cut.map_or(name.as_str(), |(at, _)| &name[..at]);
         tracing::info!(
             ?door,
             client = address.map(tracing::field::display),
             uid,
-            user = ?shown,
-            name_len = cut.map(|_| name.chars().count()),
+            user = stored.as_deref().unwrap_or("an unknown name"),
             "a login failed"
         );
         return Problem::new(
@@ -5943,13 +5964,23 @@ const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is no
                                     says why";
 
 /// What a password change is asked for.
-#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+// Its `Debug` shows neither password (task 8s, kind K9).
+#[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
     /// The new password, at least 12 characters.
     pub password: String,
     /// The password being replaced. Required for your own password, and ignored for
     /// an administrator setting somebody else's.
     pub current: Option<String>,
+}
+
+impl std::fmt::Debug for NewPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewPassword")
+            .field("password", &"<redacted>")
+            .field("current", &self.current.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Set your own password. An administrator can set anybody's.
@@ -13184,57 +13215,57 @@ mod tests {
         assert!(rendered.contains(refused), "{rendered}");
     }
 
-    /// A login name is the caller's, so its line holds it escaped and cut to 64 characters, with
-    /// its length where it was cut. A newline in a name forges no line, and an escape of a
-    /// terminal reaches none. Found by review.
+    /// A login name is the caller's, so the line of a failed login never holds it: it names the
+    /// stored account where the login found one, and "an unknown name" where it found none
+    /// (decision 475, task 8s, kind K8). Each typed name holds a sentinel: a newline that would
+    /// forge a line, an escape of a terminal, a name of 10 KiB, a wide character and the override
+    /// of the direction of text. The line is there for each, so the capture reads it. The control:
+    /// the stored name of an account with a wrong password. Break: the typed name in the line.
     #[tokio::test]
-    async fn a_failed_login_logs_its_name_escaped_and_cut() {
-        let (kept, _logging) = crate::testing::capture();
-        let (_dir, state, _manager, _) = crate::testing::fresh();
-        let router = crate::testing::router(state, crate::Door::Api);
-        let long = "a".repeat(10 * 1024);
-        // A character of two bytes at the cut, which is counted as one.
-        let wide = format!("{}éz", "b".repeat(63));
-        // A line separator, and the override of the direction of text.
-        let hidden = "y\u{2028}z\u{202e}w";
-        for name in ["x\nINFO forged\r\u{1b}[31m", &long, &wide, hidden] {
-            let (status, body) =
-                call(&router, log_in_through("198.51.100.1", name, "a guess")).await;
+    async fn a_failed_login_names_no_typed_name() {
+        for json in [false, true] {
+            let (kept, _logging) = crate::testing::capture_as(json);
+            let (_dir, state, _manager, token) = crate::testing::fresh();
+            let socket = crate::testing::router(state.clone(), crate::Door::Socket);
+            let (status, body) = call(&socket, redeem_as(&token, "alice")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let router = crate::testing::router(state, crate::Door::Api);
+            let long = format!("hunter2{}", "a".repeat(10 * 1024));
+            let wide = format!("hunter2{}éz", "b".repeat(63));
+            let hidden = "hunter2y\u{2028}z\u{202e}w";
+            for name in ["hunter2x\nINFO forged\r\u{1b}[31m", &long, &wide, hidden] {
+                let (status, body) =
+                    call(&router, log_in_through("198.51.100.1", name, "a guess")).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            }
+            let (status, body) = call(
+                &router,
+                log_in_through("198.51.100.1", "alice", "a wrong passphrase"),
+            )
+            .await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            let logged = kept.text();
+            let failed: Vec<&str> = logged
+                .lines()
+                .filter(|line| line.contains("a login failed"))
+                .collect();
+            assert_eq!(failed.len(), 5, "{json}: {logged}");
+            let (unknown, stored) = match json {
+                true => (r#""user":"an unknown name""#, r#""user":"alice""#),
+                false => (r#"user="an unknown name""#, r#"user="alice""#),
+            };
+            for line in &failed[..4] {
+                assert!(line.contains(unknown), "{logged}");
+            }
+            assert!(failed[4].contains(stored), "{logged}");
+            assert!(!logged.contains("hunter2"), "{json}: {logged}");
+            assert!(!logged.contains("forged"), "{json}: {logged}");
+            assert!(!logged.contains("name_len"), "{json}: {logged}");
+            assert!(
+                !logged.contains('\u{1b}') && !logged.contains('\r'),
+                "{logged}"
+            );
         }
-        let logged = kept.text();
-        let failed: Vec<&str> = logged
-            .lines()
-            .filter(|line| line.contains("a login failed"))
-            .collect();
-        assert_eq!(failed.len(), 4, "{logged}");
-        let forged = logged.lines().filter(|line| line.contains("forged"));
-        assert!(
-            forged.clone().count() == 1
-                && forged.clone().all(|line| line.contains("a login failed")),
-            "a name forged a line: {logged}"
-        );
-        assert!(
-            !logged.contains('\u{1b}') && !logged.contains('\r'),
-            "{logged}"
-        );
-        assert!(
-            failed[0].contains(r#"user="x\nINFO forged\r\u{1b}[31m""#),
-            "{logged}"
-        );
-        let cut = format!("user=\"{}\" name_len=10240", "a".repeat(64));
-        assert!(failed[1].contains(&cut), "{logged}");
-        assert!(!failed[1].contains(&"a".repeat(65)), "{logged}");
-        let cut = format!("user=\"{}é\" name_len=65", "b".repeat(63));
-        assert!(failed[2].contains(&cut), "{logged}");
-        assert!(
-            failed[3].contains(r#"user="y\u{2028}z\u{202e}w""#),
-            "{logged}"
-        );
-        assert!(
-            !logged.contains('\u{2028}') && !logged.contains('\u{202e}'),
-            "{logged}"
-        );
     }
 
     /// On a TCP door the name of a login has a word of its own in its key, so logins of the name
@@ -13302,6 +13333,87 @@ mod tests {
                 .to_string(),
             ))
             .unwrap()
+    }
+
+    /// The `Debug` of the bodies of setup, a login and a new password shows none of their secrets: the token, the name and the
+    /// password of a setup, the name and the password of a login, and both passwords of a change
+    /// (task 8s, kind K9, review LS4-A-004). Break: a derived `Debug`.
+    #[test]
+    fn the_debug_of_a_body_shows_no_secret() {
+        let setup = Setup {
+            token: String::from("hunter2-token"),
+            user: String::from("hunter2-user"),
+            password: String::from("hunter2-password"),
+        };
+        let login = Login {
+            user: String::from("hunter2-user"),
+            password: String::from("hunter2-password"),
+        };
+        let change = NewPassword {
+            password: String::from("hunter2-new"),
+            current: Some(String::from("hunter2-current")),
+        };
+        for shown in [
+            format!("{setup:?}"),
+            format!("{login:?}"),
+            format!("{change:?}"),
+        ] {
+            assert!(shown.contains("<redacted>"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    /// A setup with a wrong token is refused in silence, so its log holds no part of the token, of
+    /// the name or of the password that it sent (task 8s, kind K9). Two tokens: one that does not
+    /// read as a token, `400`, and one with the identifier of the real token and a wrong secret,
+    /// which goes through the lookup and the check of the secret, `401` (review LS4-003). A failed
+    /// login after them writes its line into the same capture, so the capture is live. Break: the
+    /// body logged.
+    #[tokio::test]
+    async fn a_setup_with_a_wrong_token_logs_no_secret() {
+        for json in [false, true] {
+            setup_with_a_wrong_token(json).await;
+        }
+    }
+
+    /// [`a_setup_with_a_wrong_token_logs_no_secret`] in the text form or the JSON form.
+    async fn setup_with_a_wrong_token(json: bool) {
+        let (kept, _logging) = crate::testing::capture_as(json);
+        let (_dir, state, _manager, token) = crate::testing::fresh();
+        let socket = crate::testing::router(state, crate::Door::Socket);
+        let (id, _) = token.expose().split_once('.').unwrap();
+        for (sent, refused) in [
+            (
+                String::from("hunter2-token-that-is-wrong"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (format!("{id}.hunter2wrongsecret"), StatusCode::UNAUTHORIZED),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "token": sent,
+                        "user": "hunter2user",
+                        "password": "hunter2 a long enough passphrase",
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let (status, body) = call(&socket, request).await;
+            assert_eq!(status, refused, "{sent}: {body}");
+        }
+        let (status, body) = call(
+            &socket,
+            log_in_through("198.51.100.1", "nobody", "a long enough guess"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let logged = kept.text();
+        assert!(logged.contains("a login failed"), "{json}: {logged}");
+        assert!(!logged.contains("hunter2"), "{json}: {logged}");
     }
 
     /// A store that fails while `POST /api/setup` reads the token answers a 500 with no cause in

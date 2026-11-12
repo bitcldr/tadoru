@@ -11094,6 +11094,9 @@ fixes the number.
     of a library that the `EnvFilter` needs stays enabled, and the `warn` and `error` events in it
     show. `log_level` builds both at the start and at each revision, and
     the file cannot bring a library back.
+    **Superseded in part by ADR-356:** the cap no longer lets every span pass. A span of a library
+    passes where the filter names its family or holds a directive of a span, and the cap of
+    events stays as it is.
   - `TADORU_LOG` goes through the same cap. The cap reads the targets that the `EnvFilter` itself
     parsed, so a stray comma or a space reads as the filter reads it. A root is left out of the
     cap where a target of the operator starts with its name or where its name starts with that
@@ -11389,3 +11392,49 @@ Decided 2026-11-12 by the maintainer, with task 17 of `11-console-parity/01-zone
     less than the age of the outage is then no backward gap. The clock begins at that wall, so its
     records leave late, never early.
   - The outages of aging of A6a read `time` with this meaning.
+
+## ADR-356: A span of a library exists only where the filter asks for it (supersedes a point of ADR-348)
+
+Decided 2026-11-12 by Zeus, for task 8s4 of `11-console-parity/04-logs-and-stats.md` (review
+LS4-001, short check LS4-F-001). The landing fixes the number.
+
+- **Context:**
+  - ADR-348 says that the cap of the HTTP and QUIC libraries acts on events alone and lets every
+    span pass, so that a span that a directive of the `EnvFilter` names stays enabled
+    (review QL-C3-001).
+  - Task 8s4 lets the ring of recent lines take an event only where its target and each span
+    around it belong to a crate of the server (ADR-353). A line inside a span of a library can hold
+    the fields of that span.
+  - Under a bare `debug` or `trace`, with no library named, the cap let the spans of the
+    libraries through. quinn polls its connections in its `debug` span `drive`, and rustls calls
+    the ticket keys of the server inside it, which warn where a key cannot be made. So that
+    warning, and any event of the server inside such a span, fell out of the ring.
+- **Decision:**
+  1. The cap lets a span through where its target belongs to a crate of the server, where the
+     filter names a target of the same family, or where the filter holds a directive of a span
+     (`[`). A target is of the same family where the first segment of the target of the span, up
+     to its first `::`, is a prefix of the first segment of a target that the filter names, or
+     that segment is a prefix of it. So `quinn=debug` lets the spans of `quinn` and of
+     `quinn_proto` through the cap. The `EnvFilter` still decides whether each span is enabled.
+     This rule is for spans alone, and the cap of events keeps the rule of ADR-348.
+  2. Every other span of a library is disabled. So under a bare `debug` or `trace` of `log_level`
+     or of `TADORU_LOG`, no span of a library exists, and an event of the server that runs inside
+     one reaches the ring with no field of that span.
+  3. A span that the filter asks for stays: the operator named its library, or a span. An event of
+     the server inside it stays out of the ring, and standard output keeps it, with the span.
+  4. The cap of events stays as ADR-348 says: each root at `info`, and only a name of the library
+     lifts it.
+- **Why not:**
+  - Let every span pass and take the events of the server inside a span of a library into the
+    ring. The line holds the fields of the span, which can be text of a peer.
+  - Format the line of the ring apart from the line of standard output, with no span of a
+    library. The ring and standard output share one formatted line (ADR-339), and a second form
+    costs a second format of every event.
+- **Consequences:**
+  - Under a bare `debug` or `trace`, a line of the server on standard output no longer carries the
+    spans of quinn or h2 as context, because those spans no longer exist there.
+  - A filter with a `[` inside the value of a field reads as one with a directive of a span, and
+    lets every span through, as before this decision.
+  - Every crate in the lock that makes spans outside its tests, h2, quinn, quinn-proto, hyper,
+    tower-http and tokio, is in a family of the cap, or makes spans only behind a configuration
+    that this build does not set.

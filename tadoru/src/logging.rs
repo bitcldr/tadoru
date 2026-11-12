@@ -71,6 +71,60 @@ const QUIET_LIBRARIES: [&str; 7] = [
     "tower",
 ];
 
+/// The crates of this workspace, as the roots of their targets. The ring of recent lines takes an
+/// event only where its target starts with one of these and no span around it belongs to another
+/// target (task 8s, kind K7). An event of a library, such as a warning of rustls with the bytes of
+/// a name, or a line of the `log` bridge, can hold any text that a peer sent, and the console shows
+/// the ring to an operator. Standard output keeps such an event where `TADORU_LOG` names its
+/// library, because the operator of the machine asked for it there. A test holds this list to the
+/// members of the workspace.
+pub(crate) const SERVER_CRATES: [&str; 16] = [
+    "acme",
+    "api",
+    "blocklist",
+    "blocklist_sources",
+    "cache",
+    "config",
+    "console_files",
+    "dns_proto",
+    "outbound",
+    "pipeline",
+    "resolver",
+    "server",
+    "state",
+    "tadoru",
+    "tadoru_core",
+    "zone",
+];
+
+/// Whether `target` belongs to a crate of [`SERVER_CRATES`]: its first segment is one of them.
+fn of_the_server(target: &str) -> bool {
+    let root = target.split("::").next().unwrap_or_default();
+    SERVER_CRATES.contains(&root)
+}
+
+/// Whether the ring takes `event`: its target, or the target of the record of the `log` crate that
+/// it carries, belongs to the server, and so does each span of its scope and each span from the one
+/// that is current to its root. The JSON form writes the current span, which for a root event, or
+/// an event with an explicit parent, is not its scope, so both are read (review LR-8S3-001).
+fn ring_takes<S>(event: &tracing::Event<'_>, target: Option<&str>, ctx: &Context<'_, S>) -> bool
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    if !of_the_server(target.unwrap_or_else(|| event.metadata().target())) {
+        return false;
+    }
+    let scope_is_ours = ctx
+        .event_scope(event)
+        .is_none_or(|mut scope| scope.all(|span| of_the_server(span.metadata().target())));
+    let current_is_ours = ctx.lookup_current().is_none_or(|current| {
+        current
+            .scope()
+            .all(|span| of_the_server(span.metadata().target()))
+    });
+    scope_is_ours && current_is_ours
+}
+
 /// The targets that a filter names, as the filter itself reads them. `EnvFilter` writes the
 /// directives it parsed (`Display`) as `target=level`, `target[span]=level`, `[span]=level`, or a
 /// bare level. The text is cut at every comma, because a span name can hold a `[` that the
@@ -94,32 +148,70 @@ fn named_targets(filter: &EnvFilter) -> Vec<String> {
         .collect()
 }
 
-/// The cap as a layer. It acts on events alone: a span always passes, because the `EnvFilter` needs
-/// the spans that its directives name, and a span that the cap disabled would hide the `warn` and
-/// `error` events inside it.
+/// The cap as a layer. On events it holds [`QUIET_LIBRARIES`] at `info`. On spans it holds the
+/// spans of libraries: a span passes where it belongs to a crate of the server, where the filter
+/// names the family of its library, or where the filter has a directive of a span, which needs the
+/// spans that it names (review QL-C3-001). So under a bare `debug` or `trace` no span of a library
+/// exists, and an event of the server that runs inside one, such as the warning of a ticket key in
+/// the handshake that the driver of quinn polls in its span `drive`, stays a line of the ring with
+/// no field of that span (task 8s, review LS4-001, ADR-356).
 struct Cap {
     targets: Targets,
     /// The most that the `EnvFilter` shows, which is the level hint of the cap.
     most: LevelFilter,
+    /// Which spans pass.
+    spans: Spans,
+}
+
+/// Which spans the cap lets through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Spans {
+    /// Every span: the filter has a directive of a span.
+    All,
+    /// The spans of the crates of the server, and of the families of these targets, which the
+    /// filter names.
+    Ours(Vec<String>),
+}
+
+impl Spans {
+    /// Whether a span of `target` passes.
+    fn pass(&self, target: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Ours(named) => {
+                let root = target.split("::").next().unwrap_or_default();
+                of_the_server(target)
+                    || named.iter().any(|name| {
+                        let family = name.split("::").next().unwrap_or_default();
+                        root.starts_with(family) || family.starts_with(root)
+                    })
+            }
+        }
+    }
+}
+
+impl Cap {
+    /// Whether the cap lets `metadata` through.
+    fn lets(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        match metadata.is_span() {
+            true => self.spans.pass(metadata.target()),
+            false => self
+                .targets
+                .would_enable(metadata.target(), metadata.level()),
+        }
+    }
 }
 
 impl<S: tracing::Subscriber> Layer<S> for Cap {
     fn enabled(&self, metadata: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
-        metadata.is_span()
-            || self
-                .targets
-                .would_enable(metadata.target(), metadata.level())
+        self.lets(metadata)
     }
 
     fn register_callsite(
         &self,
         metadata: &'static tracing::Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        match metadata.is_span()
-            || self
-                .targets
-                .would_enable(metadata.target(), metadata.level())
-        {
+        match self.lets(metadata) {
             true => tracing::subscriber::Interest::always(),
             false => tracing::subscriber::Interest::never(),
         }
@@ -137,7 +229,7 @@ impl<S: tracing::Subscriber> Layer<S> for Cap {
 /// Only a target of the operator in the same family lifts a root, whichever way the prefix goes:
 /// `quinn=debug` would otherwise leave a more specific `quinn_proto=info` in force, and so the
 /// root is left out.
-fn cap(named: &[String], most: LevelFilter) -> Cap {
+fn cap(named: &[String], most: LevelFilter, spans: Spans) -> Cap {
     let held = most.min(LevelFilter::INFO);
     let targets = QUIET_LIBRARIES
         .into_iter()
@@ -149,14 +241,26 @@ fn cap(named: &[String], most: LevelFilter) -> Cap {
         .fold(Targets::new().with_default(most), |targets, library| {
             targets.with_target(library, held)
         });
-    Cap { targets, most }
+    Cap {
+        targets,
+        most,
+        spans,
+    }
 }
 
 /// The cap that goes with a filter that the environment wrote.
 fn cap_of(filter: &EnvFilter) -> Cap {
+    let named = named_targets(filter);
+    // A directive of a span is written with `[`, and a field of one can hold a `[` too, which
+    // reads as one more directive of a span and lets the spans through, as before this rule.
+    let spans = match filter.to_string().contains('[') {
+        true => Spans::All,
+        false => Spans::Ours(named.clone()),
+    };
     cap(
-        &named_targets(filter),
+        &named,
         filter.max_level_hint().unwrap_or(LevelFilter::TRACE),
+        spans,
     )
 }
 
@@ -230,7 +334,9 @@ where
     }
 
     fn on_event(&self, event: &tracing::Event<'_>, ctx: Context<'_, S>) {
-        pipe::with_log_target(log_target(event), || {
+        let target = log_target(event);
+        let ring = ring_takes(event, target.as_deref(), &ctx);
+        pipe::with_event(target, ring, || {
             match self.json_on.load(Ordering::Relaxed) {
                 true => self.json.on_event(event, ctx),
                 false => self.text.on_event(event, ctx),
@@ -952,10 +1058,12 @@ mod tests {
         assert!(sink.lines().join("\n").contains("frame in a span"));
     }
 
-    /// The cap acts on events and never on spans (QL-C3-001): a span of a library that the filter
-    /// needs stays enabled, so its `warn` and `error` events show, and its `debug` and `trace`
-    /// events stay hidden. A `debug` span and a `trace` span of target `h2`, under a filter that is
-    /// off for every target and names the span alone.
+    /// A filter with a directive of a span keeps the spans of the libraries (QL-C3-001, ADR-356):
+    /// a span of a library that the filter needs stays enabled, so its `warn` and `error` events
+    /// show, and the cap still hides its `debug` and `trace` events. A `debug` span and a `trace`
+    /// span of target `h2`, under a filter that is off for every target and names the span alone.
+    /// Under a filter with no such directive and no name of the library, the span does not exist
+    /// (`an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_level`).
     #[test]
     fn a_span_of_a_library_stays_enabled_for_the_events_in_it() {
         for value in [

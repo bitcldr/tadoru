@@ -237,9 +237,11 @@ fn load(
             }
             Ok(None) => {}
             Err(error) => {
+                // The summary, which names the line: the file holds what the primaries answered
+                // (task 8s, kind K1).
                 tracing::warn!(
                     zone = %id,
-                    %error,
+                    error = %error.logged(),
                     "the stub zone did not load its stub.zone, and asks its primaries"
                 );
                 if error.setting.as_deref() == Some("primaries")
