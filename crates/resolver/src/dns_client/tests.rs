@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dns_proto::{Class, IpNet, Message, Name, Opcode, Padded, ProtoError, RData, RecordType};
 use tadoru_core::destination::{DnsListener, Refusal, Translation, Unsendable};
@@ -1398,4 +1399,149 @@ fn judge_never_panics_on_any_octets() {
             assert_eq!(reads(&octets).map(|_| ()), Ok(()), "{octets:02x?}");
         }
     }
+}
+
+// The outcomes.
+
+fn answered(transport: Transport, flags: u16) -> AttemptOutcome {
+    AttemptOutcome::Answered(judged(transport, |reply| reply.flags = flags).unwrap())
+}
+
+fn attempt(transport: Transport, outcome: AttemptOutcome) -> Attempt {
+    Attempt::new(transport, outcome, Duration::from_millis(5))
+}
+
+/// The message is the TCP reply where the retry answered, and the UDP reply with TC where it did not.
+#[test]
+fn the_message_is_the_last_attempt_that_answered() {
+    let cut = answered(Transport::Udp, REPLY_FLAGS | TC);
+    let whole = answered(Transport::Tcp, REPLY_FLAGS);
+    let AttemptOutcome::Answered(cut_answer) = &cut else {
+        panic!("{cut:?}");
+    };
+    let AttemptOutcome::Answered(whole_answer) = &whole else {
+        panic!("{whole:?}");
+    };
+
+    let both = ClientReply::retried(
+        attempt(Transport::Udp, cut.clone()),
+        attempt(Transport::Tcp, whole.clone()),
+    )
+    .unwrap();
+    assert_eq!(both.message(), Some(whole_answer));
+    assert_eq!(both.outcome(), &whole);
+    assert_eq!(both.attempts().count(), 2);
+
+    let failed = AttemptOutcome::Timeout(Timeout::NoTimeLeft);
+    let retry_failed = ClientReply::retried(
+        attempt(Transport::Udp, cut.clone()),
+        attempt(Transport::Tcp, failed.clone()),
+    )
+    .unwrap();
+    assert_eq!(retry_failed.message(), Some(cut_answer));
+    assert_eq!(retry_failed.outcome(), &cut);
+    let transports: Vec<_> = retry_failed.attempts().map(Attempt::transport).collect();
+    assert_eq!(transports, [Transport::Udp, Transport::Tcp]);
+
+    let silent = ClientReply::single(attempt(Transport::Udp, failed.clone()));
+    assert_eq!(silent.message(), None);
+    assert_eq!(silent.outcome(), &failed);
+}
+
+/// Two attempts are a reply only where the first went over UDP and answered with TC, and the retry
+/// went over TCP (review DC-A-006).
+#[test]
+fn a_retry_follows_a_truncated_udp_answer_alone() {
+    let cut = || attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS | TC));
+    let tcp = || attempt(Transport::Tcp, answered(Transport::Tcp, REPLY_FLAGS));
+    assert!(ClientReply::retried(cut(), tcp()).is_ok_and(|reply| reply.attempts().count() == 2));
+    let tls = attempt(Transport::Tls, answered(Transport::Tls, REPLY_FLAGS | TC));
+    assert_eq!(
+        ClientReply::retried(tls, tcp()),
+        Err(NoRetry::FirstNotUdp(Transport::Tls))
+    );
+    let whole = attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS));
+    assert_eq!(
+        ClientReply::retried(whole, tcp()),
+        Err(NoRetry::FirstNotTruncated)
+    );
+    let silent = attempt(Transport::Udp, AttemptOutcome::Timeout(Timeout::Silent));
+    assert_eq!(
+        ClientReply::retried(silent, tcp()),
+        Err(NoRetry::FirstNotTruncated)
+    );
+    let again = attempt(Transport::Udp, answered(Transport::Udp, REPLY_FLAGS));
+    assert_eq!(
+        ClientReply::retried(cut(), again),
+        Err(NoRetry::RetryNotTcp(Transport::Udp))
+    );
+}
+
+/// The words are the labels of `dns_client_attempts_total` and of the answer, written once.
+#[test]
+fn each_outcome_has_its_label() {
+    let refusal = Refusal::Address(Unsendable::Loopback);
+    for (outcome, label) in [
+        (answered(Transport::Udp, REPLY_FLAGS), "answered"),
+        (AttemptOutcome::Timeout(Timeout::Silent), "timeout"),
+        (
+            AttemptOutcome::Unreachable(std::io::ErrorKind::ConnectionRefused),
+            "unreachable",
+        ),
+        (
+            AttemptOutcome::Refused {
+                address: "127.0.0.1".parse().unwrap(),
+                refusal,
+            },
+            "refused",
+        ),
+        (AttemptOutcome::Tls("bad certificate".into()), "tls"),
+        (
+            AttemptOutcome::Http {
+                status: 404,
+                content_type: None,
+            },
+            "http",
+        ),
+        (AttemptOutcome::Malformed(Broken::NotResponse), "malformed"),
+        (
+            AttemptOutcome::Local(Local::NoSocketsLeft { limit: 4 }),
+            "local",
+        ),
+    ] {
+        assert_eq!(outcome.label(), label);
+    }
+}
+
+/// A timeout after dropped datagrams names the last rule that one broke.
+#[test]
+fn a_timeout_after_drops_names_the_last_rule_broken() {
+    let outcome = AttemptOutcome::Timeout(Timeout::AfterDropped {
+        count: std::num::NonZeroU32::new(3).unwrap(),
+        last: Broken::Id { sent: 7, got: 9 },
+    });
+    let text = outcome.to_string();
+    assert!(text.contains("3 datagrams were dropped"), "{text}");
+    assert!(
+        text.contains("the reply has the ID 9, and the query had the ID 7"),
+        "{text}"
+    );
+    assert!(
+        !AttemptOutcome::Timeout(Timeout::Silent)
+            .to_string()
+            .contains("ID")
+    );
+}
+
+/// A refusal names the address and the rule, in the words of `destination`.
+#[test]
+fn a_refused_attempt_names_its_address() {
+    let outcome = AttemptOutcome::Refused {
+        address: "127.0.0.1".parse().unwrap(),
+        refusal: Refusal::Address(Unsendable::Loopback),
+    };
+    assert!(
+        outcome.to_string().contains("127.0.0.1 is loopback"),
+        "{outcome}"
+    );
 }
