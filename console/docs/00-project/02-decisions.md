@@ -2029,7 +2029,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     sidebar opens in full again.
   - The design is in `docs/01-foundation/01-shell.md`, under "The layout".
 
-## ADR-069: Three writes of `blocking.toml` use their own routes after a review in the drawer, and the field Blocking goes on the Blocking settings page (an exception to ADR-008 for three routes, extends ADR-016, ADR-036, ADR-040 and ADR-049)
+## ADR-069: Three writes of `blocking.toml` use their own routes after a review in the drawer, and the field Blocking goes on the Blocking settings page (an exception to ADR-008 for three routes, extends ADR-016, ADR-036, ADR-040 and ADR-049, point 3 amended by ADR-072)
 
 - **Context:** Server feature 11.02 adds three routes that change `blocking.toml` with a revision of
   their own. `PUT /api/blocking/sources/{id}/list` uploads a list file and adds its source.
@@ -2195,3 +2195,34 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     gate holds it (server ADR-351). A build in the image gave another digest than a local one,
     because Tailwind scans `tests/`, `docs/` and `manual/`, which the image leaves out. A task of
     `01-foundation/06-single-page-app.md` names the sources of Tailwind.
+
+## ADR-072: A `500` of the upload of a list file is an unknown outcome, and the resend keeps the tag of its first try (amends point 3 of ADR-069)
+
+- **Context:** ADR-069.3 keeps the key of a write only after a `503 still-writing`, a network
+  problem, the deadline or a `409 unfinished`. `PUT /api/blocking/sources/{id}/list` also answers
+  `500` where the thread of its write did not end. That answer says that the outcome of the command
+  is not known, and asks for a resend with the same key. It names the command in its `detail`
+  alone, and its other `500`, where nothing was submitted, has the same type
+  (`/problems/internal`). A review of task 5c of `docs/07-parity/03-blocklists.md` also found that
+  the resend after an unknown outcome sent the tag of the newest read. Another session can upload
+  a list of the same name in between, and the resend could then write over it (UP-A-001). Zeus
+  decided the `500` as decision 510.
+- **Decision:**
+  1. Every `500` of the upload is an unknown outcome. The page keeps the key and shows the line of
+     an unknown outcome with "Read again". The console reads no name from `detail` (ADR-040.6), so
+     it cannot tell the two `500` apart. The other one recorded nothing, so the resend with the same
+     key is a new try.
+  2. The pending write of the upload keeps the tag of its first try with its key. The resend of the
+     same request sends both. The server then gives the first outcome, or `409 stale-revision`
+     where the first try did not land and the configuration moved. So a resend never writes over a
+     list that another change added.
+- **Options rejected:**
+  - A `500` as a refusal that settles the key. A write that landed would then need a new key, and
+    the next click could write a second revision.
+  - The tag of the newest read on the resend. It can turn the resend into a new version of a list
+    that another session uploaded.
+- **Consequences:**
+  - `uploadOutcome` and `nextSend` of `features/blocklists/upload.ts` hold the two rules. The delete
+    and the import of ADR-069 take the same rules when they land.
+  - A server that names the command in a member of the problem would let the console tell the two
+    `500` apart. `docs/99-reference/server-requests.md` lists it.

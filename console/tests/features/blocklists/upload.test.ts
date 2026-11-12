@@ -4,11 +4,15 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  nextPending,
+  nextSend,
+  offersUpload,
   staleLine,
   UNKNOWN_LINE,
   UPLOAD_LIMIT,
   uploadCheck,
   type UploadForm,
+  uploadOutcome,
   uploadPhrase,
   uploadProblem,
   type UploadRequest,
@@ -17,9 +21,11 @@ import {
 } from "../../../features/blocklists/upload.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { Entry } from "../../../lib/drafts/list-changes.ts"
-import type { PendingWrite } from "../../../lib/drafts/write.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
+import { type PendingWrite, writeKey } from "../../../lib/drafts/write.ts"
 import { fileText, type FileText } from "../../../lib/file-text.ts"
-import { english } from "../../helpers.ts"
+import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
+import { english, readFixture } from "../../helpers.ts"
 
 // A stub of t that gives the English text, as the page does.
 const t = (key: string, values?: Record<string, unknown>) =>
@@ -324,4 +330,66 @@ test("the line of an unknown outcome tells the user to read the list again", () 
     t(UNKNOWN_LINE.key, UNKNOWN_LINE.values),
     "The server did not say whether the upload landed. Read the list again before you upload again.",
   )
+})
+
+// Task 5c: the gate of the upload, and the key on the page.
+test("the upload is offered only where the server has its route", () => {
+  const spec = readFixture()
+  assert.equal(offersUpload(spec), true)
+  const paths = { ...spec.paths }
+  delete paths["/api/blocking/sources/{id}/list"]
+  assert.equal(offersUpload({ ...spec, paths } as OpenApiDocument), false)
+})
+
+const UNKNOWN: SentOutcome<unknown> = { kind: "unknown", problem: { type: "console/network", title: "x", status: 0 } }
+const SAVED: SentOutcome<unknown> = { kind: "saved", answer: { revision: 12 } }
+
+test("after an unknown outcome and a read that holds the id, the same request keeps its key and no idTaken", () => {
+  const request: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
+  const before = { read: [OURS], draft: [OURS] }
+  const first = uploadCheck(form("fresh"), before, null)
+  assert.equal(first.kind, "ready")
+  const sent: PendingWrite<UploadRequest> = { key: writeKey(null, request), request }
+  // The upload gave no answer, so the page keeps the key.
+  const pending = nextPending(null, sent, UNKNOWN)
+  assert.deepEqual(pending, sent)
+  // The read again holds the list of the upload, which landed or not.
+  const after = { read: [OURS, { id: "fresh", path: "blocklists/fresh.txt" }], draft: [OURS] }
+  assert.deepEqual(uploadCheck(form("fresh"), after, pending), { kind: "ready", request })
+  assert.equal(writeKey(pending, request), sent.key)
+  // A new file is a new request: a new key, and the name is taken.
+  const other = form("fresh", { file: { ok: true, text: "other.example.com\n" } })
+  assert.equal(idError(uploadCheck(other, after, pending)), "blocklists.dialog.idTaken")
+  // A known outcome settles the key of the send, and only that key.
+  assert.equal(nextPending(pending, sent, SAVED), null)
+  const newer = { key: "k2", request: { ...request, action: "allow" as const } }
+  assert.deepEqual(nextPending(newer, sent, SAVED), newer)
+})
+
+test("nextSend keeps the key and the first tag for the request that the pending upload covers", () => {
+  const request: UploadRequest = { id: "fresh", action: "block", text: "ads.example.com\n" }
+  const first = nextSend(null, request, '"7"')
+  assert.equal(first.etag, '"7"')
+  assert.deepEqual(first.request, request)
+  // The resend after an unknown outcome and a newer read keeps the key and the first tag.
+  assert.deepEqual(nextSend(first, request, '"8"'), first)
+  // Another file, action or name is a new upload: a new key and the tag of the last read.
+  for (const other of [
+    { ...request, text: "other.example.com\n" },
+    { ...request, action: "allow" as const },
+    { ...request, id: "other" },
+  ]) {
+    const next = nextSend(first, other, '"8"')
+    assert.equal(next.etag, '"8"')
+    assert.notEqual(next.key, first.key)
+  }
+})
+
+test("uploadOutcome takes a 500 as an unknown outcome and keeps every other outcome", () => {
+  const internal = { type: "/problems/internal", title: "The upload did not finish", status: 500 }
+  assert.deepEqual(uploadOutcome({ kind: "failed", problem: internal }), { kind: "unknown", problem: internal })
+  const busy = { type: "/problems/busy", title: "Busy", status: 503 }
+  assert.deepEqual(uploadOutcome({ kind: "failed", problem: busy }), { kind: "failed", problem: busy })
+  assert.deepEqual(uploadOutcome(SAVED), SAVED)
+  assert.deepEqual(uploadOutcome(UNKNOWN), UNKNOWN)
 })

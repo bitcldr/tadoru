@@ -7,13 +7,17 @@
 // English, apart from the words of the server.
 
 import type { WriteFact } from "../../components/forms/write-review.tsx"
-import type { SourceReport } from "../../lib/api/blocklists.ts"
+import type { ListUploaded, SourceReport } from "../../lib/api/blocklists.ts"
+import { hasRoute } from "../../lib/api/capabilities.ts"
+import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import type { FileText } from "../../lib/file-text.ts"
 import { fileValues } from "../../lib/file-text.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
-import { pendingFor, type PendingWrite } from "../../lib/drafts/write.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
+import { keySettles, pendingFor, type PendingWrite, writeKey } from "../../lib/drafts/write.ts"
+import type { Random } from "../../lib/drafts/key.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { type Action, actionOf, isUploaded, uploadPlace } from "./sources.ts"
 import { countParts, unreadParts } from "./view.ts"
@@ -21,6 +25,58 @@ import { countParts, unreadParts } from "./view.ts"
 // The most that the server takes of a list file, 16 MiB (MAX_LIST_FILE_BYTES
 // of the server).
 export const UPLOAD_LIMIT = 16 * 1024 * 1024
+
+// "A file from this computer" shows only where the OpenAPI document has the
+// route of the upload, so an older server offers two places (ADR-007).
+export function offersUpload(spec: OpenApiDocument): boolean {
+  return hasRoute(spec, "put", "/api/blocking/sources/{id}/list")
+}
+
+// An upload that waits for its outcome: its key, its request, and the tag
+// of the read that its first try sent in If-Match.
+export type PendingUpload = PendingWrite<UploadRequest> & { etag: string }
+
+// The key and the tag of the next send of `request`. A request that the
+// pending key covers is the resend of an upload whose outcome is unknown, so
+// it keeps the key and the tag of its first try (ADR-069.3). A newer read
+// can hold a list that another session uploaded under the same name. With
+// the first tag, the server answers that resend with the first outcome, or
+// with 409 stale-revision where the first try did not land, so a resend
+// never writes over that list. Any other request takes a new key and the
+// tag of the last read (`readTag`).
+export function nextSend(
+  pending: PendingUpload | null,
+  request: UploadRequest,
+  readTag: string,
+  random?: Random,
+): PendingUpload {
+  if (pending !== null && pendingFor(pending, request)) return pending
+  return { key: writeKey(null, request, random), request, etag: readTag }
+}
+
+// The pending key of the page after the outcome of the send `sent`. An
+// unknown outcome keeps the send, so the resend gets the first answer. A
+// known outcome settles it, and clears it where it is still the pending key
+// (ADR-069.3).
+export function nextPending<Pending extends PendingWrite<unknown>>(
+  pending: Pending | null,
+  sent: Pending,
+  outcome: SentOutcome<unknown>,
+): Pending | null {
+  if (!keySettles(outcome)) return sent
+  return pending?.key === sent.key ? null : pending
+}
+
+// The outcome of an upload as the page takes it. A 500 of the route can
+// name a command whose write did not end, so its outcome is not known
+// (decision 510, ADR-072). The problem names the command in its detail
+// alone, which the console does not read (ADR-040.6), so every 500 counts
+// as unknown, and the key stays. The other 500 of the route recorded
+// nothing, so the resend with the same key is a new try.
+export function uploadOutcome<T>(outcome: SentOutcome<T>): SentOutcome<T> {
+  if (outcome.kind === "failed" && outcome.problem.status === 500) return { kind: "unknown", problem: outcome.problem }
+  return outcome
+}
 
 // A source id of the server: lower case letters, digits and hyphens, 1 to 40.
 const SOURCE_ID = /^[a-z0-9-]{1,40}$/
@@ -153,15 +209,6 @@ export function uploadReview(
   return { line: phrase("settings.list.change", { entry: id, members: members.join(", ") }), facts }
 }
 
-// The members of a problem of an upload that Problem of lib/api/problem.ts
-// does not name yet, as the page reads them. Task 5c replaces this type:
-// `counts` of 422 list-unusable comes with the generated ListUnusable
-// through lib/api/blocklists.ts, after server 11.02 task 18 and pnpm
-// api:types. `source` of 409 list-shared is in no plan of the server yet
-// (server-requests.md), so it goes into the hand-written Problem and its
-// readProblem, and stays there until the server sends it.
-export type UploadProblem = Problem & { source?: unknown; counts?: unknown }
-
 // Where a refusal shows, and its words. `field` names the field of the form
 // that it shows under after "Back", or null for a refusal under the review.
 // `phrase` is the line of the console, with the words of the server under
@@ -176,8 +223,9 @@ export type UploadRefusal = { field: "id" | "file" | null; phrase: Phrase | null
 // to change the path of the other list, and the others give the words of
 // the server. A 409 already-refused and any other problem show the words of
 // the server under the review. The console reads no name from `detail`
-// (ADR-040.6).
-export function uploadProblem(problem: UploadProblem, id: string, kind: UploadForm["kind"]): UploadRefusal {
+// (ADR-040.6). `source` of a 409 list-shared is in no plan of the server
+// yet (server-requests.md), so the page says it plainly until it comes.
+export function uploadProblem(problem: Problem, id: string, kind: UploadForm["kind"]): UploadRefusal {
   const type = problem.type
   const add = kind === "add"
   const name = add ? "id" : null
@@ -215,8 +263,8 @@ type Counts = NonNullable<SourceReport["serving"]>["counts"]
 // The counts of a refused list as the lines of "Details" of a row. A gate
 // that refuses the list before the sort leaves three counts out, and a list
 // that is too large has no counts. A count that is absent shows no line.
-function countLines(value: unknown): Phrase[] {
-  if (!isObject(value)) return []
+function countLines(value: Problem["counts"]): Phrase[] {
+  if (value === undefined) return []
   const unread = isObject(value.unread) ? value.unread : {}
   const counts: Counts = {
     lines: count(value.lines),
@@ -260,15 +308,9 @@ export function staleLine(check: UploadCheck): Phrase | null {
 // 409 unfinished. The key stays, so a second click gets the first outcome.
 export const UNKNOWN_LINE: Phrase = { key: "blocklists.upload.unknown", values: {} }
 
-// The answer of a 200 that the toast reads: ListUploaded of the server, in
-// each of its forms. It names only `revision`, because the generated types
-// do not hold it yet. Task 5c replaces it with the generated ListUploaded,
-// after server 11.02 task 18 lands and pnpm api:types runs.
-export type UploadedAnswer = { revision: number }
-
 // The `saved` toast of an upload of the list `id`. A keyed repeat gives the
 // same toast, with the revision of its first answer.
-export function uploadPhrase(answer: UploadedAnswer, id: string): Phrase & { toast: "saved" } {
+export function uploadPhrase(answer: Pick<ListUploaded, "revision">, id: string): Phrase & { toast: "saved" } {
   return { ...phrase("blocklists.upload.saved", { id, revision: answer.revision }), toast: "saved" }
 }
 

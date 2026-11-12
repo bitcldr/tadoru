@@ -7,8 +7,10 @@ import {
   readCatalog,
   refreshAllBlocklists,
   refreshBlocklist,
+  uploadList,
 } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { uploadProblem } from "../../../features/blocklists/upload.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -191,3 +193,87 @@ for (const [status, type] of [
     assert.equal(result.problem.type, type)
   })
 }
+
+// The upload of a list file (docs/07-parity/03-blocklists.md, "Upload a list
+// from this computer", ADR-069).
+const GUARD = { ifMatch: '"rev-7"', idempotencyKey: "key-1" }
+const UPLOADED = { revision: 12, command: "api:1", source: "our list", created: true, counts: { lines: 2 } }
+
+test("uploadList sends PUT to the path with the id encoded, the query action, the text, If-Match and the key", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(UPLOADED))
+  const result = await uploadList({ id: "our list/2", action: "allow", text: "ads.example.com\n" }, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/blocking/sources/our%20list%2F2/list?action=allow")
+  assert.equal(calls[0]?.init.method, "PUT")
+  const headers = new Headers(calls[0]?.init.headers)
+  assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
+  assert.equal(headers.get("if-match"), '"rev-7"')
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(calls[0]?.init.body, "ads.example.com\n")
+  assert.deepEqual(result, { ok: true, data: UPLOADED, etag: undefined })
+})
+
+test("uploadList gives a keyed repeat as it came", async () => {
+  const repeat = { revision: 12, command: "api:1", source: "ours", repeat: true }
+  const result = await uploadList(
+    { id: "ours", action: "block", text: "a\n" },
+    GUARD,
+    stubFetch(() => json(repeat)).send,
+  )
+  assert.deepEqual(result, { ok: true, data: repeat, etag: undefined })
+})
+
+for (const [status, type] of [
+  [400, "/problems/unreadable-body"],
+  [404, "/problems/not-found"],
+  [409, "/problems/stale-revision"],
+  [409, "/problems/source-not-uploaded"],
+  [409, "/problems/list-shared"],
+  [409, "/problems/already-refused"],
+  [413, "/problems/body-too-large"],
+  [422, "/problems/list-unusable"],
+  [503, "/problems/busy"],
+] as const) {
+  test(`uploadList gives the problem of a ${status} ${type}`, async () => {
+    const result = await uploadList(
+      { id: "ours", action: "block", text: "a\n" },
+      GUARD,
+      stubFetch(() => problem(status, type, "x")).send,
+    )
+    assert.ok(!result.ok)
+    assert.equal(result.problem.status, status)
+    assert.equal(result.problem.type, type)
+  })
+}
+
+// The problem of the server keeps the members that the upload reads, so the
+// words of the console name the other list and the counts.
+test("a 409 list-shared with a member source reaches uploadProblem with that name", async () => {
+  const body = {
+    type: "/problems/list-shared",
+    title: "Shared",
+    status: 409,
+    source: "tiny",
+    file: "blocklists/ours.txt",
+  }
+  const answer = () =>
+    new Response(JSON.stringify(body), { status: 409, headers: { "content-type": "application/problem+json" } })
+  const result = await uploadList({ id: "ours", action: "block", text: "a\n" }, GUARD, stubFetch(answer).send)
+  assert.ok(!result.ok)
+  assert.deepEqual(uploadProblem(result.problem, "ours", "add").phrase, {
+    key: "blocklists.upload.shared",
+    values: { other: "tiny", id: "ours" },
+  })
+})
+
+test("a 422 list-unusable keeps its counts", async () => {
+  const counts = { lines: 3, candidates: 0, ignored: 3, invalid: 0, unsupported: 0, unread: {} }
+  const body = { type: "/problems/list-unusable", title: "Unusable", status: 422, gate: "not_a_list", counts }
+  const answer = () =>
+    new Response(JSON.stringify(body), { status: 422, headers: { "content-type": "application/problem+json" } })
+  const result = await uploadList({ id: "ours", action: "block", text: "a\n" }, GUARD, stubFetch(answer).send)
+  assert.ok(!result.ok)
+  assert.deepEqual(result.problem.counts, counts)
+  assert.ok(uploadProblem(result.problem, "ours", "add").lines.length > 0)
+})

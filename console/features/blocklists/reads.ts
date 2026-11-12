@@ -1,5 +1,5 @@
 // The changes of the blocklists page on the cache of queries (07-server-state.md, "What each rule
-// of today becomes"): the pass of one source, and "Refresh all". The list of the sources is the
+// of today becomes"): the pass of one source, "Refresh all", and the upload of a list file. The list of the sources is the
 // query of sourcesQuery, which the overview reads too. The read of the known lists is here too.
 // Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
@@ -11,12 +11,16 @@ import {
   readCatalog,
   refreshAllBlocklists,
   refreshBlocklist,
+  type ListUploaded,
   type SourceReport,
+  uploadList,
 } from "../../lib/api/blocklists.ts"
 import { type Result, unwrap } from "../../lib/api/client.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
+import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import * as session from "../../lib/session/store.ts"
 import { refreshAll, type RefreshAllOptions, type RunOutcome } from "./refresh-run.ts"
+import { type PendingUpload, uploadOutcome } from "./upload.ts"
 import { afterPass } from "./view.ts"
 
 // The known lists of "Add a known list". The picker reads them only while it is open, and does
@@ -107,6 +111,35 @@ export function runChange(ended: (outcome: RunOutcome) => void, send?: typeof fe
     ) => {
       ended(outcome === undefined || run.signal.aborted ? { kind: "aborted" } : outcome)
       if (apply) void apply({ kind: "blocklists" })
+    },
+  }
+}
+
+// One upload: the request, its key and the tag of the read of blocking.toml
+// that it sends (nextSend). A test gives its own wait between the resends.
+export type Upload = PendingUpload & { wait?: (ms: number) => Promise<void> }
+
+// The upload of a list file, with the resends of ADR-069.3 (sendKeyed), so it never throws. It
+// takes no signal of the page: a write that the server got can land, so it runs to its end, and
+// its toast still says what the server did. It keeps the session of its start (startChange). An
+// upload makes a revision of blocking.toml, so a saved upload runs the actions of the file, and the
+// page reads the file and the sources again. A 409 stale-revision marks the file stale, so the
+// page reads it again and the form checks the name on the new read. A 500 is an unknown outcome
+// (uploadOutcome).
+export function uploadChange(send?: typeof fetch) {
+  return {
+    mutationFn: async ({ request, key, etag, wait }: Upload) =>
+      uploadOutcome(await sendKeyed((guard) => uploadList(request, guard, send), etag, key, { wait })),
+    gcTime: 0,
+    onMutate: (_upload: Upload, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<ListUploaded>,
+      _upload: Upload,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (!apply) return
+      if (outcome.kind === "saved") void apply({ kind: "settings", file: "blocking" })
+      if (outcome.kind === "conflict") void apply({ kind: "settings-conflict", file: "blocking" })
     },
   }
 }

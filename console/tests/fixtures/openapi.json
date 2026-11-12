@@ -1666,7 +1666,8 @@
                         },
                         "next_at": 1789166216,
                         "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
-                        "state": "ok"
+                        "state": "ok",
+                        "uploaded": false
                       }
                     },
                     {
@@ -1935,7 +1936,8 @@
                       "fetched_at": 1789137416,
                       "rules": 224572
                     },
-                    "state": "ok"
+                    "state": "ok",
+                    "uploaded": false
                   }
                 ]
               }
@@ -2125,6 +2127,243 @@
           },
           "503": {
             "description": "Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/blocking/sources/{id}/list": {
+      "put": {
+        "tags": ["blocking"],
+        "summary": "Upload the text of a list as the list file of source `id`, `blocklists/<id>.txt`, in one\nrevision with its `[[source]]`.",
+        "description": "Where the configuration names no source `id`, the upload adds one at the end of the `source`\narray, reading the file. Where it names one that reads the file, the upload writes the new\nversion, and with `action` it changes the action of the source too. The text is checked as the\npass reads it first, so a list that the pass refuses is refused here, before a revision. A list\nthat holds less than the source asks for, of the list that serves or else of the copy on disk,\nis `409 list-shrinks`, with its checksum. The same request with `accept=<checksum>` lands the\nfile, and every other gate still applies. The pass that the revision wakes then refuses it as\nsmaller once more, so `POST /api/blocking/sources/{id}/accept` with the checksum of\n`last_attempt.refused` takes it. The same text and source as they run, with no key, change\nnothing, with `accept` too. A change of the\n`source` array writes each `[[source]]` block again, as a `PATCH` of `source` does, so the\ncomment lines inside the blocks go. The body is read as UTF-8 text, whatever its\n`Content-Type` says.\n\nRole: `operator` or `admin`. No socket.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the source: lower case letters, digits and hyphens, 40 bytes at most",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "`block` or `allow`. Left out, a new source blocks its names, and a source that exists keeps\nits action.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UploadAction"
+            }
+          },
+          {
+            "name": "accept",
+            "in": "query",
+            "description": "The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list\nthat holds less of the list before than the source asks for. Another checksum is `422\naccept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST\n/api/blocking/sources/{id}/accept` takes it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the read gave it, or a list of such tags. A change written against a tag that does not run is refused with 409, before the list is checked",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this upload, by the id, the text and the query, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The text of the list, up to 16 MiB: names, hosts lines or Adblock rules, one a line. It is read as UTF-8 text, whatever the `Content-Type` says, so `curl --data-binary @list.txt` works. The body has to arrive within 10 seconds of the head, and the whole upload answers within 20 seconds of it",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              },
+              "example": "ads.example.com\ntracker.example.net\n"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListUploaded"
+                },
+                "example": {
+                  "command": "api:4be1c0a7de54b18e2b7ac641",
+                  "counts": {
+                    "cancelled": 0,
+                    "cancels_unmatched": 0,
+                    "candidates": 2,
+                    "duplicates": 0,
+                    "ignored": 0,
+                    "invalid": 0,
+                    "lines": 2,
+                    "unread": {
+                      "cosmetic": 0,
+                      "leading_dot": 0,
+                      "modifier": 0,
+                      "other": 0,
+                      "regex": 0,
+                      "url": 0,
+                      "wildcard": 0
+                    },
+                    "unsupported": 0
+                  },
+                  "created": true,
+                  "revision": 12,
+                  "source": "ours"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The id is not one a source can have",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ListShrinks"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ListUnusable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8538,7 +8777,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10194,7 +10433,7 @@
           },
           "problem": {
             "type": ["string", "null"],
-            "description": "Why the last read of the files was refused, or why the last ACME order failed. A\nrefusal of the authority names the step, the problem type and its detail. A failure on the\nway, such as an authority that does not answer, names that. The certificate before it keeps\nserving. Absent where the last attempt worked."
+            "description": "Why the last read of the files was refused, or why the last ACME order failed. A\nrefusal of the authority names the step and a category: the problem type where RFC 8555\nnames it, the HTTP status where the answer held no problem document, or \"a problem that\nthis server does not know\". It never holds the detail text of the authority. A failure on\nthe way, such as an authority that does not answer, names that. The certificate before it\nkeeps serving. Absent where the last attempt worked."
           },
           "state": {
             "$ref": "#/components/schemas/CertificateHealthState",
@@ -11648,6 +11887,264 @@
         "type": "string",
         "description": "What one line did: `applied` where it acted, `in_effect` where the zone was as it says.",
         "enum": ["applied", "in_effect"]
+      },
+      "ListCounts": {
+        "type": "object",
+        "description": "What the reader made of a refused list.\n\nThe counts of a source report, with the three that the sort makes optional: a gate that refuses\nthe list before the sort leaves them unknown, and they are then absent rather than 0.",
+        "required": ["lines", "candidates", "ignored", "unsupported", "invalid", "unread"],
+        "properties": {
+          "cancelled": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Rules a `$badfilter` line in the same list took out. Absent where the list was refused\nbefore the sort.",
+            "minimum": 0
+          },
+          "cancels_unmatched": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cancellations that matched no rule in this list. Absent where the list was refused before\nthe sort.",
+            "minimum": 0
+          },
+          "candidates": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines the reader was meant to make a rule of.",
+            "minimum": 0
+          },
+          "duplicates": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines whose rule was already there. Absent where the list was refused before the sort.",
+            "minimum": 0
+          },
+          "ignored": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Comments, blank lines and real hosts mappings.",
+            "minimum": 0
+          },
+          "invalid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines that look like a rule and hold no usable name.",
+            "minimum": 0
+          },
+          "lines": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines in the list, which is what `wc -l` says.",
+            "minimum": 0
+          },
+          "unread": {
+            "$ref": "#/components/schemas/UnreadCounts",
+            "description": "Which shapes the unsupported lines were."
+          },
+          "unsupported": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines in a syntax this build does not read.",
+            "minimum": 0
+          }
+        }
+      },
+      "ListShrinks": {
+        "type": "object",
+        "description": "`409 list-shrinks`: the list keeps fewer of the rules that serve now than `min_share_percent`\nasks. The same request with `accept` set to `checksum` takes it.",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "rules",
+          "before",
+          "retained",
+          "kept",
+          "share",
+          "checksum",
+          "counts"
+        ],
+        "properties": {
+          "before": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The rules of the set that serves now.",
+            "minimum": 0
+          },
+          "checksum": {
+            "type": "string",
+            "description": "The blake3 checksum of the list, 64 hexadecimal digits, the form of\n`last_attempt.refused`."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ListCounts",
+            "description": "What the reader made of the list, with the numbers of the sort."
+          },
+          "detail": {
+            "type": "string",
+            "description": "The numbers of the gate, in the words of `last_attempt.problem` for the same refusal."
+          },
+          "kept": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`retained` as a percentage of `before`.",
+            "minimum": 0
+          },
+          "retained": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of `before` the list still holds.",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The rules of the action of the source that the list holds.",
+            "minimum": 0
+          },
+          "share": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The percentage that the source must keep.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "409.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "The same sentence for every list of this kind."
+          },
+          "type": {
+            "type": "string",
+            "description": "`/problems/list-shrinks`."
+          }
+        }
+      },
+      "ListUnusable": {
+        "type": "object",
+        "description": "`422 list-unusable`: a gate refuses the list as one this server cannot use.",
+        "required": ["type", "title", "status", "detail", "gate"],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`too_large`: the bytes of the list. `too_big`: the bytes of its compiled set.",
+            "minimum": 0
+          },
+          "candidates": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`not_a_list`: the lines that were meant to be rules.",
+            "minimum": 0
+          },
+          "counts": {
+            "$ref": "#/components/schemas/ListCounts",
+            "description": "What the reader made of the list. Absent for `too_large`, which refuses the list before it\nis read. A gate that refuses before the sort, `not_a_list`, leaves out the numbers of the\nsort."
+          },
+          "declared": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`drifted`: the count of entries that the header of the list declares.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "string",
+            "description": "The gate and its numbers, in the words of `last_attempt.problem` for the same refusal."
+          },
+          "floor": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`too_few`: the fewest rules the source is allowed.",
+            "minimum": 0
+          },
+          "gate": {
+            "$ref": "#/components/schemas/UnusableGate",
+            "description": "The gate that refuses the list. The members below that the gate fills are present, and the\nothers are absent."
+          },
+          "invalid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`not_a_list`: the lines that are not names.",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The bound of the gate. Bytes for `too_large` and `too_big`, and a percentage for\n`not_a_list` and `drifted`.",
+            "minimum": 0
+          },
+          "read": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`drifted`: the lines that were meant to be rules, which the declared count is held to.",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`too_few`: the rules of the action of the source that the list holds.",
+            "minimum": 0
+          },
+          "short": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`drifted`: how far `read` is below `declared`, as a percentage.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "422.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "The same sentence for every list of this kind."
+          },
+          "type": {
+            "type": "string",
+            "description": "`/problems/list-unusable`."
+          }
+        }
+      },
+      "ListUploaded": {
+        "type": "object",
+        "description": "The answer of an upload.\n\nThree forms. A revision that this request made gives `revision`, `command`, `source`, `created`\nand `counts`. A keyed repeat gives `revision`, `command` and `source` of the first try, with\n`repeat: true`. The same text and the same source as they run, sent with no key, give the\nrevision that runs, `source`, `counts` and `unchanged: true`, and no `command`. The pass that\nthe revision wakes reads the list next, and `GET /api/blocking/sources` says what it did.",
+        "required": ["revision", "source"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The command of the change. Absent where nothing changed."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SourceCounts",
+            "description": "What the reader made of the list, as the check read it. Absent on a repeat, because the\nfirst answer is not kept."
+          },
+          "created": {
+            "type": "boolean",
+            "description": "Whether the upload added the `[[source]]`. Absent on a repeat and where nothing changed."
+          },
+          "repeat": {
+            "type": "boolean",
+            "description": "True for the answer of a keyed repeat. Absent otherwise."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision that the upload made, or the one that runs where nothing changed.",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "The id of the source."
+          },
+          "unchanged": {
+            "type": "boolean",
+            "description": "True where the request had no key and the revision that runs holds this text for this\nsource. Absent otherwise."
+          }
+        }
       },
       "Liveness": {
         "type": "object",
@@ -14626,7 +15123,7 @@
       "SourceReport": {
         "type": "object",
         "description": "One blocklist source, as an operator reads it.\n\nThree groups, because the fields answer three different questions and a flat row made them look\nlike one. What is serving, what the last pass did, and when the next one is. A row that mixed\nthem said \"224,572 rules\" beside \"the publisher declares 480 minutes\" for two different bodies.",
-        "required": ["id", "origin", "action", "state"],
+        "required": ["id", "origin", "action", "uploaded", "state"],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/SourceAction",
@@ -14676,6 +15173,10 @@
           "state": {
             "$ref": "#/components/schemas/SourceReportState",
             "description": "What this source is serving: `ok`, `refused` or `empty`.\n\n`ok` means a set of its rules is answering queries. `refused` means it is serving nothing and\na gate refused the body it read, which is the case an operator can decide about. `empty` is\nevery other way of serving nothing: a source nothing has read yet, one whose host did not\nanswer, and one whose body this build could not read. `last_attempt` says which."
+          },
+          "uploaded": {
+            "type": "boolean",
+            "description": "Whether it reads `blocklists/<id>.txt`, the place where an upload writes the list of the\nsource `<id>`. So it is true for a source written by hand at that place too, and the upload\nof a new version and the delete of the list are for such a source alone."
           }
         }
       },
@@ -15116,6 +15617,16 @@
             "minimum": 0
           }
         }
+      },
+      "UnusableGate": {
+        "type": "string",
+        "description": "The gate that refuses a list as unusable.",
+        "enum": ["too_large", "not_a_list", "too_few", "too_big", "drifted"]
+      },
+      "UploadAction": {
+        "type": "string",
+        "description": "What the rules of the list do, as the query names it.",
+        "enum": ["block", "allow"]
       },
       "ValidationState": {
         "type": "string",
