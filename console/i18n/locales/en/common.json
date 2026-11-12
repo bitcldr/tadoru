@@ -2681,6 +2681,7 @@
       "noneLeave": "The zone serves no other record of this name and type now.",
       "morePages": "Records of this name and type on pages that are not loaded can leave too.",
       "noneLoaded": "No loaded record of this name and type leaves.",
+      "noComment": "This record leaves with the replace of its name and type, so it takes no comment. Undo the replace to change its comment.",
       "droppedNote": "This record leaves with the replace of its name and type, so the change of its comment and expiry time is dropped:"
     },
     "updatesOnServer": "Takes updates: replace its records on the server.",
@@ -2719,7 +2720,7 @@
       "newTtl": "New TTL of every record of this name and type:",
       "unknown": "The server did not say whether it saved the changes. Click \"Save changes\" to ask again. The same request cannot apply twice.",
       "noTag": "The records are still loading. Save when they have loaded.",
-      "tooMany": "One save sends at most 1000 lines, and an edit of a record takes two. Undo some changes, then save.",
+      "tooMany": "One save sends at most 1000 lines. An edit of a record takes two, and three with its comment or expiry time. Undo some changes, then save.",
       "moved": "The records changed since you read them. They are read again. Check your changes, then save again.",
       "unknownShort": "The server did not say whether it saved these changes.",
       "waitsFrozen": "These changes wait. Thaw the zone to save them.",
@@ -2734,7 +2735,9 @@
       "emptySetLead": "No record of this name and type stays, so its new TTL cannot apply:",
       "emptySetUndo": "Undo the TTL or a removal.",
       "ttlDiffers": "This record must have the TTL of the other records of this name and type, else the save is refused. Undo it, and add it again with an empty TTL or their TTL.",
-      "waitsKind": "These changes wait. This kind of zone takes no change of records."
+      "waitsKind": "These changes wait. This kind of zone takes no change of records.",
+      "savedSameSerial": "Changes saved to {{name}}. The serial stays at {{serial}}.",
+      "reviewHelpNotes": "Save changes sends them as one change of the zone. A comment and an expiry time do not move the serial."
     },
     "form": {
       "addTitle": "Add a record",
@@ -2900,7 +2903,24 @@
       "aliasParams": "A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning."
     },
     "notes": {
-      "dropped": "This record is gone from the zone, so the change of its comment and expiry time is dropped:"
+      "comment": "Comment",
+      "commentHelp": "Words for people, such as why the record exists or who asked for it. The comment goes into no answer and no copy of the zone on another server, and it does not move the serial.",
+      "expiry": "Expiry time",
+      "clearExpiry": "Clear the expiry time",
+      "carryPast": "This time is in the past, so the edited record cannot keep it. Click \"Clear the expiry time\" to save the edit without it.",
+      "noExpiry": "No expiry time",
+      "noComment": "No comment",
+      "reviewComment": "Change the comment of",
+      "reviewExpiry": "Change the expiry time of",
+      "reviewBoth": "Change the comment and expiry time of",
+      "newComment": "New comment:",
+      "newExpiry": "New expiry time:",
+      "dropped": "This record is gone from the zone, so the change of its comment and expiry time is dropped:",
+      "commentLong": "This comment is longer than 1024 bytes. Make it shorter.",
+      "commentControl": "This comment holds a tab, a line end or another control character. Take it out.",
+      "commentMark": "The zone file reads a word of this comment as a time. Put a space after the semicolon at the start of that word.",
+      "expiryPast": "This time is in the past. Pick a time that is still to come.",
+      "expiryFar": "This time is after the year 9999. Pick an earlier time."
     }
   },
   "settingsTableMembers": {

@@ -160,6 +160,15 @@ export function commentError(comment: string): Phrase | null {
   return null
 }
 
+// True where the record dialog takes a comment and an expiry time. A row that
+// leaves with a replace of its set takes them only with new data: the add of
+// the new data keeps the new record, so its notes go with it, and each value
+// is judged as any carried one (review RN4-A-002). Without new data, the row
+// leaves, and a note of it would be refused as `absent`.
+export function takesNotes(leaves: boolean, full: boolean): boolean {
+  return !leaves || full
+}
+
 // The blanks of the server between the words of a comment: a space, a tab
 // and a carriage return. Other white space, such as a no-break space, is text
 // of the comment (review RN4-A-007).

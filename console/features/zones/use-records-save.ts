@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
+import type { NoteFields } from "@/features/zones/notes"
 import { recordsChange } from "@/features/zones/reads"
 import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/features/zones/records-draft"
 import {
@@ -95,10 +96,8 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     // The latest read, for the records that a replace removes.
     read: state.read,
     // The Edit dialog of a row, with the off state of the latest read.
-    // The dialog sends no comment and no expiry time yet, so an edit of data
-    // carries those of the read (withRowDialog).
-    rowEdit: (row: RecordLine, data: string, ttl: string) =>
-      setState((current) => withRowEdit(current, row, data, ttl, null)),
+    rowEdit: (row: RecordLine, data: string, ttl: string, notes: NoteFields | null) =>
+      setState((current) => withRowEdit(current, row, data, ttl, notes)),
     block: saveBlock(state.draft, etag, state.read),
     emptySets: emptySets(state.draft, state.read),
     saving,

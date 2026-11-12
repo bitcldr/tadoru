@@ -509,7 +509,11 @@ To add a record:
    `mail` becomes `mail.home.arpa.`. An IPv6 address goes in the form that the server writes, so
    `2001:DB8:0::10` becomes `2001:db8::10`. Under the fields, "The line of this record" shows the
    record that goes into your changes. Each part has its label: "Name", "TTL", "Type" and "Data".
-7. Click "Add to changes". The record shows under "New records", above the table, with the same
+7. In "Comment", write why the record exists, if you like, such as `the printer in the hall`. A
+   comment is for people: it goes into no answer, and it does not move the serial. It holds at
+   most 1024 bytes, and no tab or line end. A word of it cannot start with `;refreshed=` or
+   `;expires=`, because the zone file reads such a word as a time.
+8. Click "Add to changes". The record shows under "New records", above the table, with the same
    labels.
 
 "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
@@ -695,8 +699,16 @@ actions for www A". The menu has these items:
   name and type. Each of their rows shows it. It also shows under "New TTLs" with the labels
   "Name", "TTL" and "Type", such as "Name www TTL 300 Type A", and its own "Undo".
   Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
-  one. A record that is off has no "Edit". Turn it on first. A record with new data keeps its comment
-  and its expiry time, because the panel sends them with the new data.
+  one. A record that is off has no "Edit". Turn it on first.
+
+  "Comment" shows the comment of the record. Change it, or empty it to take the comment away. A
+  record with an expiry time shows it under "Expiry time", in the time of your computer, with
+  "Clear the expiry time". A record with new data keeps its comment and its expiry time, because
+  the panel sends them with the new data. If the expiry time is in the past, the panel says so,
+  and you clear it before you add the change. A comment that the zone file holds and that the
+  panel cannot send, such as one with a tab, shows its problem under "Comment" too. A record that
+  leaves with a replace of its name and type takes no comment, and the panel says so.
+
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
 - "Remove" deletes the record.
@@ -730,10 +742,13 @@ The bar at the bottom of the page counts your changes, such as "3 changes". "Dis
 all, after a question. If you leave the page with changes, the console asks first. If the zone
 freezes or goes off, your changes stay, and the bar says that they wait. Thaw the zone or turn it
 on, then save them. If somebody else turns off a record that you edited, the page drops your edit of
-it, and the review says so. A new TTL needs one record of its name and type that stays. If you
+it, and the review says so. The page drops a change of the comment or the expiry time of a record
+that is gone from the zone, or that leaves with a replace of its name and type, and the review
+says so too. A new TTL needs one record of its name and type that stays. If you
 remove or turn off all of them, the page says so under "New TTLs" and waits: undo the TTL or a
-removal. One save sends at most 1000 lines. An edit of a record takes two, and a replace of a name
-and type takes one.
+removal. One save sends at most 1000 lines. An edit of a record takes two, and three where it
+keeps a comment or an expiry time. A replace of a name and type takes one, and so does each change
+of the comment or the expiry time of a record.
 
 Click "Review and save" to see the list of your changes. It opens in a panel at the right side of
 the page, beside the records. On a phone, it rises from the bottom. Each change shows its record
@@ -742,10 +757,18 @@ lists the records that leave under "These records leave:". If no record that the
 leaves, the review says "The zone serves no other record of this name and type now.", or "No
 loaded record of this name and type leaves." where the records stay by changes of their own. If the
 zone has more records than the page loaded, the list can miss some of them, and the review says
-"Records of this name and type on pages that are not loaded can leave too." Click "Back" to close the panel: your changes stay on the page. Click
-"Save changes" to send them. The panel stays open until the server answers. The toast says "Changes
-saved to home.arpa, serial 2026102104", and the page reads the zone again. If the zone already had
-every change, the toast says "home.arpa already had these records. Nothing changed."
+"Records of this name and type on pages that are not loaded can leave too." A change of a comment
+alone says "Change the comment of", with the record and "New comment:", or "No comment" where you
+emptied it. A clear of an expiry time says "Change the expiry time of" and "No expiry time". A new
+record shows its comment under it, and a record with new data shows the comment only where you
+changed it.
+
+Click "Back" to close the panel: your changes stay on the page. Click "Save changes" to send them.
+The panel stays open until the server answers. The toast says "Changes saved to home.arpa, serial
+2026102104", and the page reads the zone again. A comment and an expiry time do not move the
+serial. So where only they change, the toast says "Changes saved to home.arpa. The serial stays at
+2026102104." If the zone already had every change, the toast says "home.arpa already had these
+records. Nothing changed."
 
 When the server refuses the changes:
 

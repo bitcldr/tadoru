@@ -13,6 +13,7 @@ import {
   noteErrors,
   noteFields,
   notesOfLine,
+  takesNotes,
 } from "../../../features/zones/notes.ts"
 import {
   changeBody,
@@ -29,7 +30,8 @@ import {
   withRowDialog,
 } from "../../../features/zones/records-draft.ts"
 import { changedLines } from "../../../features/zones/row-marks.ts"
-import { reviewRows } from "../../../features/zones/review-rows.ts"
+import { reviewHelpKey, reviewRows } from "../../../features/zones/review-rows.ts"
+import { english } from "../../helpers.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
@@ -302,4 +304,38 @@ test("expirySeconds reads a year below 100 as it is, and refuses a day or a mont
   assert.equal(expirySeconds("2026-13-01T00:00"), null)
   assert.equal(expirySeconds("2026-12-01T24:00"), null)
   assert.equal(expiryFieldText(expirySeconds("2026-12-01T09:30") ?? 0), "2026-12-01T09:30")
+})
+
+test("each key that noteErrors and the review of notes give has a text", () => {
+  for (const key of [
+    "zones.notes.commentLong",
+    "zones.notes.commentControl",
+    "zones.notes.commentMark",
+    "zones.notes.expiryPast",
+    "zones.notes.expiryFar",
+    "zones.notes.carryPast",
+    "zones.notes.reviewComment",
+    "zones.notes.reviewExpiry",
+    "zones.notes.reviewBoth",
+  ]) {
+    assert.equal(typeof english(key), "string", key)
+  }
+})
+
+test("a row that leaves with a replace takes notes only with new data, and a past carried time then stops it", () => {
+  assert.equal(takesNotes(true, false), false)
+  assert.equal(takesNotes(true, true), true)
+  assert.equal(takesNotes(false, false), true)
+  const past = { ...BARE, comment: "a\tb", expires_at: NOW - 60 }
+  const errors = noteErrors(notesOfLine(past), noteFields(notesOfLine(past), undefined), true, NOW)
+  assert.equal(errors.expiry?.key, "zones.notes.carryPast")
+  assert.equal(errors.comment?.key, "zones.notes.commentControl")
+})
+
+test("the help of the review does not say that the serial moves for a draft of notes alone", () => {
+  const noted = withRowDialog(emptyDraft(), ROW, "192.168.1.10", "", { comment: "x", expiry: keep })
+  assert.equal(reviewHelpKey(noted), "zones.edit.reviewHelpNotes")
+  assert.equal(reviewHelpKey(withEdit(noted, { kind: "remove", line: MAIL })), "zones.edit.reviewHelp")
+  assert.equal(reviewHelpKey(emptyDraft()), "zones.edit.reviewHelp")
+  assert.equal(typeof english("zones.edit.reviewHelpNotes"), "string")
 })
