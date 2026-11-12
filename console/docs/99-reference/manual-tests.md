@@ -30,3 +30,15 @@ The maintainer takes these by hand, in a browser. Each set is in both themes and
       `blockedSince` and `blockedMissing` together, and with `blockedMissing` alone. Check the
       keyboard and touch paths by hand.
 - [ ] The panel titles at 600, from `06-serve/04-zone-replication.md`.
+
+## The fold of a long line of the Server log
+
+From task 4 of `07-parity/05-server-log.md`. It needs three things: a server with a line of more
+than 600 characters in its recent lines, a desktop Chrome or Firefox, and a Safari.
+The checks in headless Chrome passed on 2026-11-12, and the design says what they held.
+
+- [ ] In desktop Chrome and in Firefox, press Ctrl+F (Cmd+F on a Mac), and type a word of the
+      folded part of a line. The line unfolds, the button says "Show less", and the find marks
+      the word.
+- [ ] In Safari, open a page with a long line. The folded part does not show under "Show the whole
+      line", and a click on it shows the whole line.

@@ -193,12 +193,21 @@ name.
   its form can be text or JSON, and the time in it can be UTC or local. So the time and the level
   show twice: once as the console writes them, and once as the log wrote them.
 - The fold: a line of more than 600 characters, or of more than 5 lines inside, shows its first
-  600 characters or its first 5 lines, whichever is shorter. `foldOf(line)` gives the two parts.
-  The rest is in the DOM, in a span with `hidden="until-found"`, so the find of the browser still
-  finds it. A find that opens the span unfolds the row, through the event `beforematch`. The
-  button "Show the whole line" under the line unfolds it, and turns into "Show less".
+  600 characters or its first 5 lines, whichever is shorter. The cut of 600 characters goes back
+  to the last space, so no word is split. Where the part has no space, the cut stays at 600.
+  `foldOf(line)` gives the two parts. The button "Show the whole line" under the line unfolds
+  it, and turns into "Show less".
+- Where the browser knows `hidden="until-found"` (it has `onbeforematch`), the rest is in the DOM
+  with it, so the find of the browser still finds it, and a find that opens it unfolds the row
+  (the event `beforematch`). The rest is a block while it is folded, because the browser hides
+  content of `until-found` only in a box that is not inline. A layout effect sets the attribute
+  before the browser paints. Elsewhere, such as in an older Safari, the rest has a plain `hidden`
+  and no block, and a find does not reach it (SL4-A-001).
 - The rows that the user unfolded are a set of `seq` in the state of the panel. A new read of the
-  same page keeps the set. A move of the walk, a new panel and a restart of the server empty it.
+  same page keeps the set: a poll, and "Show the newest" or "Back to newest" while the newest page
+  shows. A move of the walk, a new run of the server and a new panel empty it (`keepsFolds`). The
+  key of a row holds the count of the runs that the panel saw. So a row of a new run never
+  reuses the row of an old line with the same `seq` (SL4-A-002).
 - A row of one short line is 36 px high. The scroll box has the largest height of 70% of the
   screen, and `overflow-anchor: none`, as the query log has, so the browser never moves the view
   for new lines above it.
@@ -271,7 +280,10 @@ row is above the view.
 
 ### The notes
 
-Each note is one line of body text above the table, from the answer of the page that shows.
+Each note is one line of body text above the table. The notes of `lost` and `stopped` come from
+the newest page wherever the reader is. Each count carries the largest `lost` and a `stopped` of
+its answer into the newest page (SL4-A-007). The line of new lines is a button in a live region
+that stays in the page. So a screen reader hears the first count too.
 
 - `lost` above 0: an `ochre` line, "12 lines of the log never reached the recent lines since the
   server started. Standard output or the log file can still hold some of them." The server counts
@@ -337,8 +349,9 @@ Each note is one line of body text above the table, from the answer of the page 
 - `features/server-log/lines.ts`: `logRead(filters, before, now)` gives the query of one page.
   `levelWord(level)` gives the key and the color of a level. The file also holds these rules:
   `firstPage(answer)`, `pageParts(page, newest, range)`, `lastLine(page, range, now)`, `lineTime`,
-  `foldOf`, `pollPlan`, `applyCount`, `afterReset`, `restartedAt`, `pollOutcome` and
-  `shownPollProblem`. `pagerOf` gives the moves of the pager from the walk and the page that shows.
+  `foldOf`, `foldTo`, `freshLine`, `pollPlan`, `applyCount`, `afterReset`, `restartedAt`,
+  `pollOutcome` and `shownPollProblem`. `pagerOf` gives the moves of the pager from the walk and
+  the page that shows.
 - `features/server-log/reads.ts`: `pageQuery`, `pollServerLog`, `readNewest`,
   `restartServerLog`, `leaveNewest`, `shownProblem`, `emptyText`, and `isLogsBusy`, which reads
   the type of a 429.
@@ -447,7 +460,7 @@ and `feedback.tryAgain`. The manual names each control by these words.
       count, and from each new read of the newest page that `restartedAt` finds. Add the pages
       and the note to `manual/server-log.md`. The manual names the restarts that give no note.
       About 300 lines. Task 3 was about 650 lines, so it is two steps.
-- [ ] 4. Build the count of new lines away from the top, and the line of new lines. Build the
+- [x] 4. Build the count of new lines away from the top, and the line of new lines. Build the
       notes of `lost` and `stopped`, the last line with `oldest_at_ms`, and the fold of a long
       line. Update `manual/server-log.md`. Remove the row "The cursors of the server log" from
       `server-requests.md`, because its notes of `lost` and `stopped` land here. Tick the exit
@@ -486,9 +499,21 @@ and `feedback.tryAgain`. The manual names each control by these words.
   problem. A 429 of the guard gives the problem with no second read. A `reset` on a page with a
   cursor removes the pages with a cursor with no read, and reads the newest page. A `reset` on a
   count does the same.
-- `tests/features/server-log/table.test.tsx`: an unfolded row stays unfolded after a new read of
-  the same page, and folds again after "Older" and after a restart. A `beforematch` event on the
-  hidden part unfolds its row.
+- `tests/features/server-log/lines.test.ts` also holds `foldTo`, the set of the unfolded rows,
+  `keepsFolds`, the events that fold each line again, and `freshLine`, the line of new lines. The
+  tests of the console run in Node with no DOM, so the fold in the page is checked by hand in a
+  browser. The plan was a test of `table.tsx`, which needs a DOM that the tests do not have.
+- Checked by hand on 2026-11-12, in headless Chrome 150 over CDP against a scratch mock, with and
+  without `onbeforematch`. These held:
+  - An unfolded row stays unfolded after a new read of the newest page.
+  - It folds again after "Older" and after "Back to newest".
+  - Every row folds after a restart, where the new run has a long line at a seq that was short in
+    the old run.
+  - The folded part has `until-found` and a height of 0. Without `onbeforematch`, it has a plain
+    `hidden` and `display: none`.
+- A find of a person (Ctrl+F) in a folded part, and Safari, wait in
+  `docs/99-reference/manual-tests.md`. The headless shell does not fire `beforematch` for
+  `window.find`.
 - `tests/features/server-log/words.test.ts`: holds `common.json` to the table above.
 - `tests/lib/navigation.test.ts`: the item against the sidebar table, and `canOpen` false for a
   viewer and true for an operator and an administrator.

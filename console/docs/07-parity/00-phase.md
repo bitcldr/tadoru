@@ -28,7 +28,7 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
       and DoQ (DNS over QUIC). It shows the answer and the time it took.
 - [x] The Search lists page says which rule blocks a name for a device. Note: it came ahead of the
       rest of this phase (decision 175).
-- [ ] The Server log page reads the recent lines of the log by level and by time.
+- [x] The Server log page reads the recent lines of the log by level and by time.
 - [ ] After a login, the console names a newer release of Tadoru while the update check is on.
 - [ ] Each function of server phase 11 has a page or a field in this phase, or a row in "Where
       each function goes" that names the console phase that takes it.

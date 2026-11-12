@@ -1,13 +1,17 @@
-import type { RefObject } from "react"
+import { type RefObject, useLayoutEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { PhoneLabel } from "@/components/tables/phone-label"
+import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { LogLine } from "@/lib/api/logs"
 import { SERVER_LOG_LEVELS, type ServerLogRange } from "@/lib/polling/server-log-filters"
-import { levelWord, lineTime } from "@/features/server-log/lines"
+import { foldOf, levelWord, lineTime } from "@/features/server-log/lines"
+
+// The rows that the user unfolded, by the seq of their line, and the change of one.
+export type Fold = { open: ReadonlySet<number>; onFold: (seq: number, open: boolean) => void }
 
 // The lines of one page, newest first: the time, the level and the line as the log wrote it
 // (docs/07-parity/05-server-log.md, "The table"). A line of text wraps, so the rows have no fixed
@@ -17,11 +21,17 @@ export function LineTable({
   lines,
   range,
   box,
+  run,
+  fold,
 }: {
   lines: readonly LogLine[]
   range: ServerLogRange
   // The scroll box, whose place tells the poll whether the reader sees the top.
   box: RefObject<HTMLDivElement | null>
+  // The count of the runs of the server that the panel saw. The key of a row holds it, so a row of
+  // a new run never reuses the row of an old line with the same seq.
+  run: number
+  fold: Fold
 }) {
   const { t } = useTranslation()
   const phone = useIsMobile()
@@ -46,9 +56,9 @@ export function LineTable({
         <tbody>
           {lines.map((line) =>
             phone ? (
-              <PhoneRow key={line.seq} line={line} range={range} />
+              <PhoneRow key={`${run}-${line.seq}`} line={line} range={range} fold={fold} />
             ) : (
-              <WideRow key={line.seq} line={line} range={range} />
+              <WideRow key={`${run}-${line.seq}`} line={line} range={range} fold={fold} />
             ),
           )}
         </tbody>
@@ -64,7 +74,9 @@ function timeWidth(range: ServerLogRange): string {
 
 const ROW_CLASS = "border-b align-top last:border-b-0"
 
-function WideRow({ line, range }: { line: LogLine; range: ServerLogRange }) {
+type RowProps = { line: LogLine; range: ServerLogRange; fold: Fold }
+
+function WideRow({ line, range, fold }: RowProps) {
   return (
     <tr className={ROW_CLASS}>
       <td className="px-3 py-2 tabular-nums">
@@ -74,7 +86,7 @@ function WideRow({ line, range }: { line: LogLine; range: ServerLogRange }) {
         <Level line={line} />
       </td>
       <td className="px-3 py-2">
-        <Text line={line} />
+        <Text line={line} fold={fold} />
       </td>
     </tr>
   )
@@ -82,7 +94,7 @@ function WideRow({ line, range }: { line: LogLine; range: ServerLogRange }) {
 
 // On a phone the table has no head row, so each value has its label (PhoneLabel), and the line
 // takes the whole width under the time and the level. A screen reader hears the labels.
-function PhoneRow({ line, range }: { line: LogLine; range: ServerLogRange }) {
+function PhoneRow({ line, range, fold }: RowProps) {
   const { t } = useTranslation()
   return (
     <tr className={ROW_CLASS}>
@@ -101,7 +113,7 @@ function PhoneRow({ line, range }: { line: LogLine; range: ServerLogRange }) {
           <span className="text-xs">
             <PhoneLabel text={t("serverLog.column.line")} />
           </span>
-          <Text line={line} />
+          <Text line={line} fold={fold} />
         </div>
       </td>
     </tr>
@@ -132,12 +144,62 @@ function Level({ line, tip = false }: { line: LogLine; tip?: boolean }) {
 
 // The line as the server gives it. React writes it as text, never as HTML. The console never reads
 // it, because its form can be text or JSON. A long path or address breaks inside the cell.
-function Text({ line }: { line: LogLine }) {
+//
+// A line of more than 600 characters or 5 lines folds (foldOf). Where the browser knows
+// hidden="until-found", the rest stays in the DOM with it, so the find of the browser still finds
+// it, and a find that opens it unfolds the row (the event beforematch). The rest is then a block
+// while it is folded, because the browser hides content of until-found only in a box that is not
+// inline. Elsewhere, such as in an older Safari, the rest has a plain hidden (SL4-A-001). React
+// types `hidden` as a boolean, so a layout effect sets until-found before the browser paints.
+function Text({ line, fold }: { line: LogLine; fold: Fold }) {
+  const { t } = useTranslation()
+  const { shown, hidden } = foldOf(line.line)
+  const open = fold.open.has(line.seq)
+  const rest = useRef<HTMLSpanElement>(null)
+  const { onFold } = fold
+  const { seq } = line
+  const findable = untilFound()
+  useLayoutEffect(() => {
+    const node = rest.current
+    if (node === null || !findable) return
+    if (open) node.removeAttribute("hidden")
+    else node.setAttribute("hidden", "until-found")
+    const unfold = () => onFold(seq, true)
+    node.addEventListener("beforematch", unfold)
+    return () => node.removeEventListener("beforematch", unfold)
+  }, [open, onFold, seq, hidden, findable])
   return (
-    <span dir="ltr" className="font-mono [overflow-wrap:anywhere] whitespace-pre-wrap">
-      {line.line}
-    </span>
+    <>
+      <span dir="ltr" className="font-mono [overflow-wrap:anywhere] whitespace-pre-wrap">
+        {shown}
+        {hidden === "" ? null : findable ? (
+          <span ref={rest} className={open ? undefined : "block"}>
+            {hidden}
+          </span>
+        ) : (
+          <span hidden={!open}>{hidden}</span>
+        )}
+      </span>
+      {hidden === "" ? null : (
+        <span className="block">
+          <Button
+            variant="link"
+            size="sm"
+            className="h-auto px-0"
+            aria-expanded={open}
+            onClick={() => onFold(seq, !open)}
+          >
+            {t(open ? "serverLog.less" : "serverLog.whole")}
+          </Button>
+        </span>
+      )}
+    </>
   )
+}
+
+// Whether the browser knows hidden="until-found": it then has the event beforematch.
+function untilFound(): boolean {
+  return typeof document !== "undefined" && "onbeforematch" in document.body
 }
 
 // The name of the column Level, with a popup that says what each level means. A tap, a click,

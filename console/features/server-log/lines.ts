@@ -114,7 +114,13 @@ export function foldOf(line: string): { shown: string; hidden: string } {
     }
   }
   const characters = Array.from(line.slice(0, cut))
-  const shown = characters.length > FOLD_CHARACTERS ? characters.slice(0, FOLD_CHARACTERS).join("") : line.slice(0, cut)
+  if (characters.length <= FOLD_CHARACTERS) return { shown: line.slice(0, cut), hidden: line.slice(cut) }
+  // The cut of 600 characters goes back to the last space within them, so no word is split and
+  // the find of the browser finds it whole on one side. A run of 600 characters with no space
+  // keeps the cut at 600.
+  const first = characters.slice(0, FOLD_CHARACTERS).join("")
+  const space = first.lastIndexOf(" ")
+  const shown = space > 0 ? first.slice(0, space + 1) : first
   return { shown, hidden: line.slice(shown.length) }
 }
 
@@ -147,14 +153,27 @@ export function pollPlan(newest: LogPage | undefined, filters: ServerLogFilters,
 // no longer fits, and nothing changes. A count that the bound of 1 MiB cut has `more_newer` and
 // fewer lines than its limit, and the next poll goes on from its `newer`.
 // A probe adds no line to the count: a line back says that more lines wait than the count holds.
+//
+// Each count also carries the notes of the log into the newest page: the largest `lost`, and
+// `stopped` once it is true. So the notes are those of the newest answer wherever the reader is
+// (SL4-A-007).
 export function applyCount(page: LogPage, step: CountStep, answer: LogAnswer): LogPage {
   const { fresh } = page
   if (fresh.after !== step.after) return page
+  const noted = withNotes(page, answer)
   const after = answer.newer ?? step.after
-  if (after === step.after && answer.lines.length === 0) return page
-  if (step.probe) return { ...page, fresh: answer.lines.length > 0 ? { ...fresh, more: true } : { ...fresh, after } }
+  if (after === step.after && answer.lines.length === 0) return noted
+  if (step.probe) return { ...noted, fresh: answer.lines.length > 0 ? { ...fresh, more: true } : { ...fresh, after } }
   const count = fresh.count + answer.lines.length
-  return { ...page, fresh: { after, count, full: count >= step.size, more: answer.more_newer } }
+  return { ...noted, fresh: { after, count, full: count >= step.size, more: answer.more_newer } }
+}
+
+// The page with the notes of a newer answer: the larger `lost`, and `stopped` once either says
+// so. The same page where nothing changes.
+function withNotes(page: LogPage, answer: LogAnswer): LogPage {
+  const lost = Math.max(page.lost, answer.lost)
+  const stopped = page.stopped || answer.stopped
+  return lost === page.lost && stopped === page.stopped ? page : { ...page, lost, stopped }
 }
 
 // What the answer of the page that shows does to the walk. A page with a cursor whose answer has
@@ -216,4 +235,32 @@ export function pagerOf(
     older: page?.older ? olderWalk(walk, page.older) : null,
     toNewest: !onNewest,
   }
+}
+
+// The line of new lines above the table, or null where no new line waits. A count that reached
+// the size of a page and knows of more says "More than" the size.
+export function freshLine(fresh: Fresh, size: number): { key: string; values: Record<string, number> } | null {
+  if (fresh.count === 0) return null
+  if (fresh.full && fresh.more) return { key: "serverLog.newMore", values: { size } }
+  return { key: "serverLog.newLines", values: { count: fresh.count } }
+}
+
+// The rows that the user unfolded after a click on "Show the whole line" or "Show less".
+export function foldTo(open: ReadonlySet<number>, seq: number, unfold: boolean): ReadonlySet<number> {
+  if (open.has(seq) === unfold) return open
+  const next = new Set(open)
+  if (unfold) next.add(seq)
+  else next.delete(seq)
+  return next
+}
+
+// What can happen to the rows that the user unfolded. `move`: "Newer", "Older" or "Back to
+// newest" from an older page. `newest`: "Show the newest" or "Back to newest" while the newest page
+// shows, which reads the same page again. `newRun`: a restart of the server. `reread`: a poll.
+export type FoldEvent = "move" | "newest" | "newRun" | "reread"
+
+// Whether the unfolded rows stay open. A new read of the same page keeps them. A move, and a new
+// run of the server, whose lines can have the seqs of the old run, fold each line again.
+export function keepsFolds(event: FoldEvent): boolean {
+  return event === "newest" || event === "reread"
 }
