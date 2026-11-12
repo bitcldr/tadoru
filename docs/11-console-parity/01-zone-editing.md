@@ -764,8 +764,16 @@ path, as one change of records (decision 3). So a zone that takes dynamic update
 replaced sets that come from it. The name stays apart from `config::zone_import::Import`, the
 import of a whole zone (review ZE-A-015).
 
-- The parse stops past 10,000 records in all, the skipped ones included: `413 too-many-records`.
-  This bounds the work before the lock.
+- The parse stops past 10,000 records in all (`zone::MAX_IMPORT_RECORDS`), the skipped ones and
+  the ANAME lines included: `413 too-many-records`, at the line of the record that passes them
+  (review ZI-P-005). This bounds the work before the lock.
+- `RecordImport::read` reads and checks the file alone, before the lock. Each record takes the
+  lifetime that the reader gives it: its own, that of `$TTL`, or the last one stated (RFC 1035
+  section 5.1). A record with none of the three is `invalid-import`, as in `records.zone`. A type
+  that a signer makes is `invalid-import` with the reason of the reader. The rules of a record
+  change that the file decides alone run there, at the line of the file: `comment-form` on the
+  comment of every record that the merge adds, `expiry-time`, `named-twice`, `two-lifetimes` and
+  `replaces-itself`. So the answer to them is the file's alone, whatever the zone holds.
 - The planner takes an `Edit`. `Edit::of_import` builds one from a `RecordImport`, with the bound
   of the change in place of the 1,000 lines of a request. So every rule of the record change holds.
 - The real limit is the cap of the change: `MAX_CHANGE_RECORDS` (10,000) records in its lists, the
@@ -776,11 +784,16 @@ import of a whole zone (review ZE-A-015).
 
 - The SOA of the file is skipped, because the zone keeps its own SOA and its serial moves by its
   scheme. A record turned off in the file is skipped, because a merge adds served records alone.
-  A `;refreshed=` mark gives no time of aging, as for any add of the API (ADR-156 point 1).
+  A `;refreshed=` mark gives no time of aging, as for any add of the API (ADR-156 point 1). A
+  skipped record names no set for `replace`, and its comment and its expiry time go with it
+  (review ZI-P-006).
 - A file whose records are all skipped is no refusal. It answers `200` with `result: unchanged`,
   and journals nothing. A file that holds no record at all, such as an empty body, is
   `422 invalid-import`, because it is the wrong file.
-- An ANAME in the file is `aname`, and a record outside the zone is `outside-zone`. A `;expires=`
+- An ANAME in the file is `aname`, at the line of the first one, after every refusal of the
+  reader itself. An ANAME that the reader refuses, one turned off or one with a mark that the
+  reader does not take on it, is `invalid-import` with its reason (review ZI-A-007). A record
+  outside the zone is `outside-zone`. A `;expires=`
   mark in a zone without `record_expiry` is `expiry-off`. Each refusal names the line of the file in
   `line`, in place of a list and an index.
 
@@ -1463,6 +1476,23 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a file of skipped records alone, which answers `unchanged`, and a file with no record
       - each mix of a present and an absent comment and expiry time, on a record that the zone
         holds and one that it does not, with and without `replace`
+
+      In two commits that land together (decision 519):
+      - [x] 23a. The reader and `RecordImport::read`, before the lock.
+
+            What it built: `zone::RecordImport::read(text, apex, replace)` reads the file with
+            the reader of a master file, with a record limit of 10,000 and the line of each
+            record, both off for every read of a zone. It refuses `$INCLUDE`, a line that does not
+            read, the record past 10,000 at its line, an ANAME after the refusals of the reader,
+            and a file with no record (`ImportRefusal`). It skips and counts each SOA and each
+            record turned off. It checks the rules of the request alone on the edit of the file
+            (`Edit::within`, with its own bound, and an edit of no line), so the answer to them is
+            the file's alone. `Zone::check_new_text` shares its check of the text. Tests: the
+            parse bound at its line after a directive, a blank line, a record of three lines and
+            skipped records; each refusal of the parse at its line; the skipped records; the
+            lifetime of each record from `$TTL` and from the last record that states one; and the
+            notes of the file.
+      - [ ] 23b. `Edit::of_import`, the notes, the planner and the fuzz target `record_import`.
 - [ ] 24. `api` and `config`: the import, 2 of 2: the route, its `kind` and its counts in the row of
       task 13, the recovery, the answer `RecordsImported` and the socket's word.
       `manual/api.md`, `manual/zones.md` and `manual/troubleshooting.md`. Tests:

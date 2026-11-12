@@ -647,9 +647,13 @@ pub enum NotEditable {
     Stopped,
 }
 
-/// A request of the record route that passed every check of the request alone.
+/// A request of the record route, or the edit of the merge of a file, that passed every check of
+/// the request alone.
 ///
-/// It holds 1 to [`MAX_UPDATE_RECORDS`] lines and items. No identity is in two record lines or in
+/// A request holds 1 to [`MAX_UPDATE_RECORDS`] lines and items ([`Edit::new`]). The edit of a merge
+/// holds 0 to 30,000, an add, a replace item and a note for each record of the file
+/// ([`crate::RecordImport`]), and the cap of the change is the limit that holds it, in
+/// [`Zone::edit`](crate::Zone::edit) (review ZI-A-003). No identity is in two record lines or in
 /// two notes, no set is in two set_ttl items or in two replace items, and no set gets two stated
 /// lifetimes. No line is a SOA, a type that a signer makes or a type that no zone holds, each
 /// record writes in wire form, no text holds a NUL, and no two adds or turns on replace each other
@@ -674,11 +678,18 @@ impl Edit {
         if lines == 0 {
             return Err(RequestError::Empty);
         }
-        if lines > MAX_UPDATE_RECORDS {
-            return Err(RequestError::TooManyLines {
-                lines,
-                limit: MAX_UPDATE_RECORDS,
-            });
+        Self::within(lists, MAX_UPDATE_RECORDS)
+    }
+
+    /// [`Edit::new`] with `limit` lines and items in place of [`MAX_UPDATE_RECORDS`], and no line
+    /// at all taken: the edit of the merge of a file (`11-console-parity/01-zone-editing.md`, "The
+    /// admission"). `limit` bounds the work of the checks alone. The cap of the change in
+    /// [`Zone::edit`](crate::Zone::edit), 10,000 records and 1 MiB of frame, is what limits a
+    /// merge. An edit of no line plans as unchanged.
+    pub(crate) fn within(lists: Lists, limit: usize) -> Result<Self, RequestError> {
+        let lines: usize = EditList::ALL.iter().map(|list| lists.len(*list)).sum();
+        if lines > limit {
+            return Err(RequestError::TooManyLines { lines, limit });
         }
         let octets = Box::new(EditList::ALL.map(|list| octets_of(&lists, list)));
         let mut edit = Self {
@@ -732,7 +743,8 @@ impl Edit {
         self.octets.iter().map(Vec::len).sum()
     }
 
-    /// Never true: a request holds one line at least.
+    /// Never true for a request, which holds one line at least. The edit of the merge of a file
+    /// whose records are all skipped holds none.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

@@ -53,6 +53,7 @@ mod notify;
 mod policy;
 mod publish;
 mod record_expiry;
+mod record_import;
 mod record_line;
 mod record_times;
 mod refreshed;
@@ -92,6 +93,7 @@ pub use notify::NotifyTargets;
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
 pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
+pub use record_import::{ImportLines, ImportRefusal, Imported, MAX_IMPORT_RECORDS, RecordImport};
 pub use record_line::{NotAddable, addable, record_line};
 pub use record_times::{
     RECORD_IDENTITY_TAG, RecordIdentity, RecordTimesChange, RecordTimesError, RecordTimesSet,
@@ -1741,11 +1743,7 @@ impl Zone {
     /// the lines (reviews REC-001 and RECA-002), and [`Problem::DanglingEscape`] for the end. Each
     /// line end comes before the last line, so a line end comes first.
     pub fn check_new_text(id: &ZoneId, file: &str, text: &str) -> Result<(), ZoneError> {
-        let refused = match master::line_end_escapes(text).next() {
-            Some(escape) => Some((escape.line, master::Problem::EscapedLineEnd)),
-            None => master::dangling_line(text).map(|line| (line, master::Problem::DanglingEscape)),
-        };
-        match refused {
+        match master::new_text_refusal(text) {
             None => Ok(()),
             Some((line, problem)) => Err(ZoneError::Line {
                 id: id.clone(),
