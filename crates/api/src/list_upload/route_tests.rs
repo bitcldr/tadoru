@@ -472,8 +472,9 @@ async fn the_ledger_of_a_manager_opened_again_answers_the_key() {
         manager,
         router,
         refresher,
+        passing,
     } = server;
-    drop((state, manager, router, refresher));
+    drop((state, manager, router, refresher, passing));
     let decided = |name: &str| config::Decided {
         path: dir.path().join(name),
         source: config::Source::Flag,
@@ -623,7 +624,7 @@ async fn a_base_that_moves_during_a_refusal_is_409() {
 #[tokio::test]
 async fn the_deadline_counts_from_the_head_before_the_proof() {
     let server = server("min_rules = 1\n", &[]);
-    hooks::shorten("slow", Duration::from_millis(1500));
+    let _shortened = hooks::shorten("slow", Duration::from_millis(1500));
     let pause = hooks::pause_proof("/blocking/sources/slow/list");
     let router = server.router.clone();
     let slow = tokio::spawn(async move { call(&router, put("slow", "", &[], TWO)).await });
@@ -834,13 +835,20 @@ fn the_schema_of_the_answer_names_two_required_members() {
         serde_json::json!(["revision", "source"]),
         "{schema}"
     );
-    for member in ["command", "created", "counts", "repeat", "unchanged"] {
+    for member in [
+        "command",
+        "created",
+        "counts",
+        "repeat",
+        "unchanged",
+        "accepted",
+        "pass_running",
+    ] {
         assert!(
             schema["properties"].get(member).is_some(),
             "{member}: {schema}"
         );
     }
-    assert!(schema["properties"].get("accepted").is_none(), "{schema}");
 }
 
 /// The words of a source that reads a URL hold its scheme and its host alone: a token in the path
@@ -1028,13 +1036,24 @@ fn names_up_to(count: u32) -> String {
         .collect()
 }
 
-/// A server whose source `ours` serves the 100 names of its file, and must keep 75 percent of them.
-async fn serving_a_hundred() -> Server {
+/// The `blocking.toml` of a source `id` that reads `blocklists/<id>.txt` and must keep 75 percent
+/// of it, with `extra` lines at its top.
+fn keeping_three_quarters(id: &str, extra: &str) -> String {
+    format!(
+        "{extra}min_rules = 1\n[[source]]\nid = \"{id}\"\npath = \"blocklists/{id}.txt\"\n\
+         min_share_percent = 75\n"
+    )
+}
+
+/// A server whose source `id` serves the 100 names of its file, and must keep 75 percent of them.
+/// A test that sets a hook gives its source an id of its own, so tests that run at once do not
+/// meet in the hook (review UA2-A-001).
+async fn serving_a_hundred(id: &str) -> Server {
     let server = server(
-        "min_rules = 1\n[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\nmin_share_percent = 75\n",
-        &[("blocklists/ours.txt", &names_up_to(100))],
+        &keeping_three_quarters(id, ""),
+        &[(&format!("blocklists/{id}.txt"), &names_up_to(100))],
     );
-    let id = blocklist::SourceId::new("ours").unwrap();
+    let id = blocklist::SourceId::new(id).unwrap();
     within(server.refresher.one(&id, None)).await;
     let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
     assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
@@ -1046,7 +1065,7 @@ async fn serving_a_hundred() -> Server {
 /// The control: 75 of them land (review UA-P-007).
 #[tokio::test]
 async fn a_list_that_keeps_less_than_its_share_is_409_list_shrinks() {
-    let server = serving_a_hundred().await;
+    let server = serving_a_hundred("ours").await;
     let base = current(&server);
     let smaller = names_up_to(74);
     let (status, body) = call(&server.router, put("ours", "", &[], smaller.clone())).await;
@@ -1067,40 +1086,222 @@ async fn a_list_that_keeps_less_than_its_share_is_409_list_shrinks() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// The same request with `accept` and the checksum of `list-shrinks` lands the smaller list, with
-/// the continuity gate not asked. The pass that the revision wakes refuses it as smaller once more,
-/// and the old set serves on. The accept of that checksum then serves it, as the manual says until
-/// the accept pass comes.
+/// The same request with `accept` and the checksum of `list-shrinks` lands the smaller list, and
+/// its accept pass publishes it in the same request: `accepted: true`, and the 40 serve.
 #[tokio::test]
-async fn the_same_request_with_accept_lands_the_smaller_list() {
-    let server = serving_a_hundred().await;
+async fn the_same_request_with_accept_serves_the_smaller_list() {
+    let server = serving_a_hundred("ours").await;
     let smaller = names_up_to(40);
     let (status, refused) = call(&server.router, put("ours", "", &[], smaller.clone())).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     let checksum = refused["checksum"].as_str().unwrap().to_owned();
     let query = format!("?accept={checksum}");
-    let (status, body) = call(&server.router, put("ours", &query, &[], smaller)).await;
+    let (status, body) = call(&server.router, put("ours", &query, &[], smaller.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["created"], false, "{body}");
-    let id = blocklist::SourceId::new("ours").unwrap();
-    within(server.refresher.one(&id, None)).await;
+    assert_eq!(body["accepted"], true, "{body}");
+    assert!(body.get("pass_running").is_none(), "{body}");
     let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
-    // The old set serves on, and the record names the refused list.
-    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
-    assert_eq!(rows[0]["last_attempt"]["state"], "refused", "{rows}");
-    assert_eq!(rows[0]["last_attempt"]["refused"], checksum, "{rows}");
-    let accepted = blocklist::Checksum::parse(&checksum).unwrap();
-    within(server.refresher.one(&id, Some(accepted))).await;
-    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
-    assert_eq!(rows[0]["state"], "ok", "{rows}");
     assert_eq!(rows[0]["serving"]["rules"], 40, "{rows}");
+    assert!(rows[0]["last_attempt"].get("refused").is_none(), "{rows}");
+    // The same request again, with no key: the revision runs this text, and its accept pass runs
+    // under it (decision of Q2 of the plan of task 19).
+    let (status, again) = call(&server.router, put("ours", &query, &[], smaller)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["unchanged"], true, "{again}");
+    assert_eq!(again["accepted"], true, "{again}");
+}
+
+/// A revision that moves between the submit and the accept pass, with the same source and the same
+/// limits: the pass publishes nothing, the answer says `accepted: false`, and the list that served
+/// serves on.
+#[tokio::test]
+async fn a_revision_that_moves_before_the_accept_pass_publishes_nothing() {
+    let server = serving_a_hundred("moving").await;
+    let smaller = names_up_to(40);
+    let checksum = ListText::new(smaller.clone()).checksum().to_string();
+    let pause = hooks::pause_before_accept("moving");
+    let router = server.router.clone();
+    let query = format!("?accept={checksum}");
+    let upload =
+        tokio::spawn(async move { call(&router, put("moving", &query, &[], smaller)).await });
+    within(pause.reached.notified()).await;
+    revise(
+        &server.manager,
+        "test:after-the-upload",
+        &keeping_three_quarters("moving", "refresh_hours = 12\n"),
+        &[],
+    );
+    pause.resume.notify_one();
+    let (status, body) = within(upload).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["accepted"], false, "{body}");
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
+}
+
+/// The budget of a test goes as its guard drops, so a test that ends, or fails, leaves none for
+/// another (review UA2-A-001).
+#[test]
+fn a_shortened_budget_goes_with_its_guard() {
+    let shortened = hooks::shorten("budget-goes", Duration::from_secs(2));
+    assert_eq!(
+        hooks::budget_of("budget-goes"),
+        Some(Duration::from_secs(2))
+    );
+    drop(shortened);
+    assert_eq!(hooks::budget_of("budget-goes"), None);
+}
+
+/// The hold of a pass of the refresher, and what it says.
+#[cfg(debug_assertions)]
+struct Holding {
+    entered: std::sync::Arc<tokio::sync::Semaphore>,
+    gate: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+/// An upload of 40 names with `accept` to the source `id` of [`serving_a_hundred`], whose accept
+/// pass is held past a deadline of 4 seconds: the answer is `202` with the revision and the command
+/// and `pass_running: true`, and the pass waits in the hold.
+#[cfg(debug_assertions)]
+async fn accepted_late(server: &Server, id: &str) -> Holding {
+    let smaller = names_up_to(40);
+    let checksum = ListText::new(smaller.clone()).checksum().to_string();
+    let holding = Holding {
+        entered: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+        gate: std::sync::Arc::new(tokio::sync::Semaphore::new(0)),
+    };
+    server.refresher.wait_at(
+        blocklist::SourceId::new(id).unwrap(),
+        std::sync::Arc::clone(&holding.entered),
+        std::sync::Arc::clone(&holding.gate),
+    );
+    let _shortened = hooks::shorten(id, Duration::from_secs(4));
+    let query = format!("?accept={checksum}");
+    let (status, body) = within(call(&server.router, put(id, &query, &[], smaller))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["pass_running"], true, "{body}");
+    assert!(body.get("accepted").is_none(), "{body}");
+    assert!(
+        body["command"].as_str().unwrap().starts_with("api:"),
+        "{body}"
+    );
+    assert_eq!(body["revision"], current(server), "{body}");
+    within(holding.entered.acquire()).await.unwrap().forget();
+    holding
+}
+
+/// Wait until no pass holds the guard of the passes, which the accept pass gives back as it ends.
+#[cfg(debug_assertions)]
+async fn pass_ended(server: &Server) {
+    within(async {
+        while server.passing.try_hold().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// An accept pass that outlasts the deadline: `202`, and the pass publishes after it, with no
+/// other pass.
+// The hold of the refresher exists in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_accept_pass_past_the_deadline_is_202_and_publishes_after() {
+    let server = serving_a_hundred("late").await;
+    let holding = accepted_late(&server, "late").await;
+    holding.gate.add_permits(1);
+    pass_ended(&server).await;
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["serving"]["rules"], 40, "{rows}");
+}
+
+/// The pass of a `202` that a newer revision supersedes after the answer, with the same source and
+/// the same limits, publishes nothing: the `202` says that the pass runs, not that it publishes
+/// (review UA2-003).
+// The hold of the refresher exists in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_accept_pass_superseded_after_its_202_publishes_nothing() {
+    let server = serving_a_hundred("late-moved").await;
+    let holding = accepted_late(&server, "late-moved").await;
+    revise(
+        &server.manager,
+        "test:after-the-202",
+        &keeping_three_quarters("late-moved", "refresh_hours = 12\n"),
+        &[],
+    );
+    holding.gate.add_permits(1);
+    pass_ended(&server).await;
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
+}
+
+/// A guard that another pass holds past the deadline: the accept pass does not start, the answer
+/// is `200` with `accepted: false` and no `pass_running`, the guard is free once the test lets it
+/// go, and the list does not serve.
+#[tokio::test]
+async fn an_accept_with_the_guard_held_past_the_deadline_is_not_started() {
+    let server = serving_a_hundred("held").await;
+    let smaller = names_up_to(40);
+    let checksum = ListText::new(smaller.clone()).checksum().to_string();
+    let holding = server.passing.try_hold().expect("the guard is free");
+    let _shortened = hooks::shorten("held", Duration::from_secs(3));
+    let query = format!("?accept={checksum}");
+    let (status, body) = within(call(&server.router, put("held", &query, &[], smaller))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["accepted"], false, "{body}");
+    assert!(body.get("pass_running").is_none(), "{body}");
+    // A task that the accept left waiting for the guard runs, and joins the queue, before the
+    // guard goes.
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    drop(holding);
+    assert!(
+        server.passing.try_hold().is_some(),
+        "an accept that did not start holds no guard"
+    );
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
+}
+
+/// A keyed repeat of an upload with `accept` asks for no accept pass and has no `accepted`. The
+/// count of the passes asked for is taken as each is asked, before any wait, so a pass whose
+/// future is made and dropped counts, and so does a pass sent to a task of its own, at its first
+/// poll (review UA2-004).
+#[tokio::test]
+async fn a_keyed_repeat_with_accept_runs_no_pass() {
+    let server = serving_a_hundred("repeat").await;
+    let smaller = names_up_to(40);
+    let checksum = ListText::new(smaller.clone()).checksum().to_string();
+    let key = [("idempotency-key", "accept-repeat")];
+    let query = format!("?accept={checksum}");
+    let (status, first) = call(&server.router, put("repeat", &query, &key, smaller.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["accepted"], true, "{first}");
+    assert_eq!(hooks::dispatches("repeat"), 1);
+    let (status, again) = within(call(&server.router, put("repeat", &query, &key, smaller))).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["repeat"], true, "{again}");
+    assert!(again.get("accepted").is_none(), "{again}");
+    // On the one thread of the runtime of the test, a task that the repeat spawned runs before the
+    // test does again.
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        hooks::dispatches("repeat"),
+        1,
+        "the repeat asked for no pass"
+    );
 }
 
 /// `accept` with the checksum of another list is `422 accept-mismatch`, with both checksums, and
 /// no revision. An `accept` that is not a checksum is `400`, before an identity.
 #[tokio::test]
 async fn an_accept_of_another_checksum_is_422_and_one_that_is_none_400() {
-    let server = serving_a_hundred().await;
+    let server = serving_a_hundred("ours").await;
     let base = current(&server);
     // The blake3 of `names_up_to(3)` and of `names_up_to(40)`, which the blake3 crate gave once
     // (review UA-A-008).
@@ -1128,7 +1329,7 @@ async fn an_accept_of_another_checksum_is_422_and_one_that_is_none_400() {
 /// same text with a new key and `accept` lands.
 #[tokio::test]
 async fn a_keyed_shrink_is_recorded_and_accept_with_a_new_key_lands() {
-    let server = serving_a_hundred().await;
+    let server = serving_a_hundred("ours").await;
     let smaller = names_up_to(40);
     let first_key = [("idempotency-key", "shrink-1")];
     let (status, first) = call(&server.router, put("ours", "", &first_key, smaller.clone())).await;
@@ -1148,7 +1349,7 @@ async fn a_keyed_shrink_is_recorded_and_accept_with_a_new_key_lands() {
 /// revision. The control: the hexadecimal checksum of the list lands it (review UA-001).
 #[tokio::test]
 async fn an_accept_that_is_not_hexadecimal_is_400_with_a_key_too() {
-    let server = serving_a_hundred().await;
+    let server = serving_a_hundred("ours").await;
     let base = current(&server);
     let smaller = names_up_to(40);
     let key = [("idempotency-key", "plus-signs")];
@@ -1169,7 +1370,7 @@ async fn an_accept_that_is_not_hexadecimal_is_400_with_a_key_too() {
 /// serving (review UA-002).
 #[tokio::test]
 async fn with_nothing_serving_the_copy_on_disk_is_the_baseline() {
-    let server = serving_a_hundred().await;
+    let server = serving_a_hundred("ours").await;
     let held = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     let records = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
         blocklist::record::Records::new(),

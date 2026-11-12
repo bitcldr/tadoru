@@ -435,9 +435,9 @@ reads the file of the revision. Three cases put such a source in `empty` after a
 - The server stopped after a revision changed the file, and before a pass read it.
 - A rollback took an older file back.
 - An older build of the server read a hand edit of the file, and no revision took that edit.
-- An upload with `accept` landed a smaller list, and no accept of it ran before the stop. Then the
-  first pass refuses the list against the copy on disk, and the source serves nothing until
-  `POST /api/blocking/sources/{id}/accept` takes it.
+- An upload with `accept` landed a smaller list, and its pass did not publish it before the stop.
+  Then the first pass refuses the list against the copy on disk, and the source serves nothing
+  until `POST /api/blocking/sources/{id}/accept` takes it.
 
 The first pass reads the file again at once, with no request to the network.
 
@@ -632,18 +632,24 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
 - A list that holds less than the source asks for (`min_share_percent`) gets `409 list-shrinks`,
   with its numbers and its `checksum`, and no revision is made. The upload compares it with the
   list that serves, or, where nothing serves, with the copy of the last list on disk.
-- To land such a list, send the same request with `?accept=<checksum>`. An `accept` of another
+- To take such a list, send the same request with `?accept=<checksum>`. An `accept` of another
   checksum gets `422 accept-mismatch`, and every other gate still applies. The file lands as a
-  revision, but it does not serve yet: the pass that the revision wakes refuses it as smaller once
-  more, and the row has its checksum in `last_attempt.refused`. A list that served before keeps
-  serving until then, and after a restart the source serves nothing. Take it with
-  `POST /api/blocking/sources/{id}/accept` and that checksum, as below.
+  revision, and the same request runs the pass that takes the list, held to that revision. The
+  answer says `accepted: true` where that pass published the list, and `accepted: false` where it
+  did not, such as where another revision landed first. Where the pass still runs at the end of
+  the request, the answer is `202` with `pass_running: true`. The pass ends after the answer, and
+  `GET /api/blocking/sources` says whether it published.
+- Where another pass holds the lists until the request runs out of time, or where nothing keeps
+  the lists current, no pass starts for the accept, and the answer says `accepted: false`. Then the pass that the revision wakes refuses
+  the list as smaller once more, and the row has its checksum in `last_attempt.refused`. A list
+  that served before keeps serving until then, and after a restart the source serves nothing.
+  Take it with `POST /api/blocking/sources/{id}/accept` and that checksum, as below.
 
 The answer `200` gives `revision`, `command`, `source`, `created`, and `counts`, what the reader
 made of the list. A `200` confirms the revision, not that the list serves. The pass that the
 revision wakes reads the list a second or two later, and `GET /api/blocking/sources` says what that
-pass did: the names block or allow where it took the list. A list landed with `accept` is refused by
-that pass, as the list above says.
+pass did: the names block or allow where it took the list. With `accept`, the answer says what the
+pass that takes the list did, as the list above says.
 
 The same `Idempotency-Key` again gets the first answer, whatever ran since: `revision`, `command`
 and `source` of the first try, with `repeat: true`. A refusal with a key is kept as its words, so the

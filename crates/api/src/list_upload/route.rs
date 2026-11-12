@@ -5,10 +5,8 @@
 //! root as `blocklists/<id>.txt`, with its `[[source]]`, in one revision. It runs the parts of this
 //! module in the order of "The work", by one deadline that counts from the head of the request, and
 //! answers from [`Landed`] alone. A list that holds less of the list before than its source asks for
-//! is `409 list-shrinks`, and the same request with `accept` and its checksum lands the file. The
-//! pass of that accept comes in a later task: until then the pass that the revision wakes refuses
-//! the list again, and `POST /api/blocking/sources/{id}/accept`, with the checksum of
-//! `last_attempt.refused`, takes it.
+//! is `409 list-shrinks`, and the same request with `accept` and its checksum lands the file and
+//! runs the pass that takes it, pinned to the revision (`Refresher::accept_after`).
 
 use std::sync::Arc;
 
@@ -57,9 +55,8 @@ pub struct UploadQuery {
     /// its action.
     pub action: Option<UploadAction>,
     /// The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list
-    /// that holds less of the list before than the source asks for. Another checksum is `422
-    /// accept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST
-    /// /api/blocking/sources/{id}/accept` takes it.
+    /// that holds less of the list before than the source asks for, and to run the pass that takes
+    /// it. Another checksum is `422 accept-mismatch`.
     pub accept: Option<String>,
 }
 
@@ -69,7 +66,10 @@ pub struct UploadQuery {
 /// and `counts`. A keyed repeat gives `revision`, `command` and `source` of the first try, with
 /// `repeat: true`. The same text and the same source as they run, sent with no key, give the
 /// revision that runs, `source`, `counts` and `unchanged: true`, and no `command`. The pass that
-/// the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did.
+/// the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did. With
+/// `accept`, the applied and the unchanged forms also say `accepted`, whether the pass that takes
+/// the list published it, or `pass_running: true` with the status `202`, where it still runs: it
+/// ends after the answer, and `GET /api/blocking/sources` says whether it published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ListUploaded {
     /// The revision that the upload made, or the one that runs where nothing changed.
@@ -98,6 +98,19 @@ pub struct ListUploaded {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub unchanged: Option<bool>,
+    /// With `accept`, whether the pass that takes the list published it within the request: false
+    /// where the pass did not publish it, where it did not start because another pass held the
+    /// lists, and where nothing keeps the lists current. Absent without `accept`, on a
+    /// repeat, and while the pass still runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub accepted: Option<bool>,
+    /// True, with the status `202`, where the pass that takes the list still runs at the answer. It
+    /// ends after the answer, and `GET /api/blocking/sources` says whether it published. Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pass_running: Option<bool>,
 }
 
 /// Upload the text of a list as the list file of source `id`, `blocklists/<id>.txt`, in one
@@ -109,13 +122,15 @@ pub struct ListUploaded {
 /// pass reads it first, so a list that the pass refuses is refused here, before a revision. A list
 /// that holds less than the source asks for, of the list that serves or else of the copy on disk,
 /// is `409 list-shrinks`, with its checksum. The same request with `accept=<checksum>` lands the
-/// file, and every other gate still applies. The pass that the revision wakes then refuses it as
-/// smaller once more, so `POST /api/blocking/sources/{id}/accept` with the checksum of
+/// file, with every other gate, and runs the pass that takes it, held to the revision of the
+/// upload: `accepted` says whether it published the list, and `202` with `pass_running` says that
+/// it still runs. Where another pass held the lists until the deadline, or nothing keeps the lists
+/// current, no pass starts, and `accepted` is false: the pass that the revision wakes refuses the
+/// list as smaller, and `POST /api/blocking/sources/{id}/accept` with the checksum of
 /// `last_attempt.refused` takes it. The same text and source as they run, with no key, change
-/// nothing, with `accept` too. A change of the
-/// `source` array writes each `[[source]]` block again, as a `PATCH` of `source` does, so the
-/// comment lines inside the blocks go. The body is read as UTF-8 text, whatever its
-/// `Content-Type` says.
+/// nothing, and with `accept` they run the pass that takes it. A change of the `source` array
+/// writes each `[[source]]` block again, as a `PATCH` of `source` does, so the comment lines inside
+/// the blocks go. The body is read as UTF-8 text, whatever its `Content-Type` says.
 ///
 /// Role: `operator` or `admin`. No socket.
 #[utoipa::path(
@@ -136,11 +151,12 @@ pub struct ListUploaded {
         example = "ads.example.com\ntracker.example.net\n",
     ),
     responses(
-        (status = 200, body = ListUploaded, description = "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it", example = json!({"revision": 12, "command": "api:4be1c0a7de54b18e2b7ac641", "source": "ours", "created": true, "counts": {"lines": 2, "candidates": 2, "duplicates": 0, "ignored": 0, "unsupported": 0, "invalid": 0, "cancelled": 0, "cancels_unmatched": 0, "unread": {"modifier": 0, "regex": 0, "wildcard": 0, "leading_dot": 0, "cosmetic": 0, "url": 0, "other": 0}}})),
+        (status = 200, body = ListUploaded, description = "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. With `accept`, `accepted` says whether the pass that takes the list published it", example = json!({"revision": 12, "command": "api:4be1c0a7de54b18e2b7ac641", "source": "ours", "created": true, "counts": {"lines": 2, "candidates": 2, "duplicates": 0, "ignored": 0, "unsupported": 0, "invalid": 0, "cancelled": 0, "cancels_unmatched": 0, "unread": {"modifier": 0, "regex": 0, "wildcard": 0, "leading_dot": 0, "cosmetic": 0, "url": 0, "other": 0}}})),
+        (status = 202, body = ListUploaded, description = "With `accept`: the revision landed, or runs this text already (`unchanged: true`), and the pass that takes the list still runs at the answer (`pass_running: true`). It ends after the answer, and `GET /api/blocking/sources` says whether it published"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The id is not one a source can have"),
-        (status = 409, body = super::problem::ListShrinks, content_type = "application/problem+json", description = "The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers"),
+        (status = 409, body = super::problem::ListShrinks, content_type = "application/problem+json", description = "The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands it and runs the pass that takes it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers"),
         (status = 422, body = super::problem::ListUnusable, content_type = "application/problem+json", description = "A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`"),
@@ -227,7 +243,7 @@ pub async fn upload(
     };
     if let Some(first) = super::landing::repeat(&state.config, keyed, deadline).await {
         return match first {
-            Ok(landed) => answer(landed, &asked.source, None),
+            Ok(landed) => answer(landed, &asked.source, None, None),
             Err(problem) => problem.into_response(),
         };
     }
@@ -299,9 +315,90 @@ pub async fn upload(
         Err(problem) => return problem.into_response(),
     };
     let created = built.created;
-    match write::submit(&request, built.batch, charge).await {
-        Ok(landed) => answer(landed, &asked.source, Some((created, counts))),
-        Err(problem) => problem.into_response(),
+    let landed = match write::submit(&request, built.batch, charge).await {
+        Ok(landed) => landed,
+        Err(problem) => return problem.into_response(),
+    };
+    // With `accept`, the pass of the source that takes the list, pinned to the revision that runs
+    // it: the one that the upload made, or the one that already ran this text. A repeat runs none.
+    let accepted = match (&landed, asked.accept) {
+        (Landed::Applied(applied), Some(checksum)) => {
+            Some(accept_pass(&state, &asked.source, applied.revision, checksum, deadline).await)
+        }
+        (Landed::Unchanged(unchanged), Some(checksum)) => Some(
+            accept_pass(
+                &state,
+                &asked.source,
+                unchanged.revision(),
+                checksum,
+                deadline,
+            )
+            .await,
+        ),
+        _ => None,
+    };
+    answer(landed, &asked.source, Some((created, counts)), accepted)
+}
+
+/// What the accept pass of an upload came to by the deadline of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accept {
+    /// It ended, and published the list or not.
+    Ended { published: bool },
+    /// It started and still runs, in a task of its own that ends after the answer.
+    Running,
+}
+
+/// Run the accept pass of `source` for `checksum`, pinned to `revision`, by `deadline`. A server
+/// with no refresher that runs, or a guard that is not free by the deadline, starts nothing, and
+/// the answer is that nothing was published: the pass of the timer then reads the list as
+/// for any revision, and `POST /api/blocking/sources/{id}/accept` takes it after a refusal.
+///
+/// A function that gives the future, so a test counts each call as it is made, a call whose future
+/// runs in a task of its own among them (review UA2-004).
+fn accept_pass<'a>(
+    state: &'a ApiState,
+    source: &'a SourceId,
+    revision: u64,
+    checksum: blocklist::Checksum,
+    deadline: tokio::time::Instant,
+) -> impl std::future::Future<Output = Accept> + 'a {
+    #[cfg(test)]
+    hooks::dispatched(source.as_str());
+    running_accept(state, source, revision, checksum, deadline)
+}
+
+/// The body of [`accept_pass`].
+async fn running_accept(
+    state: &ApiState,
+    source: &SourceId,
+    revision: u64,
+    checksum: blocklist::Checksum,
+    deadline: tokio::time::Instant,
+) -> Accept {
+    let Some(refresher) = state
+        .blocking
+        .as_ref()
+        .filter(|blocking| blocking.refreshing())
+        .and_then(|blocking| blocking.refresher.clone())
+    else {
+        return Accept::Ended { published: false };
+    };
+    #[cfg(test)]
+    hooks::before_accept(source.as_str()).await;
+    let pass = match refresher
+        .accept_after(source, revision, checksum, deadline)
+        .await
+    {
+        blocklist_sources::Accepting::NotStarted => return Accept::Ended { published: false },
+        blocklist_sources::Accepting::Started(pass) => pass,
+    };
+    match tokio::time::timeout_at(deadline, pass.finished()).await {
+        Err(_) => Accept::Running,
+        Ok(blocklist_sources::Refreshed::Ran(attempt)) => Accept::Ended {
+            published: attempt.state == blocklist::record::State::Read,
+        },
+        Ok(_) => Accept::Ended { published: false },
     }
 }
 
@@ -402,7 +499,7 @@ where
 {
     let detail = refusal.words().to_owned();
     match write::refuse(request, refusal, &detail).await {
-        Ok(landed) => answer(landed, source, None),
+        Ok(landed) => answer(landed, source, None, None),
         Err(Refusal::Stands(refusal)) => refusal.into_response(),
         Err(Refusal::Problem(problem)) => problem.into_response(),
     }
@@ -427,8 +524,18 @@ impl Words for ListProblem {
 
 /// The answer of `landed` for `source`, with `ran`, whether the upload added the source and what
 /// the check counted, where this request ran its check.
-fn answer(landed: Landed, source: &SourceId, ran: Option<(bool, SourceCounts)>) -> Response {
+fn answer(
+    landed: Landed,
+    source: &SourceId,
+    ran: Option<(bool, SourceCounts)>,
+    accept: Option<Accept>,
+) -> Response {
     let source = String::from(source.as_str());
+    let (accepted, pass_running) = match accept {
+        None => (None, None),
+        Some(Accept::Ended { published }) => (Some(published), None),
+        Some(Accept::Running) => (None, Some(true)),
+    };
     let (created, counts) = match ran {
         Some((created, counts)) => (Some(created), Some(counts)),
         None => (None, None),
@@ -442,6 +549,8 @@ fn answer(landed: Landed, source: &SourceId, ran: Option<(bool, SourceCounts)>) 
             counts,
             repeat: None,
             unchanged: None,
+            accepted,
+            pass_running,
         },
         Landed::Repeat(repeated) => ListUploaded {
             revision: repeated.first().revision,
@@ -451,6 +560,8 @@ fn answer(landed: Landed, source: &SourceId, ran: Option<(bool, SourceCounts)>) 
             counts: None,
             repeat: Some(true),
             unchanged: None,
+            accepted: None,
+            pass_running: None,
         },
         Landed::Unchanged(unchanged) => ListUploaded {
             revision: unchanged.revision(),
@@ -460,9 +571,16 @@ fn answer(landed: Landed, source: &SourceId, ran: Option<(bool, SourceCounts)>) 
             counts,
             repeat: None,
             unchanged: Some(true),
+            accepted,
+            pass_running,
         },
     };
-    (StatusCode::OK, Json(uploaded)).into_response()
+    // A pass that still runs is work that goes on after the answer.
+    let status = match uploaded.pass_running {
+        Some(true) => StatusCode::ACCEPTED,
+        _ => StatusCode::OK,
+    };
+    (status, Json(uploaded)).into_response()
 }
 
 /// The places where a test holds the route, or gives it a shorter deadline, each by the id of its
@@ -509,11 +627,43 @@ pub(crate) mod hooks {
         pause
     }
 
-    /// Give each upload of source `id` `budget` from its head, in place of the deadline of a change.
-    pub(crate) fn shorten(id: &str, budget: Duration) {
+    /// Give each upload of source `id` `budget` from its head, in place of the deadline of a change,
+    /// while the answer lives.
+    pub(crate) fn shorten(id: &str, budget: Duration) -> Shortened {
         if let Ok(mut budgets) = BUDGETS.lock() {
             budgets.push((String::from(id), budget));
         }
+        Shortened(String::from(id))
+    }
+
+    /// The budget of [`shorten`], which goes as this drops, so a test that ends, or fails, leaves
+    /// no budget behind for a later one.
+    #[must_use = "the budget goes as this drops"]
+    #[derive(Debug)]
+    pub(crate) struct Shortened(String);
+
+    impl Drop for Shortened {
+        fn drop(&mut self) {
+            if let Ok(mut budgets) = BUDGETS.lock() {
+                budgets.retain(|(named, _)| named != &self.0);
+            }
+        }
+    }
+
+    static DISPATCHES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(super) fn dispatched(id: &str) {
+        if let Ok(mut dispatches) = DISPATCHES.lock() {
+            dispatches.push(String::from(id));
+        }
+    }
+
+    /// How many accept passes the uploads of source `id` asked for, counted as each was asked.
+    pub(crate) fn dispatches(id: &str) -> usize {
+        DISPATCHES
+            .lock()
+            .map(|dispatches| dispatches.iter().filter(|named| *named == id).count())
+            .unwrap_or(0)
     }
 
     pub(super) fn budget_of(id: &str) -> Option<Duration> {
@@ -522,6 +672,24 @@ pub(crate) mod hooks {
             .iter()
             .find(|(named, _)| named == id)
             .map(|(_, budget)| *budget)
+    }
+
+    static ACCEPTS: Mutex<Vec<(String, Arc<Pause>)>> = Mutex::new(Vec::new());
+
+    /// Pause the next upload of source `id` after its submit and before its accept pass.
+    pub(crate) fn pause_before_accept(id: &str) -> Arc<Pause> {
+        let pause = Arc::new(Pause::default());
+        if let Ok(mut pauses) = ACCEPTS.lock() {
+            pauses.push((String::from(id), Arc::clone(&pause)));
+        }
+        pause
+    }
+
+    pub(super) async fn before_accept(id: &str) {
+        if let Some(pause) = taken(&ACCEPTS, id) {
+            pause.reached.notify_one();
+            pause.resume.notified().await;
+        }
     }
 
     pub(super) async fn after_snapshot(id: &str) {
