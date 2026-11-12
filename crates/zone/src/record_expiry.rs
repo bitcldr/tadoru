@@ -13,8 +13,8 @@ use dns_proto::{RData, Record, RecordType};
 use crate::expire::{FRAME_FIXED, LIMITS, record_octets, select};
 use crate::update::Replaying;
 use crate::{
-    Change, Expiry, NotSwept, Origin, RecordKey, SerialScheme, SweepOutcome, Zone, canonical_data,
-    canonical_order, key_of, record_key,
+    Change, Expiry, NotSwept, Origin, RecordKey, SerialScheme, SweepOutcome, Zone, ZoneError,
+    canonical_data, canonical_order, key_of, record_key,
 };
 
 #[cfg(test)]
@@ -42,6 +42,17 @@ struct Due {
     least: Record<'static>,
     served: Vec<Record<'static>>,
     off: Vec<Record<'static>>,
+}
+
+impl Due {
+    /// The records of the group, served then off.
+    fn members(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.served.iter().chain(&self.off)
+    }
+
+    fn count(&self) -> usize {
+        self.served.len() + self.off.len()
+    }
 }
 
 /// The order of the zone, in which a frame lists the records that a sweep removes: the key of the
@@ -103,8 +114,11 @@ impl Zone {
     /// `scheme` at `serial_now`. It removes the served records taken, and the records turned off
     /// taken (`off_removed`), each in the order of the zone, so the frame does not depend on the
     /// times. It holds no note and no time: a record that leaves loses both. Where the zone after
-    /// breaks a rule of a zone, the sweep removes nothing ([`SweepOutcome::Refused`]). The check
-    /// across files is the writer's (task 20).
+    /// breaks a rule of a zone and the bound left groups, a rule can tie a group taken to one left,
+    /// so the longest shorter prefix of the groups that passes goes in its place (decisions 503 and
+    /// 507), and `left` counts the groups that it gives back. Where no prefix passes, or where
+    /// every due group fits, the sweep removes nothing ([`SweepOutcome::Refused`]), with the change
+    /// and the error of the whole prefix. The check across files is the writer's (task 20).
     pub fn remove_expired(
         &self,
         limit: Expiry,
@@ -126,14 +140,15 @@ impl Zone {
         if !self.record_expiry {
             return Err(NotSwept::ExpiryOff);
         }
-        let nothing = ExpirySweep {
+        let nothing = |left: usize, bound: usize| ExpirySweep {
             outcome: SweepOutcome::Nothing,
-            left: 0,
-            bound: 0,
+            left,
+            bound,
         };
-        let mut groups = self.due(limit);
+        let mut groups = self.groups();
+        groups.retain(|group| group.time <= limit);
         if groups.is_empty() {
-            return Ok(nothing);
+            return Ok(nothing(0, 0));
         }
         groups.sort_by(|one, other| {
             one.time
@@ -145,7 +160,7 @@ impl Zone {
             .find(|record| record.record_type() == RecordType::SOA)
             .cloned()
         else {
-            return Ok(nothing);
+            return Ok(nothing(0, 0));
         };
         let mut after_soa = soa.clone();
         if let RData::Soa(numbers) = &mut after_soa.rdata {
@@ -159,34 +174,101 @@ impl Zone {
             .iter()
             .map(|group| {
                 let size = group
-                    .served
-                    .iter()
-                    .chain(&group.off)
+                    .members()
                     .map(|record| octets(record).saturating_add(1))
                     .fold(0u64, u64::saturating_add);
-                (group.served.len() + group.off.len(), size)
+                (group.count(), size)
             })
             .collect();
         let selection = select(&sizes, base, LIMITS);
-        let (left, bound) = (selection.left, selection.bound);
-        let (mut served, mut off_taken) = (Vec::new(), Vec::new());
-        for (at, group) in groups.into_iter().enumerate() {
-            if selection.taken.binary_search(&at).is_ok() {
-                served.extend(group.served);
-                off_taken.extend(group.off);
+        let (mut left, bound) = (selection.left, selection.bound);
+        let taken: Vec<&Due> = selection
+            .taken
+            .iter()
+            .filter_map(|at| groups.get(*at))
+            .collect();
+        if taken.is_empty() {
+            return Ok(nothing(left, bound));
+        }
+        let soas = (&soa, &after_soa);
+        let (change, after) = self.removal(&taken, soas)?;
+        let outcome = match after {
+            Ok(zone) => SweepOutcome::Removes {
+                change,
+                zone: Box::new(zone),
+            },
+            // Every due group fits: the zone as the operator timed it breaks the rule.
+            Err(error) if left == 0 => SweepOutcome::Refused { error, change },
+            // The bound left groups, and a rule can tie a group taken to one left (decisions 503
+            // and 507). The sweep scans the shorter prefixes of its groups, the longest first, and
+            // takes the first that passes every rule of a zone in the rebuild. Whether a prefix
+            // passes is not monotone in its length, so a search that skips a prefix can miss every
+            // one that passes (review ZE-F-001). The scan costs up to 999 rebuilds more, once per
+            // try, and only where the bound left groups and the whole prefix breaks a rule.
+            Err(error) => {
+                let mut found = None;
+                for count in (1..taken.len()).rev() {
+                    let (shorter, after) = self.removal(taken.get(..count).unwrap_or(&[]), soas)?;
+                    if let Ok(zone) = after {
+                        found = Some((count, shorter, zone));
+                        break;
+                    }
+                }
+                match found {
+                    Some((count, shorter, zone)) => {
+                        left += taken
+                            .iter()
+                            .skip(count)
+                            .map(|group| group.count())
+                            .sum::<usize>();
+                        SweepOutcome::Removes {
+                            change: shorter,
+                            zone: Box::new(zone),
+                        }
+                    }
+                    None => SweepOutcome::Refused { error, change },
+                }
             }
+        };
+        Ok(ExpirySweep {
+            outcome,
+            left,
+            bound,
+        })
+    }
+
+    /// The earliest time at which a group of this zone is due, by the groups of
+    /// [`Zone::remove_expired`]: a record alone at its expiry time, and the timed records of a
+    /// delegation at the latest of their times (decision 496). So the scheduler of the sweep and
+    /// the read of `next_at` wake for a sweep that removes something (review ZE-A-002). `None`
+    /// where no record has an expiry time, and in a zone without `record_expiry`, which no sweep
+    /// takes. The other states of a zone that no sweep takes are the caller's.
+    pub fn next_expiry(&self) -> Option<Expiry> {
+        if !self.record_expiry {
+            return None;
         }
-        if served.is_empty() && off_taken.is_empty() {
-            return Ok(ExpirySweep {
-                outcome: SweepOutcome::Nothing,
-                left,
-                bound,
-            });
-        }
+        self.groups().iter().map(|group| group.time).min()
+    }
+
+    /// The change that removes the records of `groups`, with the SOA before and after of `soas`,
+    /// and the zone after it, or the rule that the zone after breaks.
+    fn removal(
+        &self,
+        groups: &[&Due],
+        (soa, after_soa): (&Record<'static>, &Record<'static>),
+    ) -> Result<(Change, Result<Zone, ZoneError>), NotSwept> {
+        let mut served: Vec<Record<'static>> = groups
+            .iter()
+            .flat_map(|group| group.served.iter().cloned())
+            .collect();
+        let mut off_taken: Vec<Record<'static>> = groups
+            .iter()
+            .flat_map(|group| group.off.iter().cloned())
+            .collect();
         served.sort_by(|one, other| zone_order(one, other));
         off_taken.sort_by(|one, other| zone_order(one, other));
         let mut replaying = Replaying::of_zone(self);
-        let mut removed = vec![soa];
+        let mut removed = vec![soa.clone()];
         removed.extend(served);
         // Each record is one that the zone holds as written, so each removal takes, and the SOA
         // after has another serial, so it is new. One that does not take is a defect.
@@ -208,28 +290,18 @@ impl Zone {
         let (records, times) = replaying.into_parts();
         let change = Change {
             removed,
-            added: vec![after_soa],
+            added: vec![after_soa.clone()],
             off_removed: off_taken,
             ..Change::default()
         };
-        let outcome = match self.with_records_and_off(records, off, times) {
-            Ok(zone) => SweepOutcome::Removes {
-                change,
-                zone: Box::new(zone),
-            },
-            Err(error) => SweepOutcome::Refused { error, change },
-        };
-        Ok(ExpirySweep {
-            outcome,
-            left,
-            bound,
-        })
+        let after = self.with_records_and_off(records, off, times);
+        Ok((change, after))
     }
 
-    /// The groups of this zone that are due at `limit`, in no order: each timed record alone,
-    /// served or off, and the timed records of each delegation together, due at the latest of
-    /// their times. A member of a delegation with no time stays, and holds back none.
-    fn due(&self, limit: Expiry) -> Vec<Due> {
+    /// The groups of this zone, in no order: each timed record alone, served or off, and the
+    /// timed records of each delegation together, due at the latest of their times. A member of a
+    /// delegation with no time stays, and holds back none.
+    fn groups(&self) -> Vec<Due> {
         if self.notes.is_empty() {
             return Vec::new();
         }
@@ -258,19 +330,15 @@ impl Zone {
                     *latest = (*latest).max(time);
                     members.push(record.clone());
                 }
-                None if time <= limit => groups.push(alone(record, time, false)),
-                None => {}
+                None => groups.push(alone(record, time, false)),
             }
         }
         for record in &self.off {
-            if let Some(time) = self.expiry_of(record).filter(|time| *time <= limit) {
+            if let Some(time) = self.expiry_of(record) {
                 groups.push(alone(record, time, true));
             }
         }
         for (time, members) in joined.into_values() {
-            if time > limit {
-                continue;
-            }
             let Some(least) = members
                 .iter()
                 .min_by(|one, other| canonical_order(one, other))
@@ -291,9 +359,11 @@ impl Zone {
     /// The delegation of each record of a cut, by its identity: the NS and DS records of each cut,
     /// and each glue record. Two cuts are one delegation where one glue record ties them: their NS
     /// records name it, or it sits below the one and the NS records of the other name it. So a
-    /// sweep that takes a delegation whole breaks no rule of a cut that the whole delegation keeps:
-    /// `DsPlace`, `BelowCut` and `NoGlue` (decision 496). A delegation is named by the least key
-    /// of its cuts, so the names do not depend on the order of a map.
+    /// sweep that takes a delegation whole keeps the rules of a cut that tie it by its records:
+    /// `DsPlace`, `BelowCut` and `NoGlue` (decision 496). Cuts whose servers sit below each other
+    /// with no glue are not tied here, and neither is the target of an MX: the shrink of decision
+    /// 503 meets those (reviews ZE-001 and ZE-A-001). A delegation is named by the least key of its
+    /// cuts, so the names do not depend on the order of a map.
     fn delegations(&self) -> HashMap<RecordKey, usize> {
         if self.cuts.is_empty() {
             return HashMap::new();

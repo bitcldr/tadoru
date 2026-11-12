@@ -14,7 +14,8 @@
 //!   gives every line one time, so groups of one time go by their least record. Bit 6 makes some
 //!   TXT records 230 strings of 255 octets, so a sweep can pass its bound of 1 MiB. Bit 5 turns
 //!   some lines off, bit 4 gives some lines a time of aging too, and bit 3 makes every eighth line
-//!   a cut with its glue, whose glue expires at its time, before it or after it;
+//!   a cut with its glue. The NS of the cut always has a time, and its glue expires at it, before
+//!   it or after it;
 //! - bit 0 of byte 11 reads the text without `record_expiry`, the control.
 //!
 //! A text that is not UTF-8, that passes 64 KiB, or that does not read into a zone tests nothing.
@@ -32,19 +33,28 @@
 //!   stay within 1,000 and the frame, counted as the journal writes it, within 1 MiB. The first
 //!   group that does not fit waits with each group after it (`left`), and a first group past the
 //!   bound goes alone.
-//! - The change of the model removes the SOA as the zone holds it, the served records taken and
-//!   the records turned off taken, each in the order of the zone (the owner in lower case as wire
-//!   bytes, the type, the canonical data), and adds the SOA with the serial of the scheme. Where it
-//!   takes nothing, the sweep is `Nothing`. Where the replay of its frame onto the zone breaks a
-//!   rule, the sweep is `Refused` with that change and that error, and the same sweep again gives
-//!   the same refusal. Where it replays, the sweep is `Removes` with that change, and the zone
-//!   after is that replay. `left` is that of the model in each case.
-//! - After `Removes`: each record that went has no notes, no expiry time and no time of aging.
-//!   Each other record keeps its notes and its time as before, and the SOA its comment. The frame
-//!   has the octets that the model counts, the serial moved once, and the bound of the text that
-//!   the change carries is the bound of the zone after. A second sweep of the zone after is held
-//!   to the model the same way, and takes nothing where the first left nothing (review ZE-P-002).
-//! - A sweep at an earlier limit removes a part of what this one removes.
+//! - The change of a prefix of the groups removes the SOA as the zone holds it, the served
+//!   records and the records turned off of those groups, each in the order of the zone (the owner
+//!   in lower case as wire bytes, the type, the canonical data), and adds the SOA with the serial
+//!   of the scheme. Where the model takes nothing, the sweep is `Nothing`.
+//! - `Refused`: its change is that of the whole prefix that the bound takes, with no note and no
+//!   time and the octets that the model counts, and its own frame replays into the same error
+//!   (review ZE-002). Where the bound left groups, every shorter prefix of the groups breaks a
+//!   rule too, as the scan of decision 507 tries each (review ZE-F-001). The same sweep again gives
+//!   the same refusal. Where the bound takes more than 64 groups, the target replays a sample of
+//!   the prefixes, the 16 longest, the shortest and every 64th, because each is a rebuild, and a
+//!   large refusal whose bound left groups runs once, with no sweep after it.
+//! - `Removes`: it takes a prefix of whole groups. Where the prefix is shorter than the one that
+//!   the bound takes, the bound left groups, and each longer prefix up to the whole one breaks a
+//!   rule, so the sweep took the longest prefix that passes (reviews ZE-A-004 and ZE-F-001).
+//!   `left` counts the groups that it gives back. Its change replays, and the zone after is that
+//!   replay. Each record that went has no notes, no expiry time and no time of aging. Each other
+//!   record keeps its notes and its time as before, and the SOA its comment. The frame has the
+//!   octets that the model counts, the serial moved once, and the bound of the text that the
+//!   change carries is the bound of the zone after. A second sweep of the zone after is held to
+//!   the model the same way, and takes nothing where the first left nothing (review ZE-P-002).
+//! - A sweep at an earlier limit removes a part of what this one removes, where this one took its
+//!   whole prefix.
 //! - Two zones read from one input give one sweep.
 
 #![no_main]
@@ -71,6 +81,9 @@ const MOST_OCTETS: usize = 1 << 20;
 /// The octets of a frame past its records: the length and its check, the kind, the sequence, the
 /// two serials, the time, the command, the two counts and the checksum.
 const FRAME_HEADER: usize = 4 + 4 + 1 + 8 + 4 + 4 + 8 + 16 + 4 + 4 + 32;
+
+/// The most prefix lengths that the target replays one by one; past it, it replays a sample.
+const EVERY_PREFIX: usize = 64;
 
 /// 2026-09-01T00:00:00Z, the first day of the times of the generated lines.
 const AUTUMN: u64 = 1_788_220_800;
@@ -189,13 +202,78 @@ fn delegations(zone: &Zone) -> HashMap<Key, usize> {
     of
 }
 
-/// What the model takes: the served and the off records, the records left, and the octets of the
-/// frame.
-struct Model {
+/// One group of the model: its served and its off members.
+struct Group {
     served: Vec<Record<'static>>,
     off: Vec<Record<'static>>,
+}
+
+impl Group {
+    fn count(&self) -> usize {
+        self.served.len() + self.off.len()
+    }
+
+    fn octets(&self) -> usize {
+        self.served
+            .iter()
+            .chain(&self.off)
+            .map(|record| octets(record) + 1)
+            .sum()
+    }
+}
+
+/// What the model gives: the due groups in the order of the sweep, how many of them the bound
+/// takes, the records of the groups after them, and the octets of the frame with no group.
+struct Model {
+    groups: Vec<Group>,
+    taken: usize,
     left: usize,
-    octets: usize,
+    base: usize,
+}
+
+impl Model {
+    /// The records of the first `count` groups, served and off.
+    fn records(&self, count: usize) -> (Vec<Record<'static>>, Vec<Record<'static>>) {
+        let (mut served, mut off) = (Vec::new(), Vec::new());
+        for group in self.groups.iter().take(count) {
+            served.extend(group.served.iter().cloned());
+            off.extend(group.off.iter().cloned());
+        }
+        (served, off)
+    }
+
+    /// The change that removes the first `count` groups.
+    fn change(&self, count: usize, soa: &Record<'static>, after: &Record<'static>) -> Change {
+        let (mut served, mut off) = self.records(count);
+        served.sort_by_cached_key(|record| key(record));
+        off.sort_by_cached_key(|record| key(record));
+        let mut change = Change::default();
+        change.removed = std::iter::once(soa.clone()).chain(served).collect();
+        change.added = vec![after.clone()];
+        change.off_removed = off;
+        change
+    }
+
+    /// The octets of the frame that removes the first `count` groups.
+    fn octets(&self, count: usize) -> usize {
+        self.base
+            + self
+                .groups
+                .iter()
+                .take(count)
+                .map(Group::octets)
+                .sum::<usize>()
+    }
+
+    /// The records of the groups from `from` to the bound.
+    fn given_back(&self, from: usize) -> usize {
+        self.groups
+            .iter()
+            .take(self.taken)
+            .skip(from)
+            .map(Group::count)
+            .sum()
+    }
 }
 
 fn model(zone: &Zone, limit: u64, soa: &Record<'_>, after: &Record<'_>) -> Model {
@@ -242,38 +320,36 @@ fn model(zone: &Zone, limit: u64, soa: &Record<'_>, after: &Record<'_>) -> Model
             })
         },
     );
-    let mut total = FRAME_HEADER + octets(soa) + 1 + octets(after) + 9;
-    let (mut served, mut off, mut left, mut done) = (Vec::new(), Vec::new(), 0, false);
-    for (_, group_served, group_off) in groups {
-        let count = group_served.len() + group_off.len();
+    let groups: Vec<Group> = groups
+        .into_iter()
+        .map(|(_, served, off)| Group { served, off })
+        .collect();
+    let base = FRAME_HEADER + octets(soa) + 1 + octets(after) + 9;
+    let (mut total, mut records, mut taken, mut left, mut done) = (base, 0, 0, 0, false);
+    for group in &groups {
         if done {
-            left += count;
+            left += group.count();
             continue;
         }
-        let with = total
-            + group_served
-                .iter()
-                .chain(&group_off)
-                .map(|record| octets(record) + 1)
-                .sum::<usize>();
-        let fits = served.len() + off.len() + count <= MOST_RECORDS && with <= MOST_OCTETS;
-        if !fits && !(served.is_empty() && off.is_empty()) {
-            left += count;
+        let with = total + group.octets();
+        let fits = records + group.count() <= MOST_RECORDS && with <= MOST_OCTETS;
+        if !fits && taken > 0 {
+            left += group.count();
             done = true;
             continue;
         }
         // A frame of an input of this target is far below what the format holds, so a first
         // group past the bound goes alone.
-        served.extend(group_served);
-        off.extend(group_off);
+        taken += 1;
+        records += group.count();
         total = with;
         done = !fits;
     }
     Model {
-        served,
-        off,
+        groups,
+        taken,
         left,
-        octets: total,
+        base,
     }
 }
 
@@ -309,7 +385,9 @@ fn generated(count: usize, pattern: u8) -> Vec<String> {
                 false => format!(" ;expires={}", time(at)),
             };
             if cuts && at % 8 == 0 {
-                // The glue at the time of the cut, a day before it, or later.
+                // The NS of the cut always has a time, so its glue never leaves alone. The glue
+                // goes at the time of the cut, a day before it, or later.
+                let expires = format!(" ;expires={}", time(at));
                 let glue = match (at / 8) % 3 {
                     0 => expires.clone(),
                     1 => format!(" ;expires={}", time(at + 1)),
@@ -410,7 +488,34 @@ fn metadata(zone: &Zone) -> Vec<(Identity, Option<Notes>, Option<Refreshed>)> {
 
 /// Hold the sweep of `zone` at `limit` to the model, and go one sweep deeper after a removal
 /// where `deeper` says so.
-fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTime, deeper: bool) {
+/// The prefix lengths from `from` to `to` that the target replays: each of them where they are
+/// at most [`EVERY_PREFIX`], and else the 16 longest, the shortest and every 64th, since each
+/// replay rebuilds the zone.
+fn prefixes(from: usize, to: usize) -> Vec<usize> {
+    if to < from {
+        return Vec::new();
+    }
+    if to - from < EVERY_PREFIX {
+        return (from..=to).collect();
+    }
+    let mut chosen: Vec<usize> = (to.saturating_sub(15).max(from)..=to)
+        .chain((from..=to).step_by(64))
+        .collect();
+    chosen.sort_unstable();
+    chosen.dedup();
+    chosen
+}
+
+/// Hold the sweep of `zone` at `limit` to the model, and go one sweep deeper after a removal
+/// where `deeper` says so. Whether the sweeps after it may run: not after a large refusal whose
+/// bound left groups, which scans up to 999 prefixes.
+fn check(
+    zone: &Zone,
+    limit: Expiry,
+    scheme: SerialScheme,
+    serial_now: SystemTime,
+    deeper: bool,
+) -> bool {
     let sweep = |zone: &Zone, limit: Expiry| -> ExpirySweep {
         zone.remove_expired(limit, scheme, serial_now)
             .expect("a zone of the operator with the key, on, not stopped and not frozen")
@@ -430,57 +535,104 @@ fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTim
         numbers.serial = next;
     }
     let expected = model(zone, limit.get(), &soa, &after_soa);
-    assert_eq!(swept.left, expected.left, "the records left");
-
-    let wanted = (!expected.served.is_empty() || !expected.off.is_empty()).then(|| {
-        let (mut served, mut off) = (expected.served.clone(), expected.off.clone());
-        served.sort_by_cached_key(|record| key(record));
-        off.sort_by_cached_key(|record| key(record));
-        let mut change = Change::default();
-        change.removed = std::iter::once(soa.clone()).chain(served).collect();
-        change.added = vec![after_soa.clone()];
-        change.off_removed = off;
-        change
-    });
-    let replayed = wanted
-        .as_ref()
-        .map(|change| zone.replay(&frame(change, (serial, next)).0));
-    match (&swept.outcome, &wanted, replayed) {
-        (SweepOutcome::Nothing, None, None) => {
+    let replay = |count: usize| {
+        let change = expected.change(count, &soa, &after_soa);
+        zone.replay(&frame(&change, (serial, next)).0)
+    };
+    let mut unshrunk = true;
+    match &swept.outcome {
+        SweepOutcome::Nothing => {
+            assert_eq!(expected.taken, 0, "the model takes nothing");
             assert_eq!(swept.left, 0, "nothing taken, nothing left");
         }
-        (
-            SweepOutcome::Refused { error, change },
-            Some(want),
-            Some(Err(ReplayError::Broken { error: broken, .. })),
-        ) => {
+        SweepOutcome::Refused { error, change } => {
+            let whole = expected.change(expected.taken, &soa, &after_soa);
+            assert!(expected.taken > 0, "a refusal takes something");
             assert_eq!(
                 identities(change),
-                identities(want),
+                identities(&whole),
                 "the change of a refusal"
             );
+            assert!(
+                change.times().is_empty() && change.notes().is_empty(),
+                "a refusal sets no time and no note"
+            );
+            assert_eq!(swept.left, expected.left, "the records left of a refusal");
+            let (written, bytes) = frame(change, (serial, next));
+            assert_eq!(
+                bytes.len(),
+                expected.octets(expected.taken),
+                "the octets of a refusal"
+            );
+            // The returned change itself breaks that rule (review ZE-002).
+            let Err(ReplayError::Broken { error: broken, .. }) = zone.replay(&written) else {
+                panic!("the change of a refusal replays");
+            };
             assert_eq!(error, &broken, "the error of a refusal");
+            // Where the bound left groups, the scan of decision 507 found no prefix: every shorter
+            // prefix breaks a rule too (reviews ZE-A-004 and ZE-F-001).
+            if expected.left > 0 {
+                for count in prefixes(1, expected.taken - 1) {
+                    assert!(
+                        replay(count).is_err(),
+                        "a refusal where {count} groups pass"
+                    );
+                }
+            }
+            // Such a sweep costs up to 999 rebuilds, so a large one runs once.
+            if expected.left > 0 && expected.taken > EVERY_PREFIX {
+                return false;
+            }
             assert_eq!(sweep(zone, limit), swept, "a refusal again");
         }
-        (
-            SweepOutcome::Removes {
-                change,
-                zone: after,
-            },
-            Some(want),
-            Some(Ok(replayed)),
-        ) => {
+        SweepOutcome::Removes {
+            change,
+            zone: after,
+        } => {
+            // The number of groups taken, by the records that the change removes.
+            let removed = change.removed.len() - 1 + change.off_removed.len();
+            let mut count = 0;
+            let mut sum = 0;
+            while sum < removed && count < expected.taken {
+                sum += expected.groups[count].count();
+                count += 1;
+            }
+            assert_eq!(sum, removed, "a sweep takes whole groups");
+            assert!(count > 0, "a sweep that removes takes a group");
+            let want = expected.change(count, &soa, &after_soa);
             assert_eq!(
                 identities(change),
-                identities(want),
+                identities(&want),
                 "the change of a sweep"
             );
+            if count < expected.taken {
+                // A shrink: the bound left groups, and each longer prefix, the whole one included,
+                // breaks a rule, so the sweep took the longest prefix that passes (decision 507).
+                unshrunk = false;
+                assert!(expected.left > 0, "a shrink where every group fits");
+                for longer in prefixes(count + 1, expected.taken) {
+                    assert!(
+                        replay(longer).is_err(),
+                        "a shrink past {longer} groups that pass"
+                    );
+                }
+            }
+            assert_eq!(
+                swept.left,
+                expected.left + expected.given_back(count),
+                "the records left"
+            );
+            let replayed = replay(count).expect("the change of a sweep replays");
             assert!(
                 change.times().is_empty() && change.notes().is_empty(),
                 "a sweep sets no time and no note"
             );
             let (_, bytes) = frame(change, (serial, next));
-            assert_eq!(bytes.len(), expected.octets, "the octets of the frame");
+            assert_eq!(
+                bytes.len(),
+                expected.octets(count),
+                "the octets of the frame"
+            );
             assert_eq!(&replayed, &**after, "the replay of the frame");
             assert_eq!(after.soa().serial, next, "the serial after");
             assert_eq!(
@@ -495,7 +647,8 @@ fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTim
             );
             // The records that went have no notes and no time, and the others keep theirs, judged
             // apart from the replay (review ZE-P-003).
-            for record in expected.served.iter().chain(&expected.off) {
+            let (served, off) = expected.records(count);
+            for record in served.iter().chain(&off) {
                 assert!(
                     after.notes_of(record).is_none(),
                     "the notes of a record that went"
@@ -509,18 +662,13 @@ fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTim
                     "the time of a record that went"
                 );
             }
-            let gone: Vec<Identity> = expected
-                .served
-                .iter()
-                .chain(&expected.off)
-                .map(identity)
-                .collect();
+            let gone: Vec<Identity> = served.iter().chain(&off).map(identity).collect();
             let kept: Vec<_> = metadata(zone)
                 .into_iter()
                 .filter(|(record, _, _)| !gone.contains(record))
                 .collect();
             assert_eq!(metadata(after), kept, "the notes and times after");
-            if expected.left == 0 {
+            if swept.left == 0 {
                 assert_eq!(
                     sweep(after, limit).outcome,
                     SweepOutcome::Nothing,
@@ -531,18 +679,11 @@ fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTim
                 check(after, limit, scheme, serial_now, false);
             }
         }
-        (outcome, _, replayed) => panic!(
-            "the sweep is {:?} where the model takes {} and {} records and its change replays as \
-             {:?}",
-            std::mem::discriminant(outcome),
-            expected.served.len(),
-            expected.off.len(),
-            replayed.map(|replayed| replayed.err()),
-        ),
     }
 
-    // A sweep at an earlier limit removes a part of what this one removes.
-    if let Some(earlier) = Expiry::new(limit.get().saturating_sub(5 * 86_400)) {
+    // A sweep at an earlier limit removes a part of what this one removes, where this one took
+    // its whole prefix: a shrink can take less than an earlier limit takes.
+    if unshrunk && let Some(earlier) = Expiry::new(limit.get().saturating_sub(5 * 86_400)) {
         let part = removed_keys(&sweep(zone, earlier));
         let whole = removed_keys(&swept);
         assert!(
@@ -551,6 +692,7 @@ fn check(zone: &Zone, limit: Expiry, scheme: SerialScheme, serial_now: SystemTim
             "a sweep at an earlier limit"
         );
     }
+    true
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -595,7 +737,9 @@ fuzz_target!(|data: &[u8]| {
         );
         return;
     }
-    check(&zone, limit, scheme, serial_now, true);
+    if !check(&zone, limit, scheme, serial_now, true) {
+        return;
+    }
     let twice = read(&whole, true).expect("one text reads twice");
     assert_eq!(
         twice.remove_expired(limit, scheme, serial_now),
