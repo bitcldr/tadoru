@@ -1,5 +1,6 @@
 // GET /api/blocking/sources, the refresh and accept of one source, the
-// refresh of every source, and the catalog of the known lists. A server that
+// refresh of every source, the catalog of the known lists, and the upload of
+// a list file. A server that
 // keeps no lists answers 503 to the reads of the sources. Tests
 // give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
@@ -11,14 +12,17 @@ import {
   readCatalog as readCatalogRoute,
   refreshAll,
   refreshBlocklistSource,
+  upload,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import type { Guard } from "./settings.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import { keys } from "./keys.ts"
 
 export type SourceReport = Gen.SourceReport
 export type SourceRun = Gen.SourceRun
 export type KnownList = Gen.CatalogEntry
+export type ListUploaded = Gen.ListUploaded
 
 // The answer of a refresh or an accept. `done` holds the report of the
 // source after the pass. `running` means that the pass took longer than the
@@ -48,6 +52,25 @@ export function sourcesQuery(send?: typeof fetch) {
 // table is built into the server, and the route fetches nothing.
 export function readCatalog(signal?: AbortSignal, send?: typeof fetch): Promise<Result<KnownList[]>> {
   return call(readCatalogRoute({ signal, fetch: send }))
+}
+
+// PUT /api/blocking/sources/{id}/list: the text of a list file, which the
+// server writes as blocklists/<id>.txt with its source, in one revision. The
+// query `action` names what the list does. It sends the tag of the read of
+// GET /api/blocking in If-Match, and a key. The text goes as it is, in UTF-8:
+// the generated route says text/plain alone, so this names the charset.
+export function uploadList(
+  request: { id: string; action: Gen.UploadAction; text: string },
+  { ifMatch, idempotencyKey, signal }: Guard,
+  send?: typeof fetch,
+): Promise<Result<ListUploaded>> {
+  const { id, action, text } = request
+  const headers = {
+    "if-match": ifMatch,
+    "idempotency-key": idempotencyKey,
+    "content-type": "text/plain; charset=utf-8",
+  }
+  return call(upload({ path: { id }, query: { action }, body: text, headers, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads

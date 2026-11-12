@@ -3,7 +3,8 @@ import { afterEach, test } from "node:test"
 
 import { MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { type Pass, passChange, type Run, runChange } from "../../../features/blocklists/reads.ts"
+import { type Pass, passChange, type Run, runChange, uploadChange } from "../../../features/blocklists/reads.ts"
+import { nextPending, nextSend } from "../../../features/blocklists/upload.ts"
 import type { RunOutcome } from "../../../features/blocklists/refresh-run.ts"
 import { type SourceReport, sourcesQuery } from "../../../lib/api/blocklists.ts"
 import { keys } from "../../../lib/api/keys.ts"
@@ -269,4 +270,80 @@ test("a pass that works ends once", async () => {
   await run({ id: "a" })
   assert.equal(ended(), 1)
   stop()
+})
+
+// The upload of a list file makes a revision of blocking.toml. A saved upload marks the file and
+// the sources stale, so the page reads both again. A 409 stale-revision marks only the file, which
+// the page reads again. Each sends one PUT.
+for (const [what, answer, saved] of [
+  ["a saved upload", () => json({ revision: 12, command: "api:1", source: "ours" }), true],
+  [
+    "a 409 stale-revision",
+    () => problem(409, { type: "/problems/stale-revision", title: "Moved", status: 409 }),
+    false,
+  ],
+] as const) {
+  test(`${what} marks blocking.toml${saved ? " and the sources" : " alone"} stale, after one PUT`, async () => {
+    const { urls, bodies, send } = server(() => json([report("a")]), answer)
+    const { client, stop } = await watch(send)
+    client.setQueryData(keys.settings("blocking"), { source: [] })
+    const upload = new MutationObserver(client, uploadChange(send))
+    const request = { id: "ours", action: "block" as const, text: "ads.example.com\n" }
+    const outcome = await upload.mutate({ request, key: "k1", etag: '"7"' })
+    assert.equal(outcome.kind, saved ? "saved" : "conflict")
+    assert.equal(client.getQueryState(keys.settings("blocking"))?.isInvalidated, true)
+    const sources = client.getQueryState(keys.blockingSources)
+    assert.equal(sources?.isInvalidated === true || sources?.fetchStatus === "fetching", saved)
+    assert.deepEqual(
+      urls.filter((url) => url.startsWith("PUT")),
+      ["PUT /api/blocking/sources/ours/list"],
+    )
+    assert.equal(bodies[1], "ads.example.com\n")
+    stop()
+  })
+}
+
+// After an unknown outcome and a newer read, the resend of the same request sends the key and the
+// tag of its first try, so it never writes over a list that another session uploaded (UP-A-001).
+test("the resend after an unknown outcome sends the first If-Match and the first key", async () => {
+  const sent: { tag: string | null; key: string | null }[] = []
+  const answers = [
+    () => problem(503, { type: "/problems/still-writing", title: "Still writing", status: 503 }),
+    () => problem(503, { type: "/problems/still-writing", title: "Still writing", status: 503 }),
+    () => problem(503, { type: "/problems/still-writing", title: "Still writing", status: 503 }),
+    () => json({ revision: 12, command: "api:1", source: "ours", repeat: true }),
+  ]
+  const send = (async (input: RequestInfo | URL) => {
+    const request = input as Request
+    if (request.method !== "PUT") return json([])
+    sent.push({ tag: request.headers.get("if-match"), key: request.headers.get("idempotency-key") })
+    return (answers.shift() ?? (() => json([])))()
+  }) as typeof fetch
+  session.set(OPERATOR)
+  const client = makeQueryClient()
+  const upload = new MutationObserver(client, uploadChange(send))
+  const request = { id: "ours", action: "block" as const, text: "ads.example.com\n" }
+  const wait = () => Promise.resolve()
+  const first = nextSend(null, request, '"7"')
+  const outcome = await upload.mutate({ ...first, wait })
+  assert.equal(outcome.kind, "unknown")
+  const pending = nextPending(null, first, outcome)
+  // The page reads blocking.toml again, and gets the tag of a newer revision.
+  const again = nextSend(pending, request, '"8"')
+  assert.equal((await upload.mutate({ ...again, wait })).kind, "saved")
+  assert.equal(sent.length, 4)
+  for (const each of sent) assert.deepEqual(each, { tag: '"7"', key: first.key })
+})
+
+// A 500 of the upload can name a command whose write did not end, so the page takes it as an
+// unknown outcome and keeps the key (decision 510).
+test("a 500 of the upload is an unknown outcome", async () => {
+  const internal = () => problem(500, { type: "/problems/internal", title: "The upload did not finish", status: 500 })
+  const { urls, send } = server(internal)
+  session.set(OPERATOR)
+  const upload = new MutationObserver(makeQueryClient(), uploadChange(send))
+  const request = { id: "ours", action: "block" as const, text: "a\n" }
+  const outcome = await upload.mutate({ ...nextSend(null, request, '"7"'), wait: () => Promise.resolve() })
+  assert.equal(outcome.kind, "unknown")
+  assert.deepEqual(urls, ["PUT /api/blocking/sources/ours/list"])
 })

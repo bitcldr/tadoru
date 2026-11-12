@@ -905,9 +905,11 @@ export type CertificateHealth = {
     ok: boolean;
     /**
      * Why the last read of the files was refused, or why the last ACME order failed. A
-     * refusal of the authority names the step, the problem type and its detail. A failure on the
-     * way, such as an authority that does not answer, names that. The certificate before it keeps
-     * serving. Absent where the last attempt worked.
+     * refusal of the authority names the step and a category: the problem type where RFC 8555
+     * names it, the HTTP status where the answer held no problem document, or "a problem that
+     * this server does not know". It never holds the detail text of the authority. A failure on
+     * the way, such as an authority that does not answer, names that. The certificate before it
+     * keeps serving. Absent where the last attempt worked.
      */
     problem?: string | null;
     /**
@@ -2168,6 +2170,217 @@ export type LatencyBand = {
  * What one line did: `applied` where it acted, `in_effect` where the zone was as it says.
  */
 export type LineOutcome = 'applied' | 'in_effect';
+
+/**
+ * What the reader made of a refused list.
+ *
+ * The counts of a source report, with the three that the sort makes optional: a gate that refuses
+ * the list before the sort leaves them unknown, and they are then absent rather than 0.
+ */
+export type ListCounts = {
+    /**
+     * Rules a `$badfilter` line in the same list took out. Absent where the list was refused
+     * before the sort.
+     */
+    cancelled?: number;
+    /**
+     * Cancellations that matched no rule in this list. Absent where the list was refused before
+     * the sort.
+     */
+    cancels_unmatched?: number;
+    /**
+     * Lines the reader was meant to make a rule of.
+     */
+    candidates: number;
+    /**
+     * Lines whose rule was already there. Absent where the list was refused before the sort.
+     */
+    duplicates?: number;
+    /**
+     * Comments, blank lines and real hosts mappings.
+     */
+    ignored: number;
+    /**
+     * Lines that look like a rule and hold no usable name.
+     */
+    invalid: number;
+    /**
+     * Lines in the list, which is what `wc -l` says.
+     */
+    lines: number;
+    /**
+     * Which shapes the unsupported lines were.
+     */
+    unread: UnreadCounts;
+    /**
+     * Lines in a syntax this build does not read.
+     */
+    unsupported: number;
+};
+
+/**
+ * `409 list-shrinks`: the list keeps fewer of the rules that serve now than `min_share_percent`
+ * asks. The same request with `accept` set to `checksum` takes it.
+ */
+export type ListShrinks = {
+    /**
+     * The rules of the set that serves now.
+     */
+    before: number;
+    /**
+     * The blake3 checksum of the list, 64 hexadecimal digits, the form of
+     * `last_attempt.refused`.
+     */
+    checksum: string;
+    /**
+     * What the reader made of the list, with the numbers of the sort.
+     */
+    counts: ListCounts;
+    /**
+     * The numbers of the gate, in the words of `last_attempt.problem` for the same refusal.
+     */
+    detail: string;
+    /**
+     * `retained` as a percentage of `before`.
+     */
+    kept: number;
+    /**
+     * How many of `before` the list still holds.
+     */
+    retained: number;
+    /**
+     * The rules of the action of the source that the list holds.
+     */
+    rules: number;
+    /**
+     * The percentage that the source must keep.
+     */
+    share: number;
+    /**
+     * 409.
+     */
+    status: number;
+    /**
+     * The same sentence for every list of this kind.
+     */
+    title: string;
+    /**
+     * `/problems/list-shrinks`.
+     */
+    type: string;
+};
+
+/**
+ * `422 list-unusable`: a gate refuses the list as one this server cannot use.
+ */
+export type ListUnusable = {
+    /**
+     * `too_large`: the bytes of the list. `too_big`: the bytes of its compiled set.
+     */
+    bytes?: number;
+    /**
+     * `not_a_list`: the lines that were meant to be rules.
+     */
+    candidates?: number;
+    /**
+     * What the reader made of the list. Absent for `too_large`, which refuses the list before it
+     * is read. A gate that refuses before the sort, `not_a_list`, leaves out the numbers of the
+     * sort.
+     */
+    counts?: ListCounts;
+    /**
+     * `drifted`: the count of entries that the header of the list declares.
+     */
+    declared?: number;
+    /**
+     * The gate and its numbers, in the words of `last_attempt.problem` for the same refusal.
+     */
+    detail: string;
+    /**
+     * `too_few`: the fewest rules the source is allowed.
+     */
+    floor?: number;
+    /**
+     * The gate that refuses the list. The members below that the gate fills are present, and the
+     * others are absent.
+     */
+    gate: UnusableGate;
+    /**
+     * `not_a_list`: the lines that are not names.
+     */
+    invalid?: number;
+    /**
+     * The bound of the gate. Bytes for `too_large` and `too_big`, and a percentage for
+     * `not_a_list` and `drifted`.
+     */
+    limit?: number;
+    /**
+     * `drifted`: the lines that were meant to be rules, which the declared count is held to.
+     */
+    read?: number;
+    /**
+     * `too_few`: the rules of the action of the source that the list holds.
+     */
+    rules?: number;
+    /**
+     * `drifted`: how far `read` is below `declared`, as a percentage.
+     */
+    short?: number;
+    /**
+     * 422.
+     */
+    status: number;
+    /**
+     * The same sentence for every list of this kind.
+     */
+    title: string;
+    /**
+     * `/problems/list-unusable`.
+     */
+    type: string;
+};
+
+/**
+ * The answer of an upload.
+ *
+ * Three forms. A revision that this request made gives `revision`, `command`, `source`, `created`
+ * and `counts`. A keyed repeat gives `revision`, `command` and `source` of the first try, with
+ * `repeat: true`. The same text and the same source as they run, sent with no key, give the
+ * revision that runs, `source`, `counts` and `unchanged: true`, and no `command`. The pass that
+ * the revision wakes reads the list next, and `GET /api/blocking/sources` says what it did.
+ */
+export type ListUploaded = {
+    /**
+     * The command of the change. Absent where nothing changed.
+     */
+    command?: string;
+    /**
+     * What the reader made of the list, as the check read it. Absent on a repeat, because the
+     * first answer is not kept.
+     */
+    counts?: SourceCounts;
+    /**
+     * Whether the upload added the `[[source]]`. Absent on a repeat and where nothing changed.
+     */
+    created?: boolean;
+    /**
+     * True for the answer of a keyed repeat. Absent otherwise.
+     */
+    repeat?: boolean;
+    /**
+     * The revision that the upload made, or the one that runs where nothing changed.
+     */
+    revision: number;
+    /**
+     * The id of the source.
+     */
+    source: string;
+    /**
+     * True where the request had no key and the revision that runs holds this text for this
+     * source. Absent otherwise.
+     */
+    unchanged?: boolean;
+};
 
 /**
  * The open answer of `/api/health` on a TCP door, to a caller with no credential.
@@ -4978,6 +5191,12 @@ export type SourceReport = {
      * answer, and one whose body this build could not read. `last_attempt` says which.
      */
     state: SourceReportState;
+    /**
+     * Whether it reads `blocklists/<id>.txt`, the place where an upload writes the list of the
+     * source `<id>`. So it is true for a source written by hand at that place too, and the upload
+     * of a new version and the delete of the list are for such a source alone.
+     */
+    uploaded: boolean;
 };
 
 /**
@@ -5363,6 +5582,16 @@ export type UnreadCounts = {
      */
     wildcard: number;
 };
+
+/**
+ * The gate that refuses a list as unusable.
+ */
+export type UnusableGate = 'too_large' | 'not_a_list' | 'too_few' | 'too_big' | 'drifted';
+
+/**
+ * What the rules of the list do, as the query names it.
+ */
+export type UploadAction = 'block' | 'allow';
 
 /**
  * What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC
@@ -6575,6 +6804,106 @@ export type AcceptBlocklistSourceResponses = {
 };
 
 export type AcceptBlocklistSourceResponse = AcceptBlocklistSourceResponses[keyof AcceptBlocklistSourceResponses];
+
+export type UploadData = {
+    /**
+     * The text of the list, up to 16 MiB: names, hosts lines or Adblock rules, one a line. It is read as UTF-8 text, whatever the `Content-Type` says, so `curl --data-binary @list.txt` works. The body has to arrive within 10 seconds of the head, and the whole upload answers within 20 seconds of it
+     */
+    body: string;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. A change written against a tag that does not run is refused with 409, before the list is checked
+         */
+        'if-match'?: string | null;
+        /**
+         * Names this upload, by the id, the text and the query, so sending it again answers with the first outcome rather than applying it twice
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the source: lower case letters, digits and hyphens, 40 bytes at most
+         */
+        id: string;
+    };
+    query?: {
+        /**
+         * `block` or `allow`. Left out, a new source blocks its names, and a source that exists keeps
+         * its action.
+         */
+        action?: UploadAction;
+        /**
+         * The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list
+         * that holds less of the list before than the source asks for. Another checksum is `422
+         * accept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST
+         * /api/blocking/sources/{id}/accept` takes it.
+         */
+        accept?: string;
+    };
+    url: '/api/blocking/sources/{id}/list';
+};
+
+export type UploadErrors = {
+    /**
+     * A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The id is not one a source can have
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers
+     */
+    409: ListShrinks | Problem;
+    /**
+     * The body passes the limit of this route, 16 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`)
+     */
+    422: ListUnusable | Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     */
+    500: Problem;
+    /**
+     * The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type UploadError = UploadErrors[keyof UploadErrors];
+
+export type UploadResponses = {
+    /**
+     * Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it
+     */
+    200: ListUploaded;
+};
+
+export type UploadResponse = UploadResponses[keyof UploadResponses];
 
 export type RefreshBlocklistSourceData = {
     body?: never;
@@ -9516,7 +9845,7 @@ export type ImportErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body of this route was in flight for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };

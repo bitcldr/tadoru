@@ -53,6 +53,7 @@ test("the actions of the blocklists page use the form for one with a count of on
   const report = (rules: number): SourceReport => ({
     id: "tiny",
     action: "block",
+    uploaded: false,
     origin: "lists/tiny.txt",
     state: "ok",
     serving: {
