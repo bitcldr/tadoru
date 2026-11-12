@@ -388,7 +388,6 @@ impl Default for Lingering {
 
 impl Lingering {
     /// Count one more open socket, until the [`Closes`] that this gives drops.
-    #[cfg_attr(not(test), allow(dead_code, reason = "over_doq of task 9b calls it"))]
     pub(crate) fn hold(&self) -> Closes {
         self.0.send_modify(|open| *open += 1);
         Closes(Arc::clone(&self.0))
