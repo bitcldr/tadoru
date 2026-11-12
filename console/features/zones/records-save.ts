@@ -19,6 +19,7 @@ import {
   emptyDraft,
   type RecordsRead,
   withRowDialog,
+  withRowNotes,
   type RecordsDraft,
   type RecordsSave,
   recordsSave,
@@ -154,6 +155,11 @@ export function withRowEdit(
   notes: NoteFields | null,
 ): RecordsState {
   return withDraft(state, (draft) => withRowDialog(draft, currentRow(state.read, row), data, ttl, notes, state.read))
+}
+
+// The draft after "Edit comment" of a row: its notes alone (withRowNotes).
+export function withRowNotesEdit(state: RecordsState, row: RecordLine, notes: NoteFields): RecordsState {
+  return withDraft(state, (draft) => withRowNotes(draft, row, notes))
 }
 
 // The state after a change of the draft. A replace that the change adds drops

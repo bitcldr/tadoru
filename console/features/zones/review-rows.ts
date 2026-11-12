@@ -6,7 +6,7 @@ import { notesAfter, notesOfLine } from "./notes.ts"
 import {
   addNames,
   editedData,
-  sameRecord,
+  editOnto,
   editId,
   type NoteChange,
   notesOfEdit,
@@ -64,10 +64,7 @@ function shownNotes(edit: RecordEdit, read: RecordsRead | null): ReviewRow["note
   const notes = notesOfEdit(edit)
   if (edit.kind !== "edit") return notes === undefined ? undefined : { ...notesShown(notes) }
   // New data that another served record has: that record keeps its notes.
-  const onto = (read?.lines ?? []).some(
-    (line) => !line.off && line.record !== edit.old && sameRecord(edit.line, line.record),
-  )
-  if (onto) return undefined
+  if (editOnto(edit, read?.lines ?? [])) return undefined
   // An edit of data with no notes gives the new line none, so a comment of
   // the old record shows as cleared (review RN4-A-001).
   const old = notesOfLine(read?.lines.find((line) => line.record === edit.old))

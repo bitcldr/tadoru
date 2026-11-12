@@ -223,20 +223,22 @@ export function draftWaits(
 }
 
 // One item of the menu of a record, in the order it shows.
-export type RecordMenuItem = "edit" | "turnOff" | "turnOn" | "remove"
+export type RecordMenuItem = "edit" | "turnOff" | "turnOn" | "comment" | "remove"
 
 // The types that a change of records refuses: the SOA moves by the scheme of
 // the zone, an ANAME changes through an edit of the zone file, and a signer
 // makes the rest.
 const FIXED_TYPES = new Set(["SOA", "ANAME", "RRSIG", "NSEC", "DNSKEY", "NSEC3", "NSEC3PARAM"])
 
-// What the menu of a record offers: "Edit", "Turn off" or "Turn on", and
-// "Remove". A record of a type that the route refuses gets no menu.
+// What the menu of a record offers: "Edit" and "Turn off" for a record that
+// is served, "Turn on" and "Edit comment" for one that is off, and "Remove".
+// A record of a type that the route refuses gets no menu.
 export function recordMenu(line: RecordLine, apex: string): RecordMenuItem[] {
   const { type } = splitRecord(line.record, apex)
   if (type === "" || FIXED_TYPES.has(type.toUpperCase())) return []
   // An edit of a record that is off would turn it on, so it has no "Edit".
-  return line.off ? ["turnOn", "remove"] : ["edit", "turnOff", "remove"]
+  // "Edit comment" changes its comment alone (ADR-074 point 6).
+  return line.off ? ["turnOn", "comment", "remove"] : ["edit", "turnOff", "remove"]
 }
 
 // What the menu of a row offers: "Remove zone" where canChangeZone holds, the

@@ -71,7 +71,7 @@ const INFO_USES: Readonly<Record<string, Readonly<Record<string, number>>>> = {
   "features/zones/records-table.tsx": { "zones.ttlInfo": 2 },
   "features/zones/new-records.tsx": { "zones.ttlInfo": 3 },
   "features/zones/records-review.tsx": { "zones.ttlInfo": 3 },
-  "features/zones/record-dialog.tsx": { "zones.ttlInfo": 1 },
+  "features/zones/record-dialog.tsx": { "zones.ttlInfo": 2 },
 }
 
 test("the descriptions of TTL are only the info of a tip", () => {

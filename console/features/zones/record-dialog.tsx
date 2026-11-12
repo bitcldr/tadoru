@@ -21,6 +21,7 @@ import {
 import type { RecordLine } from "@/lib/api/zones"
 import { sameValue } from "@/lib/drafts/values"
 import { nextShown, type Shown } from "@/lib/form-close"
+import { splitRecord } from "@/lib/record-line"
 import { textOf } from "@/lib/phrase"
 import {
   type Entry,
@@ -68,8 +69,11 @@ const NAME_HELP: Readonly<Record<string, string>> = {
 // `notes` are the comment and the expiry time that it opens with (noteFields).
 // `leaves` is a row that leaves with a replace of its set: it takes no
 // comment.
+// `comment` is "Edit comment" of a row that is off: its notes alone.
 export type RecordDialogMode =
-  { kind: "add" } | { kind: "edit"; line: RecordLine; fields: RecordFields; notes: NoteFields; leaves: boolean }
+  | { kind: "add" }
+  | { kind: "edit"; line: RecordLine; fields: RecordFields; notes: NoteFields; leaves: boolean }
+  | { kind: "comment"; line: RecordLine; notes: NoteFields }
 
 type RecordDialogProps = {
   mode: RecordDialogMode | null
@@ -81,6 +85,8 @@ type RecordDialogProps = {
   // The Edit dialog of a row: its new data, the TTL of its set, and its
   // comment and expiry time, or null where the dialog shows none.
   onRowEdit: (row: RecordLine, data: string, ttl: string, notes: NoteFields | null) => void
+  // "Edit comment" of a row: its notes alone, never its data or its TTL.
+  onRowNotes: (row: RecordLine, notes: NoteFields) => void
   // The TTL that the TTL `ttl` of the dialog must have for the set of a name
   // and a type, or undefined where any TTL goes (ttlCheck). `row` is the line
   // of the Edit dialog, and null in "Add record".
@@ -101,16 +107,87 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const [shown, setShown] = useState<Shown<RecordDialogMode>>(() => nextShown(null, mode))
   const next = nextShown(shown, mode)
   if (next !== shown) setShown(next)
-  const editing = shown?.item.kind === "edit"
+  const kind = shown?.item.kind
+  const title =
+    kind === "comment" ? "zones.notes.editTitle" : kind === "edit" ? "zones.form.editTitle" : "zones.form.addTitle"
   return (
     <FormDrawer
       open={mode !== null}
-      title={editing ? t("zones.form.editTitle") : t("zones.form.addTitle")}
-      description={editing ? t("zones.form.fixed") : undefined}
+      title={t(title)}
+      description={kind === "edit" ? t("zones.form.fixed") : undefined}
       onClose={rest.onClose}
     >
-      {shown === null ? null : <DialogForm key={shown.opens} mode={shown.item} open={mode !== null} {...rest} />}
+      {shown === null ? null : shown.item.kind === "comment" ? (
+        <CommentForm
+          key={shown.opens}
+          mode={shown.item}
+          open={mode !== null}
+          apex={rest.apex}
+          onClose={rest.onClose}
+          onRowNotes={rest.onRowNotes}
+        />
+      ) : (
+        <DialogForm key={shown.opens} mode={shown.item} open={mode !== null} {...rest} />
+      )}
     </FormDrawer>
+  )
+}
+
+// "Edit comment" of a row that is off: the record as text that the user
+// cannot change, and its notes alone (ADR-074 point 6). "Add to changes" puts
+// the change of its notes in the draft.
+function CommentForm({
+  mode,
+  open,
+  apex,
+  onClose,
+  onRowNotes,
+}: {
+  mode: Extract<RecordDialogMode, { kind: "comment" }>
+  open: boolean
+  apex: string
+  onClose: () => void
+  onRowNotes: RecordDialogProps["onRowNotes"]
+}) {
+  const { t } = useTranslation()
+  const read = notesOfLine(mode.line)
+  const [notes, setNotes] = useState<NoteFields>(mode.notes)
+  const [errors, setErrors] = useState<NoteErrors>({})
+  const [openedAt] = useState(() => Math.floor(Date.now() / 1000))
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!open) return
+    const found = noteErrors(read, notes, false, Math.floor(Date.now() / 1000))
+    if (Object.values(found).some(Boolean)) {
+      setErrors(found)
+      document.querySelector<HTMLElement>('[data-record-field="comment"]')?.focus()
+      return
+    }
+    onRowNotes(mode.line, notes)
+    onClose()
+  }
+  return (
+    <form onSubmit={onSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
+      <FormDrawerBody>
+        <LabeledRecord record={splitRecord(mode.line.record, apex)} ttlInfo={t("zones.ttlInfo")} />
+        <NotesFields
+          read={read}
+          fields={notes}
+          onChange={(next) => {
+            setNotes(next)
+            setErrors({})
+          }}
+          errors={errors}
+          full={false}
+          now={openedAt}
+          commentOnly
+        />
+      </FormDrawerBody>
+      <FormDrawerFooter edited={!sameValue(mode.notes, notes)}>
+        <FormDrawerCancel />
+        <Button type="submit">{t("zones.form.addToChanges")}</Button>
+      </FormDrawerFooter>
+    </form>
   )
 }
 
@@ -124,7 +201,7 @@ function DialogForm({
   ttlOf,
   replaces,
 }: Omit<RecordDialogProps, "mode"> & {
-  mode: RecordDialogMode
+  mode: Exclude<RecordDialogMode, { kind: "comment" }>
   // False while the drawer slides out: the form then adds nothing.
   open: boolean
 }) {

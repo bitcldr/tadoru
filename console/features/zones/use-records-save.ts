@@ -15,6 +15,7 @@ import {
   withDraft,
   withRead,
   withRowEdit,
+  withRowNotesEdit,
   initialRecords,
   type RecordsEffect,
   startSave,
@@ -98,6 +99,8 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     // The Edit dialog of a row, with the off state of the latest read.
     rowEdit: (row: RecordLine, data: string, ttl: string, notes: NoteFields | null) =>
       setState((current) => withRowEdit(current, row, data, ttl, notes)),
+    // "Edit comment" of a row: its notes alone.
+    rowNotes: (row: RecordLine, notes: NoteFields) => setState((current) => withRowNotesEdit(current, row, notes)),
     block: saveBlock(state.draft, etag, state.read),
     emptySets: emptySets(state.draft, state.read),
     saving,

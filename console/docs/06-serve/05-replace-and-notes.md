@@ -318,8 +318,12 @@ export type RecordEdit =
   the blanks at both ends of a comment before it checks and sends it.
 - An off row gets "Edit comment" in its menu, after "Turn on" (decision 533, Q4). It opens the
   drawer "Edit the comment of a record", with Name, Type, TTL and Data as text that the user cannot
-  change, and Comment alone. From task 7, a zone with `record_expiry` names the item "Edit comment
-  and expiry time". Its drawer, "Edit the comment and expiry time of a record", shows both.
+  change, and Comment alone. `withRowNotes` puts the change in the draft: the notes alone, on the
+  change that the draft holds for the row, and never a change of its data or of the TTL of its set.
+  So a row that another change turned on since keeps its TTL. "Edit" of a row that another change
+  turned off stays a no-op, as before. From task 7, a zone with `record_expiry` names the item
+  "Edit comment and expiry time". Its drawer, "Edit the comment and expiry time of a record", shows
+  both.
 - `noteErrors(read, fields, full, now)` of `features/zones/notes.ts` checks before "Add to
   changes", by the rules of the server. It judges a new value, and each value that an add or an
   edit of data carries (`full`):
@@ -357,12 +361,15 @@ export type RecordEdit =
   record waits to leave. The word is the state, so the color is not alone.
 - A record that is off shows them in `muted-foreground`, as the rest of its text.
 - On a phone, they stack under the data, with their labels.
-- `notesOf(line)` of `features/zones/notes.ts` gives the labeled values of a row, as `Phrase`s, so
-  the table, "New records" and the review use one source.
-- A row whose only change is the edit `notes` shows "Changed" at its end. Its old comment is
-  struck through, with the new comment under it, as an edit of data shows. A new expiry time shows
-  the same way. A cleared value shows struck through, with "No comment" or "No expiry time" under
-  it.
+- `noteLines(read, edit, readAt)` of `features/zones/notes.ts` gives the labeled values of a row:
+  the values of the read, and the change of the draft over them, so the table and "New records"
+  use one source. `RowNotes` of `features/zones/row-notes.tsx` draws them.
+- A row whose change carries notes shows them over the read: the old comment struck through, with
+  the new comment under it, as an edit of data shows. A new expiry time shows the same way. A
+  cleared value shows struck through, with "No comment" or "No expiry time" under it. A change of
+  the notes alone has the word "Changed" at the end of its row. A row whose notes leave with it, by
+  a removal, a replace or new data that another served record has, shows its notes struck through
+  and nothing new.
 - A row of "New records" shows the comment and the expiry time of its add under the record.
 - Where the draft holds changes of comments and expiry times alone, the help of the review is
   `zones.edit.reviewHelpNotes` in place of `zones.edit.reviewHelp`, because the serial stays
@@ -492,8 +499,8 @@ together, and before task 6, so the console carries a comment before it shows on
       `zones.edit.savedSameSerial`, with the words test. Fix the line count of an edit in `01-zones.md` and `zones.edit.tooMany`. Update
       `manual/zones.md`, and take out its sentence that an edit drops the comment. Check in
       Chrome, with screenshots in both themes and at 360 px. About 400 lines.
-- [ ] 6. Show the comment and the expiry time on the page (needs server 11.01 task 15). Write
-      `notesOf`. Add the lines in the records table, "Past its expiry time" and the tip in UTC.
+- [x] 6. Show the comment and the expiry time on the page (needs server 11.01 task 15). Write
+      `noteLines`. Add the lines in the records table, "Past its expiry time" and the tip in UTC.
       Add the marks of the edit `notes`, the values in "New records", and "Edit comment" of an off
       row, with the words test. Update `manual/zones.md` ("The records"). Check in Chrome, with
       screenshots. About 400 lines.
@@ -533,7 +540,7 @@ together, and before task 6, so the console carries a comment before it shows on
   - An untouched time of `00:00:30` sends no `expires_at`. Neither does an untouched time in the
     hour that a clock change repeats.
   - `noteErrors` of a comment of 1,024 octets of UTF-8, of a time one minute ago, and of the year 10000.
-  - `notesOf` of a record with both values, with one, and with none. Also of a time in the past.
+  - `noteLines` of a record with both values, with one, and with none. Also of a time in the past.
 - `tests/features/zones/records-outcome.test.ts`:
   - A replace and a note `in_effect` count toward "was in effect already".
   - A save where only notes acted gives `zones.edit.savedSameSerial`. A save where a note and an

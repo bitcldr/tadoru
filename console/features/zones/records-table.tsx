@@ -21,8 +21,10 @@ import {
   pagerShows,
   placePhrase,
 } from "@/features/zones/record-pages"
-import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
+import { editedData, editOnto, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
 import { rowMark } from "@/features/zones/row-marks"
+import { noteLines, notesOfLine } from "@/features/zones/notes"
+import { RowNotes } from "@/features/zones/row-notes"
 import type { RecordMenuItem } from "@/features/zones/view"
 import { splitRecord } from "@/lib/record-line"
 
@@ -67,8 +69,12 @@ export function RecordsTable({
   size,
   onSize,
   editing,
+  readAt,
 }: {
   records: readonly RecordLine[]
+  // The time of the read, in seconds since 1970, for an expiry time that has
+  // passed.
+  readAt: number
   apex: string
   // The server holds more records than the page loaded.
   more: boolean
@@ -103,7 +109,7 @@ export function RecordsTable({
   }
   return (
     <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
-      <Rows ref={table} lines={lines} apex={apex} phone={phone} editing={editing} />
+      <Rows ref={table} lines={lines} apex={apex} phone={phone} editing={editing} readAt={readAt} records={records} />
       {pagerShows(records.length, more) ? (
         <nav
           aria-label={t("zones.pages.label")}
@@ -184,12 +190,17 @@ function Rows({
   apex,
   phone,
   editing,
+  readAt,
+  records,
 }: {
   ref: React.Ref<HTMLDivElement>
   lines: Line[]
+  // Every loaded line, for new data that another record of the zone has.
+  records: readonly RecordLine[]
   apex: string
   phone: boolean
   editing?: RecordsEditing
+  readAt: number
 }) {
   const { t } = useTranslation()
   return (
@@ -256,6 +267,9 @@ function Rows({
                   className={next.data ? "text-muted-foreground line-through" : struck}
                 />
                 {next.data ? <DataValue type={line.type} apex={apex} data={next.data} /> : null}
+                <RowNotes
+                  lines={noteLines(notesOfLine(line.source), edit, readAt, removed || editOnto(edit, records))}
+                />
               </div>
             )
             const ttl = (

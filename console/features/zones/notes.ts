@@ -160,6 +160,55 @@ export function commentError(comment: string): Phrase | null {
   return null
 }
 
+// One labeled value under the data of a record: its expiry time, then its
+// comment. `old` is the value of the read that a change of the draft
+// replaces, struck through above the new one. It is absent where the read
+// has none, or where nothing changes.
+// A new value of null is a clear, which shows "No comment" or "No expiry
+// time". `past` marks a time at or before the time of the read.
+export type NoteLine =
+  | { kind: "expiry"; at: number | null; old?: number; past: boolean; struck?: boolean }
+  | { kind: "comment"; text: string | null; old?: string; struck?: boolean }
+
+// The labeled values under the data of a row, from the read and the change
+// that the draft holds for it (docs/06-serve/05-replace-and-notes.md, "The
+// comment and the expiry time on the page"). A value that the change keeps
+// shows once. A record with neither shows no line. `readAt` is the time of
+// the read, in seconds since 1970. `gone` is a row whose notes leave with it:
+// a removal, a replace, or new data that another served record has, which
+// keeps its own notes. Its values of the read show struck through, and
+// nothing new (reviews RN6-A-004 and RN6-A-005).
+export function noteLines(read: Notes, edit: RecordEdit | undefined, readAt: number, gone = false): NoteLine[] {
+  if (gone) {
+    const lines: NoteLine[] = []
+    if (read.expiresAt !== null) lines.push({ kind: "expiry", at: read.expiresAt, past: false, struck: true })
+    if (read.comment !== null) lines.push({ kind: "comment", text: read.comment, struck: true })
+    return lines
+  }
+  const notes = edit === undefined || edit.kind === "remove" ? undefined : edit.notes
+  const now = edit === undefined || edit.kind === "remove" ? read : notesAfter(read, notes, edit.kind === "edit")
+  const lines: NoteLine[] = []
+  if (now.expiresAt !== read.expiresAt) {
+    const at = now.expiresAt
+    const past = at !== null && at <= readAt
+    lines.push(
+      read.expiresAt === null ? { kind: "expiry", at, past } : { kind: "expiry", at, old: read.expiresAt, past },
+    )
+  } else if (read.expiresAt !== null) {
+    lines.push({ kind: "expiry", at: read.expiresAt, past: read.expiresAt <= readAt })
+  }
+  if (now.comment !== read.comment) {
+    const text = now.comment
+    lines.push(read.comment === null ? { kind: "comment", text } : { kind: "comment", text, old: read.comment })
+  } else if (read.comment !== null) lines.push({ kind: "comment", text: read.comment })
+  return lines
+}
+
+// The UTC form of a time, to the second, as the zone file writes it.
+export function utcText(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+}
+
 // True where the record dialog takes a comment and an expiry time. A row that
 // leaves with a replace of its set takes them only with new data: the add of
 // the new data keeps the new record, so its notes go with it, and each value

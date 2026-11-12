@@ -461,6 +461,12 @@ The table has one row for each record, in the order of the zone:
   A name in the data shows in full, without its final dot. Other types, and data that does not
   fit its type, show as the server wrote it.
 
+  Under the data, a record with an expiry time shows "Expiry time", in the time of your computer,
+  such as `2026-12-01 00:00`. Tap, click or press Enter on the time to see it in UTC, as the zone
+  file writes it, such as `2026-12-01T00:00:00Z`. A time that has come shows "Past its expiry
+  time" after it: the record is still in the zone. A record with a comment shows "Comment" and its
+  words, such as `the NAS in the hall`. A record with neither shows nothing more.
+
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
 no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
 The type, the TTL and the data each have a label. The page does not scroll sideways. The label
@@ -711,10 +717,16 @@ actions for www A". The menu has these items:
 
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
+- "Edit comment", for a record that is off, opens the panel "Edit the comment of a record". It
+  shows the record, which you cannot change there, and "Comment". A record that is off keeps its
+  comment, such as `before the move`.
 - "Remove" deletes the record.
 
 A record that you changed shows a word at the end of its row: "Removed", "Changed", "Turning off"
 or "Turning on". An edited record shows its old value struck through, with the new value under it.
+A new comment or a cleared expiry time shows the same way, under the data: the old value struck
+through, then the new one, or "No comment" and "No expiry time" for a clear. A new record shows
+its comment under it in "New records".
 Click "Undo" to drop one change. Do other pages of the table hold records that you changed, or
 records that a replace removes? Then a line under the table says "Changes on pages", with the
 number of each such page. Click a number to

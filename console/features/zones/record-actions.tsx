@@ -25,6 +25,7 @@ const ITEMS: Record<RecordMenuItem, string> = {
   edit: "zones.edit.edit",
   turnOff: "zones.turnOff",
   turnOn: "zones.turnOn",
+  comment: "zones.notes.editComment",
   remove: "zones.edit.remove",
 }
 

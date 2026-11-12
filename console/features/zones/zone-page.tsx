@@ -166,6 +166,9 @@ function ZoneBody({ id }: { id: string }) {
         replaced,
         changed: changedLines(draft, save.read),
         onAction: (line: RecordLine, item: RecordMenuItem) => {
+          if (item === "comment") {
+            return setDialog({ kind: "comment", line, notes: noteFields(notesOfLine(line), edits.get(line.record)) })
+          }
           if (item !== "edit") return setDraft((current) => withEdit(current, { kind: item, line: line.record }))
           const fields = editFields(line.record, apex, edits.get(line.record), draftTtlOfLine(draft, line.record))
           const notes = noteFields(notesOfLine(line), edits.get(line.record))
@@ -343,6 +346,7 @@ function ZoneBody({ id }: { id: string }) {
           onClose={() => setDialog(null)}
           onChange={setDraft}
           onRowEdit={save.rowEdit}
+          onRowNotes={save.rowNotes}
           ttlOf={(name, type, row, ttl) => ttlCheck(draft, absoluteName(name, apex), type, row, ttl)}
           replaces={(name, type) => replacesSet(draft, absoluteName(name, apex), type)}
         />
@@ -430,7 +434,7 @@ function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNot
   const client = useQueryClient()
   // The records page by page. A failed page keeps the lines that are loaded,
   // and offers the same page again.
-  const { data, error: problem, isFetching: loading, fetchNextPage } = useInfiniteQuery(recordsQuery(id))
+  const { data, error: problem, isFetching: loading, fetchNextPage, dataUpdatedAt } = useInfiniteQuery(recordsQuery(id))
   const { records, more: next, pageSize, etag } = useMemo(() => recordsView(data), [data])
   const restart = () => void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
   // The line about a move goes when the next page loads, and a 409 brings it.
@@ -446,7 +450,15 @@ function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNot
   return (
     <>
       {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable records={records} apex={apex} more={next} size={size} onSize={onSize} editing={editing} />
+      <RecordsTable
+        records={records}
+        apex={apex}
+        more={next}
+        size={size}
+        onSize={onSize}
+        editing={editing}
+        readAt={Math.floor(dataUpdatedAt / 1000)}
+      />
       <StaleProblem problem={problem} />
       {next ? (
         <div>
