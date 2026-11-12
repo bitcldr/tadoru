@@ -942,8 +942,10 @@ The archive carries the generations and no journal (`manual/backup.md`). So:
   and a start (decision 538). After it, the next sweep removes each record past its time. A record
   whose time fell inside the outage of a stopped server waits for the quiet hour or the resume, as
   "The zone clock" says.
-- A restore onto another state root has no `aging.clock`. A zone with `record_expiry` then holds the
-  clock until the resume, by the rule of failing closed.
+- A restore keeps the `aging.clock` of the state root that it writes, and the archive carries none.
+  So only a root with no such file, such as a new machine, starts with no clock file, and a zone
+  with `record_expiry` then holds the clock until the resume, by the rule of failing closed
+  (review T25A-A-005).
 
 `manual/backup.md` says each of these.
 
@@ -1735,28 +1737,34 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             `manual/backup.md` name the steps, in their order. Test: a restore onto a new root, the reason, the
             checkpoint refused, the sweep passing over the zone, then the remake, the statement, a
             start and the resume of the clock, and the sweep removes the record.
+      - [x] 25a. The tests in process, in `tadoru/src/cli/tests/restore_notes.rs`: a backup before and
+            after a checkpoint of a note, a restore onto another state root that holds the clock
+            until the resume, the listed zone of the fix above, and a check that `manual/backup.md`
+            says each point. `manual/backup.md` gains "Notes, expiry times and the way back".
+      - [ ] 25b. The release tests, `#[ignore]`, in `tadoru/tests/downgrade.rs`, which take the
+            older binaries from `TADORU_OLD_BINARY` and `TADORU_OLD_BINARY_BEFORE_T24`: the way back
+            through a start, a build before schema 24 that refuses the root at the open, and the
+            build of schema 24 before task 24 below (decision 537). Its paragraph of the manual
+            comes with it, after task 24 lands.
       - a backup before and after a checkpoint of a note, and what the restore holds
       - a restore onto another state root, which holds the clock until the resume
-      - a listed zone with a record past its time, which stays, and goes after the checkpoint
+      - a listed zone with a record past its time, which stays, and goes after the way out of its
+        reason: a checkpoint for a zone with its journal, and a remake for a zone with none
       - the way back, through a start of the server (review ZE-C-003). The older build makes an
         archive, and this build upgrades a copy of its root. The older binary then restores the
         archive into a fresh state root, and the older server starts on it. The upgraded root
         stays apart and unchanged. The test is `#[ignore]`, and takes the older binary from
         `TADORU_OLD_BINARY`, so it runs at the check of a release.
-      - a build of migration 23 before task 14 over a root that this build wrote (review
-        RL14-P-002). Such a build opens the store, because the schema is the same, but it cannot
-        decode the outcome octets 10 to 13 of `replace` and `notes`. A repeat of a key of such a row
-        is `500 row-unread`. So is a repeat of a key whose refused row names the list `replace` or
-        `notes`, because such a build knows five labels of a list (review RL14-A-003). The scan of
-        the placed rows passes over a refused row, so it stops no start. A pending or applied row
-        of such a change is read by the scan of the placed rows at every start, whatever its
-        window, so the recovery stops every zone. The way back is the one of "A downgrade": a
-        fresh state root, never the upgraded one. The manual says so, and the test of the release
-        starts such a build on a copy of an upgraded root, with one row of each kind, a refused
-        row at a note among them, and asserts each effect. This task changes no rule of the
+      - a build before schema 24, such as a build of schema 23 before task 14, over a root that
+        this build wrote (reviews RL14-P-002, T25A-A-001). This build writes schema 24 of
+        `control.sqlite` (task 20), and such a build refuses the store at the open and names both
+        versions, so it never reads a row of `replace`, `notes` or a merge. The way back is the one
+        of "A downgrade": a fresh state root, never the upgraded one. The test of the release
+        asserts the refusal on a copy of an upgraded root. This task changes no rule of the
         recovery.
-      - a build of migration 23 before task 24 over a root that this build wrote (review
-        ZI24-A-008). Such a build reads a row of kind `import` as a change. A pending, applied or
+      - a build of schema 24 before task 24, of tasks 20 to 23, over a root that this build wrote
+        (reviews ZI24-A-008, T25A-A-001). A build of schema 23 refuses the root at the open, as the
+        line above says, so only such a build opens it. It reads a row of kind `import` as a change. A pending, applied or
         unchanged merge has no outcomes, so it does not read: a repeat of its key is
         `500 row-unread`, and the scan of the placed rows stops every zone at a start for a
         pending or applied one. A refused merge names the list `file`, so a repeat of its key is
