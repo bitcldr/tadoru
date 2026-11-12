@@ -37,6 +37,7 @@ fn request(octet: u8, shared: bool) -> RecordRequest<'static> {
         user: "operator",
         summary: "zone records: 1 line",
         counts_shared_quotas: shared,
+        kind: crate::RecordKind::Change,
     }
 }
 

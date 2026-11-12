@@ -8,9 +8,9 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
 use super::audit::{JournalBases, audit_room, current_era, pinned_count};
 use super::kinds::{
-    AnswerBody, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordOutcomes,
-    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, answers_at, is_caller,
-    is_precondition,
+    AnswerBody, LinePlace, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey,
+    RecordKind, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
+    RecordsVersion, answers_at, is_caller, is_precondition,
 };
 use super::stored::stored_between;
 use crate::error::StoreError;
@@ -36,6 +36,8 @@ pub struct RecordRequest<'a> {
     /// quotas alone (ADR-095 Decision 10). The row keeps it, whatever the role becomes.
     pub counts_shared_quotas: bool,
     pub summary: &'a str,
+    /// The route the row comes from, which the row keeps whatever its result.
+    pub kind: RecordKind,
 }
 
 /// What a start writes a row with: pending before its append, or a result that writes no
@@ -69,7 +71,16 @@ impl RecordStart {
     /// row does not keep it: a pending change in which no line acts, or an unchanged one in which
     /// a line acts.
     pub(super) fn split(self, now: i64) -> Result<(RecordResult, Option<String>), &'static str> {
-        let acts = |outcomes: &RecordOutcomes| outcomes.lines().iter().any(|line| line.acted);
+        // A change acts where a line acts. A merge is pending where the engine applied it, which
+        // its counts do not show: a note alone acts with nothing added (the plan of task 24,
+        // ZI2-P-005). An unchanged merge adds and removes nothing.
+        let acts = |outcomes: &RecordOutcomes| match outcomes.counts() {
+            None => outcomes.lines().iter().any(|line| line.acted),
+            Some(counts) => counts.added > 0 || counts.removed > 0,
+        };
+        let pending_acts = |outcomes: &RecordOutcomes| {
+            outcomes.counts().is_some() || outcomes.lines().iter().any(|line| line.acted)
+        };
         let settled = |body, settled| RecordResult::Settled {
             at: now,
             body,
@@ -77,7 +88,7 @@ impl RecordStart {
         };
         Ok(match self {
             Self::Pending { place, outcomes } => {
-                if !acts(&outcomes) {
+                if !pending_acts(&outcomes) {
                     return Err("pending change in which no line acts");
                 }
                 (RecordResult::Pending { place, outcomes }, None)
@@ -392,6 +403,16 @@ impl ControlStore {
             return Ok(bound.into());
         }
         let columns = Columns::of(&result)?;
+        // The effect of the row is of the route of its request, and a line of a file is a line of
+        // a merge, as the checks of migration 23 ask.
+        if columns.kind.is_some_and(|kind| kind != request.kind)
+            || (columns.list == Some("file"))
+                != (request.kind == RecordKind::Import && columns.list.is_some())
+        {
+            return Err(kept_not(
+                "an effect or a line of another route than its request",
+            ));
+        }
         let state = match (&result, &problem) {
             (RecordResult::Pending { .. }, _) => CommandState::Received,
             (RecordResult::Settled { .. }, None) => CommandState::Activated,
@@ -428,9 +449,10 @@ impl ControlStore {
                 "INSERT INTO record_changes
                    (key_id, command, caller, fingerprint, precondition, revision, result,
                     settled_at, journal, sequence, outcomes, serial, version, rule, list, line,
-                    excerpt, status, body, counts_shared_quotas, era)
+                    excerpt, status, body, counts_shared_quotas, era, kind, added, removed,
+                    in_effect, skipped)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                         ?16, ?17, ?18, ?19, ?20, ?21)",
+                         ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 params![
                     key.as_slice(),
                     id.as_str(),
@@ -453,6 +475,11 @@ impl ControlStore {
                     columns.body,
                     request.counts_shared_quotas,
                     era,
+                    request.kind.label(),
+                    columns.added,
+                    columns.removed,
+                    columns.in_effect,
+                    columns.skipped,
                 ],
             )
             .map_err(failed)?;
@@ -725,10 +752,16 @@ pub(super) struct Columns {
     pub(super) version: Option<Vec<u8>>,
     pub(super) rule: Option<String>,
     pub(super) list: Option<&'static str>,
-    pub(super) line: Option<u16>,
+    pub(super) line: Option<u32>,
     pub(super) excerpt: Option<String>,
     pub(super) status: Option<u16>,
     pub(super) body: Option<Vec<u8>>,
+    /// The kind that the effect names, where the result has one.
+    pub(super) kind: Option<RecordKind>,
+    pub(super) added: Option<u32>,
+    pub(super) removed: Option<u32>,
+    pub(super) in_effect: Option<u32>,
+    pub(super) skipped: Option<u32>,
 }
 
 impl Columns {
@@ -741,8 +774,15 @@ impl Columns {
             Ok(())
         };
         let count = |columns: &mut Columns, outcomes: &RecordOutcomes| {
-            columns.outcomes = Some(outcomes.octets());
+            columns.outcomes = outcomes.octets();
             columns.serial = Some(outcomes.serial());
+            columns.kind = Some(outcomes.kind());
+            if let Some(counts) = outcomes.counts() {
+                columns.added = Some(counts.added);
+                columns.removed = Some(counts.removed);
+                columns.in_effect = Some(counts.in_effect);
+                columns.skipped = Some(counts.skipped);
+            }
         };
         let (at, body, settled) = match result {
             RecordResult::Pending {
@@ -779,8 +819,12 @@ impl Columns {
             RecordSettled::Refused { refusal, .. } => {
                 columns.rule = Some(refusal.rule().to_string());
                 if let Some(line) = refusal.line() {
-                    columns.list = Some(line.list().label());
-                    columns.line = Some(line.index());
+                    (columns.list, columns.line) = match line.place() {
+                        LinePlace::List { list, index } => {
+                            (Some(list.label()), Some(u32::from(index)))
+                        }
+                        LinePlace::File { line } => (Some("file"), Some(line)),
+                    };
                     columns.excerpt = Some(line.excerpt().as_str().to_string());
                 }
                 "refused"
@@ -841,6 +885,7 @@ mod tests {
             user: "operator",
             summary: "zone records example-test: 1 add",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         }
     }
 

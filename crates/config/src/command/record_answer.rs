@@ -89,7 +89,8 @@ fn string(text: &str) -> String {
 
 /// The body of a stored problem (`404`, `409`, `422` and `500`):
 /// `{"type","title","status","detail","rule","command"}`, and `"list"`, `"index"` and `"excerpt"`
-/// where one line caused it. `None` for a rule with no title. The line is the one that the row
+/// where one line of a list caused it, or `"list":"file"`, `"line"` and `"excerpt"` where one line
+/// of an imported file did. `None` for a rule with no title. The line is the one that the row
 /// keeps, so the body and the row quote one excerpt, cut to 200 octets.
 pub fn problem_body(
     rule: &str,
@@ -108,10 +109,14 @@ pub fn problem_body(
         string(command.as_str()),
     );
     if let Some(line) = line {
+        let place = match line.place() {
+            state::LinePlace::List { list, index } => {
+                format!(",\"list\":{},\"index\":{index}", string(list.label()))
+            }
+            state::LinePlace::File { line } => format!(",\"list\":\"file\",\"line\":{line}"),
+        };
         out.push_str(&format!(
-            ",\"list\":{},\"index\":{},\"excerpt\":{}",
-            string(line.list().label()),
-            line.index(),
+            "{place},\"excerpt\":{}",
             string(line.excerpt().as_str())
         ));
     }

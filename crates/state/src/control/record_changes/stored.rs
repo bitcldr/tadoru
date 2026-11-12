@@ -10,9 +10,9 @@ use tadoru_core::CommandId;
 
 use super::super::{ControlStore, JournalPlace, hex};
 use super::kinds::{
-    AnswerBody, Excerpt, ProblemStatus, RecordChange, RecordKey, RecordList, RecordOutcome,
-    RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion,
-    RefusedLine, answers_at, is_caller, is_precondition,
+    AnswerBody, Excerpt, ProblemStatus, RecordChange, RecordCounts, RecordKey, RecordKind,
+    RecordList, RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult,
+    RecordSettled, RecordsVersion, RefusedLine, answers_at, is_caller, is_precondition,
 };
 use crate::error::StoreError;
 
@@ -74,6 +74,7 @@ pub(super) const BOUNDED: &str = "coalesce(octet_length(r.command), 0) <= 73
     AND coalesce(octet_length(r.version), 0) <= 16
     AND coalesce(octet_length(r.rule), 0) <= 64
     AND coalesce(octet_length(r.list), 0) <= 8
+    AND coalesce(octet_length(r.kind), 0) <= 6
     AND coalesce(octet_length(r.excerpt), 0) <= 200
     AND coalesce(octet_length(r.body), 0) <= 16384";
 
@@ -267,10 +268,10 @@ pub(super) fn raw_record_change(
         .query_row(
             "SELECT command, caller, fingerprint, precondition, revision, result, settled_at,
                     journal, sequence, outcomes, serial, version, rule, list, line, excerpt,
-                    status, body
+                    status, body, kind, added, removed, in_effect, skipped
              FROM record_changes WHERE key_id = ?1",
             [id.as_slice()],
-            |row| Ok(Raw::of(row)),
+            |row| Ok(Raw::of(row, 18)),
         )
         .map_err(failed)?
         .map_err(broken)?;
@@ -295,12 +296,16 @@ pub(super) struct Raw {
     result: String,
     /// The columns past the request, in the order of [`shape_of`].
     rest: [Option<Value>; 12],
+    /// `kind`, then `added`, `removed`, `in_effect` and `skipped`.
+    kind: Option<Value>,
+    counts: [Option<Value>; 4],
 }
 
 impl Raw {
     /// The columns of the canonical read, at the indexes 0 to 17 of `row`, in the order of the
-    /// statement of [`raw_record_change`].
-    pub(super) fn of(row: &rusqlite::Row<'_>) -> Result<Self, &'static str> {
+    /// statement of [`raw_record_change`], and `kind` and the four counts at the five indexes from
+    /// `kind_at`.
+    pub(super) fn of(row: &rusqlite::Row<'_>, kind_at: usize) -> Result<Self, &'static str> {
         let value = |index: usize| -> Result<Option<Value>, &'static str> {
             Ok(
                 match row
@@ -340,6 +345,11 @@ impl Raw {
         for (slot, index) in rest.iter_mut().zip(6..) {
             *slot = value(index)?;
         }
+        let mut counts: [Option<Value>; 4] = Default::default();
+        for (slot, index) in counts.iter_mut().zip(kind_at + 1..) {
+            *slot = value(index)?;
+        }
+        let kind = value(kind_at)?;
         Ok(Self {
             command: text(0)?,
             caller: text(1)?,
@@ -348,13 +358,41 @@ impl Raw {
             revision,
             result: text(5)?,
             rest,
+            kind,
+            counts,
         })
     }
 
     /// The row of `key` that the columns give, or why they do not read.
     pub(super) fn read(self, key: &RecordKey) -> Result<RecordChange, &'static str> {
         let shape = shape_of(&self.result).ok_or("a result that this build does not know")?;
-        for (value, want) in self.rest.iter().zip(shape.bytes()) {
+        let kind = match &self.kind {
+            Some(Value::Text(text)) => {
+                RecordKind::from_label(text).ok_or("a kind that this build does not know")?
+            }
+            _ => return Err("a kind that is no text"),
+        };
+        // A merge keeps the four counts in place of the outcomes of its lines, where its result
+        // has an effect (migration 23).
+        let effect = matches!(self.result.as_str(), "pending" | "applied" | "unchanged");
+        let counted_row = kind == RecordKind::Import && effect;
+        for value in &self.counts {
+            match (value, counted_row) {
+                (Some(_), false) => return Err("a count that its row does not hold"),
+                (None, true) => return Err("a merge without its counts"),
+                _ => {}
+            }
+        }
+        let shape: Vec<u8> = shape
+            .bytes()
+            .enumerate()
+            .map(|(at, want)| match (at, kind) {
+                // `outcomes`
+                (3, RecordKind::Import) => b'n',
+                _ => want,
+            })
+            .collect();
+        for (value, want) in self.rest.iter().zip(shape) {
             match (value, want) {
                 (Some(_), b'n') => return Err("a column that its result does not hold"),
                 (None, b'y') => return Err("a result without a column that it needs"),
@@ -406,7 +444,31 @@ impl Raw {
                 .and_then(RecordPlace::new)
                 .ok_or("a broken place")
         };
+        let [added, removed, in_effect, skipped] = self.counts;
+        let count = |value: Option<Value>| -> Result<u32, &'static str> {
+            u32::try_from(integer(value)?).map_err(|_| "a count past its range")
+        };
+        let counts = match counted_row {
+            true => Some(RecordCounts {
+                added: count(added)?,
+                removed: count(removed)?,
+                in_effect: count(in_effect)?,
+                skipped: count(skipped)?,
+            }),
+            false => None,
+        };
+        // An unchanged merge adds and removes nothing (migration 23, review ZI24-002).
+        if self.result == "unchanged"
+            && counts.is_some_and(|counts| counts.added > 0 || counts.removed > 0)
+        {
+            return Err("an unchanged merge that adds or removes");
+        }
         let counted = |outcomes, serial| -> Result<RecordOutcomes, &'static str> {
+            if let Some(counts) = counts {
+                let serial =
+                    u32::try_from(integer(serial)?).map_err(|_| "a serial past its range")?;
+                return Ok(RecordOutcomes::counted(counts, serial));
+            }
             let lines = blob(outcomes)?
                 .into_iter()
                 .map(RecordOutcome::from_octet)
@@ -472,17 +534,33 @@ impl Raw {
                     let line = match (list, line, excerpt) {
                         (None, None, None) => None,
                         (Some(list), Some(index), Some(excerpt)) => {
-                            let list = RecordList::from_label(&text(Some(list))?)
-                                .ok_or("a list that this build does not know")?;
-                            let index = u16::try_from(integer(Some(index))?)
-                                .map_err(|_| "an index past its range")?;
+                            let list = text(Some(list))?;
+                            let index = integer(Some(index))?;
                             let raw = text(Some(excerpt))?;
                             let excerpt = Excerpt::new(&raw).filter(|cut| cut.as_str() == raw);
                             let excerpt = excerpt.ok_or("an excerpt that a row does not keep")?;
-                            Some(
-                                RefusedLine::new(list, index, excerpt)
-                                    .ok_or("an index past its range")?,
-                            )
+                            // A line of a file is a line of a merge, and a line of a list one of a
+                            // change (migration 23).
+                            let line = match (list.as_str(), kind) {
+                                ("file", RecordKind::Import) => RefusedLine::in_file(
+                                    u32::try_from(index).map_err(|_| "a line past its range")?,
+                                    excerpt,
+                                ),
+                                ("file", RecordKind::Change) => {
+                                    return Err("a line of a file in a change of records");
+                                }
+                                (_, RecordKind::Import) => {
+                                    return Err("a line of a list in a merge");
+                                }
+                                (list, RecordKind::Change) => {
+                                    let list = RecordList::from_label(list)
+                                        .ok_or("a list that this build does not know")?;
+                                    let index = u16::try_from(index)
+                                        .map_err(|_| "an index past its range")?;
+                                    RefusedLine::new(list, index, excerpt)
+                                }
+                            };
+                            Some(line.ok_or("an index past its range")?)
                         }
                         _ => return Err("a part of the line of a refusal and not the rest"),
                     };
@@ -512,6 +590,7 @@ impl Raw {
                 .ok()
                 .filter(|revision| *revision >= 1)
                 .ok_or("a revision below 1")?,
+            kind,
             result,
         })
     }
@@ -522,9 +601,9 @@ impl Raw {
 mod tests {
     use super::super::super::{ControlStore, JournalPlace};
     use super::super::kinds::{
-        AnswerBody, Excerpt, ProblemStatus, RECORD_CHANGE_WINDOW, RecordKey, RecordList,
-        RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
-        RecordsVersion, RefusedLine,
+        AnswerBody, Excerpt, ProblemStatus, RECORD_CHANGE_WINDOW, RecordCounts, RecordKey,
+        RecordKind, RecordList, RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal,
+        RecordResult, RecordSettled, RecordsVersion, RefusedLine,
     };
     use super::super::tests::{
         command_of, insert_command, key, row_sql, whole, without_the_prefix_rule,
@@ -535,6 +614,18 @@ mod tests {
     /// it in: a result past pending goes in pending, then settles with its witnesses in one
     /// transaction. `extra` are columns beside those that the result needs.
     fn written(store: &ControlStore, octet: u8, result: &str, extra: &[(&str, &str)]) {
+        written_of(store, "change", octet, result, extra);
+    }
+
+    /// [`written`] for a row of `kind`. A count of `extra` goes in with the row, because the
+    /// triggers keep the counts of a pending row, and `failed` and `unknown` clear them.
+    fn written_of(
+        store: &ControlStore,
+        kind: &str,
+        octet: u8,
+        result: &str,
+        extra: &[(&str, &str)],
+    ) {
         let id = command_of(key(octet));
         let (state, problem) = match result {
             "pending" | "applied" | "failed" | "unknown" => ("received", None),
@@ -548,14 +639,17 @@ mod tests {
             result
         };
         let journal = format!("{octet:02x}").repeat(16);
-        let mut columns = whole(start);
+        let mut columns = super::super::tests::whole_of(kind, start);
         if start == "pending" {
             columns.push(("journal", format!("x'{journal}'")));
         }
-        let late: Vec<(&str, String)> = extra
+        let counts = ["added", "removed", "in_effect", "skipped"];
+        type Columns<'a> = Vec<(&'a str, String)>;
+        let (early, late): (Columns<'_>, Columns<'_>) = extra
             .iter()
             .map(|(name, value)| (*name, value.to_string()))
-            .collect();
+            .partition(|(name, _)| counts.contains(name));
+        columns.extend(early);
         if start != "pending" {
             columns.extend(late.iter().cloned());
         }
@@ -582,7 +676,8 @@ mod tests {
             }
             "failed" | "unknown" => (
                 format!(
-                    "result = '{result}', outcomes = NULL, serial = NULL, status = 500, {answer}"
+                    "result = '{result}', outcomes = NULL, serial = NULL, added = NULL,
+                     removed = NULL, in_effect = NULL, skipped = NULL, status = 500, {answer}"
                 ),
                 "failed",
                 Some("the outcome is not known: a test"),
@@ -1260,6 +1355,252 @@ mod tests {
             );
             let repeat = store.stored_record_change(&record_key(1), 100);
             assert!(!matches!(repeat, Ok(Some(_))), "{label}: {repeat:?}");
+        }
+    }
+
+    /// A row of an import reads back with its kind at each result, the counts in place of the
+    /// outcomes where it has an effect, and the line of the file of a refusal; a row of a change
+    /// reads with the kind `change`. Break: the counts read for a change, or the kind dropped from
+    /// the row.
+    #[test]
+    fn an_import_reads_back_with_its_kind_its_counts_and_its_file_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let place = |octet: u8| {
+            RecordPlace::new(JournalPlace {
+                journal: [octet; 16],
+                sequence: 3,
+            })
+            .unwrap()
+        };
+        let counted = |added, removed| {
+            let counts = RecordCounts {
+                added,
+                removed,
+                in_effect: 2,
+                skipped: 4,
+            };
+            RecordOutcomes::counted(counts, 2026102001)
+        };
+        let settled = |settled| RecordResult::Settled {
+            at: 100,
+            body: AnswerBody::new(b"{}".to_vec()).unwrap(),
+            settled,
+        };
+        let version = RecordsVersion::new([5; 16]);
+        let moved: [(&str, &str); 4] = [
+            ("added", "3"),
+            ("removed", "1"),
+            ("in_effect", "2"),
+            ("skipped", "4"),
+        ];
+        let still: [(&str, &str); 2] = [("in_effect", "2"), ("skipped", "4")];
+        let five = format!("x'{}'", "05".repeat(16));
+        let line = RefusedLine::in_file(
+            4_294_967_295,
+            Excerpt::new("www.example.com. IN A 192.0.2.1").unwrap(),
+        );
+        type Case<'a> = (u8, &'a str, Vec<(&'a str, &'a str)>, RecordResult);
+        let cases: Vec<Case<'_>> = vec![
+            (
+                1,
+                "pending",
+                moved.to_vec(),
+                RecordResult::Pending {
+                    place: place(1),
+                    outcomes: counted(3, 1),
+                },
+            ),
+            (
+                2,
+                "applied",
+                [&moved[..], &[("version", five.as_str())]].concat(),
+                settled(RecordSettled::Applied {
+                    place: place(2),
+                    outcomes: counted(3, 1),
+                    version: Some(version),
+                }),
+            ),
+            (
+                3,
+                "unchanged",
+                still.to_vec(),
+                settled(RecordSettled::Unchanged {
+                    outcomes: counted(0, 0),
+                    version,
+                }),
+            ),
+            (4, "not_held", vec![], settled(RecordSettled::NotHeld)),
+            (
+                5,
+                "refused",
+                vec![
+                    ("list", "'file'"),
+                    ("line", "4294967295"),
+                    ("excerpt", "'www.example.com. IN A 192.0.2.1'"),
+                ],
+                settled(RecordSettled::Refused {
+                    refusal: RecordRefusal::new("lifetime-differs", line).unwrap(),
+                    status: ProblemStatus::new(422).unwrap(),
+                }),
+            ),
+            (
+                6,
+                "failed",
+                moved.to_vec(),
+                settled(RecordSettled::Failed {
+                    place: place(6),
+                    status: ProblemStatus::new(500).unwrap(),
+                }),
+            ),
+            (
+                7,
+                "unknown",
+                moved.to_vec(),
+                settled(RecordSettled::Unknown { place: place(7) }),
+            ),
+        ];
+        for (octet, result, extra, expected) in cases {
+            written_of(&store, "import", octet, result, &extra);
+            let row = store
+                .stored_record_change(&record_key(octet), 100)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.result(), &expected, "{result}");
+            assert_eq!(row.kind(), RecordKind::Import, "{result}");
+            // `failed` and `unknown` clear the counts and keep the kind.
+            let kept: (String, Option<i64>) = store
+                .lock_for_tests()
+                .query_row(
+                    "SELECT kind, added FROM record_changes WHERE key_id = ?1",
+                    [key(octet).as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            let added = match result {
+                "pending" | "applied" => Some(3),
+                "unchanged" => Some(0),
+                _ => None,
+            };
+            assert_eq!(kept, ("import".to_string(), added), "{result}");
+        }
+        written(&store, 8, "unchanged", &[]);
+        let row = store
+            .stored_record_change(&record_key(8), 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.kind(), RecordKind::Change);
+        let RecordResult::Settled {
+            settled: RecordSettled::Unchanged { outcomes, .. },
+            ..
+        } = row.result()
+        else {
+            panic!("{row:?}")
+        };
+        assert_eq!((outcomes.counts(), outcomes.lines().len()), (None, 2));
+    }
+
+    /// A row whose kind, counts or line break the pairing of migration 23, written past its
+    /// `CHECK`s, is unreadable inside its window: a kind that this build does not know, a count of
+    /// a change or of a refused import, an import with no counts or with outcomes, a count past
+    /// the range of a `u32`, an unchanged merge that adds or removes, and a line of the other route.
+    /// Break: any one rule of the pairing dropped from the read.
+    #[test]
+    fn a_row_that_breaks_the_pairing_of_its_kind_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        store
+            .lock_for_tests()
+            .execute_batch(
+                "PRAGMA ignore_check_constraints = ON;
+                 PRAGMA foreign_keys = OFF;
+                 DROP TRIGGER record_change_starts_unsettled;",
+            )
+            .unwrap();
+        // The kind, the result, the columns beside its shape, and the start of the problem.
+        // The table is STRICT, so a kind or a count of another type never goes in.
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+        let cases: [Case<'_>; 11] = [
+            (
+                "change",
+                "unchanged",
+                &[("kind", "'other'")],
+                "a kind that this build",
+            ),
+            (
+                "change",
+                "unchanged",
+                &[("kind", "'imports'")],
+                "a column past its bound",
+            ),
+            (
+                "change",
+                "unchanged",
+                &[("kind", "'change'"), ("added", "0")],
+                "a count that",
+            ),
+            ("import", "refused", &[("skipped", "0")], "a count that"),
+            (
+                "import",
+                "unchanged",
+                &[("removed", "NULL")],
+                "a merge without",
+            ),
+            (
+                "import",
+                "unchanged",
+                &[("added", "1")],
+                "an unchanged merge that adds",
+            ),
+            (
+                "import",
+                "unchanged",
+                &[("removed", "2")],
+                "an unchanged merge that adds",
+            ),
+            (
+                "import",
+                "unchanged",
+                &[("outcomes", "x'00'")],
+                "a column that its result",
+            ),
+            (
+                "import",
+                "unchanged",
+                &[("skipped", "4294967296")],
+                "a count past its range",
+            ),
+            (
+                "import",
+                "refused",
+                &[("list", "'add'"), ("line", "1"), ("excerpt", "'a'")],
+                "a line of a list in a merge",
+            ),
+            (
+                "change",
+                "refused",
+                &[("list", "'file'"), ("line", "1"), ("excerpt", "'a'")],
+                "a line of a file in a change",
+            ),
+        ];
+        for (index, (kind, result, extra, problem)) in cases.into_iter().enumerate() {
+            let octet = u8::try_from(index + 1).unwrap();
+            let (state, reason) = match result {
+                "refused" => ("failed", Some("a test")),
+                _ => ("activated", None),
+            };
+            insert_command(&store, &command_of(key(octet)), state, reason);
+            let mut columns = super::super::tests::whole_of(kind, result);
+            columns.extend(extra.iter().map(|(name, value)| (*name, value.to_string())));
+            let sql = row_sql(octet, result, &columns);
+            store.lock_for_tests().execute(&sql, []).unwrap();
+            let read = store.stored_record_change(&record_key(octet), 100);
+            let unreadable = matches!(
+                &read,
+                Err(StoreError::Unreadable { table: "record_changes", problem: found, .. })
+                    if found.starts_with(problem)
+            );
+            assert!(unreadable, "{kind} {result} {extra:?}: {read:?}");
         }
     }
 }

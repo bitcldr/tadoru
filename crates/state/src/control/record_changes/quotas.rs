@@ -48,6 +48,7 @@ fn request<'a>(octet: u8, caller: &'a str, zone: &'a str, shared: bool) -> Recor
         user: "operator",
         summary: "zone records: 1 line",
         counts_shared_quotas: shared,
+        kind: crate::RecordKind::Change,
     }
 }
 

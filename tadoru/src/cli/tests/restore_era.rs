@@ -35,6 +35,7 @@ fn request(octet: u8, fingerprint: u8) -> state::RecordRequest<'static> {
         user: "operator",
         summary: "zone records",
         counts_shared_quotas: true,
+        kind: state::RecordKind::Change,
     }
 }
 

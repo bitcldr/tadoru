@@ -183,6 +183,7 @@ mod tests {
             user: "operator",
             summary: "zone records example-test: 1 add",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         }
     }
 

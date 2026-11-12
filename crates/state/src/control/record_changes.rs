@@ -32,9 +32,10 @@ pub(super) use rebuild::{MIGRATION_23, give_back};
 pub use settle::{RecordSettlement, SettledRecordChange};
 
 pub use kinds::{
-    AnswerBody, Excerpt, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
-    RECORD_CHANGE_WINDOW, RecordChange, RecordKey, RecordList, RecordOutcome, RecordOutcomes,
-    RecordPlace, RecordRefusal, RecordResult, RecordSettled, RecordsVersion, RefusedLine,
+    AnswerBody, Excerpt, LinePlace, MAX_ANSWER, MAX_EXCERPT, MAX_RECORD_LINES, ProblemStatus,
+    RECORD_CHANGE_WINDOW, RecordChange, RecordCounts, RecordKey, RecordKind, RecordList,
+    RecordOutcome, RecordOutcomes, RecordPlace, RecordRefusal, RecordResult, RecordSettled,
+    RecordsVersion, RefusedLine,
 };
 
 /// Migration 9: the table and its `CHECK`s.
@@ -655,7 +656,7 @@ pub(super) mod tests {
     }
 
     /// The columns of the smallest row of `kind` and `result`.
-    fn whole_of(kind: &str, result: &str) -> Vec<(&'static str, String)> {
+    pub(super) fn whole_of(kind: &str, result: &str) -> Vec<(&'static str, String)> {
         let mut columns = shape(
             kind,
             result,

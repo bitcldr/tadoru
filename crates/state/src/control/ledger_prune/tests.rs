@@ -196,6 +196,7 @@ fn with_record_changes(store: &ControlStore) {
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         };
         let body = crate::AnswerBody::new(b"{}".to_vec()).unwrap();
         let start = |_: &tadoru_core::CommandId| match pending {

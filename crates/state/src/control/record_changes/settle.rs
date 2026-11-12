@@ -240,7 +240,11 @@ impl ControlStore {
                 "UPDATE record_changes
                  SET result = ?2, settled_at = ?3, version = ?4, status = ?5, body = ?6,
                      outcomes = CASE WHEN ?7 THEN outcomes END,
-                     serial = CASE WHEN ?7 THEN serial END
+                     serial = CASE WHEN ?7 THEN serial END,
+                     added = CASE WHEN ?7 THEN added END,
+                     removed = CASE WHEN ?7 THEN removed END,
+                     in_effect = CASE WHEN ?7 THEN in_effect END,
+                     skipped = CASE WHEN ?7 THEN skipped END
                  WHERE key_id = ?1",
                 params![
                     key.octets().as_slice(),
@@ -478,6 +482,7 @@ mod tests {
             user: "operator",
             summary: "zone records example-test: 1 add",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         }
     }
 
@@ -1519,5 +1524,195 @@ mod tests {
             );
             assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         }
+    }
+
+    /// An import starts, settles and lists as a change does, with its kind and its counts in place
+    /// of its outcomes: a pending import whose counts are all 0 (a note alone) is taken, `applied`
+    /// keeps the counts, `failed` clears them and keeps the kind, an unchanged import that adds a
+    /// record is refused, and a refusal keeps its line of the file. A start whose effect or line is
+    /// of the other route writes nothing. Break: the counts left out of the insert, or the check of
+    /// the route dropped.
+    #[test]
+    fn an_import_starts_settles_and_lists_with_its_counts() {
+        use crate::{LinePlace, RecordCounts, RecordKind};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let import = |octet| RecordRequest {
+            kind: RecordKind::Import,
+            ..request(octet)
+        };
+        let counts = |added, removed| RecordCounts {
+            added,
+            removed,
+            in_effect: 5,
+            skipped: 1,
+        };
+        let counted = |added, removed| RecordOutcomes::counted(counts(added, removed), 7);
+        let start = |request: &RecordRequest<'_>, start: RecordStart| {
+            store.start_record_change(request, &WIDE, &crate::JournalBases::new(4), 100, |_| start)
+        };
+        let columns = |octet: u8| -> (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
+            store
+                .lock_for_tests()
+                .query_row(
+                    "SELECT kind, added, removed, in_effect, skipped FROM record_changes
+                     WHERE key_id = ?1",
+                    [[octet; 16].as_slice()],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+
+        // Pending with nothing added or removed, then applied: the counts stay.
+        let pending = RecordStart::Pending {
+            place: place(1),
+            outcomes: counted(0, 0),
+        };
+        let Ok(RecordStarted::New(command)) = start(&import(1), pending) else {
+            panic!("a pending import is refused")
+        };
+        let key = import(1).key;
+        let row = store.stored_record_change(&key, 100).unwrap().unwrap();
+        assert_eq!(row.kind(), RecordKind::Import);
+        assert_eq!(
+            row.result(),
+            &RecordResult::Pending {
+                place: place(1),
+                outcomes: counted(0, 0),
+            }
+        );
+        let placed = store.placed_record_changes().unwrap();
+        let [Ok(placed)] = placed.as_slice() else {
+            panic!("{placed:?}")
+        };
+        assert_eq!((placed.change(), placed.command()), (&row, &command));
+        let how = store.settle_record_change(&key, &command, 200, |_| applied(None));
+        let Ok(SettledRecordChange::Now(row)) = how else {
+            panic!("{how:?}")
+        };
+        let RecordResult::Settled {
+            settled: RecordSettled::Applied { outcomes: kept, .. },
+            ..
+        } = row.result()
+        else {
+            panic!("{row:?}")
+        };
+        assert_eq!(kept, &counted(0, 0));
+        assert_eq!(
+            columns(1),
+            ("import".into(), Some(0), Some(0), Some(5), Some(1))
+        );
+
+        // Pending, then failed: the counts go and the kind stays.
+        let pending = RecordStart::Pending {
+            place: place(2),
+            outcomes: counted(3, 2),
+        };
+        let Ok(RecordStarted::New(command)) = start(&import(2), pending) else {
+            panic!("a pending import is refused")
+        };
+        assert_eq!(
+            columns(2),
+            ("import".into(), Some(3), Some(2), Some(5), Some(1))
+        );
+        let how = store.settle_record_change(&import(2).key, &command, 200, |_| failed("a test"));
+        assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
+        assert_eq!(columns(2), ("import".into(), None, None, None, None));
+        let row = store
+            .stored_record_change(&import(2).key, 200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.kind(), RecordKind::Import);
+
+        // Unchanged: nothing added or removed is taken, and anything else is not.
+        let unchanged = |added, removed| RecordStart::Unchanged {
+            outcomes: counted(added, removed),
+            version: RecordsVersion::new([5; 16]),
+            body: body("{}"),
+        };
+        assert!(matches!(
+            start(&import(3), unchanged(0, 0)),
+            Ok(RecordStarted::New(_))
+        ));
+        assert_eq!(
+            columns(3),
+            ("import".into(), Some(0), Some(0), Some(5), Some(1))
+        );
+        for (octet, added, removed) in [(4, 1, 0), (5, 0, 1)] {
+            let refused = start(&import(octet), unchanged(added, removed));
+            assert!(
+                matches!(refused, Err(StoreError::Refused { .. })),
+                "{refused:?}"
+            );
+        }
+
+        // A refusal keeps its line of the file.
+        let excerpt = crate::Excerpt::new("www 300 IN A 192.0.2.1").unwrap();
+        let in_file = crate::RefusedLine::in_file(70_000, excerpt.clone()).unwrap();
+        let refused = |line| RecordStart::Refused {
+            refusal: RecordRefusal::new("lifetime-differs", Some(line)).unwrap(),
+            status: ProblemStatus::new(422).unwrap(),
+            problem: "a test".into(),
+            body: body("{}"),
+        };
+        assert!(matches!(
+            start(&import(6), refused(in_file.clone())),
+            Ok(RecordStarted::New(_))
+        ));
+        let row = store
+            .stored_record_change(&import(6).key, 100)
+            .unwrap()
+            .unwrap();
+        let RecordResult::Settled {
+            settled: RecordSettled::Refused { refusal, .. },
+            ..
+        } = row.result()
+        else {
+            panic!("{row:?}")
+        };
+        assert_eq!(
+            refusal.line().map(|line| line.place()),
+            Some(LinePlace::File { line: 70_000 })
+        );
+        assert_eq!(columns(6), ("import".into(), None, None, None, None));
+
+        // An effect or a line of the other route writes nothing.
+        let in_list = crate::RefusedLine::new(RecordList::Add, 0, excerpt).unwrap();
+        let before = store.placed_record_changes().unwrap().len();
+        let crossed = [
+            (
+                request(7),
+                RecordStart::Pending {
+                    place: place(7),
+                    outcomes: counted(1, 0),
+                },
+            ),
+            (
+                import(8),
+                RecordStart::Pending {
+                    place: place(8),
+                    outcomes: outcomes(),
+                },
+            ),
+            (request(9), refused(in_file)),
+            (import(10), refused(in_list)),
+        ];
+        for (request, crossed) in crossed {
+            let refused = start(&request, crossed);
+            assert!(
+                matches!(refused, Err(StoreError::Refused { .. })),
+                "{refused:?}"
+            );
+            assert_eq!(store.stored_record_change(&request.key, 100).unwrap(), None);
+        }
+        assert_eq!(store.placed_record_changes().unwrap().len(), before);
     }
 }

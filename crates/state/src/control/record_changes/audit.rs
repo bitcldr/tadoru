@@ -528,6 +528,7 @@ mod tests {
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         };
         let held = store.start_record_change(
             &request,
@@ -748,6 +749,7 @@ mod tests {
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         };
         let outcomes = RecordOutcomes::new(
             vec![RecordOutcome {
@@ -1059,6 +1061,7 @@ mod tests {
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
+            kind: crate::RecordKind::Change,
         };
         let started = store.start_record_change(
             &request,

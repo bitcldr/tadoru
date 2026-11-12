@@ -140,6 +140,7 @@ fn request_of<'a>(
         zone: change.zone().as_str(),
         user: submission.user(),
         counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
+        kind: state::RecordKind::Change,
         summary,
     }
 }
@@ -1682,6 +1683,7 @@ pub(super) mod tests {
             zone: sent.change().zone().as_str(),
             user: "op",
             counts_shared_quotas: true,
+            kind: state::RecordKind::Change,
             summary: &summary,
         };
         let bases = manager.journal_bases(revision).unwrap();
@@ -3615,7 +3617,13 @@ pub(super) mod tests {
         };
         let line = refusal.line().unwrap();
         assert_eq!(line.excerpt().as_str(), &text[..end], "the row");
-        assert_eq!((line.list(), line.index()), (state::RecordList::TurnOff, 0));
+        assert_eq!(
+            line.place(),
+            state::LinePlace::List {
+                list: state::RecordList::TurnOff,
+                index: 0
+            }
+        );
         assert_eq!(stored(answer(&manager, &sent, 110)), first, "a repeat");
     }
 
