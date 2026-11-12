@@ -21,6 +21,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 
 mod errors;
+mod file;
 mod pipe;
 
 pub(crate) use errors::Errors;

@@ -1211,18 +1211,20 @@ impl Write for Output {
     }
 }
 
-/// The sink of the thread `log-out`, whether its last write stopped part way, and whether a write
-/// failed since the last drain.
-struct Out<W> {
-    sink: W,
-    cut: bool,
-    failed: bool,
+/// The sink of the thread `log-out` or of the thread `log-file`, whether its last write stopped
+/// part way, and whether a write failed since the last drain.
+pub(super) struct Out<W> {
+    pub(super) sink: W,
+    /// The next write starts with a line end: the last one stopped part way, or the file of the
+    /// day ended with no line end when it opened.
+    pub(super) cut: bool,
+    pub(super) failed: bool,
 }
 
 impl<W: Write> Out<W> {
     /// Write `bytes` whole. After a write that stopped part way, a newline goes first, so the cut
     /// line is one broken line and the next one is whole.
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let written = self.cut_ended().and_then(|()| self.whole(bytes));
         self.failed |= written.is_err();
         written

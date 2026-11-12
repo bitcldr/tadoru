@@ -1,0 +1,593 @@
+//! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
+//! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
+//! "The log file", task 9, ADR-339).
+//!
+//! Nothing turns the sink on yet: task 11 adds the settings, the wiring to each revision, the
+//! budget of the queue and the public reasons of the metric. So the items of this module have no
+//! caller in production.
+//!
+//! The trust boundary (review LF9-P-006). The state root has the owner and the mode that the start
+//! of the binary checked. One worker of the process writes the log files. Root and each process of
+//! the service's uid are trusted: the checks below keep a link, a FIFO or a file of another owner
+//! from being followed or written, and do not keep the same uid from changing the files. A mode that
+//! the worker narrows does not take back a descriptor that another process opened before.
+
+#![cfg_attr(not(test), expect(dead_code, reason = "task 11 turns the file on"))]
+
+use std::io::{self, Write};
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rustix::fs::{FileType, Mode, OFlags};
+use rustix::io::Errno;
+
+use super::pipe::Out;
+
+/// The days since 1970-01-01 of 9999-12-31, the last day whose name has four digits of year.
+const LAST_DAY: i64 = 2_932_896;
+
+/// A day in UTC, as the days since 1970-01-01.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Day(i64);
+
+impl Day {
+    /// The day of `at`. A moment before 1970 is day 0.
+    pub(super) fn of(at: SystemTime) -> Self {
+        let seconds = at
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        Self(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX))
+    }
+
+    /// The name of the file of this day, `tadoru-YYYY-MM-DD.log`, where the day is from 1970-01-01
+    /// to 9999-12-31 (review LF9-P-007).
+    pub(super) fn name(self) -> Option<String> {
+        if !(0..=LAST_DAY).contains(&self.0) {
+            return None;
+        }
+        let (year, month, day) = tadoru_core::retry::civil_from_days(self.0);
+        Some(format!("tadoru-{year:04}-{month:02}-{day:02}.log"))
+    }
+}
+
+/// Where the worker reads the day: the clock of the system, or a count that a test moves. An enum,
+/// and no trait, because only a test has a second source (ADR-006).
+pub(super) enum Today {
+    System,
+    #[cfg(test)]
+    Test(Arc<std::sync::atomic::AtomicI64>),
+}
+
+impl Today {
+    /// The day of the moment at which the worker takes a line: the time of the write, and not of
+    /// the event, so a line of an event just before midnight can land in the next day's file
+    /// (review LF9-P-008).
+    fn day(&self) -> Day {
+        match self {
+            Self::System => Day::of(SystemTime::now()),
+            #[cfg(test)]
+            Self::Test(days) => Day(days.load(Ordering::SeqCst)),
+        }
+    }
+}
+
+/// Why the directory or the file of a day cannot be used, in the words of the server. The worker
+/// leaves the thing as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum Refused {
+    #[error("it is a symbolic link")]
+    Link,
+    #[error("it is not a directory")]
+    NotDirectory,
+    #[error("it is not a regular file")]
+    NotRegular,
+    #[error("another user owns it")]
+    Owner,
+    #[error("it has {0} hard links, and a log file has one")]
+    Links(u64),
+    #[error("its mode could not be narrowed: {0}")]
+    Mode(io::ErrorKind),
+    #[error("its name moved to another file while it was opened")]
+    Replaced,
+    #[error("its last octet could not be read")]
+    Tail,
+    #[error("the day is past 9999-12-31")]
+    OutOfRange,
+    #[error("it could not be opened: {0}")]
+    Io(io::ErrorKind),
+}
+
+impl Refused {
+    fn io(errno: Errno) -> Self {
+        Self::Io(io::Error::from(errno).kind())
+    }
+}
+
+/// What the checks read of a `stat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Facts {
+    pub(super) kind: FileType,
+    pub(super) owner: u32,
+    pub(super) links: u64,
+    pub(super) mode: u32,
+}
+
+impl Facts {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "st_mode and st_nlink are u16 on macOS and wider on Linux"
+    )]
+    fn of(stat: &rustix::fs::Stat) -> Self {
+        let mode = u32::from(stat.st_mode);
+        Self {
+            kind: FileType::from_raw_mode(stat.st_mode),
+            owner: stat.st_uid,
+            links: u64::from(stat.st_nlink),
+            mode: mode & 0o7777,
+        }
+    }
+
+    /// Whether the mode gives the group or others a bit, which the worker narrows.
+    fn open_to_others(self) -> bool {
+        self.mode & 0o077 != 0
+    }
+}
+
+/// The rules of the directory `logs` and of a log file, as pure functions of a `stat` and of the
+/// user of the server. `Ok(true)` asks the caller to narrow the mode.
+pub(super) struct Checked;
+
+impl Checked {
+    pub(super) fn directory(facts: Facts, euid: u32) -> Result<bool, Refused> {
+        if facts.kind != FileType::Directory {
+            return Err(Refused::NotDirectory);
+        }
+        if facts.owner != euid {
+            return Err(Refused::Owner);
+        }
+        Ok(facts.open_to_others())
+    }
+
+    pub(super) fn file(facts: Facts, euid: u32) -> Result<bool, Refused> {
+        if facts.kind != FileType::RegularFile {
+            return Err(Refused::NotRegular);
+        }
+        if facts.owner != euid {
+            return Err(Refused::Owner);
+        }
+        if facts.links != 1 {
+            return Err(Refused::Links(facts.links));
+        }
+        Ok(facts.open_to_others())
+    }
+}
+
+fn euid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// Call `call` again where a signal cut it (review LF9-A-003).
+fn retried<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Result<T> {
+    loop {
+        match call() {
+            Err(Errno::INTR) => {}
+            done => return done,
+        }
+    }
+}
+
+/// Narrow the mode of `fd` to `mode`, or refuse.
+fn narrow(fd: &OwnedFd, mode: u32, #[cfg(test)] hooks: &tests::Hooks) -> Result<(), Refused> {
+    #[cfg(test)]
+    if hooks.fchmod_fails() {
+        return Err(Refused::Mode(io::ErrorKind::PermissionDenied));
+    }
+    rustix::fs::fchmod(fd, Mode::from_raw_mode(mode))
+        .map_err(|errno| Refused::Mode(io::Error::from(errno).kind()))
+}
+
+/// The directory `STATE_ROOT/logs`, held open, so each file is opened relative to it (ADR-030).
+pub(super) struct LogDir {
+    fd: OwnedFd,
+}
+
+impl LogDir {
+    /// Make the directory 0700 where it is not there, open it without following a link, and check
+    /// it through the held descriptor. A mode open to others is narrowed to 0700 there (decision
+    /// 531).
+    fn open(state_root: &Path, #[cfg(test)] hooks: &tests::Hooks) -> Result<Self, Refused> {
+        let root = retried(|| {
+            rustix::fs::open(
+                state_root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        })
+        .map_err(Refused::io)?;
+        match retried(|| rustix::fs::mkdirat(&root, "logs", Mode::from_raw_mode(0o700))) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(errno) => return Err(Refused::io(errno)),
+        }
+        let fd = retried(|| {
+            rustix::fs::openat(
+                &root,
+                "logs",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        })
+        .map_err(|errno| match errno {
+            Errno::LOOP => Refused::Link,
+            Errno::NOTDIR => Refused::NotDirectory,
+            errno => Refused::io(errno),
+        })?;
+        let stat = rustix::fs::fstat(&fd).map_err(Refused::io)?;
+        let me = euid();
+        #[cfg(test)]
+        let me = hooks.directory_owner().unwrap_or(me);
+        if Checked::directory(Facts::of(&stat), me)? {
+            narrow(
+                &fd,
+                0o700,
+                #[cfg(test)]
+                hooks,
+            )?;
+        }
+        Ok(Self { fd })
+    }
+}
+
+/// The file of one day, open to append.
+pub(super) struct DayFile {
+    fd: OwnedFd,
+    #[cfg(test)]
+    hooks: Arc<tests::Hooks>,
+}
+
+impl DayFile {
+    /// Open the file `name` of the held directory to append, with its checks, and say whether its
+    /// last octet is no line end, so the next write starts with one.
+    fn open(
+        dir: &LogDir,
+        name: &str,
+        #[cfg(test)] hooks: &Arc<tests::Hooks>,
+    ) -> Result<(Self, bool), Refused> {
+        let fd = retried(|| {
+            rustix::fs::openat(
+                &dir.fd,
+                name,
+                OFlags::WRONLY
+                    | OFlags::APPEND
+                    | OFlags::CREATE
+                    | OFlags::NOFOLLOW
+                    | OFlags::NONBLOCK
+                    | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )
+        })
+        .map_err(|errno| match errno {
+            Errno::LOOP => Refused::Link,
+            Errno::NXIO | Errno::ISDIR => Refused::NotRegular,
+            errno => Refused::io(errno),
+        })?;
+        let stat = rustix::fs::fstat(&fd).map_err(Refused::io)?;
+        let me = euid();
+        #[cfg(test)]
+        let me = hooks.file_owner().unwrap_or(me);
+        if Checked::file(Facts::of(&stat), me)? {
+            narrow(
+                &fd,
+                0o600,
+                #[cfg(test)]
+                hooks,
+            )?;
+        }
+        let size = u64::try_from(stat.st_size).unwrap_or(0);
+        let needs_end = match size {
+            0 => false,
+            size => {
+                #[cfg(test)]
+                hooks.between_opens(dir, name);
+                last_octet(
+                    dir,
+                    name,
+                    &stat,
+                    size,
+                    #[cfg(test)]
+                    hooks,
+                )? != b'\n'
+            }
+        };
+        Ok((
+            Self {
+                fd,
+                #[cfg(test)]
+                hooks: Arc::clone(hooks),
+            },
+            needs_end,
+        ))
+    }
+}
+
+/// The last octet of the file `name` of `size` octets, read through a second descriptor, which must
+/// name the same inode as `stat`. Exactly one octet is needed: an end of file at that offset or an
+/// error refuses the file (review LF9-P-005).
+fn last_octet(
+    dir: &LogDir,
+    name: &str,
+    stat: &rustix::fs::Stat,
+    size: u64,
+    #[cfg(test)] hooks: &Arc<tests::Hooks>,
+) -> Result<u8, Refused> {
+    let reader = retried(|| {
+        rustix::fs::openat(
+            &dir.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    })
+    // A link or no file at the name is a name that moved since the first open. Any other error is
+    // its own (review LF9-A-002).
+    .map_err(|errno| match errno {
+        Errno::LOOP | Errno::NOENT => Refused::Replaced,
+        errno => Refused::io(errno),
+    })?;
+    let seen = rustix::fs::fstat(&reader).map_err(Refused::io)?;
+    if (seen.st_dev, seen.st_ino) != (stat.st_dev, stat.st_ino) {
+        return Err(Refused::Replaced);
+    }
+    let mut octet = [0_u8; 1];
+    loop {
+        #[cfg(test)]
+        let read = hooks
+            .pread()
+            .unwrap_or_else(|| rustix::io::pread(&reader, &mut octet, size - 1));
+        #[cfg(not(test))]
+        let read = rustix::io::pread(&reader, &mut octet, size - 1);
+        match read {
+            Ok(1) => return Ok(octet[0]),
+            Err(Errno::INTR) => {}
+            Ok(_) | Err(_) => return Err(Refused::Tail),
+        }
+    }
+}
+
+impl Write for DayFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        if let Some(answer) = self.hooks.write(&self.fd, bytes) {
+            return answer;
+        }
+        rustix::io::write(&self.fd, bytes).map_err(io::Error::from)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One item of the queue of the thread `log-file`. It is its own and not a `SinkItem`, because a
+/// `Share` gives its bytes back to the budget of `log-out`. Task 11 adds the budget of this queue,
+/// whose claim settles once on each outcome (review LF9-P-001).
+pub(super) enum FileItem {
+    /// The bytes of a line of the log, with its line end.
+    Line(Arc<Vec<u8>>),
+    /// Answer whether every line since the last barrier was written.
+    Barrier(Sender<bool>),
+}
+
+/// What the worker did with each line, each line once. Task 11 turns them into reasons of the
+/// metric. None of them is a count of `log-out` (reviews LF9-P-009, decision 531).
+#[derive(Debug, Default)]
+pub(super) struct Counts {
+    pub(super) written: AtomicU64,
+    /// A line of a day whose file was refused.
+    pub(super) refused: AtomicU64,
+    /// A line whose write failed.
+    pub(super) failed: AtomicU64,
+    /// A warning that a day's file was refused.
+    pub(super) warnings: AtomicU64,
+}
+
+/// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a
+/// write that stalls, and the lines still in its queue at the exit are lost with no count, as
+/// ADR-326 says. One worker per process writes the files, so no two of them append to one file or
+/// repair its tail at once (review LF9-P-003).
+pub(super) struct FileWorker {
+    pub(super) counts: Arc<Counts>,
+    #[cfg(test)]
+    pub(super) handle: std::thread::JoinHandle<()>,
+}
+
+/// Start the thread `log-file`, which opens `STATE_ROOT/logs` and each file of a day on its own
+/// thread, and writes each line of `receiver`. A thread that cannot start gives its error, and the
+/// receiver drops (review LF9-P-004).
+pub(super) fn spawn_file(
+    state_root: PathBuf,
+    receiver: Receiver<FileItem>,
+    today: Today,
+) -> io::Result<FileWorker> {
+    spawn(
+        state_root,
+        receiver,
+        today,
+        #[cfg(test)]
+        Arc::default(),
+    )
+}
+
+fn spawn(
+    state_root: PathBuf,
+    receiver: Receiver<FileItem>,
+    today: Today,
+    #[cfg(test)] hooks: Arc<tests::Hooks>,
+) -> io::Result<FileWorker> {
+    let counts = Arc::new(Counts::default());
+    #[cfg(test)]
+    let fails = hooks.spawn_fails();
+    let worker = Worker {
+        dir: None,
+        state_root,
+        today,
+        held: None,
+        refused: None,
+        failed_since: false,
+        counts: Arc::clone(&counts),
+        #[cfg(test)]
+        hooks,
+    };
+    let run = move || worker.run(&receiver);
+    let builder = std::thread::Builder::new().name(String::from("log-file"));
+    // A spawn that a test makes fail takes the same path as one that fails for real: the error
+    // goes back, and the closure, with the receiver and the worker, drops (review LF9-004).
+    #[cfg(test)]
+    let spawned = if fails {
+        drop(run);
+        Err(io::Error::other("a test made the spawn fail"))
+    } else {
+        builder.spawn(run)
+    };
+    #[cfg(not(test))]
+    let spawned = builder.spawn(run);
+    let _handle = spawned?;
+    Ok(FileWorker {
+        counts,
+        #[cfg(test)]
+        handle: _handle,
+    })
+}
+
+/// The state of the thread `log-file`.
+struct Worker {
+    /// The held directory, opened at the first line and opened again at each new day while it is
+    /// none, so a short failure does not turn the file off for the life of the process (review
+    /// LF9-A-001).
+    dir: Option<LogDir>,
+    state_root: PathBuf,
+    today: Today,
+    /// The file of the day that is open, and its writer.
+    held: Option<(Day, Out<DayFile>)>,
+    /// The day whose file was refused, which takes no line until the day changes.
+    refused: Option<Day>,
+    /// A line since the last barrier was refused or failed. Apart from any `Out`, so a new day
+    /// keeps it (review LF9-P-002).
+    failed_since: bool,
+    counts: Arc<Counts>,
+    #[cfg(test)]
+    hooks: Arc<tests::Hooks>,
+}
+
+impl Worker {
+    fn run(mut self, receiver: &Receiver<FileItem>) {
+        #[cfg(test)]
+        let _ended = self.hooks.ended();
+        while let Ok(item) = receiver.recv() {
+            match item {
+                FileItem::Line(line) => self.write(&line),
+                FileItem::Barrier(answer) => {
+                    let failed = std::mem::take(&mut self.failed_since)
+                        | self
+                            .held
+                            .as_mut()
+                            .is_some_and(|(_, out)| std::mem::take(&mut out.failed));
+                    let _ = answer.send(!failed);
+                }
+            }
+        }
+    }
+
+    fn write(&mut self, line: &[u8]) {
+        let day = self.today.day();
+        self.turn_to(day);
+        match self.held.as_mut() {
+            Some((_, out)) => match out.write(line) {
+                Ok(()) => {
+                    self.counts.written.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => {
+                    self.counts.failed.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            None => {
+                self.counts.refused.fetch_add(1, Ordering::Relaxed);
+                self.failed_since = true;
+            }
+        }
+    }
+
+    /// Hold the file of `day`: keep the one that is open where it is that day, or close it, keep
+    /// its failures, and open the file of `day`. A day already refused stays refused until the day
+    /// changes.
+    fn turn_to(&mut self, day: Day) {
+        if self.held.as_ref().is_some_and(|(open, _)| *open == day) || self.refused == Some(day) {
+            return;
+        }
+        if let Some((_, out)) = self.held.take() {
+            self.failed_since |= out.failed;
+        }
+        self.refused = None;
+        if self.dir.is_none() {
+            match LogDir::open(
+                &self.state_root,
+                #[cfg(test)]
+                &self.hooks,
+            ) {
+                Ok(dir) => self.dir = Some(dir),
+                Err(refused) => {
+                    self.refused = Some(day);
+                    self.counts.warnings.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    self.hooks.refused(refused);
+                    tracing::warn!(
+                        %refused,
+                        "the directory logs of the state root cannot be used, so the lines of \
+                         this day are not written to a file"
+                    );
+                    return;
+                }
+            }
+        }
+        let opened = match (&self.dir, day.name()) {
+            (_, None) => Err(Refused::OutOfRange),
+            (None, Some(_)) => return,
+            (Some(dir), Some(name)) => DayFile::open(
+                dir,
+                &name,
+                #[cfg(test)]
+                &self.hooks,
+            ),
+        };
+        match opened {
+            Ok((file, needs_end)) => {
+                self.held = Some((
+                    day,
+                    Out {
+                        sink: file,
+                        cut: needs_end,
+                        failed: false,
+                    },
+                ));
+            }
+            Err(refused) => {
+                self.refused = Some(day);
+                self.counts.warnings.fetch_add(1, Ordering::Relaxed);
+                #[cfg(test)]
+                self.hooks.refused(refused);
+                tracing::warn!(
+                    file = day.name().as_deref().unwrap_or("tadoru-(a day past 9999).log"),
+                    %refused,
+                    "the log file of the day cannot be used, so the lines of this day are not written to a file"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
