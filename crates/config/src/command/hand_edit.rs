@@ -1158,7 +1158,8 @@ fn edits_of<'a>(payload: &'a Payload, out: &mut Vec<(&'a Path, Edit)>) {
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => {}
+        | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. } => {}
     }
 }
 

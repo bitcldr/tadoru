@@ -246,6 +246,14 @@ pub enum Payload {
     /// decided under the lock of the applier, so a queued move never writes a stale plan. It goes
     /// through `submit_serial_move` alone, and makes no revision.
     SerialMove { zone: zone::ZoneId },
+    /// Remove the records of zone `zone` whose expiry time is at or before `through`, `removed`
+    /// of them, as the expiry sweep decided under the lock of the applier (ADR-334 point 7). It
+    /// goes through `submit_record_expiry` alone, and makes no revision.
+    RecordExpiry {
+        zone: zone::ZoneId,
+        through: zone::Expiry,
+        removed: u32,
+    },
 }
 
 /// The files of one revision under a name that the walk of the config root skips
@@ -468,6 +476,7 @@ mod blocks;
 mod checkpoint;
 mod cut;
 mod escapes;
+mod expiry_sweep;
 pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
@@ -520,6 +529,9 @@ pub use checkpoint::{
     StoppedCheckpoint,
 };
 pub use cut::{Cut, CutDecision};
+pub use expiry_sweep::{
+    ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
+};
 pub use freeze::Freeze;
 #[cfg(test)]
 pub(crate) use freeze::JOURNAL_READS;
@@ -3858,7 +3870,8 @@ fn is_hand_edit(payload: &Payload) -> bool {
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => false,
+        | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. } => false,
     }
 }
 
@@ -3882,6 +3895,9 @@ fn no_revision_reason(payload: &Payload) -> Option<&'static str> {
         Payload::SerialMove { .. } => Some(
             "a move of the serial of a zone changes no file, and goes through submit_serial_move",
         ),
+        Payload::RecordExpiry { .. } => {
+            Some("an expiry sweep changes no file, and goes through submit_record_expiry")
+        }
         Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
             members.iter().find_map(no_revision_reason)
         }
@@ -3930,6 +3946,7 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
         | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. }
         | Payload::Rollback { .. } => {}
     }
 }
@@ -4162,6 +4179,17 @@ fn apply_payload(
                 ),
             )));
         }
+        // And for an expiry sweep, which the server alone decides (ADR-334 point 7).
+        Payload::RecordExpiry { zone, .. } => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "an expiry sweep of zone {zone} changes no file, and goes through \
+                     submit_record_expiry"
+                ),
+            )));
+        }
         Payload::Batch(members) => {
             if members.is_empty() {
                 return Err(CommandError::Invalid(ConfigError::invalid(
@@ -4359,7 +4387,8 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => Err(CommandError::Invalid(ConfigError::invalid(
+        | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. } => Err(CommandError::Invalid(ConfigError::invalid(
             file,
             "payload",
             "is not a change of one setting, so it does not edit the text of a file",
@@ -5494,6 +5523,16 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
             hasher.update(b"serial-move");
             field(zone.as_str().as_bytes(), hasher);
         }
+        Payload::RecordExpiry {
+            zone,
+            through,
+            removed,
+        } => {
+            hasher.update(b"record-expiry");
+            field(zone.as_str().as_bytes(), hasher);
+            field(&through.get().to_be_bytes(), hasher);
+            field(&removed.to_be_bytes(), hasher);
+        }
     }
 }
 
@@ -5698,6 +5737,17 @@ fn summarize(payload: &Payload) -> String {
         Payload::SerialMove { zone } => {
             format!("move the serial of zone {zone} past the serial that it served")
         }
+        Payload::RecordExpiry {
+            zone,
+            through,
+            removed,
+        } => format!(
+            "remove {removed} {} of zone {zone} whose expiry time is at or before {}",
+            if *removed == 1 { "record" } else { "records" },
+            crate::moment::to_datetime(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(through.get())
+            )
+        ),
     }
 }
 

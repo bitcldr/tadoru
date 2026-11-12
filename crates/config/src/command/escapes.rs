@@ -88,7 +88,8 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => {}
+        | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. } => {}
     }
 }
 

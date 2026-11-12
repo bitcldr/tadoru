@@ -864,7 +864,8 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
             | config::Payload::ZoneUpdate { .. }
             | config::Payload::AcmeRecord(_)
             | config::Payload::RecordChange(_)
-            | config::Payload::SerialMove { .. } => {}
+            | config::Payload::SerialMove { .. }
+            | config::Payload::RecordExpiry { .. } => {}
         }
     }
     let mut named = Vec::new();

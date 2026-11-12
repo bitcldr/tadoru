@@ -70,6 +70,9 @@ pub use command::{
     witness_list,
 };
 pub use command::{
+    ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
+};
+pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
     WitnessRestored, frozen_past_restore, restore_holds_witness, restore_judgments,

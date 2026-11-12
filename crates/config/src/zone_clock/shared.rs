@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use tadoru_core::Clock;
 
-use super::{Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten, ZoneClock};
+use super::{Blocked, Limit, Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten, ZoneClock};
 
 /// How a call reads the two host clocks.
 type Sampler = Box<dyn Fn() -> Sample + Send + Sync>;
@@ -75,7 +75,7 @@ impl SharedClock {
     /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
     /// that it runs under the lock (review ZC3-F-001). A call of the same thread sees its own lock.
     #[cfg(test)]
-    fn locked(&self) -> bool {
+    pub(crate) fn locked(&self) -> bool {
         matches!(
             self.clock.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
@@ -100,6 +100,28 @@ impl SharedClock {
         let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
         let sample = (self.sample)();
         clock.resume(sample, (self.judge)(sample.reading().wall()))
+    }
+
+    /// Run `f` with the limit of a sweep, sampled and judged under the lock of the clock, and with
+    /// the lock held until `f` returns. So no tick, no resume and no stop lands between the limit
+    /// and what `f` writes with it (task 20, review SW-P-001). The caller holds the lock of the
+    /// applier: the locks go in that order, and nothing here takes a lock of `config`. A panic of
+    /// `f` lets the lock go before it goes on, so it leaves the clock whole rather than poisoned
+    /// (review SW-A-001): `f` changes nothing of the clock.
+    pub fn with_limit<T>(
+        &self,
+        f: impl FnOnce(Result<Limit, Blocked>) -> T,
+    ) -> Result<T, ClockGone> {
+        let clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
+        let held = clock.as_ref().ok_or(ClockGone::Stopped)?;
+        let sample = (self.sample)();
+        let limit = held.limit(sample, (self.judge)(sample.reading().wall()));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(limit)));
+        drop(clock);
+        match done {
+            Ok(done) => Ok(done),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     /// Whether the clock is held now. `None` after the stop.
