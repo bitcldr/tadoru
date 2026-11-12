@@ -238,10 +238,7 @@ fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
     LEDGER_HOOK.with(|hook| hook.set(None));
     FAKE_ARMS.with(|fake| fake.set(None));
     assert_eq!(rounds.events, [ledger(4, 0)]);
-    assert_eq!(
-        rounds.end,
-        RoundsEnd::Panicked(String::from("after the commit of the ledger"))
-    );
+    assert_eq!(rounds.end, RoundsEnd::Panicked);
     assert_eq!(left(&manager), 0);
     assert!(manager.hold_applying().is_ok(), "the lock is free");
 }
@@ -259,7 +256,7 @@ fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {
     }
     let panicked = |phase| PruneEvent {
         kind: PruneKind::Ledger,
-        outcome: Err(PruneFailure::Panicked(String::from("before the store"))),
+        outcome: Err(PruneFailure::Panicked),
         marked: Marked {
             hold: Some(phase),
             ..Marked::default()

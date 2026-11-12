@@ -3970,7 +3970,7 @@ dig @ADDRESS www.example.com A
 An encrypted forwarder fails, and the log has a warning such as:
 
 ```
-WARN the certificate of an encrypted upstream was refused protocol="tls" address=192.0.2.53:853 name=dns.example.net reason=invalid peer certificate: certificate not valid for name "dns.example.net"; certificate is only valid for DnsName("other.example.net")
+WARN the certificate of an encrypted upstream was refused protocol="tls" address=192.0.2.53:853 name=dns.example.net reason=the name does not match
 ```
 
 The server writes one warning per upstream, and the next failures of that upstream go to the
@@ -3978,14 +3978,30 @@ debug level, until a connect to it succeeds again. The counter
 `dns_upstream_failures_total` with `reason="certificate"` counts each one. The server then asks
 the other upstreams, and it tries this one again five seconds later.
 
-The reason at the end says what rustls refused:
+The reason at the end names the kind of the refusal. It names no name that the certificate
+presents, because that is text that the upstream sent:
 
-| The reason says                  | What to change                                                                                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `certificate not valid for name` | The name before the parentheses. Write a name the certificate holds, which the reason lists                                                |
-| `UnknownIssuer`                  | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [Encrypted DNS](encrypted-dns.md) says |
-| `certificate expired`            | The certificate of the upstream, or the clock of this machine where the certificate is current                                             |
-| `certificate not valid yet`      | The clock of this machine, which runs behind                                                                                               |
+| The reason says               | What to change                                                                                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the name does not match`     | The name before the parentheses. Write a name that the certificate holds. `openssl s_client -connect ADDRESS:853 -servername NAME` shows the names |
+| `an unknown authority`        | The trust store. Add the root of a private authority, as "A resolver with a private certificate" in [Encrypted DNS](encrypted-dns.md) says         |
+| `expired`                     | The certificate of the upstream, or the clock of this machine where the certificate is current                                                     |
+| `not valid yet`               | The clock of this machine, which runs behind                                                                                                       |
+| `another certificate failure` | Read the certificate of the upstream with `openssl s_client`, as above                                                                             |
+
+A `quic://` forwarder gives fewer reasons, because a QUIC connection carries only the alert of TLS
+that this server sent:
+
+| The reason says                                       | What to change                                                    |
+| ----------------------------------------------------- | ----------------------------------------------------------------- |
+| `a bad certificate, such as one for another name`     | The name before the parentheses, or the certificate               |
+| `expired or not valid yet`                            | The certificate of the upstream, or the clock of this machine     |
+| `an unknown authority`                                | The trust store, as for `an unknown authority` above              |
+| `revoked`                                             | The certificate of the upstream                                   |
+
+`openssl s_client` speaks TCP, so it does not reach a `quic://` upstream. Where the upstream also
+serves DNS over TLS on port 853, the same command reads the certificate there, which is most often
+the same one. Otherwise, a client of DNS over QUIC that prints the certificate of the peer shows it.
 
 A name that is an IP address, as in `tls://1.1.1.1 (1.1.1.1)`, needs a certificate that lists that
 address. Most upstreams list their name alone, so write the name.

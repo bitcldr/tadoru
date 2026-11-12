@@ -352,7 +352,7 @@ impl Task {
                     .get(&error.id())
                     .map(|(started, _)| started.key.to_string())
                     .unwrap_or_default();
-                tracing::error!(%error, %owner, "a lookup of the flattening task panicked");
+                tracing::error!(error = %crate::ended(&error), %owner, "a lookup of the flattening task panicked");
                 (error.id(), Outcome::Failed(Failure::Panicked))
             }
         };

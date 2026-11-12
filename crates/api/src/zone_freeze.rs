@@ -503,7 +503,7 @@ async fn replayed(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal",
                     "The change could not be read",
-                    error.to_string(),
+                    crate::problem::ended(&error).to_string(),
                 )
                 .into_response(),
             ));
@@ -659,7 +659,7 @@ pub(crate) async fn run_as<T: Send + 'static>(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "The change could not be applied",
-            error.to_string(),
+            crate::problem::ended(&error).to_string(),
         )
         .into_response()),
         Err(_) => Err(Problem::new(

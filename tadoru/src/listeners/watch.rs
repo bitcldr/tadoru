@@ -279,7 +279,7 @@ pub(crate) fn watch_certificates(
                     first: false,
                 }) => tracing::debug!(%refusal, "the TLS certificate files are still refused"),
                 Ok(Watched::Quiet | Watched::Same | Watched::Stale) => {}
-                Err(error) => tracing::error!(%error, "the TLS certificate watch stopped a read"),
+                Err(error) => tracing::error!(error = %crate::ended(&error), "the TLS certificate watch stopped a read"),
             }
         }
     })

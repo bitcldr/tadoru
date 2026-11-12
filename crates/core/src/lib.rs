@@ -34,6 +34,7 @@ pub mod serving;
 pub mod signatures;
 pub mod subnet;
 pub mod switch;
+pub mod task_ended;
 pub mod transport;
 pub mod value;
 pub mod verifier;
@@ -80,6 +81,7 @@ pub use serving::Serving;
 pub use signatures::{Report, Signatures};
 pub use subnet::{SendBits, SubnetPolicy};
 pub use switch::Switch;
+pub use task_ended::TaskEnded;
 pub use transport::Transport;
 pub use value::{
     BadAnswer, CryptoLimit, Denial, Evidence, Fault, Kept, NegativeAnswer, RecordSet, Undecided,

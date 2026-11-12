@@ -217,7 +217,7 @@ pub(crate) async fn check_file(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "The change could not be checked",
-            error.to_string(),
+            crate::problem::ended(&error).to_string(),
         )
         .into_response(),
     }
@@ -556,6 +556,32 @@ mod tests {
             manager.audit(0, 10_000).unwrap().len(),
             manager.generations().current().unwrap(),
         )
+    }
+
+    /// A check whose hook panics answers `500` with the id of its task, and no part of the answer
+    /// holds the message of the panic, which the panic hook writes to standard error (task 8s,
+    /// kind K6). The answer is the one of a task that ended, so the branch is the one of the join.
+    /// Break: the `JoinError` formatted into the detail.
+    #[tokio::test]
+    async fn a_check_that_panics_answers_with_its_task_alone() {
+        let (_dir, _state, router, _manager, hold) = refusing();
+        hold.panicking.store(true, SeqCst);
+        let (status, body) = call(
+            &router,
+            request(
+                "POST",
+                "/api/server/check",
+                &[JSON],
+                r#"{"max_retries": 9}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(
+            body.contains("panicked; its message is on standard error"),
+            "{body}"
+        );
+        assert!(!body.contains("hunter2"), "{body}");
     }
 
     /// The dry run says what the save says, for the cases of the Testing table that the routes

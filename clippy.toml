@@ -2,4 +2,9 @@ disallowed-methods = [
     { path = "toml_edit::Document::parse", reason = "read through config::toml_text" },
     # The name of the type before toml_edit 0.23. Kept for a downgrade.
     { path = "toml_edit::ImDocument::parse", reason = "read through config::toml_text", allow-invalid = true },
+    # The payload of a panic is any text that the code or a library put in it, and the panic hook
+    # writes it to standard error. A log line or an answer names a task that ended through
+    # `tadoru_core::TaskEnded` (task 8s of 11-console-parity/04-logs-and-stats.md, kind K5).
+    { path = "tokio::task::JoinError::into_panic", reason = "name the task through tadoru_core::TaskEnded" },
+    { path = "tokio::task::JoinError::try_into_panic", reason = "name the task through tadoru_core::TaskEnded" },
 ]

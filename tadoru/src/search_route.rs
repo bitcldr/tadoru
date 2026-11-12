@@ -48,7 +48,9 @@ where
                     // An error is a caller that stopped waiting, and there is nothing to tell it.
                     let _ = reply.send(reply_of(searched));
                 }
-                Err(error) => tracing::error!(%error, "a blocking search failed"),
+                Err(error) => {
+                    tracing::error!(error = %crate::ended(&error), "a blocking search failed")
+                }
             }
         });
     }

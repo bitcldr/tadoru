@@ -45,6 +45,17 @@ pub struct Problem {
     pub(crate) counted: Option<crate::telemetry::Counted>,
 }
 
+/// A task of the API that ended without its result, by its id and how it ended. A `500` and a log
+/// line name it so, and never by the message of a panic, which the panic hook writes to standard
+/// error (task 8s, kinds K5 and K6).
+pub(crate) fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
+    let id = error.id().to_string().parse().unwrap_or_default();
+    match error.is_panic() {
+        true => tadoru_core::TaskEnded::panicked(id),
+        false => tadoru_core::TaskEnded::cancelled(id),
+    }
+}
+
 impl Problem {
     /// A failure with nothing but a kind and a sentence.
     pub fn new(status: StatusCode, kind: &str, title: &str, detail: impl Into<String>) -> Self {

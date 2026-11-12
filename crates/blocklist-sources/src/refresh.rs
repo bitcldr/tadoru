@@ -408,7 +408,7 @@ pub async fn load(
             Err(error) => {
                 tracing::warn!(
                     source = source.id().as_str(),
-                    reason = %error,
+                    reason = %ended(&error),
                     "reading a blocklist source from disk did not finish"
                 );
                 continue;
@@ -468,7 +468,7 @@ pub async fn load(
                     Err(NotTheFile::Unreadable {
                         revision,
                         path: source.list_path().unwrap_or_default(),
-                        why: format!("the read did not finish: {error}"),
+                        why: format!("the read did not finish: {}", ended(&error)),
                     })
                 }
             };
@@ -1289,7 +1289,7 @@ pub async fn keep_current(
                 Ok(records) => records,
                 Err(error) => {
                     tracing::warn!(
-                        reason = %error,
+                        reason = %ended(&error),
                         "reading the record of blocklist attempts did not finish"
                     );
                     record::Records::new()
@@ -1504,7 +1504,7 @@ pub async fn keep_current(
                     "the record of blocklist attempts was not written"
                 ),
                 Err(error) => tracing::warn!(
-                    reason = %error,
+                    reason = %ended(&error),
                     "writing the record of blocklist attempts did not finish"
                 ),
             }
@@ -1572,7 +1572,7 @@ pub async fn keep_current(
                 }
             }
             Err(error) => tracing::warn!(
-                reason = %error,
+                reason = %ended(&error),
                 "deleting the files of sources that left did not finish"
             ),
         }
@@ -1841,7 +1841,7 @@ pub(crate) async fn pass_over(
         Err(error) => {
             tracing::warn!(
                 source = source.id().as_str(),
-                reason = %error,
+                reason = %ended(&error),
                 "reading a blocklist source from disk did not finish"
             );
             None
@@ -2049,7 +2049,7 @@ pub(crate) async fn pass_over(
                     return Err(Unread(NotTheFile::Unreadable {
                         revision: number,
                         path,
-                        why: format!("the read did not finish: {error}"),
+                        why: format!("the read did not finish: {}", ended(&error)),
                     }));
                 }
             }
@@ -2204,7 +2204,10 @@ async fn read_and_publish(
         // reached. Saying so is what makes it findable. Found by review.
         Err(error) => {
             return (
-                Outcome::Failed(format!("this build could not read the body: {error}")),
+                Outcome::Failed(format!(
+                    "this build could not read the body: {}",
+                    ended(&error)
+                )),
                 None,
             );
         }
@@ -2277,7 +2280,7 @@ async fn read_and_publish(
         Err(error) => {
             tracing::warn!(
                 source = source.id().as_str(),
-                reason = %error,
+                reason = %ended(&error),
                 "writing a blocklist source to disk did not finish"
             );
             false
@@ -2515,6 +2518,16 @@ fn next(waiting: Duration) -> Duration {
         }
     };
     waiting.saturating_add(Duration::from_secs(spread))
+}
+
+/// A task of this crate that ended without its result, by its id and how it ended, and never by
+/// the message of a panic, which the panic hook writes to standard error (task 8s, kind K5).
+fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
+    let id = error.id().to_string().parse().unwrap_or_default();
+    match error.is_panic() {
+        true => tadoru_core::TaskEnded::panicked(id),
+        false => tadoru_core::TaskEnded::cancelled(id),
+    }
 }
 
 /// One line per source, at the level its outcome deserves.

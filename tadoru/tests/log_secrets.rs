@@ -107,3 +107,74 @@ fn a_warning_of_the_environment_quotes_no_value() {
         }
     }
 }
+
+/// The production code of the workspace before its first test module, from `dir` down.
+fn production_sources(dir: &std::path::Path, found: &mut Vec<(std::path::PathBuf, String)>) {
+    for entry in std::fs::read_dir(dir).expect("a directory of sources") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_dir() {
+            if !matches!(&*name, "tests" | "fuzz" | "benches" | "target") {
+                production_sources(&path, found);
+            }
+            continue;
+        }
+        if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a source file");
+        let production = text
+            .find("#[cfg(test)]\nmod tests")
+            .or_else(|| text.find("#[cfg(test)]\npub(crate) mod tests"))
+            .or_else(|| text.find("#[cfg(test)]\n#[allow"))
+            .map_or(text.as_str(), |at| &text[..at]);
+        found.push((path, production.to_owned()));
+    }
+}
+
+/// The payload of a panic is read in one place of the production code alone, the panic hook,
+/// which writes it to standard error (task 8s, kind K5, review LS3-A-005). Clippy refuses
+/// `JoinError::into_panic` and `try_into_panic`. This holds the reads of a payload by type that
+/// clippy cannot see: a `downcast` to `&str` or `String`, and `payload_as_str`. Break: a read of a
+/// payload anywhere else.
+#[test]
+fn a_panic_payload_is_read_by_the_panic_hook_alone() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut sources = Vec::new();
+    production_sources(&root.join("tadoru/src"), &mut sources);
+    for entry in std::fs::read_dir(root.join("crates")).expect("the crates") {
+        let src = entry.expect("a crate").path().join("src");
+        if src.is_dir() {
+            production_sources(&src, &mut sources);
+        }
+    }
+    assert!(
+        sources.len() > 100,
+        "the walk found {} files",
+        sources.len()
+    );
+    let readers = [
+        "downcast_ref::<&str>",
+        "downcast_ref::<&'static str>",
+        "downcast_ref::<String>",
+        "downcast::<String>",
+        "downcast::<&str>",
+        "payload_as_str",
+    ];
+    let mut readings: Vec<String> = Vec::new();
+    for (path, text) in &sources {
+        for reader in readers {
+            if text.contains(reader) {
+                readings.push(format!(
+                    "{}: {reader}",
+                    path.strip_prefix(&root).unwrap_or(path).display()
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        readings,
+        ["tadoru/src/logging/errors.rs: payload_as_str"],
+        "a payload of a panic is read outside the panic hook"
+    );
+}

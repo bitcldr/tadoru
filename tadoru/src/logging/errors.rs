@@ -309,6 +309,9 @@ impl Errors {
                 .and_then(std::thread::Thread::name)
                 .unwrap_or("<unnamed>"),
             tid: thread_id(),
+            // The id of the task of tokio that panicked, which the log line of its end names, so
+            // the two can be read together (task 8s, review LS3-A-007).
+            task: tokio::task::try_id().and_then(|id| id.to_string().parse().ok()),
             location: info.location(),
             payload: info.payload_as_str().unwrap_or("Box<dyn Any>"),
         };
@@ -424,10 +427,12 @@ impl Drop for Gone<'_> {
     }
 }
 
-/// The first line of a panic message: the thread, its id, the place and the payload.
+/// The first line of a panic message: the thread, its id, the task of tokio where there is one, the
+/// place and the payload.
 pub(super) struct Head<'a> {
     pub(super) name: &'a str,
     pub(super) tid: Option<u64>,
+    pub(super) task: Option<u64>,
     pub(super) location: Option<&'a Location<'a>>,
     pub(super) payload: &'a str,
 }
@@ -455,6 +460,9 @@ pub(super) fn message(mut out: Bounded, head: &Head<'_>, tail: &Tail<'_>) -> Vec
     let _ = write!(out, "thread '{}'", head.name);
     if let Some(tid) = head.tid {
         let _ = write!(out, " ({tid})");
+    }
+    if let Some(task) = head.task {
+        let _ = write!(out, " in the task {task}");
     }
     let _ = match head.location {
         Some(location) => write!(out, " panicked at {location}:\n{}\n", head.payload),

@@ -279,7 +279,7 @@ async fn read_on_a_place<T: Send + 'static>(
         Ok(Ok(Ok(read))) => Ok(read),
         Ok(Ok(Err(problem))) => Err(problem.into_response()),
         Ok(Err(error)) => {
-            tracing::error!(zone = %zone, %error, "the reading of a change of records stopped inside the server");
+            tracing::error!(zone = %zone, error = %crate::problem::ended(&error), "the reading of a change of records stopped inside the server");
             Err(RecordProblem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
@@ -412,7 +412,7 @@ pub async fn change(
         Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, &id),
         Ok(Ok(RecordChangeOutcome::Abandoned)) => crate::routes::out_of_time().into_response(),
         Ok(Err(error)) => {
-            tracing::error!(zone = %id, %error, "a change of records stopped inside the server");
+            tracing::error!(zone = %id, error = %crate::problem::ended(&error), "a change of records stopped inside the server");
             RecordProblem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",

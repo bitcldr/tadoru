@@ -150,8 +150,11 @@ pub async fn checkpoint(
                 Ok(Ok(row)) => row.is_some(),
                 Ok(Err(error)) => return Problem::from(&error).into_response(),
                 Err(error) => {
-                    return Problem::storage("The ledger could not be read", error.to_string())
-                        .into_response();
+                    return Problem::storage(
+                        "The ledger could not be read",
+                        crate::problem::ended(&error).to_string(),
+                    )
+                    .into_response();
                 }
             }
         }

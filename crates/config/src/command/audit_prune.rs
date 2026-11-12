@@ -369,7 +369,7 @@ mod tests {
             rounds.events,
             [PruneEvent {
                 kind: PruneKind::Audit,
-                outcome: Err(PruneFailure::Panicked(String::from("a test"))),
+                outcome: Err(PruneFailure::Panicked),
                 marked: Default::default()
             }]
         );
@@ -484,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             rounds.end,
-            crate::command::prune_rounds::RoundsEnd::Panicked(String::from("after the commit"))
+            crate::command::prune_rounds::RoundsEnd::Panicked
         );
         assert!(!held(&manager, &loose), "the delete committed");
         assert!(manager.hold_applying().is_ok(), "the lock went");

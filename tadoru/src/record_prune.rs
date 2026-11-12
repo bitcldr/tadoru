@@ -76,7 +76,7 @@ impl Warnings {
                 RoundsEnd::Busy => Some("an update waits"),
                 RoundsEnd::Budget => Some("the budget of the tick is spent"),
                 RoundsEnd::Closed => Some("the applier is closed"),
-                RoundsEnd::Done | RoundsEnd::Panicked(_) => None,
+                RoundsEnd::Done | RoundsEnd::Panicked => None,
             };
             lines.extend(why.map(Line::NoBatch));
         }
@@ -85,8 +85,8 @@ impl Warnings {
                 .into_iter()
                 .map(|(kind, error)| Line::Failed(kind, error)),
         );
-        if let RoundsEnd::Panicked(text) = &rounds.end {
-            lines.push(Line::Stopped(text.clone()));
+        if rounds.end == RoundsEnd::Panicked {
+            lines.push(Line::Stopped);
         }
         lines
     }
@@ -110,8 +110,9 @@ impl Warnings {
                      {error}",
                     kind.label()
                 ),
-                Line::Stopped(text) => tracing::error!(
-                    "the prunes of a tick stopped, and the next tick tries again: {text}"
+                Line::Stopped => tracing::error!(
+                    "the prunes of a tick stopped, because a batch panicked, and the next tick \
+                     tries again. The message of the panic is on standard error"
                 ),
             }
         }
@@ -125,8 +126,8 @@ pub(crate) enum Line {
     NoBatch(&'static str),
     /// A warning: the kind failed, with the error, at most once an hour.
     Failed(PruneKind, String),
-    /// An error: a batch panicked, with what the panic said.
-    Stopped(String),
+    /// An error: a batch panicked. It holds no text of the panic (task 8s).
+    Stopped,
 }
 
 /// Count `event` by its kind (review LPP-010). A commit of the ledger counts the rows it deleted,
@@ -419,14 +420,8 @@ mod tests {
     #[test]
     fn a_panic_of_a_batch_gives_an_error_line() {
         let mut warnings = Warnings::default();
-        let stopped = rounds(
-            vec![event(PruneKind::Audit, Ok(3))],
-            RoundsEnd::Panicked(String::from("a test")),
-        );
-        assert_eq!(
-            warnings.lines(&stopped, Instant::now()),
-            [Line::Stopped(String::from("a test"))]
-        );
+        let stopped = rounds(vec![event(PruneKind::Audit, Ok(3))], RoundsEnd::Panicked);
+        assert_eq!(warnings.lines(&stopped, Instant::now()), [Line::Stopped]);
     }
 
     /// A failure at the start and the same failure at the first tick, seconds later, warn once:

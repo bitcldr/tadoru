@@ -48,7 +48,9 @@ at once. A message past them is dropped, and the next message that is made says 
 dropped before it, on a line of its own. A message longer than 64 KiB is cut, and ends with
 `[the message was cut at 64 KiB]`. The message has the form of Rust: the thread, its id, the place
 in the code and the reason, and with `RUST_BACKTRACE=1` the short backtrace, which starts at the
-code that panicked. The commands other than the server write standard error at once, as before.
+code that panicked. A panic inside a task names the task too, as `in the task 42`, and the line of
+the log that says the task ended, `the task 42 panicked; its message is on standard error`, names
+the same number. The commands other than the server write standard error at once, as before.
 
 ## What a line looks like
 
