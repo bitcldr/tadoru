@@ -1007,6 +1007,7 @@ mod statement_journals;
 mod statement_lines;
 mod statement_steps;
 mod statements;
+mod sweeps;
 #[cfg(debug_assertions)]
 mod thaw_way_out;
 mod thaws;

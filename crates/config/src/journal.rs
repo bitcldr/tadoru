@@ -1194,6 +1194,19 @@ impl Journal {
                 AppendStage::Write,
                 std::io::Error::other("a write that fails for a test"),
             ))
+        } else if tear_for_a_test() {
+            // Half of the group reaches the file, and the write fails, as a full disk can.
+            self.file
+                .seek(SeekFrom::Start(self.end))
+                .and_then(|_| self.file.write_all(&group.bytes[..group.bytes.len() / 2]))
+                .and_then(|()| self.file.sync_data())
+                .map_err(|source| (AppendStage::Write, source))
+                .and_then(|()| {
+                    Err((
+                        AppendStage::Write,
+                        std::io::Error::other("a write that tears for a test"),
+                    ))
+                })
         } else {
             self.file
                 .seek(SeekFrom::Start(self.end))
@@ -1213,10 +1226,13 @@ impl Journal {
         };
         if let Err((stage, source)) = written {
             self.tail = Tail::Unknown;
-            let _ = self
-                .file
-                .set_len(self.end)
-                .and_then(|()| self.file.sync_all());
+            // A test keeps the tail as a crash right after the failure keeps it.
+            if !keep_tail_for_a_test() {
+                let _ = self
+                    .file
+                    .set_len(self.end)
+                    .and_then(|()| self.file.sync_all());
+            }
             return Err(JournalFileError::Append {
                 path: self.path.clone(),
                 stage,
@@ -1274,6 +1290,39 @@ thread_local! {
     /// Set by a test to make the sync of the next append of this thread fail, after its write.
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// Set by a test to make the next append of this thread write half of its frames, synced,
+    /// and then fail as a write to the disk fails.
+    pub(crate) static TEAR_NEXT_APPEND: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Set by a test to make the next failed append of this thread leave what it wrote, as a
+    /// crash right after the failure leaves it, with no cut back to the last whole transaction.
+    pub(crate) static KEEP_NEXT_TAIL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Whether a test asked the next append to tear. Never in a build that is not a test.
+fn tear_for_a_test() -> bool {
+    #[cfg(test)]
+    {
+        TEAR_NEXT_APPEND.with(|tear| tear.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Whether a test asked the next failed append to keep its tail. Never in a build that is not a
+/// test.
+fn keep_tail_for_a_test() -> bool {
+    #[cfg(test)]
+    {
+        KEEP_NEXT_TAIL.with(|keep| keep.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

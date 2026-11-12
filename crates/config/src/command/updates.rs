@@ -605,6 +605,9 @@ pub(super) enum Writing<'a> {
     /// A `SerialMove`, before its row: its zone is published stopped by its wait, which the
     /// move lifts, so the stop of the wait holds no repair back (ADR-194).
     SerialMove,
+    /// A `RecordExpiry`, which no policy reads and which has no row before its writes (ADR-334
+    /// point 7).
+    RecordExpiry,
 }
 
 impl Writing<'_> {
@@ -618,7 +621,7 @@ impl Writing<'_> {
     ) -> bool {
         match self {
             Writing::Command(command) => refused_by_policy(applying, zone, command, table),
-            Writing::RecordChange | Writing::SerialMove => false,
+            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry => false,
         }
     }
 
@@ -627,7 +630,7 @@ impl Writing<'_> {
     fn recorded(self, control: &state::ControlStore) -> Result<bool, state::StoreError> {
         match self {
             Writing::Command(command) => control.get(&command.id).map(|row| row.is_some()),
-            Writing::RecordChange | Writing::SerialMove => Ok(false),
+            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry => Ok(false),
         }
     }
 }
