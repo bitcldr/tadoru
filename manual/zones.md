@@ -1072,6 +1072,41 @@ The answer gives one outcome for each item of `replace` and of `notes`, as for t
 `outcomes.replace` and `outcomes.notes`. Each of the two is left out where the request holds no item
 of it. The 1,000 items of one request count all seven lists.
 
+### Merging a file into a zone
+
+`POST /api/zones/{id}/records/import` merges the records of a zone file into a zone that exists. The
+body is the text of the file, with the apex of the zone as its origin, so `www` is `www.<apex>`. It
+needs an `Idempotency-Key`, and takes `If-Match`, as a change of records does. With `S` set as above:
+
+```bash
+curl -s -X POST --unix-socket $S -H 'idempotency-key: merge-1' \
+  --data-binary @more.zone http://localhost/api/zones/home-arpa/records/import
+```
+
+- Each record of the file is an add, with the lifetime that the file gives it: its own, that of
+  `$TTL`, or the last one stated. A file whose first record has no lifetime and no `$TTL` before it
+  is refused.
+- The SOA records of the file and its records turned off are skipped and counted: the zone keeps its
+  own SOA, and a merge adds served records alone.
+- A record that the zone does not serve takes the comment and the expiry time that the file gives it.
+  Without `replace`, a record that the zone serves keeps its own notes.
+- With `?replace=true`, each set that the file names ends as the file states it. A record of the zone
+  in such a set that the file does not hold leaves, its records turned off stay off, and each record
+  takes the notes of the file, an absent one cleared.
+- The file holds 10,000 records at most, and the merge stays within one transaction of the journal.
+  The body is 1 MiB at most. An `$INCLUDE` line is refused.
+- The merge goes into the journal as one transaction, and moves the serial once. A merge of notes
+  alone keeps the serial.
+
+The answer counts what the merge did: `added`, the records of the file that the zone did not serve;
+`removed`, the records that `replace` took away; `in_effect`, the records that the zone served
+already; and `skipped`. A merge in which nothing acts is `unchanged`, and its key keeps that answer.
+The same key with the same file and the same `replace` gets the first answer for 24 hours. A refusal
+that one record caused names the line of the file where it starts in `line`, with `list` set to
+`file`.
+[A merge of a zone file that the API refuses](troubleshooting.md#a-merge-of-a-zone-file-that-the-api-refuses)
+lists the refusals.
+
 ## Turning a zone off
 
 `enabled = false` in `zone.toml` turns a zone off without deleting it. The zone stays in the
@@ -1485,7 +1520,8 @@ an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <z
 the zone as one file first. While the server runs, the import goes to it over the socket, and with
 the server stopped the command writes the revision itself. A zone that takes updates takes no
 import: freeze it, copy the file to its `records.zone` in the configuration root, and thaw it.
-[The command line](cli.md) has both commands and their options.
+To add the records of a file to a zone without replacing the rest, merge it through the API, as
+"Merging a file into a zone" says. [The command line](cli.md) has both commands and their options.
 
 ## What is refused
 

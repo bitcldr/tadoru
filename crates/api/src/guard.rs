@@ -490,6 +490,13 @@ pub const ROUTES: &[Route] = &[
     ),
     change(
         Method::POST,
+        "/api/zones/{id}/records/import",
+        Needs::Operator,
+        true,
+        RECORDS_BODY,
+    ),
+    change(
+        Method::POST,
         "/api/zones/{id}/freeze",
         Needs::Operator,
         true,

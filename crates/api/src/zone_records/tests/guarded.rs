@@ -62,7 +62,7 @@ async fn before_the_body(router: &axum::Router, request: Request<Body>) -> Statu
 }
 
 /// A session cookie of the tester, whose forgery token is `the-forgery-token`.
-fn session(state: &crate::ApiState) -> String {
+pub(super) fn session(state: &crate::ApiState) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();

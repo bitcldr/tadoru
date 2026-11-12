@@ -870,6 +870,27 @@ answer that says to send it again stays with nothing, so the same key can still 
 | 500    | `not-in-journal`, `unknown`, `append-refused`, `unreplayable`                      | The change did not land, or its outcome is not known                                                            | Read the records of the zone, then send the change under a new key                              |
 | 500    | `row-unread`, `key-collision`, `start-refused`, `internal`                         | A defect of this server, which the log names                                                                    | Read the log, and see below for a row that does not read                                        |
 
+## A merge of a zone file that the API refuses
+
+`POST /api/zones/{id}/records/import` merges a zone file into a zone that exists, as a change of
+records. Its answers and its key work as the table above says, and the rules of the zone are the same.
+Where one record caused a refusal, the refusal names the line of the file where that record starts:
+`list` is `file`, and `line` counts from 1. `excerpt` is that line, without its line end, cut at 200
+octets. In an answer that the key keeps, each NUL of the line shows as U+FFFD. A refusal of the whole
+file or of the whole zone, such as a file with no record or `change-too-large`, names no line.
+
+| Status | `type`             | Means                                                                                         | Do                                                                                |
+| ------ | ------------------ | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| 400    | `unreadable-body`  | The body is not UTF-8                                                                         | Send the file as UTF-8 text                                                       |
+| 400    | `bad-request`      | `replace` is not `true` or `false`, or the query holds another name                          | Send `?replace=true`, `?replace=false`, or no query                               |
+| 413    | `too-many-records` | The file passes 10,000 records, the skipped ones counted, at `line`                           | Split the file, and merge each part under its own key                             |
+| 413    | `body-too-large`   | The body passes 1 MiB                                                                         | Split the file                                                                    |
+| 422    | `invalid-import`   | An `$INCLUDE` line, a line that does not read, a record with no lifetime and no `$TTL`, or no record | Fix the line that `line` names, write the records of an `$INCLUDE` in its place, or add `$TTL` |
+| 422    | `aname` and the rules of a request | An ANAME, or records of the file that clash, such as one record twice (`named-twice`) | Change an ANAME through a freeze, and fix the line that `line` names              |
+| 422    | `change-too-large` | The merge passes one transaction of the journal: 10,000 records or 1 MiB, notes counted       | Split the file, or merge it with fewer comments                                   |
+| 422    | `key-reused`       | The key named a change of records, or another file or another `replace`                       | Send the merge under a new key                                                    |
+| 503    | `unavailable`      | The zone came, or its apex moved, while the server read the file                              | Send it again with the same key                                                   |
+
 ## A zone that answers SERVFAIL, or takes no update
 
 The journal of a zone is `zones/<zone-id>/updates.jnl` in the state root. It holds each dynamic

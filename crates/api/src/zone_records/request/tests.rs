@@ -170,9 +170,14 @@ fn a_list_writes_the_word_of_its_body() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(listed.len(), EditList::ALL.len());
+    // The seven lists of a request, and `file` for a line of the zone file of a merge.
+    assert_eq!(listed.len(), EditList::ALL.len() + 1);
+    assert_eq!(word(Some(RecordList::File)).as_deref(), Some("file"));
     for written in listed {
         let written = written.as_str().unwrap();
+        if written == "file" {
+            continue;
+        }
         let list = EditList::ALL
             .into_iter()
             .find(|list| list.label() == written)
