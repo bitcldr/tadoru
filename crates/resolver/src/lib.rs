@@ -13,6 +13,7 @@ mod crypto;
 pub mod delegation;
 pub mod delegations;
 pub mod denial;
+pub mod dns_client;
 mod doh;
 mod doq;
 mod dot;
