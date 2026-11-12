@@ -11,11 +11,13 @@ use std::sync::Arc;
 
 use blocklist::{Action, Checksum, SourceId};
 
-/// The text of an uploaded list with its SHA-256, made together so the two cannot disagree.
+/// The text of an uploaded list with its SHA-256 and its blake3 checksum, made together so they
+/// cannot disagree.
 #[derive(Debug, Clone)]
 pub struct ListText {
     text: Arc<String>,
     digest: [u8; 32],
+    checksum: Checksum,
 }
 
 impl ListText {
@@ -25,9 +27,12 @@ impl ListText {
         // The SHA-256 as the record of a revision names the digest of each file. The function
         // lives with the zone import, which first needed it, and it is the one of the manifest.
         let digest = config::zone_import::digest(text.as_bytes());
+        // The checksum of `last_attempt.refused` and of `list-shrinks`, which `accept` names.
+        let checksum = Checksum::new(*blake3::hash(text.as_bytes()).as_bytes());
         Self {
             text: Arc::new(text),
             digest,
+            checksum,
         }
     }
 
@@ -39,6 +44,11 @@ impl ListText {
     /// The SHA-256 of the text.
     pub fn digest(&self) -> &[u8; 32] {
         &self.digest
+    }
+
+    /// The blake3 checksum of the text, as `list-shrinks` and `last_attempt.refused` give it.
+    pub fn checksum(&self) -> &Checksum {
+        &self.checksum
     }
 
     /// The text for the payload: without a copy where nothing else holds it, and else a copy.

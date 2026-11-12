@@ -1020,3 +1020,207 @@ fn the_unprocessable_answer_admits_a_problem_with_no_gate() {
     let required = problem["required"].as_array().unwrap();
     assert!(!required.contains(&serde_json::json!("gate")), "{problem}");
 }
+
+/// `count` names `n0.example.com` and up, one a line.
+fn names_up_to(count: u32) -> String {
+    (0..count)
+        .map(|at| format!("n{at}.example.com\n"))
+        .collect()
+}
+
+/// A server whose source `ours` serves the 100 names of its file, and must keep 75 percent of them.
+async fn serving_a_hundred() -> Server {
+    let server = server(
+        "min_rules = 1\n[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\nmin_share_percent = 75\n",
+        &[("blocklists/ours.txt", &names_up_to(100))],
+    );
+    let id = blocklist::SourceId::new("ours").unwrap();
+    within(server.refresher.one(&id, None)).await;
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
+    server
+}
+
+/// A list that keeps 74 of the 100 rules that serve, where the source asks for 75 percent, is
+/// `409 list-shrinks` with the numbers of the gate and the checksum of the list, and no revision.
+/// The control: 75 of them land (review UA-P-007).
+#[tokio::test]
+async fn a_list_that_keeps_less_than_its_share_is_409_list_shrinks() {
+    let server = serving_a_hundred().await;
+    let base = current(&server);
+    let smaller = names_up_to(74);
+    let (status, body) = call(&server.router, put("ours", "", &[], smaller.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["type"], "/problems/list-shrinks", "{body}");
+    assert_eq!(body["rules"], 74, "{body}");
+    assert_eq!(body["before"], 100, "{body}");
+    assert_eq!(body["retained"], 74, "{body}");
+    assert_eq!(body["kept"], 74, "{body}");
+    assert_eq!(body["share"], 75, "{body}");
+    // The blake3 of `names_up_to(74)`, which the blake3 crate gave once (review UA-A-008).
+    assert_eq!(
+        body["checksum"], "c778f0fa217349400aef8108aefce5745758efef91de2157d1a6b020c9b3f33a",
+        "{body}"
+    );
+    assert_eq!(current(&server), base);
+    let (status, body) = call(&server.router, put("ours", "", &[], names_up_to(75))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The same request with `accept` and the checksum of `list-shrinks` lands the smaller list, with
+/// the continuity gate not asked. The pass that the revision wakes refuses it as smaller once more,
+/// and the old set serves on. The accept of that checksum then serves it, as the manual says until
+/// the accept pass comes.
+#[tokio::test]
+async fn the_same_request_with_accept_lands_the_smaller_list() {
+    let server = serving_a_hundred().await;
+    let smaller = names_up_to(40);
+    let (status, refused) = call(&server.router, put("ours", "", &[], smaller.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let checksum = refused["checksum"].as_str().unwrap().to_owned();
+    let query = format!("?accept={checksum}");
+    let (status, body) = call(&server.router, put("ours", &query, &[], smaller)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["created"], false, "{body}");
+    let id = blocklist::SourceId::new("ours").unwrap();
+    within(server.refresher.one(&id, None)).await;
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    // The old set serves on, and the record names the refused list.
+    assert_eq!(rows[0]["serving"]["rules"], 100, "{rows}");
+    assert_eq!(rows[0]["last_attempt"]["state"], "refused", "{rows}");
+    assert_eq!(rows[0]["last_attempt"]["refused"], checksum, "{rows}");
+    let accepted = blocklist::Checksum::parse(&checksum).unwrap();
+    within(server.refresher.one(&id, Some(accepted))).await;
+    let (_, rows) = call(&server.router, get("/api/blocking/sources")).await;
+    assert_eq!(rows[0]["state"], "ok", "{rows}");
+    assert_eq!(rows[0]["serving"]["rules"], 40, "{rows}");
+}
+
+/// `accept` with the checksum of another list is `422 accept-mismatch`, with both checksums, and
+/// no revision. An `accept` that is not a checksum is `400`, before an identity.
+#[tokio::test]
+async fn an_accept_of_another_checksum_is_422_and_one_that_is_none_400() {
+    let server = serving_a_hundred().await;
+    let base = current(&server);
+    // The blake3 of `names_up_to(3)` and of `names_up_to(40)`, which the blake3 crate gave once
+    // (review UA-A-008).
+    let other = "28a0dd6ac4eda70e00cb98ef5baf40c9d6a6cdccd397d5e5cfddeff2c9825af1";
+    let own = "4ecb437590b27a62adc11d466fa1bd40fe5b77d9365c7f4d93b44d8dc6733190";
+    let smaller = names_up_to(40);
+    let query = format!("?accept={other}");
+    let (status, body) = call(&server.router, put("ours", &query, &[], smaller.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["type"], "/problems/accept-mismatch", "{body}");
+    assert_eq!(
+        body["detail"],
+        format!(
+            "the checksum to accept is {other}, and the checksum of this list is {own}. Send \
+             the checksum that list-shrinks gave for this text"
+        )
+    );
+    let (status, body) = call(&server.router, put("ours", "?accept=00", &[], smaller)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(current(&server), base);
+    assert!(server.state.bodies.large_free());
+}
+
+/// A keyed `list-shrinks` is recorded, so its retry is `409 already-refused` with its words. The
+/// same text with a new key and `accept` lands.
+#[tokio::test]
+async fn a_keyed_shrink_is_recorded_and_accept_with_a_new_key_lands() {
+    let server = serving_a_hundred().await;
+    let smaller = names_up_to(40);
+    let first_key = [("idempotency-key", "shrink-1")];
+    let (status, first) = call(&server.router, put("ours", "", &first_key, smaller.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{first}");
+    let (status, retry) = call(&server.router, put("ours", "", &first_key, smaller.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{retry}");
+    assert_eq!(retry["type"], "/problems/already-refused", "{retry}");
+    assert_eq!(retry["detail"], first["detail"]);
+    let query = format!("?accept={}", first["checksum"].as_str().unwrap());
+    let new_key = [("idempotency-key", "shrink-2")];
+    let (status, body) = call(&server.router, put("ours", &query, &new_key, smaller)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// An `accept` of 64 characters that are not all hexadecimal digits, such as `+a` 32 times, which
+/// the parse of each pair would take, is `400` before the identity, with a key too, and makes no
+/// revision. The control: the hexadecimal checksum of the list lands it (review UA-001).
+#[tokio::test]
+async fn an_accept_that_is_not_hexadecimal_is_400_with_a_key_too() {
+    let server = serving_a_hundred().await;
+    let base = current(&server);
+    let smaller = names_up_to(40);
+    let key = [("idempotency-key", "plus-signs")];
+    let plus = format!("?accept={}", "%2Ba".repeat(32));
+    for _ in 0..2 {
+        let (status, body) = call(&server.router, put("ours", &plus, &key, smaller.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(current(&server), base);
+    let own = ListText::new(smaller.clone()).checksum().to_string();
+    let query = format!("?accept={own}");
+    let (status, body) = call(&server.router, put("ours", &query, &key, smaller)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Where nothing serves the source, as after a start that served no set, the upload compares the
+/// list with the copy on disk: `409 list-shrinks` against its 100 rules, while the row shows nothing
+/// serving (review UA-002).
+#[tokio::test]
+async fn with_nothing_serving_the_copy_on_disk_is_the_baseline() {
+    let server = serving_a_hundred().await;
+    let held = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
+    let records = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
+        blocklist::record::Records::new(),
+    ));
+    let refresher = std::sync::Arc::new(blocklist_sources::Refresher::new(
+        std::sync::Arc::clone(&server.state.live),
+        std::sync::Arc::clone(&server.state.config),
+        None,
+        std::sync::Arc::clone(&held),
+        std::sync::Arc::clone(&records),
+        std::sync::Arc::new(blocklist_sources::Passing::new()),
+    ));
+    let mut state = server.state.clone();
+    state.blocking = Some(crate::Blocking {
+        held,
+        records,
+        refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        refresher: Some(refresher),
+    });
+    let router = crate::testing::router(state, crate::Door::Api);
+    let base = current(&server);
+    let (status, body) = call(&router, put("ours", "", &[], names_up_to(40))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["type"], "/problems/list-shrinks", "{body}");
+    assert_eq!(body["before"], 100, "{body}");
+    assert_eq!(body["retained"], 40, "{body}");
+    assert_eq!(current(&server), base);
+    let (_, rows) = call(&router, get("/api/blocking/sources")).await;
+    assert!(rows[0].get("serving").is_none(), "{rows}");
+}
+
+/// `accept` lifts the continuity gate alone: a list under the floor of rules of its source is still
+/// `422 list-unusable`, `too_few`, with the right checksum, and makes no revision. The control with
+/// a floor of 1 is the test above that lands (review UA-A-006).
+#[tokio::test]
+async fn accept_keeps_every_other_gate() {
+    let server = server(
+        "min_rules = 1\n[[source]]\nid = \"ours\"\npath = \"blocklists/ours.txt\"\nmin_share_percent = 75\nmin_rules = 50\n",
+        &[("blocklists/ours.txt", &names_up_to(100))],
+    );
+    let id = blocklist::SourceId::new("ours").unwrap();
+    within(server.refresher.one(&id, None)).await;
+    let base = current(&server);
+    let smaller = names_up_to(40);
+    let own = ListText::new(smaller.clone()).checksum().to_string();
+    let query = format!("?accept={own}");
+    let (status, body) = call(&server.router, put("ours", &query, &[], smaller)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["type"], "/problems/list-unusable", "{body}");
+    assert_eq!(body["gate"], "too_few", "{body}");
+    assert_eq!(body["rules"], 40, "{body}");
+    assert_eq!(body["floor"], 50, "{body}");
+    assert_eq!(current(&server), base);
+}

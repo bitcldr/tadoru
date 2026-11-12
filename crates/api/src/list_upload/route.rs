@@ -4,8 +4,11 @@
 //! The route takes the text of a list, checks it as the pass reads it, and writes it into the config
 //! root as `blocklists/<id>.txt`, with its `[[source]]`, in one revision. It runs the parts of this
 //! module in the order of "The work", by one deadline that counts from the head of the request, and
-//! answers from [`Landed`] alone. The continuity gate is not asked yet: a smaller list lands, and the
-//! pass refuses it (task 19 brings the accept in the same request).
+//! answers from [`Landed`] alone. A list that holds less of the list before than its source asks for
+//! is `409 list-shrinks`, and the same request with `accept` and its checksum lands the file. The
+//! pass of that accept comes in a later task: until then the pass that the revision wakes refuses
+//! the list again, and `POST /api/blocking/sources/{id}/accept`, with the checksum of
+//! `last_attempt.refused`, takes it.
 
 use std::sync::Arc;
 
@@ -53,6 +56,11 @@ pub struct UploadQuery {
     /// `block` or `allow`. Left out, a new source blocks its names, and a source that exists keeps
     /// its action.
     pub action: Option<UploadAction>,
+    /// The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list
+    /// that holds less of the list before than the source asks for. Another checksum is `422
+    /// accept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST
+    /// /api/blocking/sources/{id}/accept` takes it.
+    pub accept: Option<String>,
 }
 
 /// The answer of an upload.
@@ -99,8 +107,12 @@ pub struct ListUploaded {
 /// array, reading the file. Where it names one that reads the file, the upload writes the new
 /// version, and with `action` it changes the action of the source too. The text is checked as the
 /// pass reads it first, so a list that the pass refuses is refused here, before a revision. A list
-/// that the continuity gate would refuse still lands, and the pass refuses it: take it with `POST
-/// /api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. A change of the
+/// that holds less than the source asks for, of the list that serves or else of the copy on disk,
+/// is `409 list-shrinks`, with its checksum. The same request with `accept=<checksum>` lands the
+/// file, and every other gate still applies. The pass that the revision wakes then refuses it as
+/// smaller once more, so `POST /api/blocking/sources/{id}/accept` with the checksum of
+/// `last_attempt.refused` takes it. The same text and source as they run, with no key, change
+/// nothing, with `accept` too. A change of the
 /// `source` array writes each `[[source]]` block again, as a `PATCH` of `source` does, so the
 /// comment lines inside the blocks go. The body is read as UTF-8 text, whatever its
 /// `Content-Type` says.
@@ -124,12 +136,12 @@ pub struct ListUploaded {
         example = "ads.example.com\ntracker.example.net\n",
     ),
     responses(
-        (status = 200, body = ListUploaded, description = "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`. A 200 confirms the revision: the names block or allow after the pass that it wakes", example = json!({"revision": 12, "command": "api:4be1c0a7de54b18e2b7ac641", "source": "ours", "created": true, "counts": {"lines": 2, "candidates": 2, "duplicates": 0, "ignored": 0, "unsupported": 0, "invalid": 0, "cancelled": 0, "cancels_unmatched": 0, "unread": {"modifier": 0, "regex": 0, "wildcard": 0, "leading_dot": 0, "cosmetic": 0, "url": 0, "other": 0}}})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not UTF-8 (`unreadable-body`), a query this route does not take, or a header this cannot read. Nothing is recorded, with a key too"),
+        (status = 200, body = ListUploaded, description = "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it", example = json!({"revision": 12, "command": "api:4be1c0a7de54b18e2b7ac641", "source": "ours", "created": true, "counts": {"lines": 2, "candidates": 2, "duplicates": 0, "ignored": 0, "unsupported": 0, "invalid": 0, "cancelled": 0, "cancels_unmatched": 0, "unread": {"modifier": 0, "regex": 0, "wildcard": 0, "leading_dot": 0, "cosmetic": 0, "url": 0, "other": 0}}})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The id is not one a source can have"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers"),
-        (status = 422, body = super::problem::ListUnusable, content_type = "application/problem+json", description = "A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`"),
+        (status = 409, body = super::problem::ListShrinks, content_type = "application/problem+json", description = "The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers"),
+        (status = 422, body = super::problem::ListUnusable, content_type = "application/problem+json", description = "A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`)"),
@@ -168,7 +180,28 @@ pub async fn upload(
         return Problem::not_found(format!("{id} is not an id a source can have")).into_response();
     };
     let Ok(Query(asked)) = query else {
-        return Problem::bad_request("the query takes `action`: block or allow").into_response();
+        return Problem::bad_request(
+            "the query takes `action`, block or allow, and `accept`, the checksum of a list",
+        )
+        .into_response();
+    };
+    // 64 ASCII hexadecimal digits before the parse, which reads each pair as a number and so takes
+    // `+a` too (review UA-001).
+    let parsed = |text: &str| {
+        (text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| blocklist::Checksum::parse(text))
+            .flatten()
+    };
+    let accept = match asked.accept.as_deref().map(parsed) {
+        None => None,
+        Some(Some(checksum)) => Some(checksum),
+        Some(None) => {
+            return Problem::bad_request(
+                "`accept` is the checksum of the list, 64 hexadecimal digits, as list-shrinks \
+                 gives it",
+            )
+            .into_response();
+        }
     };
     let deadline = head + budget(&source);
     let against = match crate::entity_tag::against(&headers) {
@@ -185,7 +218,7 @@ pub async fn upload(
             UploadAction::Block => Action::Block,
             UploadAction::Allow => Action::Allow,
         }),
-        accept: None,
+        accept,
     };
     let identity = identity_of(&asked, &text);
     let keyed = match crate::routes::keyed_id(&headers, &identity, &caller) {
@@ -225,10 +258,26 @@ pub async fn upload(
         Err(problem) => return problem.into_response(),
     };
     drop(snapshot);
+    // With `accept`, the list is the one that `list-shrinks` named, and the continuity gate is not
+    // asked again. Every other gate still is. Without it, the list is held to the set that serves
+    // the source now, as the pass holds it (decision 6).
+    let continuity = match &asked.accept {
+        Some(accepted) if accepted != text.checksum() => {
+            return refused(&request, &asked.source, mismatch(accepted, text.checksum())).await;
+        }
+        Some(_) => Continuity::Skipped,
+        None => Continuity::Against {
+            held: state.blocking.as_ref().map_or_else(
+                || Arc::new(blocklist::Sources::empty()),
+                |blocking| blocking.held.load_full(),
+            ),
+            state_root: state.config.roots().state.path.clone(),
+        },
+    };
     let verdict = check(
         planned.source(),
         planned.limits(),
-        Continuity::Skipped,
+        continuity,
         Arc::clone(text.text()),
         charge.clone(),
         deadline,
@@ -257,32 +306,50 @@ pub async fn upload(
 }
 
 /// The `422` of the upload is a `ListUnusable`, or a problem with no `gate` from the check of the
-/// configuration, which the derive cannot say (review UR-A-001). `anyOf`, not `oneOf`: a
-/// `ListUnusable` is a problem too, so it matches both, and `oneOf` would refuse it.
-pub struct UnusableIsEither;
+/// configuration or of `accept`, and the `409` is a `ListShrinks` or another conflict, which the
+/// derive cannot say (review UR-A-001). `anyOf`, not `oneOf`: each of the two is a problem too, so
+/// it matches both, and `oneOf` would refuse it.
+pub struct RefusalsAreEither;
 
-impl utoipa::Modify for UnusableIsEither {
+impl utoipa::Modify for RefusalsAreEither {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use utoipa::openapi::schema::{AnyOfBuilder, Schema};
         use utoipa::openapi::{Ref, RefOr};
-        let Some(RefOr::T(answer)) = openapi
+        let Some(operation) = openapi
             .paths
             .paths
             .get_mut(PATH)
             .and_then(|item| item.put.as_mut())
-            .and_then(|operation| operation.responses.responses.get_mut("422"))
         else {
             return;
         };
-        if let Some(content) = answer.content.get_mut("application/problem+json") {
-            content.schema = Some(RefOr::T(Schema::AnyOf(
-                AnyOfBuilder::new()
-                    .item(Ref::from_schema_name("ListUnusable"))
-                    .item(Ref::from_schema_name("Problem"))
-                    .build(),
-            )));
+        for (status, list) in [("422", "ListUnusable"), ("409", "ListShrinks")] {
+            let Some(RefOr::T(answer)) = operation.responses.responses.get_mut(status) else {
+                continue;
+            };
+            if let Some(content) = answer.content.get_mut("application/problem+json") {
+                content.schema = Some(RefOr::T(Schema::AnyOf(
+                    AnyOfBuilder::new()
+                        .item(Ref::from_schema_name(list))
+                        .item(Ref::from_schema_name("Problem"))
+                        .build(),
+                )));
+            }
         }
     }
+}
+
+/// The `422` of an `accept` that names another checksum than the one of the list.
+fn mismatch(accepted: &blocklist::Checksum, checksum: &blocklist::Checksum) -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "accept-mismatch",
+        "The checksum to accept is not the checksum of this list",
+        format!(
+            "the checksum to accept is {accepted}, and the checksum of this list is {checksum}. \
+             Send the checksum that list-shrinks gave for this text"
+        ),
+    )
 }
 
 /// How long an upload may take from its head: the deadline of a change.

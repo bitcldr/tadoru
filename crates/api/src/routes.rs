@@ -26,7 +26,7 @@ use serde::Serialize;
 use tadoru_core::Role;
 
 use crate::guard::TheGuardAnswers;
-use crate::list_upload::route::UnusableIsEither;
+use crate::list_upload::route::RefusalsAreEither;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
 use crate::settings_file::SettingsFile;
@@ -7701,6 +7701,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::list_upload::route::ListUploaded,
         crate::list_upload::route::UploadAction,
         crate::list_upload::problem::ListUnusable,
+        crate::list_upload::problem::ListShrinks,
         crate::list_upload::problem::UnusableGate,
         crate::list_upload::problem::ListCounts,
         crate::catalog::CatalogTopic,
@@ -7789,7 +7790,7 @@ pub(crate) fn now_seconds() -> i64 {
         &HowToAuthenticate,
         &TheGuardAnswers,
         &HealthIsEither,
-        &UnusableIsEither,
+        &RefusalsAreEither,
         &SettingRules
     ),
     security(("bearer" = []), ("session" = [])),
