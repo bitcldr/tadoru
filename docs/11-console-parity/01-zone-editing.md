@@ -469,6 +469,18 @@ point 8). The rest waits for the next sweep, which follows at once. A served rec
 `Removal::Deleted`, and a record turned off as `Removal::DeletedWhileOff`. The serial moves once, by
 the scheme of the zone. The SOA never leaves, and the reader already refuses its mark.
 
+As built in task 19 (decision 496, review ZE-P-001): a sweep never splits a delegation. The timed
+records of one delegation are one group: the NS and DS records of its cuts, and the glue below them
+or that their NS records name. Cuts that share glue are one delegation. The group is due at the
+latest expiry time of its members, so the glue of a cut that expires before its NS waits for it.
+Each other record is a group alone. The groups go oldest first, then by their least member in
+canonical order. A group goes whole or waits: the first group that does not fit stops the sweep,
+and a first group past the bound goes alone. So the bound never cuts a delegation that its glue
+ties into a zone that `DsPlace`, `BelowCut` or `NoGlue` refuses. A zone that the operator timed against a rule, such as a timed NS of a
+cut whose glue has no time, is refused at each sweep until the operator changes a time. The frame
+lists the records in the order of the zone, as the sweep of aging does. A zone without
+`record_expiry` is `NotSwept::ExpiryOff`, whatever a replay left in it.
+
 **The writer.** `Payload::RecordExpiry` has the origin `expiry`. It goes through the journal path
 under the lock of the applier, as the sweep of aging does (ADR-156 point 13). The task A6b of
 `10-dynamic-updates-later.md` plans the same writer for aging:
@@ -1206,6 +1218,28 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a record due at `limit`, and one a second later
       - a zone past the bound, and a record turned off
       - a record with a time of aging and an expiry time
+
+      In two commits that land together (the review of task 19):
+      - [x] 19a. The sweep: the groups, the order and the bound.
+
+            What it built: `Zone::remove_expired(limit: Expiry, scheme, serial_now)` gives
+            `ExpirySweep`: a `SweepOutcome` of the sweep of aging, `left`, the due records past the
+            bound, and `bound`, those that the journal format cannot hold. It shares `select` and
+            the count of the frame with the sweep of aging. It groups the records as the Design
+            says (decision 496), and the plan pass found the cases that a split refuses forever
+            (ZE-P-001). A record turned off leaves as `DeletedWhileOff`. A record that leaves loses
+            its notes and its time of aging, and the change holds no note and no time.
+            `NotSwept::ExpiryOff` refuses a zone without the key. Tests: each case of the task
+            line, the order across the bound of 1,000 records, a record of the bound of 1 MiB that
+            does not fit before one that fits, a delegation with its DS across the bound, two NS
+            records of a cut with their glue, glue that expires before its NS, cuts that share
+            glue, every timed NS of the apex, a refusal, and each `NotSwept`. The fuzz target
+            `record_expiry` holds the sweep to a model of its own, with a second sweep after a
+            removal and the same refusal again after a refusal (ZE-P-002), and the notes and the
+            times of each record checked apart from the replay (ZE-P-003).
+      - [ ] 19b. The shrink of a refused prefix (decision 503, reviews ZE-001 and ZE-A-001), and
+            `Zone::next_expiry`, the due time of the earliest group, for the wakes of task 21 and
+            `next_at` of task 22 (ZE-A-002).
 - [ ] 20. `config` and `state`: the writer of the sweep, `Payload::RecordExpiry` of the origin
       `expiry`. It computes its change before its row, writes no row for an empty sweep, and is all
       or nothing with the checks across files. It writes its row of the witness before its append,
