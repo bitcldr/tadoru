@@ -774,8 +774,10 @@ import of a whole zone (review ZE-A-015).
   change that the file decides alone run there, at the line of the file: `comment-form` on the
   comment of every record that the merge adds, `expiry-time`, `named-twice`, `two-lifetimes` and
   `replaces-itself`. So the answer to them is the file's alone, whatever the zone holds.
-- The planner takes an `Edit`. `Edit::of_import` builds one from a `RecordImport`, with the bound
-  of the change in place of the 1,000 lines of a request. So every rule of the record change holds.
+- The planner takes an `Edit`. `Edit::of_import` builds one from a `RecordImport` under the lock:
+  an add for each record, with `replace` a replace item for each set that the adds name, and the
+  notes. Its bound is 30,000 lines, an add, a replace item and a note for each record, in place of
+  the 1,000 lines of a request (review ZI-P-001). So every rule of the record change holds.
 - The real limit is the cap of the change: `MAX_CHANGE_RECORDS` (10,000) records in its lists, the
   SOA before and after included, and `MAX_CHANGE_OCTETS` (1 MiB) in the frame, its notes included
   (`crates/zone/src/edit.rs`). So a file of plain records passes up to 9,998 adds. Each note writes
@@ -793,9 +795,13 @@ import of a whole zone (review ZE-A-015).
 - An ANAME in the file is `aname`, at the line of the first one, after every refusal of the
   reader itself. An ANAME that the reader refuses, one turned off or one with a mark that the
   reader does not take on it, is `invalid-import` with its reason (review ZI-A-007). A record
-  outside the zone is `outside-zone`. A `;expires=`
-  mark in a zone without `record_expiry` is `expiry-off`. Each refusal names the line of the file in
-  `line`, in place of a list and an index.
+  outside the zone is `outside-zone`.
+- A `;expires=` mark on a record that the merge adds, in a zone without `record_expiry`, is
+  `expiry-off`, whatever the zone serves and with or without `replace` (review ZI-P-002). The note
+  that sets it goes to the planner, which refuses it in its own order of rules, after
+  `outside-zone`, `turned-off` and the rules of the lifetimes.
+- Each refusal names the line of the file in `line`, in place of a list and an index
+  (`zone::ImportLines`).
 
 **The notes (review ZE-P-007).** The import resolves the notes of the file against the zone under the
 lock:
@@ -805,6 +811,17 @@ lock:
 - With `replace=true`, each record of a named set that stays takes the notes of the file. Where the
   file has no comment or no expiry time for it, the import writes a clear. So the set ends as the
   file states it.
+- The work under the lock is the records of the file, the records that the zone serves at their
+  names, one pass over the records turned off, and the zone after that the engine builds. The
+  planner groups the records that each replace takes once (review ZI-P-003). It reads what an add
+  of a WKS record replaces from a map of the WKS records that stay in its set, built once for the
+  plan, where a walk of the set for each add was quadratic (review ZI-A-001). Two release checks,
+  ignored by default, hold the cost: 4,000 replaced sets of 24 records each, 92,000 records taken
+  and refused by the cap at the end, and 9,998 WKS records added to a set of 89,000 at one name.
+  Each holds a bound of 10 seconds. One run measured 0.75 seconds and 0.99 seconds, and the WKS
+  check took 204 seconds before the map.
+- The count `removed` is `Outcomes::taken`, the served records that the replace items take. A
+  retime takes none, and neither does the SOA that the serial moves (the plan of task 23, Q7).
 
 **The answer and its recovery (review ZE-P-008).** The answer is `200` with an `ETag` of the version after
 it, and the schema `RecordsImported`: `command`, `result` (`applied` or `unchanged`), `serial`,
@@ -1468,7 +1485,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - the gates `Wrong` and `Unconfirmed`, and a held clock
       - an outage, and a listed zone
       - a refusal, and a failed write
-- [ ] 23. `zone` and `config`: the import, 1 of 2: `zone::RecordImport` and its admission, the
+- [x] 23. `zone` and `config`: the import, 1 of 2: `zone::RecordImport` and its admission, the
       skipped records, the resolution of the notes, and `Edit::of_import`, the edit of the planner
       for an import (review ZE-A-003, ZE-A-015). Tests:
       - the largest file of plain records that passes, 9,998, and one more, `change-too-large`
@@ -1492,7 +1509,21 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             skipped records; each refusal of the parse at its line; the skipped records; the
             lifetime of each record from `$TTL` and from the last record that states one; and the
             notes of the file.
-      - [ ] 23b. `Edit::of_import`, the notes, the planner and the fuzz target `record_import`.
+      - [x] 23b. `Edit::of_import`, the notes, the planner and the fuzz target `record_import`.
+
+            What it built: `Edit::of_import(&RecordImport, &Zone)` gives the edit and
+            `ImportLines`, the line of the file of each line of the edit. The notes follow the
+            table of the Design, and in a zone without `record_expiry` an expiry time always goes
+            to the planner as `expiry-off` (review ZI-P-002). The planner groups the records that
+            each replace takes, finds the record of a note by an index, and reads what a WKS add
+            replaces from a map built once (review ZI-A-001), and `Outcomes::taken` gives the
+            count `removed`. Tests: each case of the task line, with and without `replace`; a file
+            already in effect; the lifetimes, the retime and the records taken; the refusals of the
+            zone at the line of the file; `expiry-off` against an earlier rule; the apex NS set;
+            a merge into a set without `replace` that keeps every member; the same file again; and
+            two release stress checks. The fuzz target `record_import` holds the whole zone after
+            to the zone before and the file, and files that it builds to be valid must merge
+            (reviews ZI-001 and ZI-002).
 - [ ] 24. `api` and `config`: the import, 2 of 2: the route, its `kind` and its counts in the row of
       task 13, the recovery, the answer `RecordsImported` and the socket's word.
       `manual/api.md`, `manual/zones.md` and `manual/troubleshooting.md`. Tests:

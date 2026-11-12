@@ -109,3 +109,10 @@ path = "fuzz_targets/record_line.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "record_import"
+path = "fuzz_targets/record_import.rs"
+test = false
+doc = false
+bench = false
