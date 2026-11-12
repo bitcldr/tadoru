@@ -650,7 +650,13 @@ route refuses a list that the pass refuses, before a revision is spent on it.
   after the revision. From task 19, a request with no `accept` runs it, and a request with
   `accept` skips it. Every other gate runs in each case.
 
-**A smaller list (decision 6).** Where the continuity gate alone refuses the body, and the request
+**A smaller list (decision 6).** Task 19 builds this in three steps. 19a: the `409`, the query
+`accept` and `422 accept-mismatch`, and an `accept` that lands the file, which the pass then
+refuses once more, so `POST .../accept` takes it. 19b: `Refresher::accept_after` in
+`blocklist-sources`. 19c: the accept pass after the submit, and `accepted` and `pass_running` in the
+answer. The text below is the whole design, as 19c leaves it.
+
+Where the continuity gate alone refuses the body, and the request
 names no `accept`, the route answers `409 list-shrinks`. The problem carries the numbers of the gate
 and `checksum`, the blake3 checksum of the body, in the form that `last_attempt.refused` uses. No
 revision is made. The client sends the same request again with `accept=<checksum>`:
@@ -684,8 +690,8 @@ revision is made. The client sends the same request again with `accept=<checksum
 - `source`, the id, from the identity
 - `created`, true where the route added the `[[source]]`
 - `counts`, the `SourceCounts` of the check
-- `accepted`, true where the request named `accept` and its pass published the body. Task 19
-  brings it, with the query `accept`, so the answer of task 18 has no `accepted`
+- `accepted`, true where the request named `accept` and its pass published the body. Task 19c
+  brings it, so the answers of task 18 and of 19a have no `accepted`
 
 `created`, `counts` and `accepted` come from the run of the request, and the ledger keeps
 `Applied` alone. So the answer of a keyed repeat holds `revision`, `command` and `source`, and
@@ -1446,16 +1452,33 @@ AB-A-021).
       - a second upload during the first, and an import (`503 busy`)
       - a client that goes away during the check and during the write, and the place of the large
         bodies free after a cut body, a body past its 10 seconds, an early refusal and a panic
-- [ ] 19. `api` and `blocklist-sources`: the accept of a smaller list in the same request. The query
-      `accept`, `accept-mismatch`, and `Refresher::accept_after`, pinned to the revision and the
-      checksum. A shrink without `accept` is `409 list-shrinks` from this commit on.
-      `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
+- [x] 19a. `api`: the query `accept`, the check against the set that serves (`409 list-shrinks`
+      without `accept`), and `422 accept-mismatch`. With `accept`, the continuity gate is not asked
+      and the list lands. It runs no pass of its own yet: the pass that the revision wakes refuses
+      it as smaller once more, and the old set serves until `POST /api/blocking/sources/{id}/accept`
+      takes it. The manual says so until 19c. Task 19 split in three, as the plan of task 19 says
+      (`blocklist-sources` waits for the audit of its files). `manual/api.md`, `manual/blocking.md`
+      and `manual/troubleshooting.md`. Tests:
+      - a list that keeps 74 of 100 rules at `min_share_percent = 75`: `409 list-shrinks` with
+        its numbers and checksum, and its control of 75 that lands (review UA-P-007)
+      - the same request with `accept`: it lands, the pass refuses it, and the accept serves it
+      - a checksum of another list: `422`, and an `accept` that is not a checksum: `400`
+      - a keyed `list-shrinks` and its retry: `409 already-refused`
+- [ ] 19b. `blocklist-sources`: `Refresher::accept_after`, pinned to the revision and the checksum
+      through the last check before the publish (review UA-P-001), with the disk output of an
+      accept prepared apart and committed under the pin (review UA-P-002). It waits for the guard
+      by the deadline, with the clock read before and after (review UA-P-005), and answers that it
+      did not start apart from a pass that it started (review UA-P-004). A checksum that the file
+      of the revision does not hash to publishes nothing and records nothing (review UA-P-006).
+      Tests: an accept pass before any pass of the timer, and one after the refusal of an older
+      body (review AB-A-004); a revision that moves during the pass; the race of the disk output
+      and a restart after it; a guard taken past its deadline; a pass that panics
+- [ ] 19c. `api`: the accept pass after the submit, `accepted` and `pass_running`, and the answers
+      of each outcome. `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
       - a list half as long: `409 list-shrinks`, then the same request with `accept` serves it
-      - an accept pass before any pass of the timer, and one after the refusal of an older body
-        (review AB-A-004)
-      - a checksum of another body: `422`
       - a revision that moves before the accept pass: it publishes nothing
       - an accept pass past the deadline: `202`, and the pass publishes after it
+      - a guard that a sweep holds past the deadline: `200` with `accepted: false`
 - [ ] 20. `api`: `GET` and `DELETE /api/blocking/sources/{id}/list`. `manual/api.md` and
       `manual/blocking.md`. Tests:
       - the read of an uploaded list, and of a hand-written file that is not UTF-8, byte for byte

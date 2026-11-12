@@ -3348,8 +3348,12 @@ Where the configuration names no source `id`, the upload adds one at the end of 
 array, reading the file. Where it names one that reads the file, the upload writes the new
 version, and with `action` it changes the action of the source too. The text is checked as the
 pass reads it first, so a list that the pass refuses is refused here, before a revision. A list
-that the continuity gate would refuse still lands, and the pass refuses it: take it with `POST
-/api/blocking/sources/{id}/accept` and the checksum of `last_attempt.refused`. A change of the
+that holds less than the source asks for, of the list that serves or else of the copy on disk,
+is `409 list-shrinks`, with its checksum. The same request with `accept=<checksum>` lands the
+file, and every other gate still applies. The pass that the revision wakes then refuses it as
+smaller once more, so `POST /api/blocking/sources/{id}/accept` with the checksum of
+`last_attempt.refused` takes it. The same text and source as they run, with no key, change
+nothing, with `accept` too. A change of the
 `source` array writes each `[[source]]` block again, as a `PATCH` of `source` does, so the
 comment lines inside the blocks go. The body is read as UTF-8 text, whatever its
 `Content-Type` says.
@@ -3360,6 +3364,7 @@ Role: `operator` or `admin`. No socket.
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the source: lower case letters, digits and hyphens, 40 bytes at most |
 | query | `action` | [`UploadAction`](#schema-uploadaction) | no | `block` or `allow`. Left out, a new source blocks its names, and a source that exists keeps its action. |
+| query | `accept` | string | no | The checksum of this list as `list-shrinks` gave it, 64 hexadecimal digits, to land a list that holds less of the list before than the source asks for. Another checksum is `422 accept-mismatch`. The pass that the revision wakes still refuses such a list, and `POST /api/blocking/sources/{id}/accept` takes it. |
 | header | `if-match` | string | no | The ETag of a read of the configuration, as the read gave it, or a list of such tags. A change written against a tag that does not run is refused with 409, before the list is checked |
 | header | `idempotency-key` | string | no | Names this upload, by the id, the text and the query, so sending it again answers with the first outcome rather than applying it twice |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
@@ -3367,15 +3372,15 @@ Role: `operator` or `admin`. No socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ListUploaded`](#schema-listuploaded) as `application/json` | Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`. A 200 confirms the revision: the names block or allow after the pass that it wakes |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not UTF-8 (`unreadable-body`), a query this route does not take, or a header this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 200 | [`ListUploaded`](#schema-listuploaded) as `application/json` | Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. A list landed with `accept` is refused by that pass as smaller, and `POST /api/blocking/sources/{id}/accept` takes it |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not one a source can have |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
-| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers |
+| 409 | [`ListShrinks`](#schema-listshrinks) or [`Problem`](#schema-problem) as `application/problem+json` | The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands the file, and `POST /api/blocking/sources/{id}/accept` takes it after the pass refuses it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words, so send it again with a new key, or with none, to read its numbers |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 MiB (`body-too-large`). |
-| 422 | [`ListUnusable`](#schema-listunusable) or [`Problem`](#schema-problem) as `application/problem+json` | A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate` |
+| 422 | [`ListUnusable`](#schema-listunusable) or [`Problem`](#schema-problem) as `application/problem+json` | A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions` |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -4653,6 +4658,27 @@ the list before the sort leaves them unknown, and they are then absent rather th
 | `lines` | integer | yes | Lines in the list, which is what `wc -l` says. |
 | `unread` | [`UnreadCounts`](#schema-unreadcounts) | yes | Which shapes the unsupported lines were. |
 | `unsupported` | integer | yes | Lines in a syntax this build does not read. |
+
+<a id="schema-listshrinks"></a>
+
+### ListShrinks
+
+`409 list-shrinks`: the list keeps fewer of the rules that serve now than `min_share_percent`
+asks. The same request with `accept` set to `checksum` takes it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `before` | integer | yes | The rules of the set that serves now. |
+| `checksum` | string | yes | The blake3 checksum of the list, 64 hexadecimal digits, the form of `last_attempt.refused`. |
+| `counts` | [`ListCounts`](#schema-listcounts) | yes | What the reader made of the list, with the numbers of the sort. |
+| `detail` | string | yes | The numbers of the gate, in the words of `last_attempt.problem` for the same refusal. |
+| `kept` | integer | yes | `retained` as a percentage of `before`. |
+| `retained` | integer | yes | How many of `before` the list still holds. |
+| `rules` | integer | yes | The rules of the action of the source that the list holds. |
+| `share` | integer | yes | The percentage that the source must keep. |
+| `status` | integer | yes | 409. |
+| `title` | string | yes | The same sentence for every list of this kind. |
+| `type` | string | yes | `/problems/list-shrinks`. |
 
 <a id="schema-listunusable"></a>
 

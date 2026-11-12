@@ -151,3 +151,14 @@ fn distinct_requests_name_distinct_commands() {
     }
     assert_eq!(seen.len(), 144);
 }
+
+/// The checksum of a text is its blake3, the form of `last_attempt.refused`: the literal of
+/// `names("a", 0..99)` that the tests of the check hold too.
+#[test]
+fn the_checksum_is_the_blake3_of_the_text() {
+    let names: String = (0..99).map(|at| format!("a{at}.example.com\n")).collect();
+    assert_eq!(
+        text(&names).checksum().to_string(),
+        "9654ea8ced00e545926e961405f60214c4f3fcdc04d1439a6a6e28829337fb65"
+    );
+}
