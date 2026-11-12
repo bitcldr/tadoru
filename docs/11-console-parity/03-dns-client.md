@@ -503,13 +503,13 @@ Over TCP, DoT, DoH and DoQ, the reply on the stream is the reply, and a reply th
 | Outcome       | Means                                                                          |
 | ------------- | ------------------------------------------------------------------------------ |
 | `answered`    | A reply that answers the attempt came back, whatever its response code         |
-| `timeout`     | Nothing that answers came back by the end of the attempt, or no time was left  |
+| `timeout`     | Nothing that answers came back by the end of the attempt, or a part of a reply on a stream, or the attempt had no time left to begin (decision 515) |
 | `unreachable` | The connection was refused, or the network said that there is no route         |
 | `refused`     | The rule of the target refused this attempt, such as the TCP after TC          |
 | `tls`         | The handshake failed, the certificate did not pass, or the machine has no trust store that the server reads |
 | `http`        | A DoH reply that is not `200` with `application/dns-message`                   |
 | `malformed`   | A reply on a stream that is not a reply to the attempt, or that passes a bound |
-| `local`       | The attempt did not start here: no place in the `SocketBudget`, or the bind of a socket failed (review DC-A-010). Or a socket of this machine failed at the connect or the send, for a reason that is not a refusal of the network (reviews DU-P-005 and DU-A-001) |
+| `local`       | The attempt did not start here: no place in the `SocketBudget`, or the bind of a socket failed (review DC-A-010). Or a socket of this machine failed at the connect, the send or a read of a stream, for a reason that is not a refusal of the network (reviews DU-P-005, DU-A-001 and DT-A-006) |
 
 The outcomes of the query, beside those of its attempts:
 
@@ -568,8 +568,29 @@ one from another address or port without counting it (review DU-001). At the con
 `ConnectionRefused`, `HostUnreachable`, `NetworkUnreachable` and `ConnectionReset` are
 `unreachable`, `TimedOut` is the timeout of the attempt, and every other kind of error is `local`.
 After the send, an error of a read is an ICMP error of the network, so every kind but `TimedOut` is
-`unreachable` (review DU-A-001). Every outcome keeps the count of the datagrams dropped so far.
-`over_udp` is public until `ask` calls it in task 7.
+`unreachable` (review DU-A-001). Every outcome keeps the count of the datagrams dropped so far. Task
+7 makes `over_udp` crate-private, because `ask_plain` calls it.
+
+**As built in task 7.** `dns_client::ask_plain` asks a plain server: over UDP with its retry over
+TCP after TC, or over TCP alone. Its contract is limited to plain servers, and a server over DoT,
+DoH or DoQ gets one attempt with `Unsent::NotPlain`. `ask`, which asks every server, comes with the
+attempts of those transports. `ask_plain` takes the deadline of the network part, and task 14 passes
+it: the binary is to work it out once, as the deadline of the query less the second of the
+conversion, so the lookup, UDP and TCP all end by it. Each attempt ends at the smaller of its
+`attempt_time`, read as it starts, and that deadline. The retry goes to the same address and port
+through the gate for TCP, read again at that moment, and only where at least 100 ms are left.
+Otherwise it is a TCP attempt with `Timeout(NoTimeLeft)` and no time, and no socket opens.
+`NoTimeLeft` is only for an attempt that the deadline stops before its first step: a bind, a
+connect, a write or a read that the deadline cuts is `Timeout(Silent)`, or `Timeout(Partial)` with
+the octets of a reply that came in part (decision 515). The attempt over TCP writes the length field
+and the query as one buffer through one write, which makes one segment likely, not certain. It reads
+the length field and the message with a counted loop under the one deadline, so a stream that ends
+early, or that a reset ends after a part of the reply, is `malformed` with `Broken::Closed` and the
+octets that came. A port in use or an address that this machine does not hold at the connect is
+`Local::Bind`, as for UDP. It reads one message and never waits for the end of the stream. It does
+not connect again after a close, though RFC 7766 section 6.2.4 asks a client to send again a query
+that a closed connection did not answer: the person sees what the server did. `ClientReply::retried`
+gives both attempts back where it refuses a pair.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1018,7 +1039,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a datagram of 4097 octets: dropped and counted
       - a server that does not answer: `timeout`, with the last rule broken in `problem`
       - a full socket budget: `local`
-- [ ] 7. `resolver`: the attempt over TCP, and the retry after TC, each through the gate. Tests:
+- [x] 7. `resolver`: the attempt over TCP, and the retry after TC, each through the gate. Tests:
       - an answer over TCP
       - a datagram with TC, with and without the retry, with `Gate::Route` and `Gate::Local`, and a
         retry that the gate refuses

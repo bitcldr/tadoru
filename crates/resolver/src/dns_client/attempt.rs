@@ -25,8 +25,14 @@ pub enum Timeout {
         /// The rule that the last one broke.
         last: Broken,
     },
-    /// The query had no time left for the attempt.
+    /// The query had no time left for the attempt, which made no step: the deadline had passed as it
+    /// began, or less than 100 ms were left for the retry over TCP (decision 515).
     NoTimeLeft,
+    /// A part of a reply came on a stream, and the rest did not come in time (review DT-A-009).
+    Partial {
+        /// The octets that came, the length field included.
+        got: usize,
+    },
 }
 
 impl fmt::Display for Timeout {
@@ -40,6 +46,10 @@ impl fmt::Display for Timeout {
                 )
             }
             Self::NoTimeLeft => f.write_str("no time was left"),
+            Self::Partial { got } => write!(
+                f,
+                "{got} octets of a reply came, and the rest did not come in time"
+            ),
         }
     }
 }
@@ -57,9 +67,10 @@ pub enum Local {
     Bind(ErrorKind),
     /// The query was not written or not sent, for the reason of [`Unsent`]. Nothing panics for it.
     Unsent(Unsent),
-    /// A socket of this machine failed at the connect or the send, with a kind that is not a
-    /// refusal of the network, such as `PermissionDenied`. The kind is the kind of the operating
-    /// system, and says nothing of who refused. An error of a read after the send is `unreachable`.
+    /// A socket of this machine failed at the connect, the send, or a read of a stream, with a kind
+    /// that is not a refusal of the network, such as `PermissionDenied`. The kind is the kind of the
+    /// operating system, and says nothing of who refused. An error of a read of a datagram after the
+    /// send is `unreachable` (review DT-A-006).
     Socket(ErrorKind),
 }
 
@@ -281,21 +292,25 @@ impl ClientReply {
     }
 
     /// The reply of a query that asked again over TCP: `first` over UDP answered with TC, and
-    /// `retry` went over TCP. Any other pair is refused, because no query makes it.
-    pub fn retried(first: Attempt, retry: Attempt) -> Result<Self, NoRetry> {
-        if first.transport != Transport::Udp {
-            return Err(NoRetry::FirstNotUdp(first.transport));
+    /// `retry` went over TCP. Any other pair is refused, because no query makes it, and the refusal
+    /// gives both attempts back, so a caller keeps what they hold.
+    pub fn retried(first: Attempt, retry: Attempt) -> Result<Self, Box<NotRetried>> {
+        let why = if first.transport != Transport::Udp {
+            Some(NoRetry::FirstNotUdp(first.transport))
+        } else if !first.answer().is_some_and(Answer::truncated) {
+            Some(NoRetry::FirstNotTruncated)
+        } else if retry.transport != Transport::Tcp {
+            Some(NoRetry::RetryNotTcp(retry.transport))
+        } else {
+            None
+        };
+        match why {
+            Some(why) => Err(Box::new(NotRetried { why, first, retry })),
+            None => Ok(Self {
+                first,
+                retry: Some(retry),
+            }),
         }
-        if !first.answer().is_some_and(Answer::truncated) {
-            return Err(NoRetry::FirstNotTruncated);
-        }
-        if retry.transport != Transport::Tcp {
-            return Err(NoRetry::RetryNotTcp(retry.transport));
-        }
-        Ok(Self {
-            first,
-            retry: Some(retry),
-        })
     }
 
     /// The attempts, in their order.
@@ -337,4 +352,16 @@ pub enum NoRetry {
     /// The retry did not go over TCP.
     #[error("the retry went over {}, not TCP", .0.label())]
     RetryNotTcp(Transport),
+}
+
+/// Two attempts that [`ClientReply::retried`] refused, given back with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{why}")]
+pub struct NotRetried {
+    /// Why the pair is no retry.
+    pub why: NoRetry,
+    /// The first attempt.
+    pub first: Attempt,
+    /// The attempt that was to be its retry.
+    pub retry: Attempt,
 }
