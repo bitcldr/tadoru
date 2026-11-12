@@ -3,9 +3,10 @@
 //!
 //! This holds the query and its server ([`ClientQuery`]), the rule that each attempt meets before
 //! its socket opens ([`Gate`]), the rules of a reply on its octets ([`Sent::judge`]), and what the
-//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempts over UDP and TCP
-//! open a socket, with what [`Transports`] holds, and [`ask_plain`] asks a plain server with them.
-//! The attempts of DoT, DoH and DoQ come with the later tasks of the feature, and `ask` with them.
+//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempts over UDP, TCP and
+//! DoT ([`over_dot`]) open a socket, with what [`Transports`] holds, and [`ask_plain`] asks a plain
+//! server over UDP and TCP. The attempts of DoH and DoQ come with tasks 9 and 10 of the feature, and
+//! with task 10 the one entry `ask`, for every transport.
 //!
 //! Nothing here is the forwarder's. The query carries the bits that the person asks for, and the
 //! name in the case that they wrote. No case is chosen at random and none is written back, no OPT
@@ -24,6 +25,7 @@ use crate::client::transaction_id;
 use crate::request::Recursion;
 
 mod attempt;
+mod dot;
 mod gate;
 mod plain;
 mod reply;
@@ -36,6 +38,7 @@ mod transports;
 mod udp;
 
 pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, NotRetried, Timeout};
+pub use dot::over_dot;
 pub use gate::Gate;
 pub use plain::ask_plain;
 pub use reply::{Answer, Broken};
@@ -283,8 +286,8 @@ fn padded(padded: Padded) -> Result<(), Unsent> {
 }
 
 /// Why the query of an attempt was not written or not sent. A checked query reaches neither
-/// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`], [`Unsent::NotTcp`] and
-/// [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
+/// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`], [`Unsent::NotTcp`],
+/// [`Unsent::NotTls`] and [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unsent {
     /// The writer refused the message.
@@ -297,6 +300,11 @@ pub enum Unsent {
     /// caller does this, and nothing is written or sent for it.
     #[error("the query is for a server that is not asked over UDP, so it was not sent over UDP")]
     NotUdp,
+    /// The attempt over DoT was given a query whose server is not asked over DoT.
+    #[error(
+        "the query is for a server that is not asked over DNS over TLS, so it was not sent over it"
+    )]
+    NotTls,
     /// The attempt over TCP was given a query whose transport is not TCP.
     #[error("the query is not one for TCP, so it was not sent over TCP")]
     NotTcp,
