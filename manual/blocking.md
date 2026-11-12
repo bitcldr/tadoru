@@ -66,7 +66,12 @@ An interval carries up to a tenth of itself as jitter, so every server does not 
 at the same moment. A source that did not arrive is tried again in half a minute, and the server
 keeps answering meanwhile with whatever that source held. A body that arrived and was refused
 waits the source's ordinary interval instead: the publisher has to change it, and asking them for
-it twice a minute is a bill they pay for this server's opinion.
+it twice a minute is a bill they pay for this server's opinion. A list file that the running
+revision does not hold, or holds damaged, waits the interval too, because the revision does not
+change in half a minute. The log warns about it once, and again when a revision changes it or the
+source did something else in between. Any revision after it, a rollback among them, makes the
+source due at once. A list file that the system did not open, such as with too many files open, is
+tried again in half a minute.
 
 A source whose `url` you change is read at once, whatever its interval says. So is one whose
 `action`, `subtree` or `exceptions` you change, because those decide what the compiled list holds.

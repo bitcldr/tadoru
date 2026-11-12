@@ -1884,7 +1884,10 @@ INFO read a blocklist source source="hagezi-pro" lines=223233 rules=223220 dupli
 Compare `rules` with the count the publisher declares in their own header. Every interval
 carries up to a tenth of itself as jitter, so every server does not ask its publisher at the
 same moment. A source that did not arrive is tried again in half a minute rather than at its
-next interval. A source whose `url` you change is read at once, whatever its interval says.
+next interval. A list file that the running revision does not hold, or holds damaged, is the one
+exception: it waits its interval, because the revision does not change in half a minute, and the
+next revision makes it due at once. A source whose `url` you change is read at once, whatever its
+interval says.
 
 A source that cannot be fetched, or that holds too little to be a list, is a warning rather
 than a stop, and the server keeps answering. A machine whose certificate store this build

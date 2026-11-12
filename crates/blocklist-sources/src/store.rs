@@ -1170,25 +1170,36 @@ pub(crate) mod tests {
         );
     }
 
+    /// The bytes that a log of a test writes.
+    #[derive(Clone, Default)]
+    pub(crate) struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Kept {
+        /// What the log wrote so far, as text.
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
     /// The log under `f`, in the text form or the JSON form.
     pub(crate) fn logged_as(json: bool, f: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Kept(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Kept {
-            fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buffer);
-                Ok(buffer.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-            type Writer = Self;
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
         let kept = Kept::default();
         let builder = tracing_subscriber::fmt()
             .with_writer(kept.clone())
@@ -1197,7 +1208,18 @@ pub(crate) mod tests {
             true => tracing::subscriber::with_default(builder.json().finish(), f),
             false => tracing::subscriber::with_default(builder.finish(), f),
         }
-        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+        kept.text()
+    }
+
+    /// The log, in the text form, of what runs on this thread while the guard lives, such as the
+    /// tasks of a test on a runtime of one thread.
+    pub(crate) fn logging() -> (Kept, tracing::subscriber::DefaultGuard) {
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        (kept, tracing::subscriber::set_default(subscriber))
     }
 
     /// A record of attempts that does not read is logged by its line, and a record of one source

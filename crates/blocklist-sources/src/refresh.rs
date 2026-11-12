@@ -122,6 +122,15 @@ pub enum Outcome {
     },
     /// The source could not be reached at all.
     Unreachable(String),
+    /// The list file of a source with a `path` is not in the revision that runs, or does not read
+    /// as the revision recorded it (review LA-A-006).
+    ///
+    /// A revision is immutable, so a file that it does not hold is not there half a minute later
+    /// either, and a damaged generation stays damaged until somebody restores it. So this waits the
+    /// ordinary interval of the source, as a refusal does, rather than the half minute of a host
+    /// that did not answer. A revision that brings the file makes the source due at once anyway,
+    /// because its list file changed. The record calls it `unreachable`, as before.
+    NoFile(String),
     /// A body arrived and this build could not read it.
     ///
     /// The host answered, so this is a defect here rather than a problem there, and an operator
@@ -162,7 +171,7 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
         Outcome::Read { expires, .. } => *expires,
         Outcome::Unchanged { expires, .. } => *expires,
         Outcome::Refused { expires, .. } => *expires,
-        Outcome::Unreachable(_) | Outcome::Failed(_) => None,
+        Outcome::Unreachable(_) | Outcome::NoFile(_) | Outcome::Failed(_) => None,
     }
 }
 
@@ -641,6 +650,9 @@ pub struct Refresher {
     next_reads: ArcSwap<NextReads>,
     /// One pass at a time.
     passing: Arc<Passing>,
+    /// What the log last said of a list file that the revision lacks or holds damaged, by source,
+    /// so it says it once rather than at each pass (review LA-A-006).
+    warned: Warned,
     /// The source whose pass panics, which is how a test reaches the answer a panic gives.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     panic_at: std::sync::OnceLock<blocklist::SourceId>,
@@ -808,6 +820,7 @@ impl Refresher {
             reported,
             next_reads: ArcSwap::from_pointee(NextReads::default()),
             passing,
+            warned: Warned::default(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: std::sync::OnceLock::new(),
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -1260,7 +1273,7 @@ impl Refresher {
             );
             *stored = false;
         }
-        say(source, &outcome);
+        say(source, &outcome, &self.warned);
 
         // The interval the sweep is using, which this pass does not change: a refresh somebody asks
         // for is extra rather than a reschedule. Recording a freshly computed number would put one in
@@ -1374,6 +1387,11 @@ struct NextRead {
     /// makes the source due now, so an upload is read by the pass that its revision wakes
     /// (`11-console-parity/02-allow-and-block-lists.md`, "The deadline").
     list_digest: Option<[u8; 32]>,
+    /// The revision whose list file did not read, where the deadline was set after a pass that found
+    /// it missing or damaged ([`Outcome::NoFile`]). Such a deadline stands for that revision alone,
+    /// so another revision, a rollback that brings the same bytes back among them, makes the source
+    /// due at once (review RW-A-002).
+    unread_in: Option<u64>,
 }
 
 impl NextRead {
@@ -1434,6 +1452,7 @@ pub async fn keep_current(
         reported,
         next_reads,
         passing,
+        warned,
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: _,
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -1488,6 +1507,16 @@ pub async fn keep_current(
         let blocking = snapshot.blocking.clone();
         drop(snapshot);
         let sources: Vec<Source> = blocking.sources().to_vec();
+        // A deadline set after a list file that did not read stands for its revision alone, so
+        // under another one the route no longer shows it, and the loop below reads the source
+        // (review RW-A-002).
+        if due
+            .values()
+            .any(|next| next.unread_in.is_some_and(|unread| unread != running))
+        {
+            due.retain(|_, next| next.unread_in.is_none_or(|unread| unread == running));
+            publish(&due);
+        }
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
@@ -1553,6 +1582,7 @@ pub async fn keep_current(
             if let Some(deadline) = due.get(source.id())
                 && deadline.at > tokio::time::Instant::now()
                 && deadline.stands_for(source, limits)
+                && deadline.unread_in.is_none_or(|unread| unread == running)
             {
                 continue;
             }
@@ -1605,7 +1635,9 @@ pub async fn keep_current(
             // twice a minute for ever is a bill they pay for this server's opinion: a refused
             // source waits its ordinary interval, which is also what `min_refresh_minutes` is for.
             // The first version gave every failure the half minute, so a publisher shipping one
-            // refused body could hold this server at 30-second requests. Found by review.
+            // refused body could hold this server at 30-second requests. Found by review. A list
+            // file that the revision lacks or holds damaged waits the interval too: the revision
+            // does not change in half a minute (review LA-A-006).
             let every = match matches!(outcome, Outcome::Unreachable(_)) {
                 true => RETRY,
                 false => interval_for(source, &blocking, declared_expiry(&outcome)),
@@ -1619,6 +1651,7 @@ pub async fn keep_current(
                     origin: source.origin().clone(),
                     limits,
                     list_digest: source.list_digest(),
+                    unread_in: matches!(outcome, Outcome::NoFile(_)).then_some(running),
                 },
             );
             publish(&due);
@@ -1669,7 +1702,7 @@ pub async fn keep_current(
                     source = source.id().as_str(),
                     "a source finished after the configuration moved on, so nothing was kept for it"
                 );
-                say(source, &outcome);
+                say(source, &outcome, warned);
                 continue;
             }
             let duplicate_of = same_body(&mut bodies, source, &outcome);
@@ -1722,7 +1755,7 @@ pub async fn keep_current(
                 ),
             }
 
-            say(source, &outcome);
+            say(source, &outcome, warned);
         }
         // Now that the pass is done, a set nobody asks for any more stops answering: a source
         // the configuration dropped, and a set compiled under settings a revision moved away
@@ -1791,6 +1824,9 @@ pub async fn keep_current(
         }
         due.retain(|id, _| named.contains(id));
         publish(&due);
+        // Here, beside the deadlines, so a source that left is forgotten also in a sweep where no
+        // source was due (review RW-A-005).
+        warned.retain(&named);
 
         // The record of a source that left goes with its files. Narrowing happens inside the loop
         // as well, beside each write, and a sweep where no source was due never enters that loop.
@@ -1863,7 +1899,10 @@ fn same_body(
     let body = match outcome {
         Outcome::Read { body, .. } => *body,
         Outcome::Unchanged { body, .. } => (*body)?,
-        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => return None,
+        Outcome::Refused { .. }
+        | Outcome::Unreachable(_)
+        | Outcome::NoFile(_)
+        | Outcome::Failed(_) => return None,
     };
     match bodies.get(&body) {
         Some(first) => {
@@ -1912,7 +1951,7 @@ fn attempt_of(
         Outcome::Refused { why, body, .. } => {
             record::Attempt::refused(source.id().clone(), now, why.clone(), *body)
         }
-        Outcome::Unreachable(why) => {
+        Outcome::Unreachable(why) | Outcome::NoFile(why) => {
             record::Attempt::unreachable(source.id().clone(), now, why.clone())
         }
         Outcome::Failed(why) => {
@@ -1938,9 +1977,10 @@ fn attempt_of(
     attempt.content_at = match outcome {
         Outcome::Read { fetched, .. } => Some(*fetched),
         Outcome::Unchanged { fetched, .. } => (*fetched).or(attempt.content_at),
-        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => {
-            attempt.content_at
-        }
+        Outcome::Refused { .. }
+        | Outcome::Unreachable(_)
+        | Outcome::NoFile(_)
+        | Outcome::Failed(_) => attempt.content_at,
     };
     if let Outcome::Read { stored, .. } = outcome {
         attempt.stored = *stored;
@@ -1975,11 +2015,35 @@ pub(crate) struct Revision<'a> {
 /// A list file of the revision of a pass that did not read, with why: an error of
 /// [`config::ConfigManager::file_of`]. The prune of an old generation gives one as well as a
 /// damaged file, so what it means depends on whether the revision still runs ([`kept`]).
+///
+/// `lasting` says whether the error is a fact of the generation, which stays until a revision or a
+/// restore changes it: bytes other than the recorded ones, a file the manifest does not name, a
+/// revision with no record, a file past its bound, a link. A busy store, an error of the system
+/// such as too many open files, and a read that did not finish are not, and a pass tries them again
+/// in half a minute (review RW-A-001).
 #[derive(Debug)]
-pub(crate) struct Unread(NotTheFile);
+pub(crate) struct Unread {
+    why: NotTheFile,
+    lasting: bool,
+}
+
+/// Whether `error` of [`config::ConfigManager::file_of`] is a fact of the generation (see
+/// [`Unread`]). Each such refusal is a `ConfigError` with a setting, and an error of the system is
+/// one with none. A file that changed while it was read is one with a setting too, and it says that
+/// the next pass reads it again, so it is not lasting.
+fn lasting(error: &config::CommandError) -> bool {
+    match error {
+        config::CommandError::Invalid(error) => {
+            error.setting.is_some() && !error.problem.starts_with("changed while it was read")
+        }
+        _ => false,
+    }
+}
 
 /// What a pass keeps of `passed` under `revision`. A list file that did not read under a revision
-/// that still runs is `unreachable`, with the error, and is tried again after [`RETRY`]. Under a
+/// that still runs is [`Outcome::NoFile`] where the error is lasting, and is tried again at the
+/// interval of the source (review LA-A-006), and is [`Outcome::Unreachable`] otherwise, tried
+/// again in half a minute (review RW-A-001). Under a
 /// revision that no longer runs the generation can be one that a prune deleted, so the pass keeps
 /// nothing: `None`, with no publish, no record and no deadline (decision 259, review AB-C-001).
 /// The guard of a publish alone does not see this, because the digest of the source can stay the
@@ -1991,10 +2055,11 @@ fn kept(
 ) -> Option<(Outcome, Option<Compiled>)> {
     match passed {
         Ok(passed) => Some(passed),
-        Err(Unread(why)) if live.revision() == revision => {
-            Some((Outcome::Unreachable(why.to_string()), None))
-        }
-        Err(Unread(_)) => None,
+        Err(Unread { why, lasting }) if live.revision() == revision => match lasting {
+            true => Some((Outcome::NoFile(why.to_string()), None)),
+            false => Some((Outcome::Unreachable(why.to_string()), None)),
+        },
+        Err(Unread { .. }) => None,
     }
 }
 
@@ -2246,27 +2311,34 @@ pub(crate) async fn pass_over(
                     }
                     Arrived::File { bytes }
                 }
-                // Tried again after the half minute, as a file that is missing.
+                // Tried again at the interval of the source: the revision does not change, so the
+                // file is not there half a minute later either (review LA-A-006).
                 Ok(Ok(None)) => {
                     let absent = NotTheFile::Absent {
                         revision: number,
                         path,
                     };
-                    return Ok((Outcome::Unreachable(absent.to_string()), None));
+                    return Ok((Outcome::NoFile(absent.to_string()), None));
                 }
                 Ok(Err(error)) => {
-                    return Err(Unread(NotTheFile::Unreadable {
-                        revision: number,
-                        path,
-                        why: error.to_string(),
-                    }));
+                    return Err(Unread {
+                        lasting: lasting(&error),
+                        why: NotTheFile::Unreadable {
+                            revision: number,
+                            path,
+                            why: error.to_string(),
+                        },
+                    });
                 }
                 Err(error) => {
-                    return Err(Unread(NotTheFile::Unreadable {
-                        revision: number,
-                        path,
-                        why: format!("the read did not finish: {}", ended(&error)),
-                    }));
+                    return Err(Unread {
+                        lasting: false,
+                        why: NotTheFile::Unreadable {
+                            revision: number,
+                            path,
+                            why: format!("the read did not finish: {}", ended(&error)),
+                        },
+                    });
                 }
             }
         }
@@ -2778,9 +2850,52 @@ fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
     }
 }
 
-/// One line per source, at the level its outcome deserves.
-fn say(source: &Source, outcome: &Outcome) {
+/// The words of the last warning of a list file that the revision lacks or holds damaged, by source
+/// (review LA-A-006).
+///
+/// A pass over such a file finds the same thing until a revision or a restore changes it, and a line
+/// at each pass says nothing new. So the log says it once, and again only where the words change,
+/// which is another revision or another damage, or where the source did something else in between.
+#[derive(Debug, Default)]
+struct Warned(std::sync::Mutex<std::collections::BTreeMap<blocklist::SourceId, String>>);
+
+impl Warned {
+    /// Whether `why` of source `id` is news, and it is kept as what was said.
+    fn news(&self, id: &blocklist::SourceId, why: &str) -> bool {
+        let Ok(mut said) = self.0.lock() else {
+            return true;
+        };
+        match said.get(id) {
+            Some(before) if before == why => false,
+            _ => {
+                said.insert(id.clone(), String::from(why));
+                true
+            }
+        }
+    }
+
+    /// Forget what was said of source `id`, whose pass did something else.
+    fn forget(&self, id: &blocklist::SourceId) {
+        if let Ok(mut said) = self.0.lock() {
+            said.remove(id);
+        }
+    }
+
+    /// Keep the sources of `named` alone, so a source that left the configuration leaves no words.
+    fn retain(&self, named: &[blocklist::SourceId]) {
+        if let Ok(mut said) = self.0.lock() {
+            said.retain(|id, _| named.contains(id));
+        }
+    }
+}
+
+/// One line per source, at the level its outcome deserves. A list file that the revision lacks or
+/// holds damaged warns once, as `warned` keeps it.
+fn say(source: &Source, outcome: &Outcome, warned: &Warned) {
     let id = source.id().as_str();
+    if !matches!(outcome, Outcome::NoFile(_)) {
+        warned.forget(source.id());
+    }
     match outcome {
         Outcome::Read { counts, .. } => tracing::info!(
             source = id,
@@ -2807,6 +2922,17 @@ fn say(source: &Source, outcome: &Outcome) {
             source = id,
             reason = why.as_str(),
             "a blocklist source could not be reached, so it keeps the content it had"
+        ),
+        Outcome::NoFile(why) if warned.news(source.id(), why) => tracing::warn!(
+            source = id,
+            reason = why.as_str(),
+            "the list file of a blocklist source did not read, so it keeps the content it had and \
+             is read again at its interval. The log says so again only when that changes"
+        ),
+        Outcome::NoFile(why) => tracing::debug!(
+            source = id,
+            reason = why.as_str(),
+            "the list file of a blocklist source still does not read"
         ),
         // A defect here rather than a problem there, so it says so rather than blaming the host.
         Outcome::Failed(why) => tracing::error!(
@@ -2990,7 +3116,9 @@ mod tests {
             };
             assert!(why.contains(said), "{why}");
             for json in [false, true] {
-                let logged = crate::store::tests::logged_as(json, || say(&source, &outcome));
+                let logged = crate::store::tests::logged_as(json, || {
+                    say(&source, &outcome, &Warned::default())
+                });
                 assert!(logged.contains("could not be reached"), "{json}: {logged}");
                 assert!(logged.contains(said), "{json}: {logged}");
                 assert!(!logged.contains("hunter2"), "{json}: {logged}");
@@ -4349,6 +4477,7 @@ mod tests {
             origin: before.origin().clone(),
             limits: gate::Limits::published(),
             list_digest: before.list_digest(),
+            unread_in: None,
         };
         let same = gate::Limits::published();
         assert!(deadline.stands_for(&before, same));
@@ -5355,6 +5484,7 @@ mod tests {
                 origin: source.origin().clone(),
                 limits: blocking.limits_for(source),
                 list_digest: source.list_digest(),
+                unread_in: None,
             };
             NextReads([(source.id().clone(), next)].into_iter().collect())
         };
@@ -5988,5 +6118,280 @@ mod tests {
             }
         })
         .await;
+    }
+
+    /// The words of the warning of a list file that does not read (review LA-A-006).
+    const NO_FILE: &str = "the list file of a blocklist source did not read";
+
+    /// A sweep over source `id` of `bench`, until its record, and the published time of its next
+    /// read with the interval of that record, checked against the clock around the pass. The
+    /// interval is longer than the half minute of a host that did not answer. The sweep runs on,
+    /// waiting for its next deadline or a revision, and holds no guard of the passes meanwhile.
+    async fn swept_to_its_interval(
+        bench: &Bench,
+        id: &str,
+    ) -> (record::Attempt, tokio::task::JoinHandle<()>) {
+        let before = unix_time();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        let unread = bench.recorded(id).await;
+        let after = unix_time();
+        bench.until(|bench| bench.next_at(id).is_some()).await;
+        // The deadline is published before the record is written, and the guard goes when the
+        // pass is done.
+        bench
+            .until(|bench| bench.passing.try_hold().is_some())
+            .await;
+        assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
+        let every = i64::from(unread.interval_minutes.expect("an interval")) * 60;
+        let retry = i64::try_from(RETRY.as_secs()).unwrap();
+        assert!(every > retry, "{every}");
+        let at = bench.next_at(id).expect("a next read");
+        assert!(
+            at >= before + every && at <= after + every + every / 10 + 1,
+            "{at} for {every} s from {before}..{after}"
+        );
+        (unread, sweeping)
+    }
+
+    /// Two passes over source `id` that somebody asked for, each recorded.
+    async fn asked_twice(bench: &Bench, id: &str) {
+        for _ in 0..2 {
+            let ran = tokio::time::timeout(
+                Duration::from_secs(10),
+                bench.refresher.one(&Bench::id(id), None),
+            )
+            .await
+            .expect("the pass ended");
+            assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        }
+    }
+
+    /// A list file that the revision does not hold is read again at the interval of the source, not
+    /// after the half minute, and the log says so once over three passes (review LA-A-006). A
+    /// revision that brings the file is read at once. Breaks: give `NoFile` the half minute, or warn
+    /// at each pass.
+    #[tokio::test]
+    async fn a_list_file_the_revision_lacks_waits_its_interval_and_warns_once() {
+        let bench = Bench::new(&path_source("lacking"), None);
+        let (kept, _logging) = crate::store::tests::logging();
+        let (unread, sweeping) = swept_to_its_interval(&bench, "lacking").await;
+        assert!(
+            unread
+                .unreachable
+                .as_deref()
+                .is_some_and(|error| error.contains("holds no file at blocklists/lacking.txt")),
+            "{unread:?}"
+        );
+        asked_twice(&bench, "lacking").await;
+        let text = kept.text();
+        assert_eq!(text.matches(NO_FILE).count(), 1, "{text}");
+        // A revision that brings the file wakes the sweep that waits for the interval, and the
+        // source is due at once.
+        bench.list("lacking", &names("lacking", 200));
+        bench
+            .until(|bench| {
+                bench
+                    .reported
+                    .load()
+                    .get(&Bench::id("lacking"))
+                    .map(|a| a.state)
+                    == Some(record::State::Read)
+            })
+            .await;
+        sweeping.abort();
+    }
+
+    /// A list file of the running generation that does not read as its record says waits the
+    /// interval of the source too, and warns once (review LA-A-006). Break: keep the half minute for
+    /// a file that did not read.
+    #[tokio::test]
+    async fn a_damaged_list_file_waits_its_interval_and_warns_once() {
+        let bench = Bench::new(&path_source("damaged"), None);
+        bench.list("damaged", &names("damaged", 200));
+        let running = bench.live.revision();
+        let file = bench
+            .manager
+            .generations()
+            .directory(running)
+            .join("blocklists/damaged.txt");
+        let _ = std::fs::remove_file(&file);
+        std::fs::write(&file, b"not the recorded bytes\n").unwrap();
+        let (kept, _logging) = crate::store::tests::logging();
+        let (unread, sweeping) = swept_to_its_interval(&bench, "damaged").await;
+        assert!(
+            unread
+                .unreachable
+                .as_deref()
+                .is_some_and(|error| error.contains("does not read")),
+            "{unread:?}"
+        );
+        asked_twice(&bench, "damaged").await;
+        sweeping.abort();
+        let text = kept.text();
+        assert_eq!(text.matches(NO_FILE).count(), 1, "{text}");
+    }
+
+    /// The warning comes again only where its words change, or where the source did something else
+    /// in between (review LA-A-006). Break: forget nothing on another outcome.
+    #[tokio::test]
+    async fn the_warning_of_a_list_file_comes_again_only_after_a_change() {
+        let bench = Bench::new(&path_source("words"), None);
+        let snapshot = bench.live.snapshot();
+        let source = snapshot.blocking.sources().first().unwrap().clone();
+        let warned = Warned::default();
+        let lacking = Outcome::NoFile(String::from(
+            "revision 1 holds no file at blocklists/words.txt",
+        ));
+        let other = Outcome::NoFile(String::from(
+            "revision 2 holds no file at blocklists/words.txt",
+        ));
+        let unchanged = Outcome::Unchanged {
+            body: None,
+            expires: None,
+            fetched: None,
+        };
+        let warnings = |outcomes: &[&Outcome]| {
+            crate::store::tests::logged_as(false, || {
+                for outcome in outcomes {
+                    say(&source, outcome, &warned);
+                }
+            })
+            .matches(NO_FILE)
+            .count()
+        };
+        assert_eq!(warnings(&[&lacking, &lacking]), 1, "once for two passes");
+        assert_eq!(warnings(&[&lacking]), 0, "said already");
+        assert_eq!(warnings(&[&other]), 1, "other words");
+        assert_eq!(
+            warnings(&[&unchanged, &other]),
+            1,
+            "again after something else"
+        );
+    }
+
+    /// A file of the generation that the system refuses to open, as for too many open files, is no
+    /// fact of the generation: the record is `unreachable`, and the next read is in half a minute
+    /// (review RW-A-001). Break: map every error of the read to `NoFile`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_list_file_that_the_system_does_not_open_is_tried_again_in_half_a_minute() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bench = Bench::new(&path_source("closed"), None);
+        bench.list("closed", &names("closed", 200));
+        let file = bench
+            .manager
+            .generations()
+            .directory(bench.live.revision())
+            .join("blocklists/closed.txt");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&file).is_ok() {
+            // A root that opens any file cannot see this case.
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+            return;
+        }
+        let before = unix_time();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        let unread = bench.recorded("closed").await;
+        let after = unix_time();
+        bench.until(|bench| bench.next_at("closed").is_some()).await;
+        sweeping.abort();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
+        let retry = i64::try_from(RETRY.as_secs()).unwrap();
+        let again = bench.next_at("closed").expect("a retry");
+        assert!(
+            again >= before + retry && again <= after + retry + retry / 10 + 1,
+            "{again} for the retry from {before}..{after}"
+        );
+    }
+
+    /// Which errors of a read of a list file are facts of the generation (review RW-A-001).
+    #[test]
+    fn only_a_fact_of_the_generation_is_lasting() {
+        let file = std::path::Path::new("blocklists/x.txt");
+        let invalid = |problem: &str| {
+            config::CommandError::Invalid(config::ConfigError::invalid(
+                file,
+                "configuration",
+                problem,
+            ))
+        };
+        assert!(lasting(&invalid("does not match what was recorded for it")));
+        assert!(lasting(&invalid("is larger than 16777216 bytes")));
+        assert!(!lasting(&invalid(
+            "changed while it was read: it was moved, removed or replaced"
+        )));
+        let system = std::io::Error::from_raw_os_error(24);
+        assert!(!lasting(&config::CommandError::Invalid(
+            config::ConfigError::unreadable(file, &system)
+        )));
+    }
+
+    /// A damaged list file that a rollback mends with the same bytes is read at once, not at the
+    /// interval: the deadline after the damage stands for the damaged revision alone (review
+    /// RW-A-002). Break: drop the revision from the check of a deadline.
+    #[tokio::test]
+    async fn a_rollback_that_mends_a_damaged_file_is_read_at_once() {
+        let bench = Bench::new(&path_source("mended"), None);
+        bench.list("mended", &names("mended", 200));
+        let healthy = bench.live.revision();
+        bench.publish(&format!("# another revision\n{}", path_source("mended")));
+        let damaged = bench.live.revision();
+        assert_ne!(healthy, damaged);
+        let file = bench
+            .manager
+            .generations()
+            .directory(damaged)
+            .join("blocklists/mended.txt");
+        let _ = std::fs::remove_file(&file);
+        std::fs::write(&file, b"not the recorded bytes\n").unwrap();
+        let (unread, sweeping) = swept_to_its_interval(&bench, "mended").await;
+        assert_eq!(unread.state, record::State::Unreachable, "{unread:?}");
+        submitted(&bench.manager, config::Payload::Rollback { to: healthy });
+        bench
+            .until(|bench| {
+                bench
+                    .reported
+                    .load()
+                    .get(&Bench::id("mended"))
+                    .map(|a| a.state)
+                    == Some(record::State::Read)
+            })
+            .await;
+        sweeping.abort();
+    }
+
+    /// A source that leaves the configuration leaves no words of a warning, also where no other
+    /// source is due in that sweep (review RW-A-005).
+    #[tokio::test]
+    async fn a_source_that_leaves_is_forgotten_by_the_warnings() {
+        let text = format!("{}{}", path_source("leaving"), path_source("staying"));
+        let bench = Bench::new(&text, None);
+        bench.list("staying", &names("staying", 200));
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.recorded("leaving").await;
+        bench.recorded("staying").await;
+        let warned = |bench: &Bench| {
+            bench
+                .refresher
+                .warned
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&Bench::id("leaving"))
+        };
+        bench.until(warned).await;
+        bench.publish(&path_source("staying"));
+        bench.until(|bench| !warned(bench)).await;
+        sweeping.abort();
     }
 }
