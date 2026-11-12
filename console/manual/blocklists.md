@@ -70,14 +70,17 @@ The table has one row for each list:
   - "Recompiled": the server built the rules again from the copy that it has.
   - "Refused": a check of the server refused the copy. The list keeps the copy that it served
     before, if it has one. The word opens its description in the same way.
-  - "Unreachable": the server did not reach the address of the list.
+  - "Unreachable": the server did not reach the address of the list, or it could not read the list
+    file of an uploaded list.
   - "Failed": the read failed for another reason.
   - "Not read yet": the server did not read the list yet.
 - "Next read": the date and time when the server reads the list next by its interval, as month-day
   and hour. The title opens a short description: tap it, click it, or press Enter on it.
   - The time is an estimate. The server can read the list up to a tenth of the interval later, so
     that many servers do not ask the publisher at the same moment. After a read that did not reach
-    the address of the list, the time is half a minute later.
+    the address of the list, the time is half a minute later. A list file that the configuration
+    does not hold, or holds damaged, waits its ordinary interval instead, and the next change of the
+    configuration reads it at once.
   - A refresh that you ask for, with "Refresh" or "Refresh all", does not move the time of the next
     read.
   - "Soon": the server reads the list at its next chance. The page shows it just after a start of

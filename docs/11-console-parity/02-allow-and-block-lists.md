@@ -372,8 +372,10 @@ reads one file of a revision, and holds its bytes to the digest that the manifes
 - The read runs on a blocking thread, as the read of the checkout does today. It stops at the bound
   of the file, 16 MiB under `blocklists/` and 4 MiB elsewhere, below `max_source_bytes`.
 - `file_of` answers `None` where the revision holds no file at the path. The pass records
-  `unreachable` with the problem "revision N holds no file at <path>". It tries again after the
-  half minute, as for a file that is missing today.
+  `unreachable` with the problem "revision N holds no file at <path>". As built in task 12b, it
+  tries again at the ordinary interval of the source, because the revision does not change in half
+  a minute, and the log warns once (review LA-A-006). The deadline stands for that revision alone,
+  so another revision makes the source due at once (review RW-A-002).
 - A stale generation (review AB-C-001, Zeus decision 259). The prune of the generations
   (`Generations::prune`) deletes the directory of an old revision and keeps its record in
   `control.sqlite`. So a long sweep can read a revision whose record `file_of` finds and whose
@@ -384,7 +386,12 @@ reads one file of a revision, and holds its bytes to the digest that the manifes
     is due at once. The sweep reads it again under the snapshot that runs. A refresh that a
     person asks for answers `Superseded`, as after a change of its keys.
   - Where the revision still runs, the error is real. The pass records `unreachable` with the
-    error, and tries again after the half minute.
+    error. A fact of the generation waits the ordinary interval, as built in task 12b: bytes other
+    than the recorded ones, a file that the manifest does not name, a revision with no record, a
+    file past its bound, a link. Its deadline stands for that revision alone, so a rollback that
+    brings the same bytes back is read at once. Any other error, such as a busy store, an error of
+    the system or a read that did not finish, tries again after the half minute (reviews LA-A-006,
+    RW-A-001 and RW-A-002).
   The digest of the source can stay the same across the prune, so the guard of the publish alone
   does not see this case. The rule above does. `kept` in `refresh.rs` is the rule, for the sweep
   and for a refresh that a person asks for alike.
@@ -1367,9 +1374,13 @@ AB-A-021).
         the snapshot that runs (review AB-C-001).
       - a restart after a revision that changed the file, with a stored set of the old file: the old
         set does not serve, and the first pass serves the new file
-- [ ] 12b. `blocklist-sources`: a file that an immutable revision does not hold, and a damaged
+- [x] 12b. `blocklist-sources`: a file that an immutable revision does not hold, and a damaged
       list file of the running revision, are tried again at the ordinary interval of the source
-      and warn once, not every half minute (review LA-A-006). Tests: a revision with no file at the
+      and warn once, not every half minute (review LA-A-006). As built: `Outcome::NoFile`, whose
+      record stays `unreachable`, for the facts of the generation alone (review RW-A-001), with a
+      deadline that stands for its revision alone (review RW-A-002), and `Warned`, which keeps the
+      words of the last warning of each source and says it again only where the words change or
+      the source did something else. Tests: a revision with no file at the
       path, and a damaged file of the running generation: the next read is at the interval, and
       the log says it once
 - [x] 13. `blocklist-sources` and `api`: `next_at`. `Refresher` publishes `NextReads` with what each
