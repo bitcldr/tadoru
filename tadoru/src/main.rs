@@ -418,6 +418,17 @@ fn unix_time() -> i64 {
         })
 }
 
+/// A task of the binary that ended without its result, by its id and how it ended. A log line or
+/// an error names it so, and never by the message of a panic, which the panic hook writes to
+/// standard error (task 8s, kind K5).
+fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
+    let id = error.id().to_string().parse().unwrap_or_default();
+    match error.is_panic() {
+        true => tadoru_core::TaskEnded::panicked(id),
+        false => tadoru_core::TaskEnded::cancelled(id),
+    }
+}
+
 /// Print what went wrong the way a person reads it, and stop.
 ///
 /// Returning the error from `main` would print its `Debug`, and a configuration
@@ -1580,7 +1591,7 @@ fn stop_writers<T>(
         .await
     });
     if let Err(error) = watched {
-        tracing::error!(%error, "the watcher did not stop cleanly");
+        did_not_stop(Writer::Watcher, &error);
     }
     let closing = Arc::clone(manager);
     let (closed, _) = runtime.block_on(async {
@@ -1592,7 +1603,27 @@ fn stop_writers<T>(
         .await
     });
     if let Err(error) = closed {
-        tracing::error!(%error, "the applier did not close cleanly");
+        did_not_stop(Writer::Applier, &error);
+    }
+}
+
+/// A writer of the configuration that the stop waits for.
+#[derive(Clone, Copy, Debug)]
+enum Writer {
+    /// The watcher of the config root.
+    Watcher,
+    /// The applier of the config manager.
+    Applier,
+}
+
+/// Log a writer whose task did not end with its result, by the id of the task and how it ended,
+/// never by the message of a panic, which the panic hook writes to standard error (task 8s, kind
+/// K5).
+fn did_not_stop(writer: Writer, error: &tokio::task::JoinError) {
+    let error = crate::ended(error);
+    match writer {
+        Writer::Watcher => tracing::error!(%error, "the watcher did not stop cleanly"),
+        Writer::Applier => tracing::error!(%error, "the applier did not close cleanly"),
     }
 }
 
@@ -3061,7 +3092,7 @@ async fn run(
                 match ended {
                     Ok(()) => tracing::info!("the blocklist refresh task ended"),
                     Err(error) => {
-                        tracing::error!(%error, "the blocklist refresh task stopped, and no source will be fetched again");
+                        tracing::error!(error = %crate::ended(&error), "the blocklist refresh task stopped, and no source will be fetched again");
                     }
                 }
             });
@@ -3084,7 +3115,7 @@ async fn run(
         api = serving_api => Err(match api {
             Ok(Ok(())) => "the management API stopped".to_string(),
             Ok(Err(error)) => format!("the management API failed: {error}"),
-            Err(error) => format!("the management API panicked: {error}"),
+            Err(error) => format!("the management API ended: {}", crate::ended(&error)),
         }),
         signal = stops.asked() => {
             tracing::info!(%signal, "stopping");
@@ -3691,6 +3722,35 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A task that panics is named by its id and how it ended, in the text form and the JSON form
+    /// of the real log, and the message of the panic, with a sentinel, stays out (task 8s, kind
+    /// K5). The panic is real, from a task of tokio, and the line comes from the sink of the stop
+    /// (review LS3-F-002). Break: the `JoinError` logged in `did_not_stop`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_task_that_panics_is_logged_by_its_id_alone() {
+        #[allow(clippy::panic)]
+        let error = tokio::spawn(async { panic!("hunter2-payload") })
+            .await
+            .unwrap_err();
+        assert!(error.is_panic());
+        let task = format!("the task {} panicked", error.id());
+        for (writer, line) in [
+            (Writer::Watcher, "the watcher did not stop cleanly"),
+            (Writer::Applier, "the applier did not close cleanly"),
+        ] {
+            for format in [config::LogFormat::Text, config::LogFormat::Json] {
+                let said = crate::logging::logged_as(format, || did_not_stop(writer, &error));
+                assert!(said.contains(line), "{said}");
+                assert!(said.contains(&task), "{said}");
+                assert!(
+                    said.contains("panicked; its message is on standard error"),
+                    "{said}"
+                );
+                assert!(!said.contains("hunter2"), "{format:?}: {said}");
+            }
+        }
+    }
 
     /// A look takes a signal that tokio marked on its stream even where the task that looks spent
     /// its budget of tokio (review S6C-3). The check runs in a child process of its own, bounded

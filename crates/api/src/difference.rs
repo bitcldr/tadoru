@@ -238,9 +238,11 @@ pub(crate) async fn difference(
     match compared {
         Ok(Ok(body)) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
         Ok(Err(problem)) => problem.into_response(),
-        Err(error) => {
-            Problem::storage("The revisions could not be compared", error).into_response()
-        }
+        Err(error) => Problem::storage(
+            "The revisions could not be compared",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -276,8 +278,12 @@ fn compare(
         return Err(Problem::invalid(&refused));
     }
     let unread = |error: Option<CommandError>| {
+        // The summary, which quotes no value (task 8s, kind K1).
         tracing::error!(
-            ?error,
+            error = %error.as_ref().map_or_else(
+                || String::from("no record"),
+                |error| error.logged().to_string()
+            ),
             revision = running,
             "the record of the running revision does not read"
         );
@@ -368,9 +374,15 @@ fn after_a_failed_read(config: &config::ConfigManager, pair: &Pair, failed: Unre
             pair.running
         ));
     }
-    // The whole error goes to the log, which is the operator's. The answer names the file and the
-    // way out, and no path of the state root, as a read of the text of a file does.
-    tracing::error!(%error, file = %path.display(), revision, "a kept file could not be read");
+    // The summary of the error goes to the log, which the console shows. The answer names the
+    // file and the way out, and no path of the state root, as a read of the text of a file does
+    // (task 8s).
+    tracing::error!(
+        error = %error.logged(),
+        file = %path.display(),
+        revision,
+        "a kept file could not be read"
+    );
     let problem = match &error {
         CommandError::Invalid(invalid) => format!(": {}.", invalid.problem),
         _ => String::from(": could not be read."),

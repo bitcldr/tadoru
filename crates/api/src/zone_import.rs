@@ -429,7 +429,7 @@ async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> 
         Ok(Ok(Ok(Some(held)))) => Listed::Held(held),
         Ok(Ok(Ok(None))) => Listed::Moved,
         Ok(Ok(Err(error))) => Listed::Broken(unlisted(&error.to_string())),
-        Ok(Err(error)) => Listed::Broken(unlisted(&error.to_string())),
+        Ok(Err(error)) => Listed::Broken(unlisted(&crate::problem::ended(&error).to_string())),
     }
 }
 
@@ -504,7 +504,7 @@ fn internal(error: &tokio::task::JoinError) -> Problem {
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
         "The text could not be read",
-        error.to_string(),
+        crate::problem::ended(error).to_string(),
     )
 }
 

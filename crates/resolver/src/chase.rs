@@ -560,6 +560,8 @@ impl Chase {
         };
         match finished {
             Ok(stepped) => Ok(stepped),
+            // The panic of the step goes on to the caller as it was, and nothing here formats it.
+            #[allow(clippy::disallowed_methods)]
             Err(error) => match error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 Err(_) => std::future::pending().await,
@@ -4667,6 +4669,8 @@ mod tests {
                 .next_blocking(far, |_| panic!("in the step"))
                 .await
         });
+        // The test reads the payload to show that the panic reached the caller whole.
+        #[allow(clippy::disallowed_methods)]
         let panic = waiting.await.unwrap_err().into_panic();
         assert_eq!(panic.downcast_ref::<&str>(), Some(&"in the step"));
     }

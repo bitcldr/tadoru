@@ -44,7 +44,7 @@ pub(crate) async fn answer(
         })
         .await;
         if let Err(error) = applied {
-            tracing::error!(%error, "the applier of an update stopped, and the update got no answer");
+            tracing::error!(error = %crate::ended(&error), "the applier of an update stopped, and the update got no answer");
         }
     }
 }
@@ -131,7 +131,7 @@ async fn checkpoints_every(
         .await;
         if let Err(error) = ran {
             tracing::error!(
-                %error,
+                error = %crate::ended(&error),
                 "a checkpoint stopped, and its zone is due again at the next tick"
             );
         }
@@ -166,7 +166,8 @@ fn pruned_tick(
             None
         }
         Err(error) => Some(format!(
-            "the prunes of a tick stopped, and the next tick tries again: {error}"
+            "the prunes of a tick stopped, and the next tick tries again: {}",
+            crate::ended(&error)
         )),
     }
 }
@@ -295,6 +296,29 @@ mod tests {
     use tokio::sync::oneshot;
 
     const APEX: &[u8] = b"\x04home\x04arpa\x00";
+
+    /// The prunes of a tick whose task panicked give the line that names the task by its id, and
+    /// no part of the message of the panic, which holds a sentinel (task 8s, review LS3-A-005).
+    /// The panic is real, from a task of tokio. Break: the `JoinError` in the line.
+    #[tokio::test]
+    async fn a_tick_whose_prunes_panicked_names_its_task_alone() {
+        #[allow(clippy::panic)]
+        let joined = tokio::spawn(async { panic!("hunter2 in the prunes") }).await;
+        let error = joined
+            .map(|()| unreachable!("the task panics"))
+            .unwrap_err();
+        let id = error.id().to_string();
+        let line = pruned_tick(Err(error), &mut crate::record_prune::Warnings::default())
+            .expect("a line for the panic");
+        assert_eq!(
+            line,
+            format!(
+                "the prunes of a tick stopped, and the next tick tries again: the task {id} \
+                 panicked; its message is on standard error"
+            )
+        );
+        assert!(!line.contains("hunter2"), "{line}");
+    }
 
     /// A manager over a tempdir that serves `home.arpa`, whose policy lets 192.0.2.1 change the A
     /// records below it, with its live pointer, as a started server holds them. `hook` is the

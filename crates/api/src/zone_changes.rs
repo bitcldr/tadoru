@@ -666,7 +666,7 @@ pub async fn delete(
                 return unlisted(&format!("revision {base} has no record that reads"));
             }
             Ok(Err(error)) => return unlisted(&error.to_string()),
-            Err(error) => return unlisted(&error.to_string()),
+            Err(error) => return unlisted(&crate::problem::ended(&error).to_string()),
         };
         let payload = config::Payload::Batch(
             files

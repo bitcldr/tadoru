@@ -39,7 +39,9 @@ pub(crate) async fn answer(
                         Ok(survey) => {
                             let _ = reply.send(survey);
                         }
-                        Err(error) => tracing::error!(%error, "a cache browse failed"),
+                        Err(error) => {
+                            tracing::error!(error = %crate::ended(&error), "a cache browse failed")
+                        }
                     }
                 });
             }
@@ -67,7 +69,7 @@ pub(crate) async fn answer(
                         Ok(flushed) => flushed,
                         Err(error) => {
                             // No answer, so the caller is told the outcome is unknown.
-                            tracing::error!(%error, reach, "a cache flush failed part way");
+                            tracing::error!(error = %crate::ended(&error), reach, "a cache flush failed part way");
                             return;
                         }
                     };

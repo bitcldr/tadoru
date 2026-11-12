@@ -296,7 +296,7 @@ async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: O
         }
         Err(error) => {
             counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "failed").increment(1);
-            tracing::warn!(%error, "the cache snapshot task failed");
+            tracing::warn!(error = %crate::ended(&error), "the cache snapshot task failed");
         }
     }
 }

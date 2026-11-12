@@ -866,6 +866,27 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
 - **The `Debug` of a refusal shows no more than its `Display`.** `ForwarderError` keeps what it
   refused in `tadoru_core::Withheld`, and `OtherNames` of the ACME store holds no names.
 
+8s3 built the side of the tasks and of the libraries:
+
+- **A task that ended without its result is named by its id** through `tadoru_core::TaskEnded`, as
+  `the task 42 panicked; its message is on standard error` or `the task 42 was cancelled`, in each
+  log line and each answer of `500`. It takes the number of the id alone, so no text of the panic
+  can pass for it. The message of the panic goes to standard error alone, where the panic hook
+  names the same task (`in the task 42`). A batch of a prune that panicked keeps no text of it.
+- **The payload of a panic is read in one place alone, the panic hook.** Clippy refuses
+  `JoinError::into_panic` and `try_into_panic`, with a named allow where a step of a chain passes a
+  panic on to its caller, and a test of the sources refuses a `downcast` of a payload anywhere
+  else.
+- **The places were found by the compiler:** the check ran once against a copy of tokio whose
+  `JoinError` had no `Display` and no `Debug`, so each place that printed one failed.
+- **An error of a library that holds text of a peer shows a category.** A refused certificate of
+  an upstream reads `the name does not match`, `expired`, `not valid yet`, `an unknown authority` or
+  `another certificate failure`. A QUIC upstream gives the kind of the alert of TLS that this client
+  sent, because the close carries no more. A failed handshake names the alert by its number, a
+  missing protocol of ALPN, a missing `h2` of DNS over HTTPS, or the code of a QUIC close, and never
+  the reason phrase of the peer. `UpstreamError` keeps its category in the error itself, so a copy
+  of the pool says the same, and its source is in no form of the error.
+
 ### The routes and settings of this feature
 
 | Method and path               | Role                  | What changes                                         | Console page                          |

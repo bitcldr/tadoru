@@ -783,7 +783,7 @@ async fn health(
             None
         }
         Err(error) => {
-            tracing::warn!(%error, "the read of the last refusal did not finish");
+            tracing::warn!(error = %crate::problem::ended(&error), "the read of the last refusal did not finish");
             None
         }
     };
@@ -794,7 +794,7 @@ async fn health(
     let zones = match tokio::task::spawn_blocking(move || config.zone_states(&served)).await {
         Ok(states) => zone_health(states),
         Err(error) => {
-            tracing::warn!(%error, "the read of the zones for /health did not finish");
+            tracing::warn!(error = %crate::problem::ended(&error), "the read of the zones for /health did not finish");
             Vec::new()
         }
     };
@@ -2091,10 +2091,15 @@ fn running_bytes(
         }
         Ok(read) => Ok(read),
         Err(error) => {
-            // The whole error goes to the log, which is the operator's. The answer names the
-            // file and the way out, and no path of the state root, which is not the caller's
-            // to know. Review found the path in the answer and no way out.
-            tracing::error!(%error, file = name, revision, "a running file could not be read");
+            // The summary of the error goes to the log, which the console shows, and the answer
+            // names the file and the way out, and no path of the state root, which is not the
+            // caller's to know (task 8s). Review found the path in the answer and no way out.
+            tracing::error!(
+                error = %error.logged(),
+                file = name,
+                revision,
+                "a running file could not be read"
+            );
             Err(match &error {
                 config::CommandError::Invalid(invalid) => format!(": {}.", invalid.problem),
                 _ => String::from(": could not be read."),
@@ -2146,7 +2151,9 @@ fn clients_file_at(
 /// with a replacement character in it is not what the file says.
 fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
     let text = std::str::from_utf8(contents).map_err(|error| error.to_string())?;
-    toml::from_str(text).map_err(|error| error.to_string())
+    // Its line alone, as a log line shows it: the message of the parser can quote a value of the
+    // file (task 8s, kind K2).
+    toml::from_str(text).map_err(|error| config::error::unread_at(text, &error))
 }
 
 /// How this server resolves.
@@ -2539,7 +2546,11 @@ async fn create_account(
         // `Problem::store` answers as a conflict. This used to match on the text of the
         // SQLite error here, and that branch is unreachable now. Found by review.
         Ok(Err(error)) => Problem::store("The account could not be made", &error).into_response(),
-        Err(error) => Problem::storage("The account could not be made", error).into_response(),
+        Err(error) => Problem::storage(
+            "The account could not be made",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -2651,7 +2662,11 @@ async fn patch_account(
         Ok(Err(error)) => {
             Problem::store("The account could not be changed", &error).into_response()
         }
-        Err(error) => Problem::storage("The account could not be changed", error).into_response(),
+        Err(error) => Problem::storage(
+            "The account could not be changed",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -2728,7 +2743,11 @@ async fn delete_account(
         Ok(Err(error)) => {
             Problem::store("The account could not be removed", &error).into_response()
         }
-        Err(error) => Problem::storage("The account could not be removed", error).into_response(),
+        Err(error) => Problem::storage(
+            "The account could not be removed",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -2744,7 +2763,7 @@ async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreErro
         Ok(answer) => answer,
         Err(error) => Err(state::StoreError::Failed {
             operation: "ending a session",
-            problem: error.to_string(),
+            problem: crate::problem::ended(&error).to_string(),
         }),
     }
 }
@@ -3203,7 +3222,7 @@ async fn still_carried(
             })
             .collect(),
         Err(error) => {
-            tracing::warn!(%error, "the count of what the query log carries did not finish");
+            tracing::warn!(error = %crate::problem::ended(&error), "the count of what the query log carries did not finish");
             Vec::new()
         }
     }
@@ -3596,7 +3615,7 @@ async fn setup(
         }
         Ok(Err(refusal)) => unwritten_setup(refusal).into_response(),
         Err(error) => {
-            tracing::error!(%error, "the credential of the first administrator could not be written");
+            tracing::error!(error = %crate::problem::ended(&error), "the credential of the first administrator could not be written");
             failed_setup("The credential could not be written").into_response()
         }
     }
@@ -3883,7 +3902,7 @@ async fn log_in(
             None
         }
         Err(error) => {
-            tracing::error!(%error, "the account of a login could not be read");
+            tracing::error!(error = %crate::problem::ended(&error), "the account of a login could not be read");
             return failed_login("The account could not be read").into_response();
         }
     };
@@ -3959,7 +3978,7 @@ async fn log_in(
             return failed_login("The session could not be started").into_response();
         }
         Err(error) => {
-            tracing::error!(%error, "the task that starts the session of a login did not finish");
+            tracing::error!(error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
             return failed_login("The session could not be started").into_response();
         }
     }
@@ -4890,7 +4909,11 @@ async fn queries(
             Problem::query_log("The query log could not be read", NOTHING_TO_READ, &error)
                 .into_response()
         }
-        Err(error) => Problem::storage("The query log could not be read", error).into_response(),
+        Err(error) => Problem::storage(
+            "The query log could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -5055,7 +5078,11 @@ async fn redact(
             None => Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
                 .into_response(),
         },
-        Err(error) => Problem::storage("The column could not be cleared", error).into_response(),
+        Err(error) => Problem::storage(
+            "The column could not be cleared",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -5429,7 +5456,11 @@ async fn hourly(
             &error,
         )
         .into_response(),
-        Err(error) => Problem::storage("The buckets could not be read", error).into_response(),
+        Err(error) => Problem::storage(
+            "The buckets could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -5518,7 +5549,11 @@ async fn top(
             &error,
         )
         .into_response(),
-        Err(error) => Problem::storage("The top list could not be read", error).into_response(),
+        Err(error) => Problem::storage(
+            "The top list could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -5655,9 +5690,11 @@ async fn top_blocked(
             &error,
         )
         .into_response(),
-        Err(error) => {
-            Problem::storage("The blocked names could not be read", error).into_response()
-        }
+        Err(error) => Problem::storage(
+            "The blocked names could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -5811,9 +5848,11 @@ async fn latency(
             &error,
         )
         .into_response(),
-        Err(error) => {
-            Problem::storage("The bands of time could not be read", error).into_response()
-        }
+        Err(error) => Problem::storage(
+            "The bands of time could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -6072,7 +6111,11 @@ async fn set_password(
             not_the_password_being_replaced().into_response()
         }
         Ok(Err(refusal)) => refusal.into_problem().into_response(),
-        Err(error) => Problem::storage("The password could not be changed", error).into_response(),
+        Err(error) => Problem::storage(
+            "The password could not be changed",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -6252,7 +6295,8 @@ async fn create_token(
             return Problem::store("Writing the token failed", &error).into_response();
         }
         Err(error) => {
-            return Problem::storage("Writing the token failed", error).into_response();
+            return Problem::storage("Writing the token failed", crate::problem::ended(&error))
+                .into_response();
         }
     }
 
@@ -6328,7 +6372,11 @@ async fn revoke_token(
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Err(error)) => Problem::storage("The token could not be revoked", error).into_response(),
-        Err(error) => Problem::storage("The token could not be revoked", error).into_response(),
+        Err(error) => Problem::storage(
+            "The token could not be revoked",
+            crate::problem::ended(&error),
+        )
+        .into_response(),
     }
 }
 
@@ -6575,7 +6623,7 @@ async fn revisions(
             StatusCode::INTERNAL_SERVER_ERROR,
             "storage",
             "The history could not be read",
-            error.to_string(),
+            crate::problem::ended(&error).to_string(),
         )
         .into_response(),
     }
@@ -6590,7 +6638,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         Err(error) => {
             tracing::warn!(
                 command = %row.id,
-                %error,
+                error = %error.logged(),
                 "what a revision changed does not read, so its row says nothing"
             );
             None
@@ -7135,7 +7183,7 @@ pub(crate) async fn repeat_answer(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
                 "The change could not be read",
-                error.to_string(),
+                crate::problem::ended(&error).to_string(),
             )
             .into_response(),
         ),
@@ -7264,7 +7312,7 @@ pub(crate) async fn refuse_keyed_as(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
                 "The refusal could not be recorded",
-                error.to_string(),
+                crate::problem::ended(&error).to_string(),
             )
             .into_response(),
         ),
@@ -7555,7 +7603,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
             "The change could not be applied",
-            error.to_string(),
+            crate::problem::ended(&error).to_string(),
         )
         .into_response(),
     })

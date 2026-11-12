@@ -388,6 +388,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "sha2",
+ "tadoru-core",
  "tempfile",
  "thiserror",
  "tokio",

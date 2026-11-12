@@ -370,7 +370,7 @@ fn guarded(task: JoinHandle<()>, stop: oneshot::Sender<()>) -> Notifier {
         if let Err(error) = joined
             && error.is_panic()
         {
-            tracing::error!(%error, "the task of NOTIFY stopped, and no NOTIFY goes out until a restart");
+            tracing::error!(error = %crate::ended(&error), "the task of NOTIFY stopped, and no NOTIFY goes out until a restart");
         }
     });
     Notifier { stop, ended }

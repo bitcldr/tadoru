@@ -447,6 +447,7 @@ fn head<'a>(payload: &'a str, location: &'a Location<'a>) -> Head<'a> {
     Head {
         name: "named-one",
         tid: Some(4242),
+        task: None,
         location: Some(location),
         payload,
     }
@@ -477,6 +478,49 @@ fn a_message_has_the_form_of_std() {
         text,
         format!("\nthread 'named-one' panicked at {location}:\na payload\n")
     );
+    // A panic of a task of tokio names the task, as the log line of its end does.
+    let text = String::from_utf8(made(
+        MESSAGE,
+        &Head {
+            task: Some(42),
+            ..head("a payload", location)
+        },
+        &Tail::Nothing,
+    ))
+    .unwrap();
+    assert_eq!(
+        text,
+        format!("\nthread 'named-one' (4242) in the task 42 panicked at {location}:\na payload\n")
+    );
+}
+
+/// The id that the panic hook reads inside a task of tokio is the id that the `JoinError` of that
+/// task names, so the message on standard error and the log line of the end of the task name the
+/// same task (task 8s, review LS3-A-007). Break: the id of the thread in place of the task.
+#[test]
+fn the_hook_and_the_end_of_a_task_name_the_same_task() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (seen, heard) = tokio::sync::oneshot::channel();
+        let joined = tokio::spawn(async move {
+            let id: Option<u64> = tokio::task::try_id().and_then(|id| id.to_string().parse().ok());
+            let _ = seen.send(id);
+            #[allow(clippy::panic)]
+            {
+                panic!("a test");
+            }
+        })
+        .await;
+        let error = joined.unwrap_err();
+        let inside = heard.await.unwrap().expect("an id inside the task");
+        let ended = crate::ended(&error).to_string();
+        assert!(
+            ended.contains(&format!("the task {inside} panicked")),
+            "{ended}"
+        );
+    });
 }
 
 /// A payload far past the bound: the message keeps its head and the start of the payload, ends

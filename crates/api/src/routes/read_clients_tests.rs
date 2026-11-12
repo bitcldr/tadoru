@@ -580,6 +580,12 @@ fn bytes_that_are_not_the_checked_file_are_refused_as_the_file_and_shown_as_text
     assert!(super::clients_file_of(unknown).is_err());
     let not_utf8 = b"# caf\xe9\n[[client]]\nname = \"desk\"\n";
     assert!(super::clients_file_of(not_utf8).is_err());
+    // The refusal names the line alone, which a log line shows, and not the text of the parser,
+    // which quotes the key (task 8s, kind K2). Break: the message of the parser kept.
+    let sentinel = b"[[client]]\nname = \"desk\"\nhunter2 = \"x\"\n";
+    let refused = super::clients_file_of(sentinel).unwrap_err();
+    assert!(refused.starts_with("line "), "{refused}");
+    assert!(!refused.contains("hunter2"), "{refused}");
     assert_eq!(
         super::text_of(not_utf8.to_vec()),
         "# caf\u{fffd}\n[[client]]\nname = \"desk\"\n"

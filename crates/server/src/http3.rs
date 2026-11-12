@@ -209,7 +209,16 @@ async fn write(stream: &mut Stream, response: Response<Full<Bytes>>) {
         Err(never) => match never {},
     };
     if let Err(error) = stream.send_response(Response::from_parts(parts, ())).await {
-        debug!(%error, "an HTTP/3 response did not go out");
+        // The kind of the error alone: its text can hold the reason that the client sent with
+        // its close (task 8s, kind K10).
+        let kind = match &error {
+            h3::error::StreamError::RemoteTerminate { .. } => "the client reset the stream",
+            h3::error::StreamError::ConnectionError { .. } => "the connection ended",
+            h3::error::StreamError::HeaderTooBig { .. } => "the head is too big",
+            h3::error::StreamError::RemoteClosing { .. } => "the client is closing the connection",
+            _ => "another error of the stream",
+        };
+        debug!(reason = kind, "an HTTP/3 response did not go out");
         return;
     }
     if !body.is_empty() && stream.send_data(body).await.is_err() {

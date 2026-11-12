@@ -258,7 +258,7 @@ fn reaped(ended: Result<(), tokio::task::JoinError>) {
     if let Err(error) = ended
         && error.is_panic()
     {
-        tracing::warn!(%error, "a connection of a door panicked");
+        tracing::warn!(error = %crate::problem::ended(&error), "a connection of a door panicked");
     }
 }
 

@@ -850,6 +850,11 @@ pub(crate) mod testing {
 
     /// Capture the log of this thread, at `info` and above, until the guard is dropped.
     pub(crate) fn capture() -> (Kept, tracing::subscriber::DefaultGuard) {
+        capture_as(false)
+    }
+
+    /// [`capture`] in the text form or the JSON form of the log.
+    pub(crate) fn capture_as(json: bool) -> (Kept, tracing::subscriber::DefaultGuard) {
         // A second dispatcher for the whole binary, so a callsite that another test thread meets
         // first is not read as never wanted (`crate::setup`, the test of the setup token).
         static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
@@ -858,11 +863,14 @@ pub(crate) mod testing {
         std::sync::LazyLock::force(&SECOND);
         let kept = Kept::default();
         let sink = kept.clone();
-        let subscriber = tracing_subscriber::fmt()
+        let builder = tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_writer(move || sink.clone())
-            .finish();
-        (kept, tracing::subscriber::set_default(subscriber))
+            .with_writer(move || sink.clone());
+        let guard = match json {
+            true => tracing::subscriber::set_default(builder.json().finish()),
+            false => tracing::subscriber::set_default(builder.finish()),
+        };
+        (kept, guard)
     }
 
     /// The token every test calls with. Not a secret: it exists for the length of
@@ -1005,11 +1013,20 @@ pub(crate) mod testing {
         /// Set, the first adoption is refused, as a build without the console refuses
         /// `console_listen`, and the next one is taken.
         pub(crate) refuse_adoption: std::sync::atomic::AtomicBool,
+        /// Set, both halves of the preflight panic for a set with `max_retries = 9`, with a
+        /// sentinel in the message, for a test of an answer to a task that panicked (task 8s).
+        pub(crate) panicking: std::sync::atomic::AtomicBool,
     }
 
     impl Hold {
         /// The refusal of the preflight where `refusing` is set, of both halves alike.
         fn refusal(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+            #[allow(clippy::panic)]
+            if self.panicking.load(std::sync::atomic::Ordering::SeqCst)
+                && snapshot.server.max_retries() == 9
+            {
+                panic!("hunter2-payload of a check that panics");
+            }
             if self.refusing.load(std::sync::atomic::Ordering::SeqCst)
                 && snapshot.server.max_retries() == 7
             {

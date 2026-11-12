@@ -61,9 +61,10 @@ pub enum PruneFailure {
     /// The store refused the batch, which rolled back.
     #[error("{0}")]
     Store(String),
-    /// The batch panicked; the lock of the applier went as it unwound.
-    #[error("the batch stopped: {0}")]
-    Panicked(String),
+    /// The batch panicked; the lock of the applier went as it unwound. It holds no text of the
+    /// panic, which the panic hook writes to standard error (task 8s, kind K5).
+    #[error("the batch panicked; its message is on standard error")]
+    Panicked,
 }
 
 /// Whether the start hold of the ledger is in force at the end of a batch (ADR-166 point 4). It
@@ -115,10 +116,10 @@ pub enum RoundsEnd {
     Busy,
     /// The applier is closed, because the server stops.
     Closed,
-    /// A batch panicked, with what the panic said. A batch that panicked before its store answered
-    /// has an event of [`PruneFailure::Panicked`]. One that panicked after it, as the lock went,
-    /// keeps the event of what it committed (review F9-002).
-    Panicked(String),
+    /// A batch panicked. A batch that panicked before its store answered has an event of
+    /// [`PruneFailure::Panicked`]. One that panicked after it, as the lock went, keeps the event of
+    /// what it committed (review F9-002). Neither holds the text of the panic (task 8s).
+    Panicked,
 }
 
 /// The rounds of one tick: the events of their batches in the order that they ran, and why they
@@ -169,15 +170,6 @@ impl Budget {
         self.left -= 1;
         true
     }
-}
-
-/// What a panic says, for its event.
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| String::from("a panic with no text"))
 }
 
 impl ConfigManager {
@@ -303,10 +295,9 @@ impl ConfigManager {
         match (ran, event.map(phased)) {
             (Ok(()), Some(event)) => (Some(event), None),
             (Ok(()), None) => (None, Some(RoundsEnd::Closed)),
-            (Err(payload), event) => {
-                let text = panic_text(payload.as_ref());
+            (Err(_), event) => {
                 let event = event.unwrap_or_else(|| {
-                    let outcome = Err(PruneFailure::Panicked(text.clone()));
+                    let outcome = Err(PruneFailure::Panicked);
                     let marked = Marked::default();
                     phased((
                         PruneEvent {
@@ -317,7 +308,7 @@ impl ConfigManager {
                         false,
                     ))
                 });
-                (Some(event), Some(RoundsEnd::Panicked(text)))
+                (Some(event), Some(RoundsEnd::Panicked))
             }
         }
     }
@@ -396,7 +387,7 @@ mod tests {
         TICKS.with(|ticks| ticks.set(ticks.get() + 1));
         if PANICS.with(Cell::get) == Some(kind) {
             PANICS.with(|panics| panics.set(None));
-            panic!("a batch of a test");
+            panic!("hunter2 in a batch of a test");
         }
         if FAILS.with(Cell::get) == Some(kind) {
             FAILS.with(|fails| fails.set(None));
@@ -436,7 +427,7 @@ mod tests {
     ) {
         *done = fake(PruneKind::Audit);
         if PANICS_AFTER.with(|after| after.replace(false)) {
-            panic!("after the commit of a test");
+            panic!("hunter2 after the commit of a test");
         }
     }
 
@@ -569,10 +560,19 @@ mod tests {
         PANICS.with(|panics| panics.set(Some(PruneKind::Audit)));
         let (ran, rounds) = rounds_with(all_on, [10_000; 3], &|| false, 0);
         assert_eq!(ran, [PruneKind::Window, PruneKind::Audit]);
+        assert_eq!(rounds.end, RoundsEnd::Panicked);
+        // The event names the panic in words of its own, and none of the message of the panic,
+        // which holds a sentinel (task 8s, review LS3-004).
+        let said: Vec<String> = rounds
+            .events
+            .iter()
+            .filter_map(|event| event.outcome.as_ref().err().map(ToString::to_string))
+            .collect();
         assert_eq!(
-            rounds.end,
-            RoundsEnd::Panicked(String::from("a batch of a test"))
+            said,
+            ["the batch panicked; its message is on standard error"]
         );
+        assert!(!format!("{rounds:?}").contains("hunter2"), "{rounds:?}");
         assert_eq!(
             rounds.events,
             [
@@ -583,7 +583,7 @@ mod tests {
                 },
                 PruneEvent {
                     kind: PruneKind::Audit,
-                    outcome: Err(PruneFailure::Panicked(String::from("a batch of a test"))),
+                    outcome: Err(PruneFailure::Panicked),
                     marked: Marked::default(),
                 },
             ]
@@ -613,10 +613,10 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(
-            rounds.end,
-            RoundsEnd::Panicked(String::from("after the commit of a test"))
-        );
+        assert_eq!(rounds.end, RoundsEnd::Panicked);
+        // After the commit, the event is the batch that committed, and no part of the panic,
+        // whose message holds a sentinel, is in the rounds (task 8s, review LS3-004).
+        assert!(!format!("{rounds:?}").contains("hunter2"), "{rounds:?}");
     }
 
     /// The queue of updates is read before every batch: an update that comes after the second

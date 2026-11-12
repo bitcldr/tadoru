@@ -3449,10 +3449,7 @@ pub(crate) mod tests {
                 Exchange {
                     queries: 1,
                     used: none,
-                    reply: Err(UpstreamError::Handshake {
-                        address,
-                        source: io(),
-                    }),
+                    reply: Err(UpstreamError::handshake(address, io())),
                     replied: false,
                     lost_large: false,
                 },

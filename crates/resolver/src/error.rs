@@ -110,21 +110,30 @@ pub enum UpstreamError {
 
     /// The TLS handshake with an encrypted upstream failed for a reason other than its
     /// certificate, such as a version or a cipher that the two sides do not share.
-    #[error("the TLS handshake with {address} failed: {source}")]
+    ///
+    /// The text names the kind of the failure alone, which [`UpstreamError::handshake`] reads
+    /// from the source as the error is made, so a copy keeps it: the source can hold text that the
+    /// peer sent (task 8s, kind K10). The source stays for a caller that matches on it, and no
+    /// form of the error shows it.
+    #[error("the TLS handshake with {address} failed: {category}")]
     Handshake {
         address: SocketAddr,
-        #[source]
-        source: std::io::Error,
+        category: String,
+        source: Withheld<std::io::Error>,
     },
 
     /// The certificate of an encrypted upstream did not pass: another name, an unknown issuer, or
     /// a date out of range. No query went out.
-    #[error("the certificate of {address} was refused: {source}")]
+    ///
+    /// The text names the kind of the refusal alone, which [`UpstreamError::certificate`] reads
+    /// as the error is made: the source can hold the names that the certificate of the peer
+    /// presents (task 8s, kind K10). No form of the error shows the source.
+    #[error("the certificate of {address} was refused: {category}")]
     Certificate {
         address: SocketAddr,
+        category: &'static str,
         /// Always `rustls::Error::InvalidCertificate`.
-        #[source]
-        source: rustls::Error,
+        source: Withheld<rustls::Error>,
     },
 
     /// The connection to an encrypted upstream closed while a query waited on it.
@@ -169,7 +178,54 @@ pub enum UpstreamError {
     DeadlineSpent { deadline: std::time::Duration },
 }
 
+/// The error of a library that a variant of [`UpstreamError`] keeps for a caller that matches on
+/// it. Neither its `Display` nor its `Debug` shows it, and it is the end of the chain of sources,
+/// because its text can hold what the peer sent (task 8s, kind K10).
+pub struct Withheld<E>(pub E);
+
+impl<E> std::fmt::Debug for Withheld<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Withheld(..)")
+    }
+}
+
+impl<E> std::fmt::Display for Withheld<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an error that the peer caused")
+    }
+}
+
+impl<E> std::error::Error for Withheld<E> {}
+
 impl UpstreamError {
+    /// A failed handshake with `address`, named by the category of `source`.
+    pub(crate) fn handshake(address: SocketAddr, source: std::io::Error) -> Self {
+        Self::Handshake {
+            address,
+            category: crate::connections::handshake_category(&source),
+            source: Withheld(source),
+        }
+    }
+
+    /// A refused certificate of `address`, named by the category of `source`.
+    pub(crate) fn certificate(address: SocketAddr, source: rustls::Error) -> Self {
+        Self::Certificate {
+            address,
+            category: crate::connections::certificate_category(&source),
+            source: Withheld(source),
+        }
+    }
+
+    /// A refused certificate of a QUIC upstream, which the handshake names by the alert of TLS
+    /// alone (RFC 9001 section 4.8): `alert` gives the category.
+    pub(crate) fn certificate_alert(address: SocketAddr, alert: u8, source: rustls::Error) -> Self {
+        Self::Certificate {
+            address,
+            category: crate::connections::alert_category(alert),
+            source: Withheld(source),
+        }
+    }
+
     pub(crate) fn no_transport(protocol: UpstreamProtocol) -> Self {
         Self::NoTransport {
             protocol: protocol.label(),
@@ -253,13 +309,23 @@ impl UpstreamError {
                 replied: *replied,
                 ceiling: *ceiling,
             },
-            Self::Handshake { address, source } => Self::Handshake {
+            Self::Handshake {
+                address,
+                category,
+                source,
+            } => Self::Handshake {
                 address: *address,
-                source: io(source),
+                category: category.clone(),
+                source: Withheld(io(&source.0)),
             },
-            Self::Certificate { address, source } => Self::Certificate {
+            Self::Certificate {
+                address,
+                category,
+                source,
+            } => Self::Certificate {
                 address: *address,
-                source: source.clone(),
+                category,
+                source: Withheld(source.0.clone()),
             },
             Self::ConnectionLost { address } => Self::ConnectionLost { address: *address },
             Self::Busy { address } => Self::Busy { address: *address },

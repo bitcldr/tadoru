@@ -204,10 +204,7 @@ impl Endpoints {
             .map_err(|error| socket_error(target, error))?;
         let connecting = endpoint
             .connect_with(client.clone(), target, &name.to_str())
-            .map_err(|error| UpstreamError::Handshake {
-                address: target,
-                source: std::io::Error::other(error),
-            })?;
+            .map_err(|error| UpstreamError::handshake(target, std::io::Error::other(error)))?;
         let connection = connecting
             .await
             .map_err(|error| connect_error(target, error))?;
@@ -353,19 +350,17 @@ fn connect_error(address: SocketAddr, error: ConnectionError) -> UpstreamError {
             && u8::try_from(code & 0xff).is_ok_and(|alert| CERTIFICATE_ALERTS.contains(&alert));
         if refused {
             let reason = rustls::OtherError(Arc::new(error.clone()));
-            return UpstreamError::Certificate {
+            return UpstreamError::certificate_alert(
                 address,
-                source: rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
-            };
+                u8::try_from(code & 0xff).unwrap_or_default(),
+                rustls::Error::InvalidCertificate(rustls::CertificateError::Other(reason)),
+            );
         }
     }
     if matches!(error, ConnectionError::TimedOut) {
         return UpstreamError::TimedOut { address };
     }
-    UpstreamError::Handshake {
-        address,
-        source: std::io::Error::other(error),
-    }
+    UpstreamError::handshake(address, std::io::Error::other(error))
 }
 
 #[cfg(test)]

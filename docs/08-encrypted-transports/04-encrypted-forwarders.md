@@ -662,7 +662,9 @@ at the timeout value. `Busy` and `NoSocketsLeft` are shortages on this machine, 
 sample. An upstream that recovers wins its place back through the explore share.
 
 The first certificate failure of a key after a success logs a warning. It names the entry and the
-reason from rustls. The next failures of the same key log at debug, so a broken upstream writes one
+kind of the refusal, such as `the name does not match`, and never the text of rustls, which holds
+the names that the certificate presents (`11-console-parity/04-logs-and-stats.md`, task 8s). A
+QUIC upstream gives the kind of the alert that this client sent. The next failures of the same key log at debug, so a broken upstream writes one
 warning and not one per query.
 
 Two new metrics:

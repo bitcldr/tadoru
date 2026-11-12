@@ -267,9 +267,19 @@ pub async fn serve_bound(
     // One worker stopping means this address is served by fewer workers than it
     // promises, and a lost worker is invisible from outside. The listener ends,
     // and the caller decides what that means.
-    match running.join_next().await {
+    listener_end(running.join_next().await)
+}
+
+/// What the first worker of a listener that ended gives: its own result, or an error that names
+/// the task that ended by its id and how it ended, never by the message of a panic (task 8s, kind
+/// K5).
+fn listener_end(joined: Option<Result<io::Result<()>, tokio::task::JoinError>>) -> io::Result<()> {
+    match joined {
         Some(Ok(result)) => result,
-        Some(Err(error)) => Err(io::Error::other(format!("UDP worker panicked: {error}"))),
+        Some(Err(error)) => Err(io::Error::other(format!(
+            "a UDP worker ended: {}",
+            ended(&error)
+        ))),
         None => Ok(()),
     }
 }
@@ -823,12 +833,47 @@ mod kernel_drops {
     }
 }
 
+/// A task that ended without its result, by its id and how it ended, and never by the message of
+/// a panic, which the panic hook writes to standard error (task 8s, kind K5).
+fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
+    let id = error.id().to_string().parse().unwrap_or_default();
+    match error.is_panic() {
+        true => tadoru_core::TaskEnded::panicked(id),
+        false => tadoru_core::TaskEnded::cancelled(id),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::testing::zones;
     use dns_proto::{Class, Message, Rcode, RecordType};
+
+    /// A worker that panics ends its listener with an error that names its task by its id alone:
+    /// the message of the panic, here a sentinel, is on standard error and not in the error that
+    /// the caller logs (task 8s, review LS3-A-005). Break: `{error}` of the `JoinError` in the
+    /// error.
+    #[tokio::test]
+    async fn a_worker_that_panics_ends_its_listener_by_its_task_alone() {
+        let mut running = tokio::task::JoinSet::new();
+        let id = running
+            .spawn(async {
+                #[allow(clippy::panic)]
+                {
+                    panic!("hunter2 in a worker of a test");
+                }
+            })
+            .id();
+        let error = listener_end(running.join_next().await).unwrap_err();
+        let shown = error.to_string();
+        assert_eq!(
+            shown,
+            format!("a UDP worker ended: the task {id} panicked; its message is on standard error")
+        );
+        assert!(!format!("{error:?}").contains("hunter2"), "{error:?}");
+        assert!(listener_end(None).is_ok());
+    }
     use pipeline::Upstream;
     use std::time::Duration;
     use tokio::task::JoinHandle;

@@ -199,7 +199,10 @@ fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> acme::run::Dns
             .await;
             // A panic of the applier answers nothing, so the try can come again.
             submitted.unwrap_or_else(|error| {
-                AcmeOutcome::Unsettled(format!("the command applier stopped: {error}"))
+                AcmeOutcome::Unsettled(format!(
+                    "the command applier stopped: {}",
+                    crate::ended(&error)
+                ))
             })
         })
     })

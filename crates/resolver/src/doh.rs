@@ -240,12 +240,14 @@ async fn open(
     // rustls accepts a server that chose no protocol, and hyper starts HTTP/2 on any stream. So
     // the check is here, and the stream closes before an HTTP octet goes out.
     if session.alpn_protocol() != Some(b"h2") {
+        // A category of its own, which the error of a library cannot give (review LS3-003).
         return Err(UpstreamError::Handshake {
             address: target,
-            source: std::io::Error::new(
+            category: String::from("the server did not choose HTTP/2 (h2) in the TLS handshake"),
+            source: crate::error::Withheld(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "the server did not choose HTTP/2 (h2) in the TLS handshake",
-            ),
+            )),
         });
     }
     let resumed = session.handshake_kind() == Some(rustls::HandshakeKind::Resumed);
@@ -260,10 +262,7 @@ async fn open(
         TokioIo::new(Budgeted::new(stream, permit)),
     )
     .await
-    .map_err(|error| UpstreamError::Handshake {
-        address: target,
-        source: std::io::Error::other(error),
-    })?;
+    .map_err(|error| UpstreamError::handshake(target, std::io::Error::other(error)))?;
     // The driver ends once every handle of the connection dropped, with a GOAWAY, or once the
     // server closed it.
     tokio::spawn(driver);
@@ -730,6 +729,13 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.label(), "handshake", "{alpn:?}: {error}");
+            // A category of its own, rather than the kind of an io error (review LS3-003).
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("the server did not choose HTTP/2 (h2) in the TLS handshake"),
+                "{alpn:?}: {error}"
+            );
             assert_eq!(server.octets.recv().await, Some(0), "{alpn:?}");
         }
     }

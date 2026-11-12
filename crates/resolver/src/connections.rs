@@ -141,11 +141,8 @@ pub(crate) fn handshake_error(address: SocketAddr, error: std::io::Error) -> Ups
             _ => None,
         });
     match certificate {
-        Some(source) => UpstreamError::Certificate { address, source },
-        None => UpstreamError::Handshake {
-            address,
-            source: error,
-        },
+        Some(source) => UpstreamError::certificate(address, source),
+        None => UpstreamError::handshake(address, error),
     }
 }
 
@@ -480,8 +477,11 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
                 Err(PoolError::Failed(Arc::new(error)))
             }
             Ok(Err(error)) => {
-                if let UpstreamError::Certificate { source, .. } = &error {
-                    refused(&mut slots.warned, key, source);
+                // The category that the error stored when it was made: a QUIC refusal holds only the
+                // alert in its source, so the source alone would read as another failure (review
+                // LS3-F-001).
+                if let UpstreamError::Certificate { category, .. } = &error {
+                    refused(&mut slots.warned, key, category);
                 }
                 Err(down(&mut slots, key, current, now, error))
             }
@@ -534,9 +534,102 @@ impl<C: Clone + Send + Sync + 'static> Pool<C> {
     }
 }
 
+/// Why rustls refused a certificate, in this crate's own words. The `Display` of a `rustls` error
+/// can hold the names that the certificate of the peer presents, so a log line names the kind of
+/// the failure and no part of the certificate (task 8s, kind K10).
+pub(crate) fn certificate_category(reason: &rustls::Error) -> &'static str {
+    use rustls::CertificateError;
+    match reason {
+        rustls::Error::InvalidCertificate(
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+        ) => "the name does not match",
+        rustls::Error::InvalidCertificate(
+            CertificateError::Expired | CertificateError::ExpiredContext { .. },
+        ) => "expired",
+        rustls::Error::InvalidCertificate(
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. },
+        ) => "not valid yet",
+        rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => {
+            "an unknown authority"
+        }
+        _ => "another certificate failure",
+    }
+}
+
+/// Why a TLS handshake failed for a reason other than the certificate, in this crate's own words.
+/// The `Display` of a `rustls` error or of a QUIC connection error can hold text that the peer sent,
+/// such as the reason phrase of its close, so an error and a log line name the kind of the failure
+/// and its code alone (task 8s, kind K10).
+pub(crate) fn handshake_category(error: &std::io::Error) -> String {
+    let inner = error.get_ref();
+    if let Some(tls) = inner.and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        return String::from(match tls {
+            rustls::Error::InvalidCertificate(_) => certificate_category(tls),
+            rustls::Error::AlertReceived(alert) => {
+                return format!(
+                    "the peer ended the handshake with the alert {}",
+                    u8::from(*alert)
+                );
+            }
+            rustls::Error::NoApplicationProtocol => {
+                "the peer and this server share no application protocol (ALPN)"
+            }
+            rustls::Error::PeerIncompatible(_) => "the peer offers nothing that this server takes",
+            rustls::Error::PeerMisbehaved(_) | rustls::Error::InvalidMessage(_) => {
+                "the peer broke the protocol"
+            }
+            _ => "another failure of TLS",
+        });
+    }
+    if let Some(quic) = inner.and_then(|inner| inner.downcast_ref::<quinn::ConnectionError>()) {
+        return match quic {
+            quinn::ConnectionError::VersionMismatch => String::from("no QUIC version in common"),
+            // The code by its name, never the reason that came with it.
+            quinn::ConnectionError::TransportError(transport) => {
+                format!("a QUIC transport error ({})", transport.code)
+            }
+            quinn::ConnectionError::ConnectionClosed(close) => format!(
+                "the peer closed the connection (code {})",
+                u64::from(close.error_code)
+            ),
+            quinn::ConnectionError::ApplicationClosed(close) => format!(
+                "the peer closed the connection (application code {})",
+                close.error_code
+            ),
+            quinn::ConnectionError::Reset => String::from("the peer reset the connection"),
+            quinn::ConnectionError::TimedOut => String::from("the handshake timed out"),
+            quinn::ConnectionError::LocallyClosed => String::from("this server closed it"),
+            quinn::ConnectionError::CidsExhausted => String::from("no connection ID is left"),
+        };
+    }
+    if inner.is_some_and(|inner| inner.is::<quinn::ConnectError>()) {
+        return String::from("the connection could not be started");
+    }
+    match error.kind() {
+        std::io::ErrorKind::UnexpectedEof => String::from("the connection closed"),
+        kind => format!("the connection failed ({kind:?})"),
+    }
+}
+
+/// Why a QUIC upstream refused a handshake for its certificate, from the alert of TLS that this
+/// client sent (RFC 8446 section 6.2), which is all that a QUIC close carries of it. The alert
+/// names fewer kinds than the error of rustls does, so a name that does not match reads as a bad
+/// certificate (task 8s, review LS3-A-003).
+pub(crate) fn alert_category(alert: u8) -> &'static str {
+    match alert {
+        42 => "a bad certificate, such as one for another name",
+        43 => "a certificate of a kind that this server does not take",
+        44 => "revoked",
+        45 => "expired or not valid yet",
+        48 => "an unknown authority",
+        _ => "another certificate failure",
+    }
+}
+
 /// Log a refused certificate of `key`: a warning for the first since the last connect that
-/// succeeded, and a debug line for the rest. The warning names the entry and the reason from rustls.
-fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &rustls::Error) {
+/// succeeded, and a debug line for the rest. The warning names the entry and the category of the
+/// refusal that the error stored, never the text of rustls (task 8s, kind K10).
+fn refused(warned: &mut HashSet<Key>, key: &Key, reason: &str) {
     let name = key
         .name
         .as_ref()
@@ -589,6 +682,26 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
+
+    /// A writer of log lines that keeps what it is given, for a test that reads a line.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Kept {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     /// A connection that says when its last handle dropped, which is when its socket closes.
     #[derive(Debug)]
@@ -920,9 +1033,11 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
         let closed = Arc::new(AtomicBool::new(false));
         let asked = key();
-        let certificate = || UpstreamError::Certificate {
-            address: "192.0.2.1:853".parse().unwrap(),
-            source: rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
+        let certificate = || {
+            UpstreamError::certificate(
+                "192.0.2.1:853".parse().unwrap(),
+                rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
+            )
         };
         let warned = |pool: &Pool<Fake>| pool.lock().warned.contains(&key());
 
@@ -1048,5 +1163,211 @@ mod tests {
             .await;
         assert!(again.is_ok());
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    /// The line of a refused certificate names its category and no name that the certificate
+    /// presents, in the text form and the JSON form, though the error of rustls names it (task 8s,
+    /// kind K10). The line is there, so the capture reads it. Break: the error of rustls logged.
+    #[test]
+    fn a_refused_certificate_is_logged_by_its_category() {
+        let reason =
+            rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForNameContext {
+                expected: ServerName::try_from("dns.example.test").unwrap(),
+                presented: vec![String::from("hunter2.example")],
+            });
+        assert!(reason.to_string().contains("hunter2"), "{reason}");
+        for json in [false, true] {
+            let kept = Kept::default();
+            let writer = {
+                let kept = kept.clone();
+                move || kept.clone()
+            };
+            let builder = tracing_subscriber::fmt()
+                .with_writer(writer)
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN);
+            let run = || {
+                refused(&mut HashSet::new(), &key(), certificate_category(&reason));
+            };
+            match json {
+                true => tracing::subscriber::with_default(builder.json().finish(), run),
+                false => tracing::subscriber::with_default(builder.finish(), run),
+            }
+            let said = kept.text();
+            assert!(
+                said.contains("the certificate of an encrypted upstream was refused"),
+                "{said}"
+            );
+            assert!(said.contains("the name does not match"), "{said}");
+            assert!(!said.contains("hunter2"), "{json}: {said}");
+        }
+    }
+
+    /// A refused certificate and a failed handshake of an upstream read as a category in the text
+    /// of `UpstreamError`, which `forwarding failed` and the walk log, and no text that the peer
+    /// sent shows: the names that its certificate presents, nor the reason of its close of a QUIC
+    /// connection (task 8s, kind K10). The sources stay. Breaks: the source printed in the text.
+    #[test]
+    fn an_upstream_error_shows_no_text_of_the_peer() {
+        let address: SocketAddr = "192.0.2.1:853".parse().unwrap();
+        let certificate = UpstreamError::certificate(
+            address,
+            rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForNameContext {
+                expected: ServerName::try_from("dns.example.test").unwrap(),
+                presented: vec![String::from("hunter2.example")],
+            }),
+        );
+        assert_eq!(
+            certificate.to_string(),
+            "the certificate of 192.0.2.1:853 was refused: the name does not match"
+        );
+        let closed = quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+            error_code: quinn::VarInt::from_u32(2),
+            reason: bytes::Bytes::from_static(b"hunter2 in the reason"),
+        });
+        assert!(closed.to_string().contains("hunter2"), "{closed}");
+        let handshake = UpstreamError::handshake(address, std::io::Error::other(closed));
+        assert_eq!(
+            handshake.to_string(),
+            "the TLS handshake with 192.0.2.1:853 failed: the peer closed the connection \
+             (application code 2)"
+        );
+        let alert = UpstreamError::handshake(
+            address,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure),
+            ),
+        );
+        assert!(
+            alert
+                .to_string()
+                .ends_with("the peer ended the handshake with the alert 40"),
+            "{alert}"
+        );
+        let alpn = UpstreamError::handshake(
+            address,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                rustls::Error::NoApplicationProtocol,
+            ),
+        );
+        assert!(alpn.to_string().ends_with("(ALPN)"), "{alpn}");
+        // A copy, which the pool keeps and hands to each waiter, says the same, and no form of
+        // either holds the text of the peer (review LS3-002, LS3-A-008).
+        for error in [&certificate, &handshake] {
+            // The failure as the pool hands it to a waiter while it keeps it for the slot that is
+            // down, which copies it (`PoolError::upstream`).
+            let kept = Arc::new(match error {
+                UpstreamError::Certificate { source, .. } => {
+                    UpstreamError::certificate(address, source.0.clone())
+                }
+                _ => UpstreamError::handshake(
+                    address,
+                    std::io::Error::other(quinn::ConnectionError::ApplicationClosed(
+                        quinn::ApplicationClose {
+                            error_code: quinn::VarInt::from_u32(2),
+                            reason: bytes::Bytes::from_static(b"hunter2 in the reason"),
+                        },
+                    )),
+                ),
+            });
+            let slot = Arc::clone(&kept);
+            let copy = PoolError::Failed(kept).upstream(address);
+            drop(slot);
+            assert_eq!(copy.to_string(), error.to_string());
+            for shown in [error.to_string(), format!("{error:?}"), format!("{copy:?}")] {
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+            assert!(std::error::Error::source(error).is_some_and(|source| {
+                std::error::Error::source(source).is_none()
+                    && !source.to_string().contains("hunter2")
+            }));
+        }
+        // A QUIC close by an alert of this client names the kind of the refusal.
+        let expired = UpstreamError::certificate_alert(
+            address,
+            45,
+            rustls::Error::InvalidCertificate(rustls::CertificateError::Expired),
+        );
+        assert_eq!(
+            expired.to_string(),
+            "the certificate of 192.0.2.1:853 was refused: expired or not valid yet"
+        );
+    }
+
+    /// A real DoQ upstream whose certificate this client refuses gives the category of the alert
+    /// that the client sent, and no name that the certificate presents (review LS3-A-003): a
+    /// certificate for another name, and one from an authority that the client does not trust.
+    /// The warning of the pool names the same category, in the text and the JSON form (review
+    /// LS3-F-001). Break: every QUIC refusal read as another certificate failure, or the warning
+    /// read from the source in place of the stored category.
+    #[tokio::test]
+    async fn a_refused_certificate_of_doq_names_its_category() {
+        use crate::testing::Peer;
+        let peer = Peer::over_quic(|query| query.to_vec()).await;
+        let mut query = vec![0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
+        let budget = crate::SocketBudget::default();
+        let sends = crate::client::Sends::default();
+        let ask = |roots: rustls::RootCertStore, name: &'static str| {
+            let address =
+                crate::upstream::Upstream::quic(ServerName::try_from(name).unwrap(), [peer.socket])
+                    .addresses()[0]
+                    .clone();
+            let doq =
+                crate::doq::Doq::new(Arc::clone(crate::TlsClients::new(roots).unwrap().quic()));
+            let (query, budget, sends) = (query.clone(), &budget, &sends);
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                doq.ask(&address, &query, deadline, budget, sends).await
+            }
+        };
+        for (roots, name, said) in [
+            (
+                peer.roots.clone(),
+                "hunter2.example",
+                "a bad certificate, such as one for another name",
+            ),
+            (
+                rustls::RootCertStore::empty(),
+                Peer::NAME,
+                "an unknown authority",
+            ),
+        ] {
+            for json in [false, true] {
+                let kept = Kept::default();
+                let writer = {
+                    let kept = kept.clone();
+                    move || kept.clone()
+                };
+                let builder = tracing_subscriber::fmt()
+                    .with_writer(writer)
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::WARN);
+                let _guard = match json {
+                    true => tracing::subscriber::set_default(builder.json().finish()),
+                    false => tracing::subscriber::set_default(builder.finish()),
+                };
+                let error = tokio::time::timeout(Duration::from_secs(20), ask(roots.clone(), name))
+                    .await
+                    .expect("the handshake ends")
+                    .unwrap_err();
+                assert_eq!(error.label(), "certificate", "{error}");
+                let shown = error.to_string();
+                assert!(shown.ends_with(said), "{shown}");
+                assert!(!shown.contains(Peer::NAME.trim_end_matches('.')), "{shown}");
+                let logged = kept.text();
+                assert!(
+                    logged.contains("the certificate of an encrypted upstream was refused"),
+                    "{json}: {logged}"
+                );
+                assert!(logged.contains(said), "{json}: {logged}");
+                assert!(
+                    !logged.contains("another certificate failure"),
+                    "{json}: {logged}"
+                );
+            }
+        }
     }
 }

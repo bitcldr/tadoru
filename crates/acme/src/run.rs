@@ -287,8 +287,10 @@ impl Run<'_> {
         // removes its record.
         let ending = async {
             for running in running {
+                // By its id and how it ended, never the message of a panic (task 8s, kind K5).
                 if let Err(error) = running.await {
-                    tracing::warn!(%error, "a try of the add of a DNS-01 record stopped");
+                    let ended = ended(&error);
+                    tracing::warn!(error = %ended, "a try of the add of a DNS-01 record stopped");
                 }
             }
         };
@@ -730,7 +732,7 @@ impl Run<'_> {
                 Some(Ok((id, probed))) => (id, probed),
                 Some(Err(error)) => (
                     error.id(),
-                    Probed::NoAnswer(format!("the probe stopped: {error}")),
+                    Probed::NoAnswer(format!("the probe stopped: {}", ended(&error))),
                 ),
                 None => break,
             };
@@ -1029,6 +1031,16 @@ fn unix_now() -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         })
+}
+
+/// A task that ended without its result, by its id and how it ended, and never by the message of
+/// a panic, which the panic hook writes to standard error (task 8s, kind K5).
+fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
+    let id = error.id().to_string().parse().unwrap_or_default();
+    match error.is_panic() {
+        true => tadoru_core::TaskEnded::panicked(id),
+        false => tadoru_core::TaskEnded::cancelled(id),
+    }
 }
 
 #[cfg(test)]

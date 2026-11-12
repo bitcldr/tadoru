@@ -232,8 +232,10 @@ pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag>
         None => {
             let config = std::sync::Arc::clone(&state.config);
             match tokio::task::spawn_blocking(move || config.record_identity(revision)).await {
-                Ok(read) => read.map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+                // The summary of the error, which quotes no text of the record (task 8s, review
+                // LS3-001).
+                Ok(read) => read.map_err(|error| error.logged().to_string()),
+                Err(error) => Err(crate::problem::ended(&error).to_string()),
             }
         }
     };
@@ -273,6 +275,65 @@ pub(crate) fn tag_of_for_tests(manager: &config::ConfigManager, revision: u64) -
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A record of a revision whose TOML does not read is logged by the summary of the error,
+    /// in the text form and the JSON form, and never by the message of the parser, which quotes
+    /// the value of the record (review LS3-001). The note of the last revision that did not read
+    /// is cleared before each form, because the log says it once for each revision. The line is
+    /// there, so the capture reads it. Break: the `CommandError` formatted whole.
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_record_that_does_not_read_is_logged_by_its_summary() {
+        let (dir, state, manager, _token) = crate::testing::served();
+        // The record of a revision before the one that runs, which the view of the zones does
+        // not hold, so the read goes to the ledger.
+        let revision = manager.generations().current().unwrap().unwrap();
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new("a-later-revision").unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Filesystem,
+                    revision: None,
+                    payload: config::Payload::Set {
+                        path: std::path::PathBuf::from("server.toml"),
+                        setting: String::from("max_retries"),
+                        value: String::from("4"),
+                    },
+                },
+                200,
+            )
+            .unwrap();
+        let record: String = b"revision = \"hunter2-revision\"\n"
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        ledger
+            .lock_for_tests()
+            .execute(
+                &format!(
+                    "UPDATE commands SET generation = X'{record}' WHERE revision = {revision}"
+                ),
+                [],
+            )
+            .unwrap();
+        drop(ledger);
+        assert!(state.config.viewed_identity(revision).is_none());
+        for json in [false, true] {
+            // The note of the last revision that did not read, so each form logs its line.
+            UNTAGGED.store(0, Ordering::Relaxed);
+            let (kept, guard) = crate::testing::capture_as(json);
+            assert_eq!(tag_of(&state, revision).await, None);
+            drop(guard);
+            let said = kept.text();
+            assert!(
+                said.contains("does not read, so a read carries no tag"),
+                "{said}"
+            );
+            assert!(said.contains("refused"), "{json}: {said}");
+            assert!(!said.contains("hunter2"), "{json}: {said}");
+        }
+    }
 
     fn identity() -> [u8; 32] {
         let mut identity = [0; 32];
