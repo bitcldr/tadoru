@@ -1287,6 +1287,14 @@
     "now": "Read now",
     "failed": "The last read failed: {{message}}"
   },
+  "pages": {
+    "newer": "Newer",
+    "older": "Older",
+    "newest": "Back to newest",
+    "previous": "Previous",
+    "next": "Next",
+    "first": "Back to the first page"
+  },
   "overview": {
     "range": {
       "label": "Time range",
@@ -1610,12 +1618,6 @@
     "pages": {
       "label": "Pages of queries",
       "size": "Rows per page",
-      "newer": "Newer",
-      "older": "Older",
-      "newest": "Back to newest",
-      "previous": "Previous",
-      "next": "Next",
-      "first": "Back to the first page",
       "empty": "No queries on this page. Try the next page.",
       "end": "No more queries in this time range."
     },

@@ -42,6 +42,8 @@ const BUILT = [
   "queries.empty",
   "queries.fresh.",
   "queries.pages.",
+  // The words of the pager of the core (components/tables/pager.tsx).
+  "pages.",
   "queries.offered.",
   "queries.sorted.",
   "queries.path.",
