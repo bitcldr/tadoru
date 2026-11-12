@@ -178,6 +178,7 @@ fn pending_of_another_writer(
         zone: "static-zone",
         user: "uid:998",
         counts_shared_quotas: false,
+        kind: state::RecordKind::Change,
         summary: "another writer",
     };
     let place = state::RecordPlace::new(state::JournalPlace {

@@ -58,6 +58,7 @@ fn start(
         user: "operator",
         summary: "zone records: 1 add",
         counts_shared_quotas: true,
+        kind: crate::RecordKind::Change,
     };
     let started =
         store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, |_| {

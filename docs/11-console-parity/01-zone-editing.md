@@ -1693,6 +1693,31 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a refusal that names the line of the file, and its repeat
       - a zone that takes updates, a caller with no role, and the socket's uid
       - a file that leaves no NS record with no expiry time at the apex: `apex-ns-expiry`
+
+      In three commits that land together (reviews ZI24-005, ZI24-A-009):
+      - [x] 24a1. `state`: the kind and the counts of a row, a refused line of the file, and their
+            reads and writes.
+
+            What it built: `state::RecordOutcomes` holds the outcome of each line of a change or the
+            four counts of a merge (`RecordCounts`), so each type that held outcomes holds either,
+            in place of the `RecordEffect` of the plan; its `kind` names the route, and the store
+            refuses an effect, or a line, of the other route than its request. `RefusedLine` holds a
+            `LinePlace` of a list or of the file. Both reads of a row read `kind` and the counts, and
+            a row that breaks their pairing does not read, an unchanged merge that adds or removes
+            among them.
+      - [ ] 24a2. `config`: the command of a merge, its plan under the lock, and the recovery.
+
+            What it built: `config::RecordWork` is the lines, a file that the route did not read, or
+            an `ImportWork`, which only `ImportWork::read` makes. `RecordSubmission::import` names a
+            merge by `import_fingerprint` of the text as sent, and `read_import` reads it against the
+            apex. Under the lock, a zone that came after the read, and an apex that moved, are a
+            `503` with no row. `change_body` writes `RecordsImported` for a row with counts, so the
+            live recovery and the recovery of a start build it from the row with no code of their
+            own. `record_answer_now` gives the answer of the row of a key whatever the bound of the
+            lookups.
+      - [ ] 24b. `api`: the route, its guard and router lines, the problem of a line of the file,
+            and the three manual pages. A refusal of the file asks the row of the key first, so a
+            settled exact retry gets its stored answer whatever the apex now (review ZI24-001).
 - [ ] 25. Tests and docs: the backup boundary, and the way back of "A downgrade". It changes no code
       that runs. `manual/backup.md` says what "The backup boundary" and "A downgrade" say. Tests:
       - a backup before and after a checkpoint of a note, and what the restore holds
@@ -1715,6 +1740,14 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         starts such a build on a copy of an upgraded root, with one row of each kind, a refused
         row at a note among them, and asserts each effect. This task changes no rule of the
         recovery.
+      - a build of migration 23 before task 24 over a root that this build wrote (review
+        ZI24-A-008). Such a build reads a row of kind `import` as a change. A pending, applied or
+        unchanged merge has no outcomes, so it does not read: a repeat of its key is
+        `500 row-unread`, and the scan of the placed rows stops every zone at a start for a
+        pending or applied one. A refused merge names the list `file`, so a repeat of its key is
+        `500 row-unread` too. The way back is the same fresh state root, and the test of the release
+        seeds one row of a merge of each result: pending, applied, unchanged, not held, refused
+        with a line of the file, failed and unknown.
 - [ ] 26. `tadoru`: `tadoru zone change` gains `--replace <owner> <type>`, `--comment <record> <text>`,
       `--no-comment <record>`, `--expires <record> <time>` and `--no-expires <record>`.
       `tadoru zone import` gains `--merge` and `--merge --replace-sets`, through the socket.

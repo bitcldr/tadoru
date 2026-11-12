@@ -517,6 +517,7 @@ mod tests {
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
+            kind: state::RecordKind::Change,
         };
         let started = manager
             .control

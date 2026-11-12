@@ -177,33 +177,110 @@ impl RecordOutcome {
     }
 }
 
-/// The outcome of each line of a change, 1 to [`MAX_RECORD_LINES`], in the order sent, and the
-/// serial of the zone after it.
+/// Which route a row of a key came from: a change of records, or the merge of a zone file
+/// (`11-console-parity/01-zone-editing.md`, "The import into a zone that exists"). A row keeps it
+/// as `kind`, and it never changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKind {
+    Change,
+    Import,
+}
+
+impl RecordKind {
+    /// The name of the kind in a row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Change => "change",
+            Self::Import => "import",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Self::Change, Self::Import]
+            .into_iter()
+            .find(|kind| kind.label() == label)
+    }
+}
+
+/// What a merge of a zone file did, which its row keeps in place of the outcome of each line: the
+/// records it added, the records that its replace took away, the records of the file that the zone
+/// held already, and the records of the file that the merge skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordCounts {
+    pub added: u32,
+    pub removed: u32,
+    pub in_effect: u32,
+    pub skipped: u32,
+}
+
+/// What a change did, and the serial of the zone after it: the outcome of each line of a change of
+/// records, 1 to [`MAX_RECORD_LINES`] in the order sent, or the counts of a merge of a zone file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordOutcomes {
-    lines: Vec<RecordOutcome>,
+    effect: Effect,
     serial: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Effect {
+    Lines(Vec<RecordOutcome>),
+    Counts(RecordCounts),
+}
+
 impl RecordOutcomes {
-    /// `None` for no line, or for more than [`MAX_RECORD_LINES`].
+    /// The outcomes of the lines of a change. `None` for no line, or for more than
+    /// [`MAX_RECORD_LINES`].
     pub fn new(lines: Vec<RecordOutcome>, serial: u32) -> Option<Self> {
         (1..=MAX_RECORD_LINES)
             .contains(&lines.len())
-            .then_some(Self { lines, serial })
+            .then_some(Self {
+                effect: Effect::Lines(lines),
+                serial,
+            })
     }
 
+    /// The counts of a merge of a zone file.
+    pub fn counted(counts: RecordCounts, serial: u32) -> Self {
+        Self {
+            effect: Effect::Counts(counts),
+            serial,
+        }
+    }
+
+    /// The outcome of each line of a change, and none for a merge.
     pub fn lines(&self) -> &[RecordOutcome] {
-        &self.lines
+        match &self.effect {
+            Effect::Lines(lines) => lines,
+            Effect::Counts(_) => &[],
+        }
+    }
+
+    /// The counts of a merge, and `None` for a change.
+    pub fn counts(&self) -> Option<RecordCounts> {
+        match &self.effect {
+            Effect::Lines(_) => None,
+            Effect::Counts(counts) => Some(*counts),
+        }
+    }
+
+    /// The route the effect is of.
+    pub fn kind(&self) -> RecordKind {
+        match &self.effect {
+            Effect::Lines(_) => RecordKind::Change,
+            Effect::Counts(_) => RecordKind::Import,
+        }
     }
 
     pub fn serial(&self) -> u32 {
         self.serial
     }
 
-    /// The octet of each line, as a row keeps them.
-    pub(super) fn octets(&self) -> Vec<u8> {
-        self.lines.iter().map(|line| line.octet()).collect()
+    /// The octet of each line, as a row keeps them, for a change.
+    pub(super) fn octets(&self) -> Option<Vec<u8>> {
+        match &self.effect {
+            Effect::Lines(lines) => Some(lines.iter().map(|line| line.octet()).collect()),
+            Effect::Counts(_) => None,
+        }
     }
 }
 
@@ -223,31 +300,41 @@ impl Excerpt {
     }
 }
 
-/// The line that caused a refusal: its list, its index in the order sent, 0 to 999, and its
-/// excerpt.
+/// Where a refused line is: a line of a list of a request, by its index in the order sent, 0 to
+/// 999, or a line of a zone file that a merge reads, 1 to 4,294,967,295. A row keeps the second as
+/// the list `file`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinePlace {
+    List { list: RecordList, index: u16 },
+    File { line: u32 },
+}
+
+/// The line that caused a refusal: where it is, and its excerpt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedLine {
-    list: RecordList,
-    index: u16,
+    place: LinePlace,
     excerpt: Excerpt,
 }
 
 impl RefusedLine {
-    /// `None` for an index past the last line that a request can hold.
+    /// A line of `list` at `index`. `None` for an index past the last line that a request can hold.
     pub fn new(list: RecordList, index: u16, excerpt: Excerpt) -> Option<Self> {
         (usize::from(index) < MAX_RECORD_LINES).then_some(Self {
-            list,
-            index,
+            place: LinePlace::List { list, index },
             excerpt,
         })
     }
 
-    pub fn list(&self) -> RecordList {
-        self.list
+    /// A line `line` of a zone file, from 1. `None` for line 0.
+    pub fn in_file(line: u32, excerpt: Excerpt) -> Option<Self> {
+        (line >= 1).then_some(Self {
+            place: LinePlace::File { line },
+            excerpt,
+        })
     }
 
-    pub fn index(&self) -> u16 {
-        self.index
+    pub fn place(&self) -> LinePlace {
+        self.place
     }
 
     pub fn excerpt(&self) -> &Excerpt {
@@ -382,6 +469,7 @@ pub struct RecordChange {
     pub(super) fingerprint: [u8; 32],
     pub(super) precondition: Option<String>,
     pub(super) revision: u64,
+    pub(super) kind: RecordKind,
     pub(super) result: RecordResult,
 }
 
@@ -411,6 +499,11 @@ impl RecordChange {
     /// The revision of the live snapshot that the change read.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The route the row came from.
+    pub fn kind(&self) -> RecordKind {
+        self.kind
     }
 
     pub fn result(&self) -> &RecordResult {

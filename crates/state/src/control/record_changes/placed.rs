@@ -82,7 +82,8 @@ impl PlacedRecordChange {
 /// The one statement of [`ControlStore::placed_record_changes`]. `?1` is the current era. Each row
 /// whose result can name a place comes, and each row that holds a place whatever its result, a
 /// damaged one included, in the order of its zone, its journal, its sequence and its row id. The
-/// columns 0 to 17 are those of the read of one row ([`Raw::of`]). Then come the row id, the key id
+/// columns 0 to 17 are those of the read of one row ([`Raw::of`]), and its kind and its counts at 26 to
+/// 30. Then come the row id, the key id
 /// where it is 16 octets, whether the row keeps its bounds, its era and its flag, and the rules of
 /// migration 10 beside it (`RELATED`), and then the state of the command, the zone and the holder
 /// of the place.
@@ -102,7 +103,8 @@ fn statement() -> String {
                 (SELECT c.state FROM commands c WHERE c.id = r.command),
                 (SELECT min(z.zone) FROM command_zones z WHERE z.command = r.command) AS zone,
                 (SELECT p.command FROM journal_places p
-                  WHERE p.journal = r.journal AND p.sequence = r.sequence)
+                  WHERE p.journal = r.journal AND p.sequence = r.sequence),
+                r.kind, r.added, r.removed, r.in_effect, r.skipped
          FROM record_changes r
          WHERE coalesce(r.result, '') NOT IN ('unchanged', 'not_held', 'refused')
             OR r.journal IS NOT NULL OR r.sequence IS NOT NULL
@@ -216,7 +218,7 @@ fn placed(row: &rusqlite::Row<'_>) -> Result<PlacedRecordChange, StoreError> {
         ));
     }
     let key = RecordKey::new(key);
-    let change = Raw::of(row)
+    let change = Raw::of(row, 26)
         .and_then(|raw| raw.read(&key))
         .map_err(broken)?;
     let (result, place) = match change.result() {

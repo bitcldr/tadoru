@@ -721,6 +721,7 @@ pub(super) fn pending_in(
         zone,
         user: "op",
         counts_shared_quotas: true,
+        kind: state::RecordKind::Change,
         summary: "a change that waits",
     };
     let started = manager
@@ -813,6 +814,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
+        kind: state::RecordKind::Change,
         summary: "a change after the thaw",
     };
     control
@@ -869,6 +871,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
+        kind: state::RecordKind::Change,
         summary: "a change that waits",
     };
     manager

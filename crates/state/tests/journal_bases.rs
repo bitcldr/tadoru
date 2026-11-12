@@ -75,6 +75,7 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
         user: "operator",
         summary: "zone records",
         counts_shared_quotas: true,
+        kind: state::RecordKind::Change,
     };
     let admit = |bases: &JournalBases| {
         store
