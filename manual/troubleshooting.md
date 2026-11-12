@@ -3048,7 +3048,7 @@ The blocking routes have fifteen of their own. The `type` in the document says w
 | `source-not-uploaded`  | An upload named a source that reads a URL or another path        | Upload under another id, or change the source with `PATCH /api/blocking`      |
 | `list-shared`          | Another source reads `blocklists/<id>.txt`, which the upload writes | Upload under another id, or change `path` of the source that `detail` names first |
 | `list-unusable`        | A gate refused the uploaded list: `gate` and its numbers say which | Fix the list, or the setting of the source that the gate reads             |
-| `list-shrinks`         | The uploaded list holds less of the list before than its source asks for | Read the numbers. The same upload with `?accept=<checksum>` lands it. After the pass refuses it, `POST .../accept` with that checksum serves it |
+| `list-shrinks`         | The uploaded list holds less of the list before than its source asks for | Read the numbers. The same upload with `?accept=<checksum>` lands it and runs the pass that takes it. Where the answer says `accepted: false`, `POST .../accept` with the checksum of `last_attempt.refused` takes it after the pass refuses it |
 | `accept-mismatch`      | `accept` names another checksum than the one of the uploaded list | Send the `checksum` that `list-shrinks` gave for this text                  |
 
 An upload of a list file, `PUT /api/blocking/sources/{id}/list`, answers `409 stale-revision` where

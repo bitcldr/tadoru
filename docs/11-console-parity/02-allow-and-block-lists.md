@@ -650,11 +650,13 @@ route refuses a list that the pass refuses, before a revision is spent on it.
   after the revision. From task 19, a request with no `accept` runs it, and a request with
   `accept` skips it. Every other gate runs in each case.
 
-**A smaller list (decision 6).** Task 19 builds this in three steps. 19a: the `409`, the query
-`accept` and `422 accept-mismatch`, and an `accept` that lands the file, which the pass then
-refuses once more, so `POST .../accept` takes it. 19b: `Refresher::accept_after` in
-`blocklist-sources`. 19c: the accept pass after the submit, and `accepted` and `pass_running` in the
-answer. The text below is the whole design, as 19c leaves it.
+**A smaller list (decision 6).** Task 19 built this in three steps. 19a: the `409`, the query
+`accept` and `422 accept-mismatch`, and an `accept` that lands the file. 19b:
+`Refresher::accept_after` in `blocklist-sources`. 19c: the accept pass after the submit, and
+`accepted` and `pass_running` in the answer. As built, an accept pass that does not start by the
+deadline answers `200` with `accepted: false`, not `202`, because nothing more runs for the
+request, and `202` with `pass_running: true` is for a pass that started and still runs (plan of
+task 19, 8.1).
 
 Where the continuity gate alone refuses the body, and the request
 names no `accept`, the route answers `409 list-shrinks`. The problem carries the numbers of the gate
@@ -698,9 +700,11 @@ revision is made. The client sends the same request again with `accept=<checksum
   again, as after a stop before the accept.
 - A temporary file of a write that a server left at its stop carries the number of that process.
   The pass that removes the files of sources nobody names removes those too (review UA2-A-003).
-- Where the pass does not finish by the deadline, the answer is `202 pass-running` with the
-  revision, and `GET /api/blocking/sources` says what the pass did. The operator can still accept
-  the body with `POST /api/blocking/sources/{id}/accept`, as for any refused body.
+- Where the pass does not finish by the deadline, the answer is `202` with `ListUploaded`: the
+  revision and the command, or `unchanged: true`, and `pass_running: true`, with no `accepted`.
+  The pass ends after the answer, and `GET /api/blocking/sources` says whether it published. The
+  operator can still accept the body with `POST /api/blocking/sources/{id}/accept`, as for any
+  refused body.
 - A pass of the timer that reads the file first refuses it and records its checksum. The accept
   pass that follows publishes it, as an accept after a refusal does today.
 
@@ -710,8 +714,9 @@ revision is made. The client sends the same request again with `accept=<checksum
 - `source`, the id, from the identity
 - `created`, true where the route added the `[[source]]`
 - `counts`, the `SourceCounts` of the check
-- `accepted`, true where the request named `accept` and its pass published the body. Task 19c
-  brings it, so the answers of task 18 and of 19a have no `accepted`
+- `accepted`, where the request named `accept`: true where its pass published the body, and false
+  where the pass did not publish it or did not start. `pass_running: true`, with `202`, where the
+  pass still runs at the answer
 
 `created`, `counts` and `accepted` come from the run of the request, and the ledger keeps
 `Applied` alone. So the answer of a keyed repeat holds `revision`, `command` and `source`, and
@@ -1496,12 +1501,17 @@ AB-A-021).
       and a restart after it; a guard taken past its deadline, and one that comes free after it;
       a disk write held while the runtime runs on; a pass that panics; a rename that fails, and
       the temporary files of another process
-- [ ] 19c. `api`: the accept pass after the submit, `accepted` and `pass_running`, and the answers
-      of each outcome. `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
-      - a list half as long: `409 list-shrinks`, then the same request with `accept` serves it
+- [x] 19c. `api`: the accept pass after the submit, `accepted` and `pass_running`, and the answers
+      of each outcome. The unchanged form with `accept` runs the pass on the revision that runs,
+      and a keyed repeat runs none. `manual/api.md`, `manual/blocking.md` and
+      `manual/troubleshooting.md`. Tests:
+      - a list that keeps less than its share: `409 list-shrinks`, then the same request with
+        `accept` serves it, and the same again with no key is unchanged and accepted
       - a revision that moves before the accept pass: it publishes nothing
-      - an accept pass past the deadline: `202`, and the pass publishes after it
-      - a guard that a sweep holds past the deadline: `200` with `accepted: false`
+      - an accept pass past the deadline: `202`, and the pass publishes after it, and one that a
+        revision supersedes after the `202`: it publishes nothing
+      - a guard that another pass holds past the deadline: `200` with `accepted: false`
+      - a keyed repeat with `accept` asks for no pass, by a count taken as each pass is asked
 - [ ] 20. `api`: `GET` and `DELETE /api/blocking/sources/{id}/list`. `manual/api.md` and
       `manual/blocking.md`. Tests:
       - the read of an uploaded list, and of a hand-written file that is not UTF-8, byte for byte

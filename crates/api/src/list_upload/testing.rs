@@ -17,6 +17,8 @@ pub(crate) struct Server {
     pub(crate) manager: Arc<config::ConfigManager>,
     pub(crate) router: axum::Router,
     pub(crate) refresher: Arc<blocklist_sources::Refresher>,
+    /// The guard of the passes of `refresher`, which a test can hold.
+    pub(crate) passing: Arc<blocklist_sources::Passing>,
 }
 
 /// A server whose `blocking.toml` is `text`, with each list file of `files`, in one revision.
@@ -32,13 +34,14 @@ pub(crate) fn server_as(role: tadoru_core::Role, text: &str, files: &[(&str, &st
     let records = Arc::new(arc_swap::ArcSwap::from_pointee(
         blocklist::record::Records::new(),
     ));
+    let passing = Arc::new(blocklist_sources::Passing::new());
     let refresher = Arc::new(blocklist_sources::Refresher::new(
         Arc::clone(&state.live),
         Arc::clone(&state.config),
         None,
         Arc::clone(&held),
         Arc::clone(&records),
-        Arc::new(blocklist_sources::Passing::new()),
+        Arc::clone(&passing),
     ));
     state.blocking = Some(crate::Blocking {
         held,
@@ -53,6 +56,7 @@ pub(crate) fn server_as(role: tadoru_core::Role, text: &str, files: &[(&str, &st
         manager,
         router,
         refresher,
+        passing,
     }
 }
 
