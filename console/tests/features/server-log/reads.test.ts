@@ -170,7 +170,7 @@ test("a failed count gives its problem, and a stopped count gives nothing", asyn
   const { client, stop, data } = watch(send)
   await until(() => data() !== undefined)
   const failed = await pollServerLog(client, ALL, DOWN, signal(), send)
-  assert.equal(failed !== null && failed !== "restarted" && failed.type, "/problems/logs-unavailable")
+  assert.equal(typeof failed === "object" && failed?.type, "/problems/logs-unavailable")
   // The stub answers the stopped count with two lines, and the poll drops them.
   const stopped = new AbortController()
   stopped.abort()
@@ -271,4 +271,35 @@ test("an empty newest page offers a quieter level, except under Trace", () => {
     assert.deepEqual(emptyText(level), { title: "serverLog.empty", description: "serverLog.emptyQuieter" }, level)
   }
   assert.deepEqual(emptyText("trace"), { title: "serverLog.empty", description: null })
+})
+
+// SL3B-A-001. Each new read of the newest page, the poll at the top and "Back to newest", says
+// whether its newest line comes from a new run of the server: a seq below the one that the page
+// held. A higher seq is the same run.
+test("a new read of the newest page with a lower seq is a new run, for the poll and for Back to newest", async () => {
+  const TOP = { newest: true, atTop: true }
+  for (const read of ["poll", "newest"] as const) {
+    const { send } = server(page({ newer: "e-900" }, line(900)), page({ newer: "f-12" }, line(12)))
+    const { client, stop, data } = watch(send)
+    await until(() => data() !== undefined)
+    const outcome =
+      read === "poll" ? await pollServerLog(client, ALL, TOP, signal(), send) : await readNewest(client, ALL)
+    assert.equal(outcome, read === "poll" ? "newRun" : true, read)
+    assert.deepEqual(data()?.lines, [line(12)], read)
+    stop()
+  }
+})
+
+test("a new read of the newest page with a higher seq is the same run", async () => {
+  const TOP = { newest: true, atTop: true }
+  for (const read of ["poll", "newest"] as const) {
+    const { send } = server(page({ newer: "e-900" }, line(900)), page({ newer: "e-901" }, line(901), line(900)))
+    const { client, stop, data } = watch(send)
+    await until(() => data() !== undefined)
+    const outcome =
+      read === "poll" ? await pollServerLog(client, ALL, TOP, signal(), send) : await readNewest(client, ALL)
+    assert.equal(outcome, read === "poll" ? null : false, read)
+    assert.equal(data()?.lines[0]?.seq, 901, read)
+    stop()
+  }
 })

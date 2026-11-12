@@ -15,8 +15,11 @@ import {
   lineTime,
   logRead,
   pageParts,
+  pagerOf,
+  pollOutcome,
   pollPlan,
   restartedAt,
+  shownPollProblem,
 } from "../../../features/server-log/lines.ts"
 import type { LogAnswer, LogLine } from "../../../lib/api/logs.ts"
 import { NEWEST } from "../../../lib/page-walk.ts"
@@ -266,4 +269,40 @@ test("a newest line below the one that the page held is a new run of the server"
   assert.equal(restartedAt(undefined, page({ lines: [line(1)] })), false)
   assert.equal(restartedAt(held, page()), false)
   assert.equal(restartedAt(page(), page({ lines: [line(1)] })), false)
+})
+
+// SL3B-A-002. What the panel does with a poll, the problem that the poll bar shows, and the moves
+// of the pager.
+test("a count that found a new run restarts the walk, and a new read of the newest page only shows the note", () => {
+  const problem = { type: "/problems/logs-unavailable", title: "No ring", status: 503 }
+  assert.deepEqual(pollOutcome("restarted"), { restart: true, note: true, problem: null })
+  assert.deepEqual(pollOutcome("newRun"), { restart: false, note: true, problem: null })
+  assert.deepEqual(pollOutcome(problem), { restart: false, note: false, problem })
+  assert.deepEqual(pollOutcome(null), { restart: false, note: false, problem: null })
+})
+
+test("a problem of a poll shows while the newest page is the one of its read", () => {
+  const problem = { type: "/problems/logs-busy", title: "Busy", status: 429 }
+  const newest = page({ lines: [line(1)] })
+  assert.equal(shownPollProblem({ problem, newest }, newest), problem)
+  assert.equal(shownPollProblem({ problem, newest }, page({ lines: [line(2)] })), null)
+  assert.equal(shownPollProblem({ problem, newest: undefined }, newest), null)
+  assert.equal(shownPollProblem(null, newest), null)
+  assert.equal(shownPollProblem({ problem, newest }, undefined), null)
+})
+
+test("the pager moves from the walk and the page that shows, and hides for an empty newest page alone", () => {
+  const withOlder = page({ lines: [line(9)], older: "e-9" })
+  const last = page({ lines: [line(1)] })
+  assert.deepEqual(pagerOf(NEWEST, withOlder), { shown: true, newer: null, older: ["e-9"], toNewest: false })
+  assert.deepEqual(pagerOf(["e-9"], page({ lines: [line(5)], older: "e-5" })), {
+    shown: true,
+    newer: [],
+    older: ["e-9", "e-5"],
+    toNewest: true,
+  })
+  assert.deepEqual(pagerOf(["e-9", "e-5"], last), { shown: true, newer: ["e-9"], older: null, toNewest: true })
+  assert.deepEqual(pagerOf(NEWEST, page()), { shown: false, newer: null, older: null, toNewest: false })
+  assert.deepEqual(pagerOf(["e-9"], page()), { shown: true, newer: [], older: null, toNewest: true })
+  assert.deepEqual(pagerOf(NEWEST, undefined), { shown: true, newer: null, older: null, toNewest: false })
 })

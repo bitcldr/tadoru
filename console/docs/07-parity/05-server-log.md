@@ -284,10 +284,13 @@ Each note is one line of body text above the table, from the answer of the page 
   - A page with a cursor whose answer has `reset` ("Pages").
   - A new read of the newest page whose newest `seq` is below the newest `seq` that the page held
     before. In one run a `seq` only grows, so a lower one is a new run.
-    `restartedAt(before, after)` in `features/server-log/lines.ts` gives it. A new run that
+    `restartedAt(before, after)` in `features/server-log/lines.ts` gives it. Each new read of the
+    newest page checks it: the poll at the top gives `newRun`, and `readNewest` of "Back to
+    newest" and "Show the newest" gives true (SL3B-A-001). `pollOutcome` of `lines.ts` says what
+    the panel does with a poll. A new run that
     already passed the old `seq` gives no note, and its new lines show on top as any others. A
-    new newest page with no line gives no note either, such as a new run that wrote no line at
-    the level of Error or Warning yet. The console reads a cursor as opaque, so it cannot tell
+    new newest page with no line gives no note either. An example is a new run that wrote no line
+    at the level of Error or Warning yet. The console reads a cursor as opaque, so it cannot tell
     that run from the old one.
 - The last page, with no `older`: a line under the last row. Where the range starts before
   `oldest_at_ms`, or is "Everything", it says "No older lines. The oldest line that the server
@@ -334,9 +337,11 @@ Each note is one line of body text above the table, from the answer of the page 
 - `features/server-log/lines.ts`: `logRead(filters, before, now)` gives the query of one page.
   `levelWord(level)` gives the key and the color of a level. The file also holds these rules:
   `firstPage(answer)`, `pageParts(page, newest, range)`, `lastLine(page, range, now)`, `lineTime`,
-  `foldOf`, `pollPlan`, `applyCount`, `afterReset` and `restartedAt`.
-- `features/server-log/reads.ts`: `pageQuery`, `pollServerLog`, `restartServerLog`,
-  `leaveNewest`, and `isLogsBusy`, which reads the type of a 429.
+  `foldOf`, `pollPlan`, `applyCount`, `afterReset`, `restartedAt`, `pollOutcome` and
+  `shownPollProblem`. `pagerOf` gives the moves of the pager from the walk and the page that shows.
+- `features/server-log/reads.ts`: `pageQuery`, `pollServerLog`, `readNewest`,
+  `restartServerLog`, `leaveNewest`, `shownProblem`, `emptyText`, and `isLogsBusy`, which reads
+  the type of a 429.
 - `features/server-log/page.tsx`: the page, its panel and its states. `table.tsx`: the rows,
   `LevelTip` and the fold. `filters.tsx`: the level, the range and the place of the poll bar.
 - `eslint.config.mjs` gains `server-log` in `FEATURES`, so the rules of ADR-048 hold the folder.
@@ -435,16 +440,18 @@ and `feedback.tryAgain`. The manual names each control by these words.
       account, the address of a device and the path of a file. Remove the row "The recent lines
       of the server log, by level and by time (11.04)" from `server-requests.md`. About 350
       lines.
-- [ ] 3b. Build the pager and the walk, with the side of `reset` on a page with a cursor:
+- [x] 3b. Build the pager and the walk, with the side of `reset` on a page with a cursor:
       `afterReset` ends the walk, removes the pages with a cursor with no read, and reads the
       newest page again. "Older" from the newest page calls `leaveNewest` first. Build the poll at
-      the top of the newest page, the restart that `restartedAt` finds there, and the note of a
-      restart. Add the pages and the note to `manual/server-log.md`, with the restart that gives
-      no note, a new run with no line at the level that shows. About 300 lines. Task 3 was about 650 lines, so it is two steps.
-- [ ] 4. Build the count of new lines away from the top, with `reset` on a count, and the line of
-      new lines. Build the notes of `lost` and `stopped`, the last line with `oldest_at_ms`, and
-      the fold of a long line. Update `manual/server-log.md`. Tick the exit criterion of
-      `00-phase.md`. About 300 lines.
+      the top of the newest page and the note of a restart. A restart shows from the `reset` of a
+      count, and from each new read of the newest page that `restartedAt` finds. Add the pages
+      and the note to `manual/server-log.md`. The manual names the restarts that give no note.
+      About 300 lines. Task 3 was about 650 lines, so it is two steps.
+- [ ] 4. Build the count of new lines away from the top, and the line of new lines. Build the
+      notes of `lost` and `stopped`, the last line with `oldest_at_ms`, and the fold of a long
+      line. Update `manual/server-log.md`. Remove the row "The cursors of the server log" from
+      `server-requests.md`, because its notes of `lost` and `stopped` land here. Tick the exit
+      criterion of `00-phase.md`. About 300 lines.
 
 ## Testing
 

@@ -5,8 +5,9 @@
 import { format } from "date-fns"
 
 import type { LogAnswer, LogAsk, LogFilter, LogLevel, LogLine } from "../../lib/api/logs.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 import { formatClock, formatDayClock } from "../../lib/format.ts"
-import { NEWEST, type Walk } from "../../lib/page-walk.ts"
+import { NEWEST, newerWalk, olderWalk, type Walk } from "../../lib/page-walk.ts"
 import {
   SERVER_LOG_RANGE_MS,
   type ServerLogFilters,
@@ -180,4 +181,39 @@ export function levelWord(level: LogLevel): { key: string; color: "crimson" | "o
   if (level === "warn") return { key, color: "ochre" }
   if (level === "info") return { key, color: null }
   return { key, color: "muted" }
+}
+
+// What one poll found: a problem, "restarted" where a count found a new run of the server, so the
+// walk restarts, "newRun" where a new read of the newest page found one, or nothing.
+export type PollOutcome = Problem | "restarted" | "newRun" | null
+
+// What the panel does with a poll. `restart` ends the walk and reads the newest page again with no
+// cursor page left. `note` shows the note of a restart. `problem` goes to the poll bar.
+export function pollOutcome(outcome: PollOutcome): { restart: boolean; note: boolean; problem: Problem | null } {
+  if (outcome === "restarted") return { restart: true, note: true, problem: null }
+  if (outcome === "newRun") return { restart: false, note: true, problem: null }
+  return { restart: false, note: false, problem: outcome }
+}
+
+// The problem of a failed poll, with the newest page of its read. It shows while that page is the
+// same, so a new read of the newest page drops it.
+export type PollProblem = { problem: Problem; newest: LogPage | undefined }
+
+export function shownPollProblem(polled: PollProblem | null, newest: LogPage | undefined): Problem | null {
+  return newest !== undefined && polled !== null && polled.newest === newest ? polled.problem : null
+}
+
+// The moves of the pager from the walk and the page that shows. Each move is the walk after it, or
+// null where the pager cannot make it. The pager hides only while the newest page has no line.
+export function pagerOf(
+  walk: Walk,
+  page: LogPage | undefined,
+): { shown: boolean; newer: Walk | null; older: Walk | null; toNewest: boolean } {
+  const onNewest = walk.length === 0
+  return {
+    shown: !(onNewest && page !== undefined && page.lines.length === 0),
+    newer: newerWalk(walk),
+    older: page?.older ? olderWalk(walk, page.older) : null,
+    toNewest: !onNewest,
+  }
 }
