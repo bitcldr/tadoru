@@ -2262,7 +2262,9 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
   - The page does not use `gap`: no line is missing between two pages that it shows, and a line
     that left the ring is gone from every page.
   - A new run of the server that already passed the old `seq` before the next poll gives no note.
-    Its lines show on top as new lines.
+    Its lines show on top as new lines. A new newest page with no line gives no note either, such
+    as a new run that wrote no line at the level of Error or Warning yet. The console reads a
+    cursor as opaque, so it cannot tell that run from the old one.
   - The walk and the pager of the query log move to the core, so both pages use them (ADR-048).
 
 ## ADR-074: A replace of a set rides on its adds, and the comment and the expiry time of a record ride on its change (extends points 1 and 4 of ADR-038)

@@ -25,6 +25,7 @@ export const FEATURES = [
   "query-log",
   "rules",
   "search-lists",
+  "server-log",
   "session",
   "settings",
   "zones",

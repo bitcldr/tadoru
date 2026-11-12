@@ -147,7 +147,7 @@ name.
   names the target of this page. The core never names a type of a feature (ADR-048).
 - That file holds `serverLogSearch`, `parseServerLog` and `serverLogHref`. It also holds the types
   `ServerLogLevel`, `ServerLogRange`, `ServerLogSize` and `ServerLogFilters`. The lists are
-  `SERVER_LOG_LEVELS`, `SERVER_LOG_RANGES` and `SERVER_LOG_SIZES`.
+  `SERVER_LOG_LEVELS`, `SERVER_LOG_RANGES`, `SERVER_LOG_RANGE_MS` and `SERVER_LOG_SIZES`.
 - `validateSearch: serverLogSearch` reads the three keys in `app/router.tsx`.
 
 ### The filters
@@ -216,12 +216,15 @@ The pages follow ADR-053 of the query log, with one sort, newest first (ADR-073.
   the page that shows. "Older" adds the `older` of the page that shows, "Newer" takes the last
   cursor off, and "Back to newest" empties it. The walk is in the state of the panel, not in the
   address, because a cursor of a restart reads as the newest page.
+- "Older" from the newest page first stops a read of the newest page in flight (`leaveNewest`,
+  with `cancelQueries`), as the query log does. So the newest page keeps the copy whose `older`
+  the walk took, and no line falls between the newest page and the older one.
 - Each page is a query under `["logs", { level, range, size, before }]`, with `before: null` for
   the newest page. `lib/api/keys.ts` gains `logs: ["logs"]` and `logPage(filters)`, as `queries`
   and `queryPage`, and the family `["logs"]` of the kind `pages`. No change of the console marks
-  it. Only the newest page and the page that shows are enabled. A page with a cursor has
-  `staleTime: Infinity`, because the lines older than a cursor do not change while the ring holds
-  them.
+  it. A rollback resets it, as it resets each family of pages (ADR-046). Only the newest page and
+  the page that shows are enabled. A page with a cursor has `staleTime: Infinity`, because the
+  lines older than a cursor do not change while the ring holds them.
 - A page with a cursor whose answer has `reset` is not a page of the walk: the server gave the
   newest lines of a new run. The panel then ends the walk, and removes the pages with a cursor from
   the cache with no read. It reads the newest page again, and shows the note of a restart
@@ -248,17 +251,20 @@ row is above the view.
   The count lives in the state of the newest page, so it starts again at 0 each time that page
   reads.
 - A count that the bound of 1 MiB cut has `more_newer` and fewer lines than its `limit`. The next
-  poll goes on from its `newer`. When the count reaches the size of a page, the poll counts no
-  more until the newest page reads again.
+  poll goes on from its `newer`. When the count reaches the size of a page, the next poll is a
+  probe: it asks for one line after the cursor, and adds nothing to the count. A line back says
+  that more lines wait, and the poll then reads nothing until the newest page reads again. With no
+  line back, the next poll probes again.
 - A line above the table counts them: "3 new lines. Show the newest". Where the last count had
   `more_newer` and the count reached the size, it says "More than 200 new lines. Show the newest".
   The line is one button. It sends the walk to the newest page, reads that page again, and scrolls
   the box to its top.
 - The newest page of an empty ring has no `newer`. The poll then reads the newest page again,
   wherever the reader is.
-- `pollPlan(newest, place)` in `features/server-log/lines.ts` gives `first`, `count` or `wait`, as
-  the plan of the query log does. `applyCount(page, step, answer)` adds a count to the newest page.
-  A count that started before a new read of that page no longer fits, so it changes nothing.
+- `pollPlan(newest, filters, place, now)` in `features/server-log/lines.ts` gives `first`,
+  `count` or `wait`, as the plan of the query log does. `applyCount(page, step, answer)` adds a
+  count to the newest page. A count that started before a new read of that page no longer fits,
+  so it changes nothing.
   `pollServerLog` of `features/server-log/reads.ts` runs the plan.
 
 ### The notes
@@ -277,7 +283,10 @@ Each note is one line of body text above the table, from the answer of the page 
   - A new read of the newest page whose newest `seq` is below the newest `seq` that the page held
     before. In one run a `seq` only grows, so a lower one is a new run.
     `restartedAt(before, after)` in `features/server-log/lines.ts` gives it. A new run that
-    already passed the old `seq` gives no note, and its new lines show on top as any others.
+    already passed the old `seq` gives no note, and its new lines show on top as any others. A
+    new newest page with no line gives no note either, such as a new run that wrote no line at
+    the level of Error or Warning yet. The console reads a cursor as opaque, so it cannot tell
+    that run from the old one.
 - The last page, with no `older`: a line under the last row. Where the range starts before
   `oldest_at_ms`, or is "Everything", it says "No older lines. The oldest line that the server
   keeps is from 11-12 08:14:09.". So the user knows that the ring, and not the range, ends the
@@ -322,10 +331,10 @@ Each note is one line of body text above the table, from the answer of the page 
 - `lib/polling/server-log-filters.ts`: the rules of the address ("The address").
 - `features/server-log/lines.ts`: `logRead(filters, before, now)` gives the query of one page.
   `levelWord(level)` gives the key and the color of a level. The file also holds these rules:
-  `firstPage(answer)`, `pageParts(page, newest)`, `lastLine(page, filters, now)`, `lineTime`,
+  `firstPage(answer)`, `pageParts(page, newest, range)`, `lastLine(page, range, now)`, `lineTime`,
   `foldOf`, `pollPlan`, `applyCount`, `afterReset` and `restartedAt`.
-- `features/server-log/reads.ts`: `pageQuery`, `pollServerLog`, `restartServerLog`, and
-  `isLogsBusy`, which reads the type of a 429.
+- `features/server-log/reads.ts`: `pageQuery`, `pollServerLog`, `restartServerLog`,
+  `leaveNewest`, and `isLogsBusy`, which reads the type of a 429.
 - `features/server-log/page.tsx`: the page, its panel and its states. `table.tsx`: the rows,
   `LevelTip` and the fold. `filters.tsx`: the level, the range and the place of the poll bar.
 - `eslint.config.mjs` gains `server-log` in `FEATURES`, so the rules of ADR-048 hold the folder.
@@ -378,7 +387,7 @@ Each note is one line of body text above the table, from the answer of the page 
 | `serverLog.less`            | Show less                                                                                                                                                |
 | `serverLog.newLines`        | {{count}} new lines. Show the newest                                                                                                                     |
 | `serverLog.newLines_one`    | {{count}} new line. Show the newest                                                                                                                      |
-| `serverLog.newMore`         | More than {{count}} new lines. Show the newest                                                                                                           |
+| `serverLog.newMore`         | More than {{size}} new lines. Show the newest                                                                                                            |
 | `serverLog.lost`            | {{count}} lines of the log never reached the recent lines since the server started. Standard output or the log file can still hold some of them.         |
 | `serverLog.lost_one`        | {{count}} line of the log never reached the recent lines since the server started. Standard output or the log file can still hold it.                    |
 | `serverLog.stopped`         | The log of the server stopped after a fault, so no new line comes until the server restarts.                                                             |
@@ -408,7 +417,7 @@ and `feedback.tryAgain`. The manual names each control by these words.
       `tests/features/query-log/words.test.ts` gains `pages.`, so the words test still holds them.
       The tests move with the code, and the query log does not change. A `refactor` commit. About
       150 lines.
-- [ ] 2. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types` from a
+- [x] 2. Regenerate `lib/api/gen/` and `tests/fixtures/openapi.json` with `pnpm api:types` from a
       server of main a076befee or later. Write `lib/api/logs.ts` with `readLogs`. Add the keys
       `logs` and `logPage` with their family to `lib/api/keys.ts`. Write
       `lib/polling/server-log-filters.ts` and the pure rules of `features/server-log/lines.ts`.
@@ -426,9 +435,10 @@ and `feedback.tryAgain`. The manual names each control by these words.
       lines.
 - [ ] 3b. Build the pager and the walk, with the side of `reset` on a page with a cursor:
       `afterReset` ends the walk, removes the pages with a cursor with no read, and reads the
-      newest page again. Build the poll at the top of the newest page, the restart that
-      `restartedAt` finds there, and the note of a restart. Add the pages to
-      `manual/server-log.md`. About 300 lines. Task 3 was about 650 lines, so it is two steps.
+      newest page again. "Older" from the newest page calls `leaveNewest` first. Build the poll at
+      the top of the newest page, the restart that `restartedAt` finds there, and the note of a
+      restart. Add the pages and the note to `manual/server-log.md`, with the restart that gives
+      no note, a new run with no line at the level that shows. About 300 lines. Task 3 was about 650 lines, so it is two steps.
 - [ ] 4. Build the count of new lines away from the top, with `reset` on a count, and the line of
       new lines. Build the notes of `lost` and `stopped`, the last line with `oldest_at_ms`, and
       the fold of a long line. Update `manual/server-log.md`. Tick the exit criterion of
