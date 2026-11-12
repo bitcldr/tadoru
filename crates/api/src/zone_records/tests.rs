@@ -10,18 +10,23 @@ use crate::zones::tests::{call, four_zones_state};
 
 mod behavior;
 mod guarded;
+mod imports;
 mod notes;
 // The times of the records need the hooks of `config` that a build with debug assertions holds
 // alone (`04-command-write-path.md`), so a release build of the tests leaves them out.
 #[cfg(debug_assertions)]
 mod times;
 
-/// A router of the record route alone, with the read of the records beside it.
+/// A router of the record route and of the merge alone, with the read of the records beside it.
 pub(crate) fn bare(state: crate::ApiState) -> Router {
     Router::new()
         .route(
             "/api/zones/{id}/records",
             axum::routing::get(crate::zones::records).post(super::change),
+        )
+        .route(
+            "/api/zones/{id}/records/import",
+            axum::routing::post(super::import::merge),
         )
         .with_state(state)
 }

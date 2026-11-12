@@ -7,6 +7,7 @@
 //! no row of the key keeps as a [`RecordProblem`]. A stored answer goes out as the row keeps it.
 
 pub mod answer;
+pub mod import;
 pub mod request;
 
 use std::sync::Arc;
@@ -48,6 +49,9 @@ thread_local! {
     /// Whether the next reading of this thread panics on its blocking thread, so a test sees that
     /// the panic stays there and the request answers `500`.
     pub(crate) static READ_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether every place among the repeat lookups is taken for the requests of this thread, so
+    /// a test sees what a request does when no lookup runs before the lock (review ZI24-001).
+    pub(crate) static LOOKUPS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a change of records answers where it lands, or where every line is in effect already: the
@@ -91,13 +95,17 @@ pub struct RecordRefusal {
     /// `key-reused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// The list of the line that caused the refusal.
+    /// The list of the line that caused the refusal, or `file` for a line of the zone file of a
+    /// merge.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub list: Option<RecordList>,
-    /// The index of that line in its list, in the order sent.
+    /// The index of that line in its list, in the order sent. Absent for `file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
+    /// For `file`: the line of the file, from 1, where the record that caused the refusal starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     /// The line, cut at the last character boundary at or before octet 200.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
@@ -148,7 +156,8 @@ pub enum LineOutcome {
     InEffect,
 }
 
-/// The list of a change of records that holds a line, by the name of its member in the body.
+/// The list of a change of records that holds a line, by the name of its member in the body, or
+/// `file` for a line of the zone file of a merge, which `line` names.
 // Built from `zone::EditList`, whose label is the same word, so a problem names its list as the
 // body that caused it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -161,6 +170,7 @@ pub enum RecordList {
     SetTtl,
     Replace,
     Notes,
+    File,
 }
 
 impl RecordList {
@@ -222,6 +232,10 @@ async fn settled(
     #[cfg(test)]
     if let Some(wait) = LOOKUP_WAIT.with(std::cell::Cell::take) {
         tokio::time::sleep(wait).await;
+    }
+    #[cfg(test)]
+    if LOOKUPS_FULL.with(std::cell::Cell::get) {
+        return None;
     }
     let place = LOOKUPS.try_acquire().ok()?;
     let config = Arc::clone(&state.config);
@@ -400,6 +414,18 @@ pub async fn change(
     if let Some(answer) = settled(&state, &submission, deadline).await {
         return answer::response_of(answer, &id);
     }
+    submitted(&state, &id, submission, deadline).await
+}
+
+/// The steps of a change of records after its reading and its settled lookup, which the merge of a
+/// file shares: the place among the writers, and `submit_record_change` on a blocking thread by
+/// `deadline`.
+async fn submitted(
+    state: &ApiState,
+    id: &zone::ZoneId,
+    submission: Arc<RecordSubmission>,
+    deadline: tokio::time::Instant,
+) -> Response {
     // Where the reading and the lookup took the whole deadline, the change takes no place and
     // starts nothing, so nothing of it is recorded, and it is safe to send again (review of task
     // 10, R10B-1).
@@ -408,8 +434,8 @@ pub async fn change(
     }
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
         // Every place is taken: the second lookup, and then 503.
-        return match settled(&state, &submission, deadline).await {
-            Some(answer) => answer::response_of(answer, &id),
+        return match settled(state, &submission, deadline).await {
+            Some(answer) => answer::response_of(answer, id),
             None => crate::routes::too_many_changes().into_response(),
         };
     };
@@ -425,7 +451,7 @@ pub async fn change(
         config.submit_record_change(&sent, &now_seconds, &still, &now_seconds)
     });
     match tokio::time::timeout_at(deadline, working).await {
-        Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, &id),
+        Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, id),
         Ok(Ok(RecordChangeOutcome::Abandoned)) => crate::routes::out_of_time().into_response(),
         Ok(Err(error)) => {
             tracing::error!(zone = %id, error = %crate::problem::ended(&error), "a change of records stopped inside the server");
@@ -465,13 +491,16 @@ pub struct RecordProblem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,
-    /// `set_ttl`, `replace` or `notes`.
+    /// `set_ttl`, `replace` or `notes`, or `file` for a line of the zone file of a merge.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub list: Option<RecordList>,
-    /// The index of that line in its list, in the order sent.
+    /// The index of that line in its list, in the order sent. Absent for `file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
+    /// For `file`: the line of the file, from 1, where the record that caused the problem starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     /// The line, cut at the last character boundary at or before octet 200.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
@@ -500,6 +529,7 @@ impl RecordProblem {
             command: None,
             list: None,
             index: None,
+            line: None,
             excerpt: None,
             retry_after: None,
         }
@@ -539,6 +569,17 @@ impl RecordProblem {
         Self {
             list: Some(RecordList::of(list)),
             index: Some(index),
+            excerpt: Some(excerpt),
+            ..self
+        }
+    }
+
+    /// This problem, caused by line `line` of the zone file of a merge, from 1, whose text was
+    /// `excerpt`.
+    pub fn in_file(self, line: usize, excerpt: String) -> Self {
+        Self {
+            list: Some(RecordList::File),
+            line: Some(line),
             excerpt: Some(excerpt),
             ..self
         }

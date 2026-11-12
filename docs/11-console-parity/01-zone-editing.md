@@ -1685,7 +1685,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             two release stress checks. The fuzz target `record_import` holds the whole zone after
             to the zone before and the file, and files that it builds to be valid must merge
             (reviews ZI-001 and ZI-002).
-- [ ] 24. `api` and `config`: the import, 2 of 2: the route, its `kind` and its counts in the row of
+- [x] 24. `api` and `config`: the import, 2 of 2: the route, its `kind` and its counts in the row of
       task 13, the recovery, the answer `RecordsImported` and the socket's word.
       `manual/api.md`, `manual/zones.md` and `manual/troubleshooting.md`. Tests:
       - a crash before and after the append, and the answer that the recovery builds
@@ -1715,7 +1715,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             live recovery and the recovery of a start build it from the row with no code of their
             own. `record_answer_now` gives the answer of the row of a key whatever the bound of the
             lookups.
-      - [ ] 24b. `api`: the route, its guard and router lines, the problem of a line of the file,
+      - [x] 24b. `api`: the route, its guard and router lines, the problem of a line of the file,
             and the three manual pages. A refusal of the file asks the row of the key first, so a
             settled exact retry gets its stored answer whatever the apex now (review ZI24-001).
 - [ ] 25. Tests and docs: the backup boundary, and the way back of "A downgrade". It changes no code

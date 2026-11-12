@@ -488,12 +488,15 @@ fn replaced(
         .ok_or_else(|| crate::zones::no_zone(snapshot, id))
 }
 
+/// The title of `invalid-import`, which the merge of a file shares.
+pub(crate) const INVALID_IMPORT: &str = "That text is no zone this server can import";
+
 /// The answer to a text that is no zone.
 fn unimportable(refused: &ImportRefused) -> Problem {
     Problem::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "invalid-import",
-        "That text is no zone this server can import",
+        INVALID_IMPORT,
         refused.to_string(),
     )
 }
