@@ -5394,6 +5394,8 @@ Safety comes first.
   sweep is a second writer, of the origin `expiry`. Point 15, for the name of the resume. Point 17:
   a frame of notes alone is no reason for NOTIFY or a delta of IXFR either. Point 18, for the name
   of the gauge. The refresh encoding rules of point 2 stand.
+- **Superseded in part by ADR-354:** point 9, "a slower drift is none". A running clock that is
+  more than 5 minutes away from the wall holds, as after a step.
 
 ## ADR-157: The ledger forgets a finished update, ACME or aging command at least 7 days after it finishes, and the id of each holds 128 fresh random bits (adds to ADR-079, ADR-082 and ADR-095 Decision 10, supersedes part of ADR-075)
 
@@ -11317,3 +11319,39 @@ Decided 2026-11-10 by the maintainer (decisions 469 and 478, which supersedes 47
     boundary is the log line.
   - The four commits of task 8s classify every call of an event or a span of the workspace.
 
+## ADR-354: The zone clock holds where it runs more than 5 minutes away from the wall (supersedes part of ADR-156 point 9)
+
+Decided 2026-11-11 by the maintainer (decision 508), with task 16 of
+`11-console-parity/01-zone-editing.md` (reviews ZC-A-001 and ZC-002).
+
+- **Context:**
+  - The zone clock of ADR-334 point 7 keeps an anchor: a trusted wall reading and its boot time.
+    Only the start, the end of a hold and the resume move it (plan pass ZC-P-001). A tick compares
+    the wall time less the boot time with the last tick. A change of more than 5 minutes is a step,
+    and a step holds the clock. ADR-156 point 9 says that a slower drift is no step.
+  - So corrections of the wall under 5 minutes each move the wall and not the clock, and nothing
+    bounds their sum. Twenty corrections of 200 seconds back put the clock 66 minutes ahead of the
+    wall with no hold. The expiry sweep then removes records 66 minutes early. A start 200 seconds
+    behind the file begins at the file, by the floor of ADR-156 point 10. One more correction of 200
+    seconds then puts the clock 400 seconds ahead.
+- **Decision:**
+  1. At each tick of a running clock with no step, where the clock time is more than 5 minutes away
+     from the wall time, the clock holds with `ends = "quiet"`, as after a step. The quiet hour
+     starts at that tick.
+  2. Where the wall is ahead of the clock, the gap adds to the forward steps of the hold. A wall
+     behind the clock adds nothing.
+  3. The end of the hold moves the anchor to the wall, as for a step. A held clock is not judged
+     against the wall, because its anchor stays until the hold ends.
+- **Why not:**
+  - An anchor that moves to the wall at each tick: a creep of steps under 5 minutes each then moves
+    the clock up to 5 minutes a minute, and the floor of a start no longer holds (plan pass
+    ZC-P-001).
+  - A bound on the sum of the corrections alone: a start behind the file, and the drift of the
+    boot-time clock, put the clock away from the wall with no correction.
+- **Consequences:**
+  - At each tick of a running clock, the clock time is within 5 minutes of the wall. So the drift
+    of a running clock moves an expiry at most about 5 minutes early or late.
+  - A hold delays expiry with no fixed bound. It lasts at least one quiet hour, and without the gate
+    `Synchronized` it lasts until the resume.
+  - A host whose time client makes many small corrections in one direction holds the clock once
+    their sum passes 5 minutes, for a quiet hour, and longer without the gate `Synchronized`.

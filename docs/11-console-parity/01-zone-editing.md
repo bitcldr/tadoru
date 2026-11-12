@@ -424,8 +424,9 @@ feature builds the clock half of A6a now, and leaves the graces of aging parked:
 - The clock is anchored at a trusted wall reading, and moves with the boot-time clock of the host
   (`CLOCK_BOOTTIME` on Linux).
 - A step is a change of more than 5 minutes of the wall time less the boot time, between two ticks.
-  A step holds the clock. After one quiet hour with the clock gate `Synchronized`, the anchor moves
-  to the wall clock. Otherwise only the resume moves it. The gate `Wrong` refuses the resume.
+  A step holds the clock, and so does a clock that runs more than 5 minutes away from the wall
+  (ADR-354). After one quiet hour with the clock gate `Synchronized`, the anchor moves to the wall
+  clock. Otherwise only the resume moves it. The gate `Wrong` refuses the resume.
 - The state is durable, in `STATE_ROOT/aging.clock`, with a version: the last time of the clock,
   the hold, its start and the sum of its steps, and the running mark. The writes follow ADR-156
   point 10: a `.new` file, a sync, a rename and a sync of the directory. A hold is on the disk
@@ -470,6 +471,64 @@ with the second read of the boot clock. A pause before the read of the wall move
 after it puts the clock behind the wall, never ahead of it. Where the two reads of the boot
 clock are more than one second apart, the sample tries again, three times at most. Then the sample is
 incoherent, and the clock holds on it.
+
+**The rules of the clock (task 16b).** `ZoneClock` keeps an anchor in memory: a wall reading that it
+trusts, and the boot time of that reading. The clock time is the wall time of the anchor plus the boot
+time since it. Only the start, the end of a hold and the resume move the anchor. So a correction of
+the wall clock under 5 minutes moves the wall and not the clock (review ZC-P-001). Each call takes the
+sample and the verdict of the gate, and no rule reads a clock itself.
+
+- A tick compares the wall time less the boot time with the one of the last tick. A change of more
+  than 300 seconds, in either direction, is a step.
+- A step holds the clock with `ends = "quiet"`, or starts the quiet hour of a hold again. A forward
+  step adds its size to `steps`, and a backward step adds nothing.
+- A running clock more than 300 seconds away from the wall holds in the same way (ADR-354, decision
+  508). So corrections that are no step each cannot add up to more than 5 minutes. Where the wall is
+  ahead, the gap adds to `steps`.
+- An incoherent sample holds the clock in the same way. The step test keeps the last coherent
+  reading.
+- The quiet hour counts boot time from the last step, or from the start for a hold that the start
+  found.
+- The hourly write writes the clock time into `time`.
+
+The start removes a `.new` that a crash left, and reads the file. The clock begins at the later of the
+wall and the time of the file. The first rule that holds gives the hold:
+
+1. A hold in the file stays, with its end.
+2. The running mark set, or a `.new` found, holds for a quiet hour.
+3. An incoherent sample holds for a quiet hour.
+4. A wall more than 300 seconds before the time of the file holds for a quiet hour, as a step back
+   across the stop. The ADRs name only the forward gap, which task 17 judges, so this rule is new.
+
+Then the start writes the running mark. A missing file starts a new clock. Task 17 decides what a file
+that does not read does.
+
+A change that holds the clock takes effect first, and then it writes. The end of a hold, by its quiet
+hour or by the resume, writes first. It takes effect only after a good write. The resume takes the wall
+as it is, ends both kinds of hold, and the step test counts from its reading (review ZC-P-002). The
+gate `Wrong` and an incoherent sample refuse it, and then nothing changes.
+
+A write that fails at any step holds the clock with `ends = "resume"` in memory, and writes that hold
+at once. This second write is the repair. Where it fails too, each tick tries again. A rename shows a
+file to a process at once. Only the sync of the directory after it keeps the file over a power loss. Before a good write, a restart sees this:
+
+| What failed                     | What a process restart sees | What a restart after a power loss sees |
+| ------------------------------- | --------------------------- | -------------------------------------- |
+| A step before the rename        | The file before the write   | The file before the write              |
+| The sync of the directory       | The new file                | The new file, or a file before it      |
+| The repair, before its rename   | The file of the first write | That file, or a file before it         |
+| The repair, at its directory    | The repair                  | The repair, or a file before it        |
+
+"A file before it" is any file since the last write whose sync of the directory succeeded. Every file
+that a running server writes holds the running mark, so a restart holds for a quiet hour at least. Two
+restarts run with no hold. The first finds the file of a stop, which holds the state at the stop. The
+second finds the file of the stop before a start whose write of the mark failed, and that run swept
+nothing.
+
+A hold of the resume whose write was synced stays on the disk, with one exception. The resume can
+clear it, reach its rename and fail at its directory. Then the repair can fail before its rename, or
+at its directory. A restart can then see the clear, and it holds only for a quiet hour. The protocol
+cannot hold more, because the rename shows the clear before the sync of the directory can fail.
 
 The outage of expiry. A stopped server cannot tell a real stop from a jump of the clock while it was
 stopped. So at a start, a record whose expiry time falls after the last time of the file and at or
@@ -1254,7 +1313,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
 - [ ] 15. `api`: `comment` and `expires_at` on each `RecordLine`. `manual/api.md` and
       `manual/zones.md` (the comment, the expiry time and "Replace the records"). Tests: a page with
       both fields, a record with neither, and `expires_at` absent in a zone without the key.
-- [ ] 16. `config`: the zone clock, 1 of 3: the clock on the boot-time clock, the step, the quiet
+- [x] 16. `config`: the zone clock, 1 of 3: the clock on the boot-time clock, the step, the quiet
       hour with the gate, and `aging.clock` at its first version, with its writes and its running
       mark (review ZE-A-013). Tests:
       - a forward step and a backward step, each held
@@ -1262,6 +1321,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - a write of `aging.clock` that fails, and a write of the running mark that fails, after
         which the start runs no sweep (ADR-156 point 10)
       - a suspend
+
+      In two commits that land together: 16a, the file of `aging.clock` and the boot-time clock;
+      16b, the clock, with ADR-354 (a running clock more than 5 minutes from the wall holds, as
+      after a step; decision 508).
 - [ ] 17. `config`: the zone clock, 2 of 3: failing closed, the outage rule of expiry at a start, and
       the end of a hold before the sweep that it allows. Tests:
       - a missing file, a damaged file and a file of a newer version
@@ -1271,6 +1334,10 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       rule, `tadoru zone clock resume`, and `dns_zone_clock_held`. `manual/api.md`,
       `manual/cli.md`, `manual/observability.md` and `manual/troubleshooting.md`. Tests: a resume
       refused under the gate `Wrong`, a resume that ends a hold, and a caller with no role.
+      `manual/troubleshooting.md` also names a resume refused because the directory of the state
+      root refuses a sync (some mounts, such as some network file systems, refuse it): the error
+      names the sync, every write of `aging.clock` fails there, so the clock stays held, and the
+      way out is a state root on a file system that syncs a directory (review ZC-A-008).
 - [x] 19. `zone`: `Zone::remove_expired(limit)`, pure: the records served and off whose expiry time
       is at or before `limit`, oldest first, the bound of one sweep, and the serial. A new fuzz
       target `record_expiry` holds it to a model of its own, with seeds from
@@ -1334,6 +1401,8 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       delegation leave together, at the latest of their times, and that `next_at` names that time
       (decision 496, review ZE-A-003). Tests: each of these gives its reason in the API, the gauge
       and the health report.
+      `tadoru health` and the warning also name a write of `aging.clock` that fails at the sync of
+      its directory, with the way out of task 18 (review ZC-A-008).
       - the gates `Wrong` and `Unconfirmed`, and a held clock
       - an outage, and a listed zone
       - a refusal, and a failed write
