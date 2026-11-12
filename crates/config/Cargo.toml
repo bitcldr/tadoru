@@ -54,8 +54,9 @@ arc-swap.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a
 # link that arrived between the directory entry and the open (ADR-030). A safe wrapper, so
-# `unsafe_code = deny` stands.
-rustix.workspace = true
+# `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
+# suspend of the host (ADR-156 point 9).
+rustix = { workspace = true, features = ["time"] }
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of

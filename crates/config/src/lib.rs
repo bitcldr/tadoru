@@ -37,6 +37,7 @@ pub mod transfer;
 pub mod url;
 mod walk;
 pub mod watcher;
+pub mod zone_clock;
 pub mod zone_defaults;
 pub mod zone_import;
 pub mod zones;

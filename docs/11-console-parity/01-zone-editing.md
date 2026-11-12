@@ -438,6 +438,39 @@ feature builds the clock half of A6a now, and leaves the graces of aging parked:
 - The per-zone fields of aging in the file, the outages and the graces, wait for A6a. The version of
   the file names which fields it holds, so A6a adds them as a new version.
 
+**The file, version 1 (task 16a).** `config::zone_clock` reads and writes it. It is TOML:
+`version = 1`, `time`, `running`, `held`, and a table `[hold]` with `since`, `steps` and `ends`
+while the clock is held. `held` says whether the table follows, so a file cut before its hold does
+not read as a clock that runs (review ZC-A-002). `ends` is `quiet` or `resume`, and the resume alone
+ends a hold of `resume`, over a restart too. So a hold that fails closed stays one, and task 17 needs
+no new version. Each time is a whole second in UTC, rounded down. `steps` is the sum of the forward
+steps in whole seconds, rounded up. So the file never holds a later time or fewer steps than the
+clock knows.
+
+The reader first reads the line `version = <integer>`, before it reads the file as TOML. So a later
+version is named as one and not as damage, whatever its size and its form (review ZC-A-004). Then it
+takes at most 64 KiB. Each key must be there with its type, no other key is allowed, and `held` must
+match the table. A reason names the part that does not read, and never quotes the text.
+
+A write removes a `.new` that a crash left. It writes `aging.clock.new` with `create_new`, and sets
+the mode 0644 through the handle, which the umask does not change. Then it syncs the file, renames it
+over `aging.clock` and syncs the directory. A failure before the rename removes the `.new` and leaves the file. A failed sync
+of the directory is a failed write, because ADR-156 point 10 says "cannot be written or synced". The
+other writes of `config` (`atomic.rs`) only warn there. The new file is then in place, and a power loss
+can bring back the file before it. The error says so, because some mounts refuse the sync of a
+directory, and then every write fails.
+
+**The boot-time clock (task 16a).** Linux reads `CLOCK_BOOTTIME`. macOS reads `CLOCK_MONOTONIC`,
+which counts sleep there, while `Instant` does not. Both go through `rustix`, so no code is unsafe.
+Another host falls back to `Instant`, and a suspend there reads as a step. No build of this
+repository compiles the branch of macOS yet.
+
+A sample reads the boot clock, the wall and the boot clock again (review ZC-001). It pairs the wall
+with the second read of the boot clock. A pause before the read of the wall moves both clocks. A pause
+after it puts the clock behind the wall, never ahead of it. Where the two reads of the boot
+clock are more than one second apart, the sample tries again, three times at most. Then the sample is
+incoherent, and the clock holds on it.
+
 The outage of expiry. A stopped server cannot tell a real stop from a jump of the clock while it was
 stopped. So at a start, a record whose expiry time falls after the last time of the file and at or
 before now waits. It goes after one quiet hour with the gate `Synchronized`, or after the resume. A
