@@ -917,7 +917,8 @@ a remote server sent, the message of a parser, the payload of a panic, and an ev
   ring of each event, and puts back those of an event around it. A writer with no mark refuses
   the event for the ring outside a test.
 - **A failed login names a name only where an account has that name**, and `an unknown name`
-  otherwise (decision 475).
+  otherwise (decision 475). An operator who reads the recent lines can so learn which accounts
+  exist, and `manual/accounts.md` says so (decision 527).
 - **The bodies of setup, of a login and of a new password** have a `Debug` of their own, which
   writes `<redacted>` for the token, the name and the passwords.
 
@@ -1225,7 +1226,7 @@ top. The estimate of each is in brackets.
       - the control: a body read whole leaves its connection open past the deadline
       - the watch on a paused clock, a body registered in the gap before the wait (review
         LB1-001), and the chunks of a body [about 350]
-- [ ] 8b2. `api` and `tadoru`: `GET /api/logs`, after 8s: its row in the role guard, its two reads
+- [x] 8b2. `api` and `tadoru`: `GET /api/logs`, after 8s: its row in the role guard, its two reads
       at a time with the permit in the bytes that the watch holds, the abort of queued work, and
       the wiring. `manual/api.md`, `manual/observability.md`, `manual/troubleshooting.md` and
       `manual/accounts.md`. Tests:

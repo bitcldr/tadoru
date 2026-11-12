@@ -55,7 +55,7 @@ the same number. The commands other than the server write standard error at once
 ### What a line never holds
 
 A line holds no text from outside the code of the server that no check bounded. The server keeps
-the recent lines in memory, in the ring:
+the recent lines in memory, in the ring, and an operator reads them through the API:
 
 - A refusal of a file names the file, the setting, the line and the rule, and not the value.
   `tadoru config validate` of the file gives the whole reason.
@@ -79,6 +79,31 @@ the recent lines in memory, in the ring:
 
 An error that stops the start goes to standard error whole, as the message of a panic does, and
 never to standard output or the ring.
+
+## Read the recent lines
+
+An operator or an admin reads the lines of the ring with `GET /api/logs`. A viewer gets `403`. On the socket the route needs a token or a
+session too, because the lines hold the names of accounts, the addresses of clients and the paths
+of files.
+
+- The ring holds what the log writes, at the levels that `log_level` and `TADORU_LOG` let through.
+- `level`, `since` and `until` filter the lines. `before` reads a page of the past, and `after`
+  reads the lines that came since the last poll.
+- `reset: true` says that the server started again since the cursor, and the page holds the
+  newest lines. `gap` counts the lines that left the ring between the cursor and its oldest line.
+- Two reads run at once for the whole server. A third gets `429 logs-busy`, with
+  `Retry-After: 1`.
+- A page holds up to 1000 lines. It stops at the first line that takes its JSON to 1 MiB or past
+  it, so it can hold that line more, about 1.38 MiB at most.
+- A page that the client does not take within 30 seconds of its build loses its bytes, and its
+  connection closes gracefully: on HTTP/2 the other streams of that connection finish within 10
+  seconds, and then it ends. The deadline bounds how long the server keeps the page, from its
+  build. A client that reads less than about 47 KiB a second can lose a page of 1.38 MiB, and asks
+  for fewer lines with `limit`.
+- With `store_names` off, a line at `info` or `warn` names no query. At `debug` and `trace` the log
+  names queries whatever `store_names` says, and the route shows what the log wrote.
+
+[API reference](api.md) gives each parameter and the fields of the answer.
 
 ## What a line looks like
 

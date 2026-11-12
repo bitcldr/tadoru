@@ -5209,6 +5209,7 @@ pub(crate) mod tests {
             anames: api::Published::default(),
             info: None,
             serving: None,
+            logs: None,
         };
         (dir, state)
     }

@@ -856,13 +856,6 @@ impl Pipe {
     }
 
     /// The end of the ring of recent lines that `GET /api/logs` reads.
-    #[cfg_attr(
-        not(all(test, debug_assertions)),
-        expect(
-            dead_code,
-            reason = "task 8 serves it, and the tests of a debug build read it"
-        )
-    )]
     pub(crate) fn logs(&self) -> logs::Reader {
         self.logs.clone()
     }

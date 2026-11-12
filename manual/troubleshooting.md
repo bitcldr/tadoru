@@ -2433,6 +2433,26 @@ A revision that sets a value which `TADORU_LOG` or `TADORU_LOG_FORMAT` overrides
 The log writes a `WARN` line that says the file changes nothing. [Logs and
 metrics](observability.md) has the line.
 
+## A read of the recent lines that is refused
+
+`GET /api/logs` reads the ring of recent lines. Each refusal names its reason:
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| `401` on the socket | The route needs a token or a session there too: the word of the kernel proves nobody for it | Send a token, or log in |
+| `403`, `... is a viewer, and this needs admin or operator` | The lines hold the names of accounts, the addresses of clients and the paths of files | Read them with an operator or an admin |
+| `429 logs-busy`, with `Retry-After: 1` | Two reads of the log run already, for the whole server | Try again a second later |
+| `400` that names a parameter | The parameter does not read: a level, a number of seconds, a cursor or a `limit` of 1 to 1000. The problem names the parameter, and not its value | Fix that parameter. `before` and `after` cannot go together |
+| `503 logs-unavailable` | This server keeps no ring, or the connection cannot watch the delivery of a page | Read the log on standard output, or with `journalctl` |
+
+A client that does not take a page within 30 seconds of its build loses the page, and its
+connection closes gracefully: on HTTP/2 the other requests of that connection get their answers
+within 10 seconds, and then the connection ends. The deadline bounds how long the server keeps
+the page, from its build, however fast the bytes go. A page holds 1.38 MiB at most, so a client
+that reads less than about 47 KiB a second can lose a full page. A slow link, or a slow proxy in
+front of a door, can cause it. Ask for fewer lines with `limit`. At `debug`, the log says `a body was not taken within its
+deadline` for each such connection.
+
 ## A forwarded suffix that answers nothing
 
 Every name under one suffix answers SERVFAIL, and the rest of DNS works. The destination of that

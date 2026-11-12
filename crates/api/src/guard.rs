@@ -309,6 +309,9 @@ pub const ROUTES: &[Route] = &[
     read("/api/stats/top", Needs::Viewer, false),
     read("/api/stats/top-blocked", Needs::Viewer, false),
     read("/api/stats/latency", Needs::Viewer, false),
+    // The recent lines of the log hold the names of accounts, the addresses of clients and the
+    // paths of files, so they need an operator, and the socket's word proves nobody (task 8b).
+    read("/api/logs", Needs::Operator, false),
     read("/api/info", Needs::Viewer, false),
     read("/api/session", Needs::Own, false),
     read("/api/tokens", Needs::Own, false),
@@ -659,10 +662,13 @@ impl Asked {
             self.changes,
         )
         .await?;
-        match self.needs {
-            Needs::Open | Needs::Viewer | Needs::Own => Ok(()),
-            Needs::Operator => caller.may_write(),
-            Needs::Admin => caller.may_manage_accounts(),
+        match (self.needs, self.changes) {
+            (Needs::Open | Needs::Viewer | Needs::Own, _) => Ok(()),
+            // A read that needs an operator changes nothing, so its refusal says so: the check is
+            // the same as that of a change (task 8b, review Q2 of the plan).
+            (Needs::Operator, crate::auth::Changes::No) => caller.may_read_as_operator(),
+            (Needs::Operator, crate::auth::Changes::Yes) => caller.may_write(),
+            (Needs::Admin, _) => caller.may_manage_accounts(),
         }
     }
 }
