@@ -527,7 +527,7 @@ Over DoQ, RFC 9250 section 5.4 asks for padding, so the attempt pads the QUIC pa
 such a query. Where quinn cannot, task 9 refuses that query with a clear message. Over DoT and DoH,
 a query without EDNS goes unpadded, because the person asked for no OPT record (decision 501).
 
-**As built in tasks 5a and 5b.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the
+**As built in tasks 5a to 5c.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the
 type and the class, with the seven refused types and the classes IN and CH. It also holds
 `PayloadSize`, 512 to 4096, and `AttemptTime`, 100 ms to 5 s. So `api` and `tadoru dig` check one
 set of rules. `resolver::dns_client` holds `ClientQuery`, whose fields are these types and the bits
@@ -544,7 +544,11 @@ the errors of `Message::parse` and leaves the data of the other classes unread. 
 walk to `Message::parse` where every class is read by its type. A record of a question type, such as
 ANY, is refused in every class. Over DoQ the walk also sees the option of TCP keepalive, and
 `Broken::Keepalive` refuses it. `Broken::Framing` is the rule of the length field of a stream, for
-task 9. Task 11b moves the walk into `dns-proto`.
+task 9. Task 11b moves the walk into `dns-proto`. `AttemptOutcome` holds the eight words of the
+table, and `ClientReply` gives `message` and the outcome of the query from its attempts, so they
+cannot disagree. `ClientReply::single` holds one attempt, and `ClientReply::retried` two, only where
+the first went over UDP and answered with TC and the retry went over TCP. A timeout after dropped
+datagrams holds their count, at least one, and the rule that the last one broke.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -952,7 +956,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       each ID rule), alone and together, the case of the server kept, a reply with no question on a
       stream, a CH A in its two forms, the gate with a listener that closes, and property tests
       against an oracle of the rules and against `Message::parse`.
-- [ ] 5c. `resolver`: the outcomes of an attempt and of a query (`AttemptOutcome`, `Attempt`,
+- [x] 5c. `resolver`: the outcomes of an attempt and of a query (`AttemptOutcome`, `Attempt`,
       `ClientReply`). Tests: the message of the last attempt that answered, the outcome of the
       query, the words of the outcomes, and the texts of a timeout and a refusal.
 - [ ] 6. `resolver`: the attempt over UDP, on a connected socket. It owns its socket from the

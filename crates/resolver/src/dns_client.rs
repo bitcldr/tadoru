@@ -2,9 +2,9 @@
 //! (`11-console-parity/03-dns-client.md`, ADR-338).
 //!
 //! This holds the pure parts, with no socket: the query and its server ([`ClientQuery`]), the rule
-//! that each attempt meets before its socket opens ([`Gate`]), and the rules of a reply on its
-//! octets ([`Sent::judge`]). The attempt of each transport comes with the later tasks of the
-//! feature.
+//! that each attempt meets before its socket opens ([`Gate`]), the rules of a reply on its octets
+//! ([`Sent::judge`]), and what the attempts gave ([`Attempt`], [`ClientReply`]). The attempt of each
+//! transport comes with the later tasks of the feature.
 //!
 //! Nothing here is the forwarder's. The query carries the bits that the person asks for, and the
 //! name in the case that they wrote. No case is chosen at random and none is written back, no OPT
@@ -22,12 +22,14 @@ use tadoru_core::{
 use crate::client::transaction_id;
 use crate::request::Recursion;
 
+mod attempt;
 mod gate;
 mod reply;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
 
+pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, Timeout};
 pub use gate::Gate;
 pub use reply::{Answer, Broken};
 
