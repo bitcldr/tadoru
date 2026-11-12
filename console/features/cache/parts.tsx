@@ -1,6 +1,6 @@
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
-import { Trans, useTranslation } from "react-i18next"
+import { useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
 import { PageTab } from "@/components/shell/page-tab"
@@ -9,7 +9,6 @@ import type { CacheView } from "@/lib/api/cache"
 import { Below } from "@/features/cache/below"
 import { Answers, Delegation, ForwardLine } from "@/features/cache/entries"
 import { answerCount, belowHidden, type CacheTab, partsOf, type ShownTab } from "@/features/cache/tabs"
-import { rootHelp } from "@/features/cache/view"
 import { ROOT } from "@/lib/dns-name"
 
 type PartsProps = {
@@ -19,13 +18,13 @@ type PartsProps = {
   onMore: () => void
 }
 
-// The name and what the cache holds for it, in the tabs "Names below",
-// "Answers" and "Zone cut" (decision 482). Only the tabs with something in
-// them show. One tab shows as its content under its label, with no tab bar.
-// The root gets its name in words and a line that says what it is. It holds
-// nothing of its own on most servers, so an empty root shows no empty box.
-// Where the privacy settings hide the names below a name other than the
-// root, a line under the name says so, and no tab holds only that line.
+// What the cache holds for the name, under its heading (NameHeading of
+// page.tsx), in the tabs "Names below", "Answers" and "Zone cut" (decision
+// 482). Only the tabs with something in them show. One tab shows as its
+// content under its label, with no tab bar. The root holds nothing of its
+// own on most servers, so an empty root shows no empty box. Where the
+// privacy settings hide the names below a name other than the root, a line
+// under the name says so, and no tab holds only that line.
 export function NameParts({ view, busy, onMore }: PartsProps) {
   const { t } = useTranslation()
   const requested = useSearch({ from: "/dashboard/cache", select: (search) => search.tab })
@@ -34,40 +33,31 @@ export function NameParts({ view, busy, onMore }: PartsProps) {
   // The line of the forwarder goes with the answers. With no answers, it
   // still shows, because it says where the answers go.
   const answers = answerCount(view) > 0
-  const part = (id: CacheTab) => <TabPart id={id} view={view} busy={busy} onMore={onMore} />
+  // Under one tab, its label is a heading of level 4, so a heading inside
+  // the part is one level lower.
+  const part = (id: CacheTab, underLabel = false) => (
+    <TabPart id={id} view={view} busy={busy} onMore={onMore} underLabel={underLabel} />
+  )
   let body: React.ReactNode = null
   if (layout.kind === "tabs") {
     body = <NameTabs tabs={layout.tabs} active={layout.active} part={part} />
   } else if (layout.kind === "one") {
     body = (
       <section className="flex flex-col gap-3">
-        <h3 className="flex items-baseline gap-2 font-semibold">
+        <h4 className="flex items-baseline gap-2 font-semibold">
           {t(layout.tab.label)}
           <span className="text-sm font-normal">
             <TabCount tab={layout.tab} />
           </span>
-        </h3>
-        {part(layout.tab.id)}
+        </h4>
+        {part(layout.tab.id, true)}
       </section>
     )
   } else if (!root) {
     body = <Empty title={t("cache.empty")} description={t("cache.emptyHelp")} />
   }
   return (
-    <section className="flex flex-col gap-4">
-      {root ? (
-        <div className="flex flex-col gap-1">
-          <h2 className="text-lg font-semibold">{t("cache.root")}</h2>
-          <p className="text-muted-foreground text-sm">
-            <Trans
-              i18nKey={rootHelp(view)}
-              components={{ dot: <code className="bg-muted text-foreground rounded px-1.5 font-mono" /> }}
-            />
-          </p>
-        </div>
-      ) : (
-        <h2 className="font-mono text-lg font-semibold break-all">{view.name}</h2>
-      )}
+    <div className="flex flex-col gap-4">
       {view.forward && !answers ? <ForwardLine forward={view.forward} /> : null}
       {belowHidden(view) ? (
         <p className="text-sm">
@@ -76,16 +66,16 @@ export function NameParts({ view, busy, onMore }: PartsProps) {
         </p>
       ) : null}
       {body}
-    </section>
+    </div>
   )
 }
 
-function TabPart({ id, view, busy, onMore }: PartsProps & { id: CacheTab }) {
+function TabPart({ id, view, busy, onMore, underLabel }: PartsProps & { id: CacheTab; underLabel: boolean }) {
   switch (id) {
     case "below":
       return <Below view={view} busy={busy} onMore={onMore} />
     case "answers":
-      return <Answers view={view} />
+      return <Answers view={view} level={underLabel ? 5 : 4} />
     case "cut":
       return view.delegation ? <Delegation delegation={view.delegation} namesHidden={view.names_hidden} /> : null
   }

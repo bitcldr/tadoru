@@ -49,6 +49,25 @@ export function crumbsOf(name: string): Crumb[] {
   return crumbs
 }
 
+// The crumbs of the breadcrumb: the names above the name, from the root
+// down. The heading under the breadcrumb names the name itself, so the
+// breadcrumb does not say it again. The root has nothing above it, so the
+// page shows no breadcrumb there (decision 502).
+export function crumbsAbove(name: string): Crumb[] {
+  return crumbsOf(name).slice(0, -1)
+}
+
+// The flushes of one name that show beside its heading. "Flush all" beside
+// the title flushes the whole cache.
+export type NameFlush = "name" | "below"
+
+// Each name has "Flush this name" and "Flush with below". At the root,
+// "Flush with below" would flush the whole cache, the same as "Flush all",
+// so only "Flush this name" shows there (decision 504).
+export function nameFlushes(name: string): readonly NameFlush[] {
+  return name === ROOT ? ["name"] : ["name", "below"]
+}
+
 // A time left, such as the TTL of an entry or the time left of a zone cut, as
 // a key of common.json for each part: "23 h 56 min" for 86,200 seconds.
 export function spanPhrases(seconds: number): Phrase[] {

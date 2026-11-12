@@ -9,10 +9,13 @@ still gives. To open the page, click "Cache" in the sidebar.
 
 From top to bottom, the page shows these parts:
 
-1. The field "Look up a name".
-2. The labels of the name.
-3. The totals of the cache.
-4. The name, with what the cache holds for it in the tabs "Names below", "Answers" and "Zone cut".
+1. The title "Cache", with the buttons "Read again" and "Flush all" on its right.
+2. "Whole cache": the numbers of the whole cache.
+3. "Browse": the field "Look up a name", the names above the open name, and the open name, with
+   what the cache holds for it in the tabs "Names below", "Answers" and "Zone cut".
+
+"Read again" reads the open name and the numbers of the whole cache again, for example after a
+change at the source. It also reads again the labels that "Show more" added.
 
 The page reads the cache when you open it, when you look up a name or click a label, when you
 click "Read again" or "Show more", and after a flush. It does not read again by itself.
@@ -22,7 +25,8 @@ click "Read again" or "Show more", and after a flush. It does not read again by 
 1. In the field "Look up a name", type the name, for example `example.com`.
 2. Click "Look up", or press Enter.
 
-The page then shows what the cache holds for that name. If the field is empty, the page shows "All
+The page then shows what the cache holds for that name, with the name as the heading. The field
+keeps the name, so you can change it and look up the next one. If the field is empty, the page shows "All
 names", the root of the DNS. Every name ends at the root, which DNS writes as a dot, `.`. At the
 root, the page opens on the first tab that shows, so on "Names below" when names are below it.
 
@@ -44,26 +48,29 @@ The address of the page keeps the name and the tab, for example
 the same tab. If your session ended, a link or a bookmark first asks you
 to log in. After the login, the page opens with the same name.
 
-## The labels of the name
+## The names above
 
-Under the field, the page shows the labels of the name from the root down, for example "All
-names", `com` and `example`. Click a label to open that name. The last label is the name that is open.
+Under the field, the page shows the names above the open name, from the root down. For
+`www.example.com.`, they are "All names", `com` and `example`. Click one to open that name. The
+heading under them is the open name. At the root, nothing is above, so this line does not show.
 
-On the right is "Read again". Click it to read the name again, for example after a change at the
-source. It also reads again the labels that "Show more" added.
+## Whole cache
 
-## The totals
-
-The first line says how many names the cache holds, such as "4,120 names", and how much memory
-they use, such as "3.2 MB in memory". The line under it counts the other stores of the cache:
+This box counts what the whole cache holds, whatever name is open. The first line says how many
+names the cache holds, such as "4,120 names", and how much memory they use, such as "3.4 MB in
+memory". The line under it counts the other stores of the cache:
 
 - "answers for client networks": answers that the server keeps for one client network each.
 - "zone cuts": the servers that the server knows for each zone.
 - "zones with proven gaps": zones where DNSSEC proved that some names do not exist.
 
+While the page reads the cache for the first time, the box shows gray bars. If that read fails, the
+box shows the error, with "Try again", and "Browse" shows only the field.
+
 ## The tabs of the name
 
-The name that is open is the heading of this part. Under it, up to three tabs show what the cache
+The name that is open is the heading of this part. At the root, the heading is "All names", with
+one line under it that says what the root is. Under it, up to three tabs show what the cache
 holds for the name. Each tab has a count in gray:
 
 - "Names below": the labels directly below the name. The count is the number of labels that the
@@ -156,13 +163,18 @@ A flush removes entries from the cache. The server then asks the sources again t
 device asks for the name. Only an `operator` or an `admin` can flush the cache. A `viewer` does
 not see the flush buttons.
 
-The flush buttons are next to "Read again". While the page reads the name, they are gray, because
-the server does not flush while it looks into the cache.
+While the page reads the name, the flush buttons are gray, because the server does not flush while
+it looks into the cache.
 
-- "Flush this name": removes what the cache holds at the name that is open, for every type.
-- "Flush with below": removes the name that is open and every name below it. For `example.com.`,
-  it also removes `www.example.com.` and `mail.example.com.`.
-- "Flush all": removes everything that the cache holds.
+- "Flush all", next to "Read again" at the top of the page: removes everything that the cache
+  holds.
+- "Flush this name", on the right of the open name: removes what the cache holds at that name, for
+  every type.
+- "Flush with below", on the right of the open name: removes the open name and every name below
+  it. For `example.com.`, it also removes `www.example.com.` and `mail.example.com.`.
+
+At the root, "All names", "Flush with below" does not show, because it would remove the whole
+cache, as "Flush all" does. "Flush this name" removes only what the cache holds at the root itself.
 
 To flush:
 
@@ -201,9 +213,9 @@ When a flush fails, a red message shows the words of the server: a title and a l
 
 ## Errors
 
-When the page cannot read the cache, it shows the error of the server in red, with "Try again".
-When the page already shows a name, it keeps the name on the screen and shows the error above the
-totals.
+When the page cannot read the cache, the box "Whole cache" shows the error of the server in red,
+with "Try again". When the page already shows a name, it keeps the name on the screen and shows
+the error in the box, above the numbers.
 
 - "Another browse of the cache runs. Wait, then read again.": the server looks into the cache for
   one request at a time, and another request runs now. It can come from another tab or another

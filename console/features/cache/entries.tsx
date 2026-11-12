@@ -32,7 +32,10 @@ export function ForwardLine({ forward }: { forward: string }) {
 // name apart, a denial of a name above, a denial of the whole name, the
 // entries of each type and the answers for client networks. It shows only
 // the parts that the answer holds.
-export function Answers({ view }: { view: CacheView }) {
+// `level` is the level of the heading "Answers for client networks": 4 under
+// the tabs, below the heading of the name, and 5 under the label of the one
+// tab.
+export function Answers({ view, level }: { view: CacheView; level: 4 | 5 }) {
   const { t } = useTranslation()
   const { entries, tailored, does_not_exist: denial, denied_by: deniedBy } = view
   return (
@@ -73,7 +76,7 @@ export function Answers({ view }: { view: CacheView }) {
         </div>
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}
-      {tailored.length > 0 ? <Tailored view={view} /> : null}
+      {tailored.length > 0 ? <Tailored view={view} level={level} /> : null}
     </div>
   )
 }
@@ -241,11 +244,15 @@ function EntryTable({ view }: { view: CacheView }) {
 
 // The answers that the server keeps for one client network each. The
 // network is absent when the privacy settings keep no client address.
-function Tailored({ view }: { view: CacheView }) {
+function Tailored({ view, level }: { view: CacheView; level: 4 | 5 }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
-      <h4 className="text-sm font-semibold">{t("cache.tailored")}</h4>
+      {level === 4 ? (
+        <h4 className="text-sm font-semibold">{t("cache.tailored")}</h4>
+      ) : (
+        <h5 className="text-sm font-semibold">{t("cache.tailored")}</h5>
+      )}
       <ul className="flex flex-col divide-y rounded-lg border text-sm">
         {view.tailored.map((answer, index) => (
           <li key={index} className="flex flex-col gap-1 px-3 py-2.5">
