@@ -63,6 +63,7 @@ one command's own.
 | `zone import`       | Works. The server imports the master file                       |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
+| `zone clock resume` | Works. The server resumes its zone clock                        |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `control.sqlite`, which the server holds |
@@ -549,8 +550,8 @@ the one to look at first.
 Print a record that a tool computes, list the zones of the running server, print the records of
 one, make a zone in it, delete one or turn one on or off, take a zone out of the configuration as
 one master file, put one in, write the updates of a zone into its files, freeze a zone for a hand
-edit and thaw it, make the journal of a zone again, state whether a zone was frozen, or read and
-write the serial witness.
+edit and thaw it, make the journal of a zone again, state whether a zone was frozen, read and
+write the serial witness, or resume the zone clock.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
 certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
@@ -585,6 +586,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone witness accept` | none                                         | `--max-expire`                                                           |
 | `zone witness raise` | An apex, and a serial                         | `--max-expire`, `--old-serials`                                          |
 | `zone witness reset` | An apex                                       | none                                                                     |
+| `zone clock resume` | none                                           | none                                                                     |
 
 | Option       | Default    | Values                                                     |
 | ------------ | ---------- | ---------------------------------------------------------- |
@@ -894,6 +896,21 @@ frozen zone is refused, because a freeze whose answer was lost can have landed. 
 stopped, the command takes the state root itself. While the zone is frozen, `config edit`, `config
 apply` and `zone import --replace` refuse to change its files: edit them in the configuration root
 with an editor instead.
+
+`zone clock resume` ends a hold of the zone clock, the clock that the expiry sweep of a record
+reads. A step of the wall clock and a start after a crash hold that clock. So do a lost or damaged
+`aging.clock` and a failed write of it. No record expires while it holds. The resume trusts the wall clock
+as it is, so set the clock of the host first. A wall clock that reads earlier than this build is
+refused. The resume also ends the outage of a stopped server, so the clock holds back no record
+whose expiry time fell while the server was stopped. While the server runs, the command goes to it
+over the socket. With the server stopped, the command takes the state root and writes
+`aging.clock` itself. A damaged `aging.clock` goes to `aging.clock.damaged` first. A resume makes no
+command in the ledger: its record is a line of the log.
+
+```bash
+tadoru zone clock resume
+# resumed the zone clock: it trusts the wall clock now, and holds no record back
+```
 
 ```bash
 tadoru zone freeze home-arpa

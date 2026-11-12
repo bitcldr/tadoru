@@ -3030,6 +3030,7 @@ async fn run(
         search: Some(search),
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
+        zone_clock: Some(Arc::clone(&zone_clock.shared)),
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),

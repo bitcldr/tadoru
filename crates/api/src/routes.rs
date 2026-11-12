@@ -156,7 +156,8 @@ pub fn router() -> Router<ApiState> {
         .route(
             "/zones/{id}/checkpoint",
             post(crate::zone_checkpoint::checkpoint),
-        );
+        )
+        .route("/zone-clock/resume", post(crate::zone_clock_resume::resume));
     // A probe that answers the door of its request, so a test of the real router can see it.
     #[cfg(test)]
     let router = router.route("/door", get(tests::the_door));
@@ -211,6 +212,7 @@ pub const PATHS: &[&str] = &[
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
     "/api/zones/{id}/checkpoint",
+    "/api/zone-clock/resume",
 ];
 
 /// Whether the server is answering, and what it is answering with.
@@ -7720,6 +7722,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::export,
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
+        crate::zone_clock_resume::resume,
         crate::zone_checkpoint::checkpoint,
     ),
     components(schemas(
@@ -7810,6 +7813,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zones::ZoneRow,
         crate::zone_changes::NewZone,
         crate::zone_freeze::Frozen,
+        crate::zone_clock_resume::ZoneClockResumed,
         crate::zone_freeze::Thawed,
         crate::zone_freeze::ThawAsked,
         crate::zone_checkpoint::Checkpointed,

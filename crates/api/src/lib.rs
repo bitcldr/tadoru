@@ -45,6 +45,7 @@ pub mod telemetry;
 pub mod tls;
 pub mod zone_changes;
 pub mod zone_checkpoint;
+pub mod zone_clock_resume;
 pub mod zone_freeze;
 pub mod zone_import;
 pub mod zone_records;
@@ -141,6 +142,9 @@ pub struct ApiState {
     /// the object adds no file read to a route that needs no credential. `None` where the state is
     /// built by hand.
     pub clock: Option<Arc<tadoru_core::ClockGate>>,
+    /// The zone clock of this run, which the resume route reaches (ADR-334 point 7). `None` where
+    /// the state is built by hand, and the route then answers `clock-off`.
+    pub zone_clock: Option<Arc<config::zone_clock::SharedClock>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
     pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<tadoru_core::NegativeAnchor>>>,
@@ -950,6 +954,7 @@ pub(crate) mod testing {
             search: None,
             signatures: None,
             clock: None,
+            zone_clock: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
@@ -1223,6 +1228,7 @@ pub(crate) mod testing {
             search: None,
             signatures: None,
             clock: None,
+            zone_clock: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
