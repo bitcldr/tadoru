@@ -10,9 +10,11 @@ import { ROOT } from "../../helpers.ts"
 
 const source = (path: string) => readFileSync(`${ROOT}/${path}`, "utf8")
 
-test("DnssecTip opens from a button on a tap, a key and a pointer that rests", () => {
+// Decision 536: a popup of help opens on a tap, a click or a key, never on a resting pointer.
+test("DnssecTip opens from a button on a tap, a click or a key, and not on a pointer that rests", () => {
   const tip = source("features/cache/dnssec-tip.tsx")
-  assert.match(tip, /<PopoverTrigger\s+openOnHover/)
+  assert.match(tip, /<PopoverTrigger\s+render=/)
+  assert.doesNotMatch(tip, /openOnHover|delay=/)
   assert.match(tip, /render=\{\s*<button\s+type="button"/)
   assert.match(tip, /\{t\("cache\.dnssec"\)\}\s*<\/PopoverTrigger>/)
 })

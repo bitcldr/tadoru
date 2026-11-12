@@ -220,7 +220,8 @@ The list is the main way to move through the cache, so it now has a tab of its o
   of the query log: a popup of help text with the line `cache.dnssecTip` as its title, then one
   line for each state, its word and what it means, in the order of `VALIDATION_STATES` of
   `features/cache/view.ts`. The maintainer asked for a line for each state on 2026-11-07, in place
-  of one paragraph in `CodeTip`.
+  of one paragraph in `CodeTip`. A tap, a click, Enter or Space opens it, and a resting pointer
+  opens nothing, as for every popup of help (decision 536).
 - A name under a validating forwarder shows a line with the suffix of that forwarder, above the
   entries. If the cache holds nothing for the name, the line still shows, because it says where
   the answers go, not what the cache holds. An entry in another part of the cache than the name
@@ -402,6 +403,8 @@ in the form of the language, such as "4,120".
       with the field, the breadcrumb of the names above, and the name with its flushes. The root
       keeps "Flush this name" and hides "Flush with below" (decision 504), and the field keeps
       the name (decision 505). The maintainer chose these on 2026-11-11.
+- [x] Open the tip of the word DNSSEC on a tap, a click or a key alone, and no longer on a
+      resting pointer, as for every popup of help (the maintainer, decision 536).
 
 ## Testing
 
