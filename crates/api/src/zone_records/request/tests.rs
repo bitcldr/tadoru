@@ -248,7 +248,10 @@ fn a_request_reads_into_its_submission() {
             "set_ttl": [{"owner": "api.example.test.", "type": "a", "ttl": 600}]}"#,
     )
     .unwrap();
-    let lists = submission.change().edit().lists();
+    let config::command::record_change::RecordWork::Lines(edit) = submission.change().work() else {
+        panic!("a change of lines")
+    };
+    let lists = edit.lists();
     assert_eq!(submission.change().zone().as_str(), "example-test");
     assert_eq!(
         lists
@@ -595,7 +598,10 @@ fn replace_and_notes_read_into_their_lists() {
                       {"record": "api.example.test. A 192.0.2.11", "expires_at": null}]}"#,
     )
     .unwrap();
-    let lists = submission.change().edit().lists();
+    let config::command::record_change::RecordWork::Lines(edit) = submission.change().work() else {
+        panic!("a change of lines")
+    };
+    let lists = edit.lists();
     assert_eq!(lists.replace.len(), 1);
     assert_eq!(lists.replace[0].rtype, RecordType::A);
     assert_eq!(lists.replace[0].owner.to_string(), "WWW.example.test.");
