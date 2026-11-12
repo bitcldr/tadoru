@@ -73,8 +73,10 @@ Dependency rules that prevent cycles (from external review):
   `api` depends on neither `resolver` nor `pipeline`. `resolver` holds the DNS client
   (`resolver::dns_client`), which asks one server one question over each transport. `core` holds the
   form of a target, `tadoru_core::ClientTarget`. It also holds its rule,
-  `tadoru_core::destination::client_allowed`, which `resolver` and the binary run. `api` reads
-  `ClientTarget` alone (`11-console-parity/03-dns-client.md`, ADR-338).
+  `tadoru_core::destination::client_allowed`, which `resolver` and the binary run. It holds the
+  question and the bounds of a query too, `tadoru_core::ClientQuestion`, `PayloadSize` and
+  `AttemptTime`, so the route and `tadoru dig` check one set of rules. `api` reads `ClientTarget`
+  and these, and not the rule (`11-console-parity/03-dns-client.md`, ADR-338).
 - `api` holds the ring of the recent lines of the log, `api::logs::Ring`, which the binary writes
   and `GET /api/logs` reads. The formats of a line and the threads of the sinks stay in the binary.
   The binary depends on `api` already, so no edge is new (ADR-339,

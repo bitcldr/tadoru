@@ -90,11 +90,12 @@ No RFC defines a DNS client of a management API.
 ## Design
 
 Crates: `core` for the form of a target, which `config` and this feature share. `core` also holds
-the rule of the target, which `resolver` and the binary run (`tadoru_core::destination`). `api`
-reads `ClientTarget` alone (review A338-007). `resolver` for the query, over each transport. `zone`
-for the line of a record that a zone reads. `api` for the route, its checks, its admission and the
-shape of its answer. `tadoru` for the task that answers the route, the resolution of a host name,
-the log line, the metric and `tadoru dig`.
+the rule of the target, which `resolver` and the binary run (`tadoru_core::destination`), and the
+question and the bounds of a query (`tadoru_core::client_query`, task 5a). Of these, `api` reads
+`ClientTarget`, `ClientQuestion`, `PayloadSize` and `AttemptTime` alone (review A338-007).
+`resolver` for the query, over each transport. `zone` for the line of a record that a zone reads.
+`api` for the route, its checks, its admission and the shape of its answer. `tadoru` for the task
+that answers the route, the resolution of a host name, the log line, the metric and `tadoru dig`.
 
 `api` does not depend on `resolver` or on `pipeline` (`00-project/01-architecture.md`). So the
 route sends its query over a channel to a task of the binary. The cache routes and the search of
@@ -502,6 +503,24 @@ The outcomes of the query, beside those of its attempts:
 A failure of the target is a result of the query, not a failure of the route. So the route answers
 `200` with the reply for each outcome, and a problem only where the route did not ask.
 
+**Padding (decision 494).** A query with EDNS over DoT, DoH and DoQ carries the padding option of
+RFC 8467 section 4.1, to a block of 128 octets. A query without EDNS has no OPT record to hold it,
+and the DNS client adds no record that the person did not ask for, so the message stays as asked.
+Over DoQ, RFC 9250 section 5.4 asks for padding, so the attempt pads the QUIC packets that carry
+such a query. Where quinn cannot, task 9 refuses that query with a clear message. Over DoT and DoH,
+a query without EDNS goes unpadded, because the person asked for no OPT record (decision 501).
+
+**As built in task 5a.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the type and
+the class, with the seven refused types and the classes IN and CH. It also holds `PayloadSize`, 512
+to 4096, and `AttemptTime`, 100 ms to 5 s. So `api` and `tadoru dig` check one set of rules.
+`resolver::dns_client` holds `ClientQuery`, whose fields are these types and the bits of the
+request. `ClientServer` is the server pinned to one address of its target, with its transport, the
+name of its certificate and the path of DoH. `ClientEdns` is the OPT record, so DO cannot be asked
+without it. `ClientQuery::first` gives the query of the first attempt, over the transport of the
+server, and `ClientQuery::retry_over_tcp` the retry over TCP, only for a server over UDP whose query
+asks again. Each is a `Sent`, with its ID, its padding and its question. A query that was to be
+padded and that the writer could not pad is refused, and never sent without its padding.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -896,9 +915,21 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a property test against an oracle that reads each form by the text of its RFC (reviews
         CT-C-003 and CT-A-002)
       - control: every test of `Rebinding` passes unchanged
-- [ ] 5. `resolver`: the pure parts of `dns_client`. `ClientQuery`, `Gate`, the rules of a reply on
-      its octets, and the outcomes. No socket. Tests: each rule of a reply (QR, the opcode, the
-      count, the question with another case, each ID rule), and the case of the server kept.
+- [x] 5a. `core` and `resolver`: the question and the bounds of a query in
+      `tadoru_core::client_query` (`ClientQuestion`, `PayloadSize`, `AttemptTime`), and
+      `resolver::dns_client::ClientQuery`, with its server pinned to an address of its target, its
+      OPT record, its IDs and its padding (decision 494). No socket. Tests: each refused type and
+      class, each bound, each bit of the query, the ID of each transport, the padding at the edge of
+      128 octets, and the pinning of a server.
+- [ ] 5b. `resolver`: `Gate`, and the rules of a reply on its octets (`Sent::judge`), with a walk
+      of the whole message that leaves the data of a class other than IN unread (decisions 493 and
+      495). Tests: each rule of a reply (QR, the opcode, the count, the question with another case,
+      each ID rule), alone and together, the case of the server kept, a reply with no question on a
+      stream, a CH A in its two forms, the gate with a listener that closes, and property tests
+      against an oracle of the rules and against `Message::parse`.
+- [ ] 5c. `resolver`: the outcomes of an attempt and of a query (`AttemptOutcome`, `Attempt`,
+      `ClientReply`). Tests: the message of the last attempt that answered, the outcome of the
+      query, the words of the outcomes, and the texts of a timeout and a refusal.
 - [ ] 6. `resolver`: the attempt over UDP, on a connected socket. It owns its socket from the
       `SocketBudget`, follows the outbound rules, reads into 4097 octets, holds the deadline, and
       checks the gate. Tests against a fake server on loopback:
@@ -924,7 +955,9 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a handshake that stalls past a short deadline: the attempt and its driver end
 - [ ] 9. `resolver`: the attempt over DoQ, from the parts of `Doq`: an owned endpoint, the ALPN
       `doq`, an ID of 0, the length field, and the close of the endpoint with no wait past the
-      deadline. The socket keeps its place in the budget until it closes. Tests:
+      deadline. The socket keeps its place in the budget until it closes. A query without EDNS has
+      its QUIC packets padded (RFC 9250 section 5.4), or the attempt refuses it with a clear message
+      where quinn cannot pad them (decision 494). Tests:
       - an answer over DoQ
       - a server that sends a nonzero ID, and a length field that does not match the stream:
         `malformed`

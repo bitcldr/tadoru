@@ -11,6 +11,7 @@ pub mod blocked;
 pub mod cached;
 pub mod certificate;
 pub mod client;
+pub mod client_query;
 pub mod client_target;
 pub mod clock;
 pub mod command;
@@ -48,6 +49,7 @@ pub use client::{
     ClientId, ClientName, Clients, GroupId, GroupName, NameProblem, NotAdded, Selectors,
     WrittenTwice,
 };
+pub use client_query::{AttemptTime, ClientQuestion, PayloadSize, QuestionRefusal};
 pub use client_target::{
     ClientTarget, ClientTargetError, ClientTransport, NamedTarget, PlainTarget, PlainTransport,
 };
