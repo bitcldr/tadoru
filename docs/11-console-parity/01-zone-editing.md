@@ -1439,7 +1439,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - [x] 14b. `api`: the two lists in the body, each item read apart and refused at its index,
             their outcomes in the answer and their schemas, the 1,000 items across seven lists,
             and the three manual pages.
-- [ ] 15. `api`: `comment` and `expires_at` on each `RecordLine`. `manual/api.md` and
+- [x] 15. `api`: `comment` and `expires_at` on each `RecordLine`. `manual/api.md` and
       `manual/zones.md` (the comment, the expiry time and "Replace the records"). Tests: a page with
       both fields, a record with neither, and `expires_at` absent in a zone without the key.
 - [x] 16. `config`: the zone clock, 1 of 3: the clock on the boot-time clock, the step, the quiet

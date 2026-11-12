@@ -1031,6 +1031,13 @@ So `add` and `replace` of one set make the set hold exactly the records of the a
   which must agree, else the lifetime that the zone served it with, else the default of a new set.
   So an add with a lifetime gives the replaced set that lifetime.
 - The records of the set that the zone holds turned off stay off. Only `remove` deletes one.
+- A record whose data changes is another record, and it starts with no notes. To keep the comment
+  and the expiry time of the record that it replaces, read `comment` and `expires_at` from `GET
+  /api/zones/{id}/records`, and send them in `notes` for the new record in the same request.
+  A file can hold a comment that a note does not take: one past 1,024 octets, one with a control
+  character such as a tab, or one with a later word that starts with `;refreshed=` or `;expires=`.
+  Such a comment is `comment-form`, so shorten or edit it before you send it. An expiry time at or
+  before the time of the change is `expiry-time`, so leave the time out.
 - A replace of the SOA is `soa`, of an ANAME `aname`, and of a type that a signer makes
   `signer-type`. A set in two items is `named-twice`.
 
@@ -1159,7 +1166,8 @@ www  IN A  192.168.1.80 ;refreshed=2026-10-21T12:00:00Z test page
 
 The comments are `the NAS in the hall`, `test page` and `before the move`. The server removes the
 blanks at both ends, and a comment of blanks alone is no comment. A record turned off takes the
-comment of its `;off` line in the same way. A comment of any length loads.
+comment of its `;off` line in the same way. A comment of any length loads. `GET
+/api/zones/{id}/records` gives the comment of each record that has one in `comment`.
 
 Only that one comment belongs to a record. A comment on a line of its own belongs to no record, and
 neither does a comment inside the parentheses of a record that runs over several lines. For such a
@@ -1272,7 +1280,10 @@ The server keeps each expiry time through the journal and the checkpoint. `tador
 writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the
 line of its record, in place. An expiry time is no data of the record: it goes into no answer and
 no zone transfer, and it moves no serial. `GET /api/zones/{id}` gives `record_expiry`, so the
-console knows whether to offer the field. This build reads and keeps the times, and removes no
+console knows whether to offer the field. `GET /api/zones/{id}/records` gives the expiry time of
+each record that has one in `expires_at`, in seconds since 1970, only in a zone with
+`record_expiry`. The comment and the expiry time come from the files and the journal, so a change
+of either moves the version of the records and their entity tag. This build reads and keeps the times, and removes no
 record at its time yet: a later release brings the removal.
 
 ## The time a record last changed

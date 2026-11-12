@@ -1979,7 +1979,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag. Carries `etag`. |
+| 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, or a page after the first names no version. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
@@ -2006,6 +2006,8 @@ curl -s --unix-socket $S -H "$A" \
       "record": "www.example.net. 300 IN A 192.0.2.9"
     },
     {
+      "comment": "the laptop of the office",
+      "expires_at": 1796083200,
       "modified_at": 1793534400,
       "off": false,
       "record": "pc.example.net. 3600 IN A 192.0.2.30",
@@ -5400,6 +5402,8 @@ One record of a zone, as a line of the master file.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `comment` | string | no | The comment of the record, served or turned off, as the zone keeps it. Absent where it has none. It comes from the files and the journal of the zone, so it is inside the version and the entity tag, unlike `modified_at`. |
+| `expires_at` | integer | no | The expiry time of the record, in seconds since 1970, after which the server removes it. Absent where it has none, and in a zone without `record_expiry`. Inside the version and the entity tag, as `comment` is. |
 | `modified_at` | integer | no | When the record last changed on this server, in seconds since 1970: added, given another lifetime, turned off or turned on. A note for a person, outside the version and the entity tag. Absent where the time is not known, such as for a record from before this build, after a restore, or where the server could not keep the time exact. Each machine keeps its own. |
 | `off` | boolean | yes | Whether an `;off` line turns the record off, so the zone keeps it and serves nothing of it. |
 | `record` | string | yes | The record: owner, lifetime, class, type and data, with every name absolute. The data is in the text form where the reader of a zone file takes it, and in the generic form of RFC 3597 otherwise, so the line reads back into the same record. |
