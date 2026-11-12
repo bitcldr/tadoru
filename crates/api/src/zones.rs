@@ -797,6 +797,18 @@ pub struct RecordLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, example = 1_793_534_400)]
     pub refreshed_at: Option<u64>,
+    /// The comment of the record, served or turned off, as the zone keeps it. Absent where it has
+    /// none. It comes from the files and the journal of the zone, so it is inside the version and
+    /// the entity tag, unlike `modified_at`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = "the web server")]
+    pub comment: Option<String>,
+    /// The expiry time of the record, in seconds since 1970, after which the server removes it.
+    /// Absent where it has none, and in a zone without `record_expiry`. Inside the version and the
+    /// entity tag, as `comment` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, example = 1_796_083_200)]
+    pub expires_at: Option<u64>,
 }
 
 /// The records of a zone at its head, in pages.
@@ -814,9 +826,9 @@ pub struct RecordLine {
         (
             status = 200,
             body = RecordsPage,
-            description = "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
+            description = "One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version",
             headers(("etag" = String, description = "The version of the records of this zone, opaque. Only a change of this zone moves it, and one version names one set of records. The cursor of the pages takes it, and a change of the records through the API will take it as `If-Match`. It names the records, not the times of their changes")),
-            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800}], "next": 2}),
+            example = json!({"zone": "example-net", "version": "5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d", "records": [{"record": "example.net. 3600 IN NS ns.example.net.", "off": false}, {"record": "www.example.net. 300 IN A 192.0.2.9", "off": true, "modified_at": 1793534400}, {"record": "pc.example.net. 3600 IN A 192.0.2.30", "off": false, "modified_at": 1793534400, "refreshed_at": 1793620800, "comment": "the laptop of the office", "expires_at": 1796083200}], "next": 2}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, or a page after the first names no version"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before"),
@@ -885,8 +897,9 @@ pub async fn records(
     }
     let lines = lines_of(zone);
     let next = (from.saturating_add(limit) < lines.len()).then(|| from + limit);
-    // The times come from the view of the version, so a page never takes a time from other
-    // records. They are outside the version and the entity tag (ADR-307 Decision 12).
+    // The times of the changes come from the view of the version, so a page never takes a time
+    // from other records. They are outside the version and the entity tag (ADR-307 Decision 12),
+    // unlike the notes and the refresh marks, which the zone of the version holds.
     let times = view.times_of(&id);
     let records: Vec<RecordLine> = lines
         .into_iter()
@@ -1037,7 +1050,9 @@ enum LineOf<'z> {
 
 impl Line<'_> {
     /// The line with the time of its record in `times`, where `times` holds a row of the record
-    /// with its lifetime and its off flag (ADR-307 Decision 10).
+    /// with its lifetime and its off flag (ADR-307 Decision 10), and the notes of its record in
+    /// the zone: its comment, and its expiry time where the zone has `record_expiry`. A page reads
+    /// the notes of its own lines alone.
     fn timed(
         self,
         zone: &zone::Zone,
@@ -1059,9 +1074,23 @@ impl Line<'_> {
                 false,
             ),
         });
+        let (comment, expires_at) = match self.of {
+            LineOf::Record(record) => (
+                zone.comment_of(record)
+                    .map(|comment| comment.as_str().to_owned()),
+                zone.record_expiry()
+                    .then(|| zone.expiry_of(record))
+                    .flatten()
+                    .map(zone::Expiry::get),
+            ),
+            // An ANAME is no record of the notes, which name a record by its identity.
+            LineOf::Aname(..) => (None, None),
+        };
         RecordLine {
             modified_at,
             refreshed_at,
+            comment,
+            expires_at,
             ..self.line
         }
     }
@@ -1078,6 +1107,8 @@ fn lines_of(zone: &zone::Zone) -> Vec<Line<'_>> {
             off,
             modified_at: None,
             refreshed_at: None,
+            comment: None,
+            expires_at: None,
         };
         (
             owner.to_string().to_ascii_lowercase(),
@@ -2790,5 +2821,54 @@ pub(crate) mod tests {
         assert_eq!(required, ["set", "in_force"], "{row}");
         assert!(crate::reference::nullable(&row["properties"]["set"]));
         assert!(!crate::reference::nullable(&row["properties"]["in_force"]));
+    }
+
+    /// A zone without `record_expiry` can hold an expiry time all the same: the replay of a
+    /// journal frame keeps the time of its note whatever the key (RE-A-007). The page then gives
+    /// the comment of the record and no `expires_at` (review RR15-A-003). Break: the expiry time
+    /// read with no check of the key.
+    #[test]
+    fn a_time_of_the_journal_in_a_zone_without_the_key_is_no_expires_at() {
+        let zone = zone::Zone::read(
+            zone::ZoneId::new("example-test").unwrap(),
+            dns_proto::Name::from_text("example.test.").unwrap(),
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\n",
+        )
+        .unwrap();
+        assert!(!zone.record_expiry());
+        let www = dns_proto::Record::new(
+            dns_proto::Name::from_text("www.example.test.").unwrap(),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(60).unwrap(),
+            dns_proto::RData::A([192, 0, 2, 80].into()),
+        );
+        let notes = zone::Notes::new(
+            zone::RecordComment::new("the web"),
+            zone::Expiry::new(1_900_000_000),
+        );
+        let change = zone::Change::default()
+            .with_notes(vec![zone::journal::Noted {
+                record: www.clone(),
+                notes,
+            }])
+            .unwrap();
+        let frame = zone::journal::Transaction::change(1, (1, 1), 220, [1; 16], &change).unwrap();
+        let replayed = zone.replay(&frame).unwrap();
+        assert_eq!(
+            replayed.expiry_of(&www).map(zone::Expiry::get),
+            Some(1_900_000_000),
+            "the zone holds the time of the journal"
+        );
+        let lines: Vec<super::RecordLine> = super::lines_of(&replayed)
+            .into_iter()
+            .map(|line| line.timed(&replayed, None))
+            .collect();
+        let line = lines
+            .iter()
+            .find(|line| line.record.starts_with("www.example.test."))
+            .unwrap();
+        assert_eq!(line.comment.as_deref(), Some("the web"));
+        assert_eq!(line.expires_at, None);
     }
 }
