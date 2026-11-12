@@ -183,7 +183,9 @@ it, so you can make several changes and save them together.
 - "Add a list": opens a panel for a new list at the right side of the page, beside the table. On a
   phone, it rises from the bottom. Give the list a name, and say where the list is: a web address
   that starts with `https://`, or a file in the configuration folder of the server. The file must
-  be there already. Click "Done", and the list goes to the end of the table.
+  be there already. Click "Done", and the list goes to the end of the table. The third place, "A
+  file from this computer", sends a file of your computer to the server and saves it at once, as
+  "Upload a list from this computer" below says.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
   - "Edit" opens the same panel. The name of a list that the server already has does not change. To
     rename a list, add a new list, change the groups that name the old one on the Devices page, and
@@ -254,6 +256,56 @@ If you click "Use this list" with no list picked, the panel says "Pick a list.".
 that the panel shows can be picked, "Use this list" is off. If no list holds your words, it says "No known list matches. Try another word.". If the server knows no list, it
 says "This server knows no lists. Add a list by its address.". If the panel cannot read the known
 lists, it says "The known lists did not load.", with the words of the server and "Try again".
+
+### Upload a list from this computer
+
+"A file from this computer" puts a list file of your computer on the server. The server keeps the
+file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its configuration folder. The
+upload saves at once as a new revision, which History lists. It does not wait for "Save changes".
+An older server cannot take an upload, so the panel then offers two places only.
+
+1. Click "Add a list", and pick "A file from this computer" under "Where the list is".
+2. Type a "Name": lower case letters, digits and hyphens, 40 at most. The name of a list that the
+   server or your changes hold already is refused: "Another list has this name.". So an upload
+   never replaces a list.
+3. Under "File", click "Choose a file". The panel shows the name and the size of the file. The
+   panel refuses a file larger than 16 MiB, a file that is not text in UTF-8, and an empty file.
+4. Pick "What the list does", then click "Review and save". The panel checks the name and the
+   file, and then shows the review: "Add ours", with the list, what it does, the file and its size,
+   and where the server keeps it.
+5. Click "Upload and save". While the file goes to the server, the button says "Saving", and the
+   panel stays open. When the server takes the file, the panel closes, and a message says "ours is
+   saved as revision 12. The server reads it in a moment.", with "Show in History".
+
+The other settings of the list, such as its checks, take their defaults. Change them after the
+upload with "Edit" of its row and "Save changes".
+
+The upload waits while the page holds changes that you did not save, while "Refresh all" runs, and
+while a save runs. After a save, it also waits until the page reads `blocking.toml` again. The panel
+then says why at the top, such as "An upload saves at once. Save or discard the changes of the list
+first.". "Review and save" in the form and "Upload and save" in the review are off until then.
+
+"Back" in the review, Escape, a click outside, the close button and a swipe go back to the form, with
+your name and your file. If the server refuses the upload, the review shows its words in red:
+
+- Under the line of the change, for a refusal of the name or of the file. "Back" then shows it
+  under that field. For example, "The list ours reads a web address or another file, so it takes no
+  upload. Pick another name.", or "Another list reads the file of this name. Pick another name.".
+  For a list that the server cannot use, the words of the server follow, with the counts of the
+  lines, as in "Details" of a row.
+- Above the change, for any other refusal. If the server reads another large file, it says "The
+  server takes one large file at a time. Try again in a moment.".
+
+If another change of `blocking.toml` came first, the page reads the file again, and the review says
+"Another change of blocking.toml came first. Upload again to send the file over it.". If that change
+added a list of the same name, the review says "Another list has this name.", and "Upload and save"
+is off. Click "Back" and type another name.
+
+If the server gives no answer, or answers with a fault of its own, the review says "The server did
+not say whether the upload landed. Read the list again before you upload again.", with "Read
+again". Click "Upload and save" again for the same file: the same upload cannot apply twice. It
+goes against the revision that the first try read, so if another change came first, the review
+says so, and the upload never replaces a list that the other change added.
 
 ### Save the changes
 

@@ -154,16 +154,20 @@ function fileError(file: FileText): Phrase | null {
 // decision 366): a change in the draft first, then "Refresh all", then a
 // save. The line of the draft of the form of a new list says that an upload
 // saves at once. A row, for "Upload a new version" and "Delete", gives the
-// short line.
+// short line. Last, a write needs the tag of a read of blocking.toml for
+// If-Match: after a save, the page reads the file again, and the write waits
+// for that read (`read` is false until it comes).
 export function writeWaits(
   draft: boolean,
   running: boolean,
   saving: boolean,
   from: "add" | "row" = "add",
+  read = true,
 ): Phrase | null {
   if (draft) return phrase(from === "add" ? "blocklists.dialog.uploadWaits" : "blocklists.changesFirst")
   if (running) return phrase("blocklists.waitsRefresh")
   if (saving) return phrase("blocklists.waitsSave")
+  if (!read) return phrase("blocklists.waitsRead")
   return null
 }
 

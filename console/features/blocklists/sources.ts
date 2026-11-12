@@ -48,10 +48,17 @@ export const SOURCE_MEMBERS: readonly SourceMember[] = [
 // Where the list is: a web address or a file in the configuration folder.
 export type Where = "url" | "path"
 
+// A place of "Where the list is": a place of a source, or "A file from this
+// computer", which uploads the file (features/blocklists/upload-form.tsx).
+export type Place = Where | "upload"
+
 // The places that "Where the list is" offers. The form of a known list
-// offers only a web address, so "Done" is its one write (ADR-070.3).
-export function placesOf(fromCatalog: boolean): readonly Where[] {
-  return fromCatalog ? ["url"] : ["url", "path"]
+// offers only a web address, so "Done" is its one write (ADR-070.3). `upload`
+// says that the form of a new list offers "A file from this computer": the
+// user can write, and the server has the route (offersUpload of upload.ts).
+export function placesOf(fromCatalog: boolean, upload = false): readonly Place[] {
+  if (fromCatalog) return ["url"]
+  return upload ? ["url", "path", "upload"] : ["url", "path"]
 }
 
 // What the list does: it blocks its names, or it allows them.

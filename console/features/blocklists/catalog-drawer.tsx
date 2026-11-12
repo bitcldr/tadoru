@@ -93,6 +93,7 @@ export function CatalogDrawer({ open, draft, taken, onClose, onAdd }: CatalogDra
     >
       {form ? (
         <SourceForm
+          open={open}
           entry={undefined}
           added={false}
           base={undefined}
