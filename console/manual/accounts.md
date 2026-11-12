@@ -20,7 +20,8 @@ The three roles are:
 
 - "Administrator": can do everything, and can change the accounts.
 - "Operator": can change the settings, but not the accounts.
-- "Viewer": can read the pages, but cannot change anything.
+- "Viewer": can read the pages, but cannot change anything. A viewer cannot open the Server log,
+  because its lines can name accounts.
 
 ## The header
 

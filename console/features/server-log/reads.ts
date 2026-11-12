@@ -9,7 +9,8 @@ import { keys } from "../../lib/api/keys.ts"
 import { readLogs } from "../../lib/api/logs.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import { busyRetryMs } from "../../lib/busy-retry.ts"
-import type { ServerLogFilters } from "../../lib/polling/server-log-filters.ts"
+import type { Translate } from "../../lib/feedback/problem-message.ts"
+import type { ServerLogFilters, ServerLogLevel } from "../../lib/polling/server-log-filters.ts"
 import { applyCount, firstPage, type LogPage, logRead, type Place, pollPlan } from "./lines.ts"
 
 // The problem type of a 429 of a third read of the log. The guard of the credentials answers 429
@@ -19,6 +20,31 @@ const LOGS_BUSY = "/problems/logs-busy"
 // Whether two other reads of the log run on the server.
 export function isLogsBusy(problem: Problem): boolean {
   return problem.status === 429 && problem.type === LOGS_BUSY
+}
+
+// The problem type of a server that keeps no ring, or of a connection that cannot watch the
+// delivery of a page.
+const LOGS_UNAVAILABLE = "/problems/logs-unavailable"
+
+// Whether the server cannot give its recent lines now. The page shows its own words for it.
+export function isLogsUnavailable(problem: Problem): boolean {
+  return problem.status === 503 && problem.type === LOGS_UNAVAILABLE
+}
+
+// The words of the page for a refusal that it knows: two other reads of the log, and a server
+// that keeps no ring. The words of the server stay as the detail of the second, and its title
+// where it gives no detail. Any other problem shows as it comes.
+export function shownProblem(problem: Problem, t: Translate): Problem {
+  if (isLogsBusy(problem)) return { ...problem, title: t("serverLog.busy"), detail: undefined }
+  if (isLogsUnavailable(problem))
+    return { ...problem, title: t("serverLog.unavailable"), detail: problem.detail ?? problem.title }
+  return problem
+}
+
+// The keys of the newest page with no line of the level. A quieter level can show more lines,
+// except under Trace, the quietest.
+export function emptyText(level: ServerLogLevel): { title: string; description: string | null } {
+  return { title: "serverLog.empty", description: level === "trace" ? null : "serverLog.emptyQuieter" }
 }
 
 // The key of a page. `before` is null for the newest page. The key of the filters alone is a

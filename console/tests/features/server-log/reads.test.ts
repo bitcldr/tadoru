@@ -6,13 +6,16 @@ import { QueryObserver } from "@tanstack/query-core"
 
 import type { LogPage } from "../../../features/server-log/lines.ts"
 import {
+  emptyText,
   isLogsBusy,
+  isLogsUnavailable,
   leaveNewest,
   pageKey,
   pageQuery,
   pollServerLog,
   readNewest,
   restartServerLog,
+  shownProblem,
 } from "../../../features/server-log/reads.ts"
 import type { LogLine } from "../../../lib/api/logs.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
@@ -135,6 +138,12 @@ test("isLogsBusy is true for the 429 of a third read of the log only", () => {
   assert.equal(isLogsBusy({ type: "/problems/logs-unavailable", title: "", status: 503 }), false)
 })
 
+test("isLogsUnavailable is true for the 503 of a server with no ring only", () => {
+  assert.equal(isLogsUnavailable({ type: "/problems/logs-unavailable", title: "", status: 503 }), true)
+  assert.equal(isLogsUnavailable({ type: "/problems/accounts-busy", title: "", status: 503 }), false)
+  assert.equal(isLogsUnavailable({ type: "/problems/logs-busy", title: "", status: 429 }), false)
+})
+
 test("a count away from the top counts the new lines, and the lines of the page do not move", async () => {
   const { urls, send } = server(page({ newer: "e-2" }, line(2), line(1)), page({ newer: "e-4" }, line(3), line(4)))
   const { client, stop, data } = watch(send)
@@ -225,4 +234,41 @@ test("leaving the newest page stops its read, and the page keeps the older of th
   assert.equal(data()?.older, "e-1")
   assert.deepEqual(data()?.lines, [line(2)])
   stop()
+})
+
+// The words of the page in place of the words of the server, by a fake t that names its key.
+const t = (key: string) => `<${key}>`
+
+test("the page gives its own words to logs-busy and to logs-unavailable, and no other problem", () => {
+  const busy = {
+    type: "/problems/logs-busy",
+    title: "Two reads of the log run already",
+    status: 429,
+    detail: "two reads",
+  }
+  assert.deepEqual(shownProblem(busy, t), { ...busy, title: "<serverLog.busy>", detail: undefined })
+  const gone = {
+    type: "/problems/logs-unavailable",
+    title: "No ring",
+    status: 503,
+    detail: "this server keeps no ring",
+  }
+  assert.deepEqual(shownProblem(gone, t), {
+    ...gone,
+    title: "<serverLog.unavailable>",
+    detail: "this server keeps no ring",
+  })
+  const bare = { type: "/problems/logs-unavailable", title: "No ring", status: 503 }
+  assert.deepEqual(shownProblem(bare, t), { ...bare, title: "<serverLog.unavailable>", detail: "No ring" })
+  const guard = { type: "/problems/too-many-in-flight", title: "Too many attempts at once", status: 429 }
+  assert.equal(shownProblem(guard, t), guard)
+  const accounts = { type: "/problems/accounts-busy", title: "The accounts did not answer", status: 503 }
+  assert.equal(shownProblem(accounts, t), accounts)
+})
+
+test("an empty newest page offers a quieter level, except under Trace", () => {
+  for (const level of ["error", "warn", "info", "debug"] as const) {
+    assert.deepEqual(emptyText(level), { title: "serverLog.empty", description: "serverLog.emptyQuieter" }, level)
+  }
+  assert.deepEqual(emptyText("trace"), { title: "serverLog.empty", description: null })
 })
