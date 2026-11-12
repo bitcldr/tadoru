@@ -695,8 +695,8 @@ actions for www A". The menu has these items:
   name and type. Each of their rows shows it. It also shows under "New TTLs" with the labels
   "Name", "TTL" and "Type", such as "Name www TTL 300 Type A", and its own "Undo".
   Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
-  one. A record that is off has no "Edit". Turn it on first. A change of the data drops the comment
-  and the expiry time of the record in the zone file, because the console does not carry them yet.
+  one. A record that is off has no "Edit". Turn it on first. A record with new data keeps its comment
+  and its expiry time, because the panel sends them with the new data.
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
 - "Remove" deletes the record.

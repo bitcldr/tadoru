@@ -5,27 +5,36 @@
 // docs/06-serve/01-zones.md, under "Change the records" (ADR-038), and the
 // replace of a set in docs/06-serve/05-replace-and-notes.md (ADR-074).
 import type { Problem } from "../../lib/api/problem.ts"
-import type { RecordChange, RecordLine, ReplaceItem, SetTtl } from "../../lib/api/zones.ts"
+import type { NoteItem, RecordChange, RecordLine, ReplaceItem, SetTtl } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, type Random } from "../../lib/drafts/key.ts"
+import { type NoteFields, noteChange, notesOfLine } from "./notes.ts"
 import { sameValue } from "../../lib/drafts/values.ts"
 import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
 import { ipv6 } from "./value-checks.ts"
 import { type RecordParts, relativeOwner } from "../../lib/record-line.ts"
 
+// The comment and the expiry time that a change gives one record. A field
+// that stays is absent, a cleared one is null, and a new one is its value. On
+// an add and an edit of data, the notes hold each value of the new line,
+// because a new line has none (ADR-074 points 3 and 4).
+export type NoteChange = { comment?: string | null; expires_at?: number | null }
+
 // One thing that the user did to one record. `line` of a row is the record
 // as the server gave it, with every name absolute, so the server finds the
 // record. An edit keeps the old line and the line with the new data. The TTL
 // of a set is not a change of one record, so it is an entry of its own in
-// `ttls` (ADR-038).
+// `ttls` (ADR-038). The comment and the expiry time ride on the change that
+// names their record, and `notes` is a change of them alone (ADR-074).
 export type RecordEdit =
-  | { kind: "add"; line: string }
+  | { kind: "add"; line: string; notes?: NoteChange }
   | { kind: "remove"; line: string }
-  | { kind: "turnOff"; line: string }
-  | { kind: "turnOn"; line: string }
-  | { kind: "edit"; old: string; line: string }
+  | { kind: "turnOff"; line: string; notes?: NoteChange }
+  | { kind: "turnOn"; line: string; notes?: NoteChange }
+  | { kind: "edit"; old: string; line: string; notes?: NoteChange }
+  | { kind: "notes"; line: string; notes: NoteChange }
 
 export type RecordsDraft = {
   edits: readonly RecordEdit[]
@@ -153,13 +162,28 @@ export function editId(edit: RecordEdit): string {
 // The draft with this edit. A second edit of a row takes the place of the
 // first, and the same new record comes once.
 // A second edit takes the place of the first in the list, so the order of the
-// body stays, and the same edit again gives the same draft.
+// body stays, and the same edit again gives the same draft. A turn off or a
+// turn on takes the comment and the expiry time of the change that it
+// replaces, and a removal drops them, because the record leaves (ADR-074).
+// A turn off or on after an edit of data drops the edit with its notes: it
+// names the old record, which keeps the notes of the read.
 export function withEdit(draft: RecordsDraft, edit: RecordEdit): RecordsDraft {
   const id = editId(edit)
   const at = draft.edits.findIndex((other) => editId(other) === id)
   if (at === -1) return { ...draft, edits: [...draft.edits, edit] }
-  if (sameValue(draft.edits[at], edit)) return draft
-  return { ...draft, edits: draft.edits.map((other, index) => (index === at ? edit : other)) }
+  const old = draft.edits[at]
+  const kept =
+    (edit.kind === "turnOff" || edit.kind === "turnOn") && edit.notes === undefined && old !== undefined
+      ? notesOfEdit(old)
+      : undefined
+  const next = kept === undefined || old?.kind === "edit" ? edit : { ...edit, notes: kept }
+  if (sameValue(old, next)) return draft
+  return { ...draft, edits: draft.edits.map((other, index) => (index === at ? next : other)) }
+}
+
+// The comment and the expiry time that a change gives its record.
+export function notesOfEdit(edit: RecordEdit): NoteChange | undefined {
+  return edit.kind === "remove" ? undefined : edit.notes
 }
 
 // The id of the entry of the TTL of a set, for "Undo" and for a refusal.
@@ -190,16 +214,63 @@ export function withSetTtl(draft: RecordsDraft, line: string, ttl: string): Reco
 }
 
 // The draft after "Add to changes" in the Edit dialog of a row: the change
-// of its data, and the TTL of its set. Data that is the same as on the server
-// drops an edit of the data that the row had. A record that is off has no
-// edit, because a removal of its line and an add of a served line turn it on.
-export function withRowDialog(draft: RecordsDraft, row: RecordLine, data: string, ttl: string): RecordsDraft {
+// of its data, its comment and expiry time, and the TTL of its set. Data that
+// is the same as on the server drops an edit of the data that the row had.
+// New data carries each note to the new line, because the new line has none.
+// A change of the notes alone is the edit `notes`, and notes equal to the
+// read drop it. `notes` is null where the dialog changes no note, as for a
+// row that leaves with a replace. A record that is off has no edit, because a
+// removal of its line and an add of a served line turn it on.
+export function withRowDialog(
+  draft: RecordsDraft,
+  row: RecordLine,
+  data: string,
+  ttl: string,
+  notes: NoteFields | null = null,
+  read: RecordsRead | null = null,
+): RecordsDraft {
   if (row.off) return draft
-  const edit = editOfRow(row.record, data)
   const id = `row ${row.record}`
   const had = draft.edits.find((other) => editId(other) === id)
-  const edited = edit !== null ? withEdit(draft, edit) : had?.kind === "edit" ? withoutEdit(draft, id) : draft
+  const edit = editOfRow(row.record, data)
+  // New data that another served record of the read has already: the add is
+  // in effect, and that record keeps its own notes, so nothing is carried
+  // onto it (review RN4-A-006).
+  const onto =
+    edit?.kind === "edit" &&
+    (read?.lines ?? []).some((line) => !line.off && line.record !== row.record && sameRecord(edit.line, line.record))
+  const next = onto && edit !== null ? edit : rowChange(row, had, edit, notes)
+  let edited = draft
+  if (next === null && had !== undefined) edited = withoutEdit(draft, id)
+  else if (next !== null && had === undefined) edited = withEdit(draft, next)
+  else if (next !== null && !sameValue(had, next)) {
+    // The new change takes the place of the old one, so the order of the
+    // body stays.
+    edited = { ...draft, edits: draft.edits.map((other) => (editId(other) === id ? next : other)) }
+  }
   return withSetTtl(edited, row.record, ttl)
+}
+
+// The change of a row after its Edit dialog, or null for none. `edit` is the
+// change of its data, or null where the data stays.
+function rowChange(
+  row: RecordLine,
+  had: RecordEdit | undefined,
+  edit: RecordEdit | null,
+  fields: NoteFields | null,
+): RecordEdit | null {
+  const read = notesOfLine(row)
+  if (edit?.kind === "edit") {
+    // The new line keeps each note of the old record, as the dialog shows it.
+    const carried = noteChange(read, fields ?? { comment: read.comment ?? "", expiry: { kind: "keep" } }, true)
+    return carried === undefined ? edit : { ...edit, notes: carried }
+  }
+  if (had?.kind === "remove") return had
+  const change = fields === null ? (had === undefined ? undefined : notesOfEdit(had)) : noteChange(read, fields, false)
+  if (had?.kind === "turnOff" || had?.kind === "turnOn") {
+    return change === undefined ? { kind: had.kind, line: had.line } : { kind: had.kind, line: had.line, notes: change }
+  }
+  return change === undefined ? null : { kind: "notes", line: row.record, notes: change }
 }
 
 // A read of the records of a zone: its lines, and whether it holds every line
@@ -209,7 +280,12 @@ export type RecordsRead = { lines: readonly RecordLine[]; complete: boolean }
 // A change that a read dropped, for the line of the review: an edit of a
 // record that another change turned off, or the new TTL of a set that no
 // record serves now.
-export type Dropped = { kind: "edit"; line: string } | { kind: "ttl"; set: SetTtl }
+export type Dropped =
+  | { kind: "edit"; line: string }
+  | { kind: "ttl"; set: SetTtl }
+  // A change of the notes of a record that is gone from the zone (`gone`), or
+  // that leaves with the replace of its set (`replaced`).
+  | { kind: "note"; line: string; why: "gone" | "replaced" }
 
 // The row as the latest read shows it. The Edit dialog opened on an older
 // read, and another change can have turned the record off since.
@@ -225,11 +301,20 @@ export function dropStale(draft: RecordsDraft, read: RecordsRead): { draft: Reco
   const off = new Set(read.lines.filter((line) => line.off).map((line) => line.record))
   const served = new Set(read.lines.filter((line) => !line.off).flatMap((line) => setOfLine(line.record) ?? []))
   for (const set of addedSets(draft)) served.add(set)
-  const staleEdit = (edit: RecordEdit) => edit.kind === "edit" && off.has(edit.old)
+  // A change of the notes alone of a record that a read of every line no
+  // longer holds: the server refuses it as `absent`. The notes of an add and
+  // of an edit go only with their change.
+  const held = new Set(read.lines.map((line) => line.record))
+  const goneNote = (edit: RecordEdit) => edit.kind === "notes" && read.complete && !held.has(edit.line)
+  const staleEdit = (edit: RecordEdit) => (edit.kind === "edit" && off.has(edit.old)) || goneNote(edit)
   const staleTtl = (entry: SetTtl) => read.complete && !served.has(setKey(entry.owner, entry.type))
   const dropped: Dropped[] = [
     ...draft.edits.flatMap((edit): Dropped[] =>
-      edit.kind === "edit" && staleEdit(edit) ? [{ kind: "edit", line: edit.old }] : [],
+      edit.kind === "edit" && staleEdit(edit)
+        ? [{ kind: "edit", line: edit.old }]
+        : goneNote(edit)
+          ? [{ kind: "note", line: edit.line, why: "gone" }]
+          : [],
     ),
     ...draft.ttls.filter(staleTtl).map((set): Dropped => ({ kind: "ttl", set })),
   ]
@@ -320,6 +405,29 @@ export function withoutEdit(draft: RecordsDraft, id: string): RecordsDraft {
   }
 }
 
+// The draft without the change of the notes alone of each served row that a
+// replace removes. A note is no line that keeps a record, so the record leaves
+// and the server refuses the note as `absent` (ADR-074 point 5). Each such
+// change is dropped, for the line of the review. A row that the read does not
+// hold counts as served.
+export function dropReplacedNotes(
+  draft: RecordsDraft,
+  read: RecordsRead | null,
+): { draft: RecordsDraft; dropped: Dropped[] } {
+  if (draft.replaces.length === 0) return { draft, dropped: [] }
+  const sets = new Set(draft.replaces.map((entry) => setKey(entry.owner, entry.type)))
+  const off = new Set((read?.lines ?? []).filter((line) => line.off).map((line) => line.record))
+  const leaves = (edit: RecordEdit) => {
+    const set = edit.kind === "notes" ? setOfLine(edit.line) : null
+    return set !== null && sets.has(set) && !off.has(edit.line) && !addNames(draft, edit.line)
+  }
+  const dropped = draft.edits
+    .filter(leaves)
+    .map((edit): Dropped => ({ kind: "note", line: edit.line, why: "replaced" }))
+  if (dropped.length === 0) return { draft, dropped }
+  return { draft: { ...draft, edits: draft.edits.filter((edit) => !leaves(edit)) }, dropped }
+}
+
 // The id of the replace of a set, for "Undo" and for a refusal.
 export function replaceId(set: string): string {
   return `replace ${set}`
@@ -354,6 +462,17 @@ export function replacedLines(draft: RecordsDraft, read: RecordsRead | null): Re
 // record of this line of the server, so a replace keeps it.
 export function addNames(draft: RecordsDraft, record: string): boolean {
   return draft.edits.some((edit) => (edit.kind === "add" || edit.kind === "edit") && namesRow(edit.line, record))
+}
+
+// True where two lines, each with or without its TTL, name one record: the
+// same owner without regard to case, the same type, and the same data.
+export function sameRecord(a: string, b: string): boolean {
+  const left = ADD_PARTS.exec(a)
+  const right = ADD_PARTS.exec(b)
+  if (left === null || right === null) return false
+  const [, owner = "", , type = "", data = ""] = left
+  const [, otherOwner = "", , otherType = "", otherData = ""] = right
+  return setKey(owner, type) === setKey(otherOwner, otherType) && sameData(type, data, otherData)
 }
 
 // True where a new line names the record of a line of the server: the same
@@ -698,6 +817,28 @@ export function changeBody(draft: RecordsDraft): { body: RecordChange; origins: 
       origins.push({ list: "replace", index, id: replaceId(setKey(entry.owner, entry.type)) }),
     )
   }
+  // One note for each change with a comment or an expiry time, last. It names
+  // the add line of an add, the new line of an edit, and the line of the row
+  // for the rest (ADR-074 point 3).
+  // Two changes can name one record, such as an add that keeps a served
+  // record and a change of the notes of its row. The server refuses two notes
+  // of one record as `named-twice`, so they go as one item, and the later
+  // change wins for each field that it sets (review RN4-A-005).
+  const notes: NoteItem[] = []
+  for (const edit of draft.edits) {
+    const change = notesOfEdit(edit)
+    if (change === undefined) continue
+    const at = notes.findIndex((item) => sameRecord(item.record, edit.line))
+    if (at !== -1) {
+      const first = notes[at]
+      if (first !== undefined) notes[at] = { ...first, ...change }
+      origins.push({ list: "notes", index: at, id: editId(edit) })
+      continue
+    }
+    origins.push({ list: "notes", index: notes.length, id: editId(edit) })
+    notes.push({ record: edit.line, ...change })
+  }
+  if (notes.length > 0) body.notes = notes
   return { body, origins }
 }
 

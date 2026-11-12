@@ -26,6 +26,7 @@ export type RecordChange = Gen.RecordChange
 export type RecordsChanged = Gen.RecordsChanged
 export type SetTtl = Gen.SetTtl
 export type ReplaceItem = Gen.ReplaceItem
+export type NoteItem = Gen.NoteItem
 export type Frozen = Gen.Frozen
 export type Thawed = Gen.Thawed
 export type ThawAsked = Gen.ThawAsked

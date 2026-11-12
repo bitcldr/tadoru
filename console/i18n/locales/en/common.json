@@ -2680,7 +2680,8 @@
       "leave": "These records leave:",
       "noneLeave": "The zone serves no other record of this name and type now.",
       "morePages": "Records of this name and type on pages that are not loaded can leave too.",
-      "noneLoaded": "No loaded record of this name and type leaves."
+      "noneLoaded": "No loaded record of this name and type leaves.",
+      "droppedNote": "This record leaves with the replace of its name and type, so the change of its comment and expiry time is dropped:"
     },
     "updatesOnServer": "Takes updates: replace its records on the server.",
     "replaceTitle": "Replace the records of {{name}}?",
@@ -2897,6 +2898,9 @@
       "dohpathDns": "Put the variable dns in the path, such as {?dns}.",
       "echEmpty": "An empty ech holds no configuration. The server takes it, but a client cannot use it.",
       "aliasParams": "A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning."
+    },
+    "notes": {
+      "dropped": "This record is gone from the zone, so the change of its comment and expiry time is dropped:"
     }
   },
   "settingsTableMembers": {
