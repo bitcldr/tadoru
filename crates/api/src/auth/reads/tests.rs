@@ -43,6 +43,7 @@ impl Holding {
 }
 
 /// Wait up to five seconds for `done`.
+#[cfg(debug_assertions)]
 async fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
@@ -926,8 +927,10 @@ async fn every_handler_proof_reads_through_the_bound() {
 }
 
 /// A body that the test hands over in parts, and ends when the sender goes.
+#[cfg(debug_assertions)]
 struct Fed(tokio::sync::mpsc::UnboundedReceiver<axum::body::Bytes>);
 
+#[cfg(debug_assertions)]
 impl hyper::body::Body for Fed {
     type Data = axum::body::Bytes;
     type Error = std::convert::Infallible;
@@ -943,6 +946,7 @@ impl hyper::body::Body for Fed {
 }
 
 /// A `PATCH /api/server` of the test's token whose body comes from the sender returned.
+#[cfg(debug_assertions)]
 fn fed_patch() -> (
     Request<Body>,
     tokio::sync::mpsc::UnboundedSender<axum::body::Bytes>,
