@@ -7,12 +7,20 @@ import { useTranslation } from "react-i18next"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
 import { Pager } from "@/components/tables/pager"
+import { Button } from "@/components/ui/button"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"
 import { usePolling } from "@/hooks/use-polling"
 import { Filters } from "@/features/server-log/filters"
 import {
   afterReset,
+  type FoldEvent,
+  foldTo,
+  keepsFolds,
+  freshLine,
+  lastLine,
+  type LogPage,
+  lineTime,
   pageParts,
   pagerOf,
   pollOutcome,
@@ -107,6 +115,17 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   const [held, setHeld] = useState<Walk>(NEWEST)
   const [restarted, setRestarted] = useState(false)
   const [polled, setPolled] = useState<PollProblem | null>(null)
+  // The rows that the user unfolded. A new read of the same page keeps them. A move of the walk,
+  // a new run of the server and a new panel fold them again (keepsFolds). `run` counts the runs
+  // of the server that the panel saw, so the rows of a new run never reuse the rows of the old
+  // one, whose seqs they can share (SL4-A-002).
+  const [unfolded, setUnfolded] = useState<ReadonlySet<number>>(() => new Set())
+  const [run, setRun] = useState(0)
+  const onFold = useCallback((seq: number, open: boolean) => setUnfolded((was) => foldTo(was, seq, open)), [])
+  const foldAfter = useCallback((event: FoldEvent) => {
+    if (!keepsFolds(event)) setUnfolded(new Set())
+    if (event === "newRun") setRun((was) => was + 1)
+  }, [])
   const box = useRef<HTMLDivElement>(null)
   const region = useRef<HTMLDivElement>(null)
   const cursors = [null, ...held]
@@ -128,9 +147,10 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
   // run. Then the pages with a cursor go with no read, and the newest page reads again.
   const restartWalk = useCallback(() => {
     setHeld(NEWEST)
+    foldAfter("newRun")
     setRestarted(true)
     void restartServerLog(client, filters)
-  }, [client, filters])
+  }, [client, filters, foldAfter])
   // The state changes in a timer, because an effect sets no state in its own body.
   useEffect(() => {
     if (!restart) return
@@ -150,12 +170,17 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
     // copy whose older the walk takes (leaveNewest).
     if (onNewest) void leaveNewest(client, filters)
     setHeld(next)
+    foldAfter("move")
     shown()
   }
+  // On the newest page this reads the same page again, so the unfolded rows stay.
   const showNewest = () => {
     setHeld(NEWEST)
+    foldAfter(onNewest ? "newest" : "move")
     void readNewest(client, filters).then((newRun) => {
-      if (newRun) setRestarted(true)
+      if (!newRun) return
+      setRestarted(true)
+      foldAfter("newRun")
     })
     shown()
   }
@@ -172,10 +197,13 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
         restartWalk()
         return
       }
-      if (outcome.note) setRestarted(true)
+      if (outcome.note) {
+        setRestarted(true)
+        foldAfter("newRun")
+      }
       setPolled(outcome.problem && { problem: outcome.problem, newest: newestOf(client, filters) })
     },
-    [client, filters, onNewest, restartWalk],
+    [client, filters, onNewest, restartWalk, foldAfter],
   )
   const polling = usePolling(read)
 
@@ -193,9 +221,30 @@ function LogPanel({ filters, pollPlace, sizing }: LogPanelProps) {
     )
   } else {
     const parts = pageParts(data, onNewest, filters.range)
-    if (parts === "rows") body = <LineTable lines={data.lines} range={filters.range} box={box} />
-    else if (parts === "empty") body = <EmptyLines level={filters.level} />
-    else body = <Empty title={t(PART_KEYS[parts])} />
+    // The range of a read starts at the clock of that read, so the last line takes its time.
+    const end = lastLine(data, filters.range, page?.dataUpdatedAt ?? 0)
+    body = (
+      <>
+        {/* The notes come from the newest page, which each count brings up to date, so a log that
+            stops while the reader is on an older page still says so (SL4-A-007). */}
+        <Notes page={top ?? data} />
+        <FreshLine page={top} size={filters.size} busy={reading} onShow={showNewest} />
+        {parts === "rows" ? (
+          <LineTable lines={data.lines} range={filters.range} box={box} run={run} fold={{ open: unfolded, onFold }} />
+        ) : parts === "empty" ? (
+          <EmptyLines level={filters.level} />
+        ) : (
+          <Empty title={t(PART_KEYS[parts])} />
+        )}
+        {end === null ? null : (
+          <p className="text-muted-foreground text-sm">
+            {end.kind === "end"
+              ? t("serverLog.end", { time: lineTime(end.at, filters.range).text })
+              : t("serverLog.endRange")}
+          </p>
+        )}
+      </>
+    )
   }
   const pager = pagerOf(walk, data)
 
@@ -242,4 +291,51 @@ function EmptyLines({ level }: { level: ServerLogLevel }) {
   const { t } = useTranslation()
   const { title, description } = emptyText(level)
   return <Empty title={t(title)} description={description === null ? undefined : t(description)} />
+}
+
+// The notes of the page that shows: the lines that never reached the ring, in ochre, and a log
+// that stopped after a fault, in crimson. Each note has its words, so the color is never alone.
+function Notes({ page }: { page: LogPage }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {page.lost > 0 ? (
+        <p role="status" className="text-ochre text-sm">
+          {t("serverLog.lost", { count: page.lost })}
+        </p>
+      ) : null}
+      {page.stopped ? (
+        <p role="status" className="text-crimson text-sm">
+          {t("serverLog.stopped")}
+        </p>
+      ) : null}
+    </>
+  )
+}
+
+// The line of new lines: one button that shows the newest page. Away from the top of the newest
+// page the poll counts the new lines, and the lines do not move (ADR-073.2).
+function FreshLine({
+  page,
+  size,
+  busy,
+  onShow,
+}: {
+  page: LogPage | undefined
+  size: number
+  busy: boolean
+  onShow: () => void
+}) {
+  const { t } = useTranslation()
+  const line = page === undefined ? null : freshLine(page.fresh, size)
+  // The live region stays in the page, so a screen reader hears the first count too.
+  return (
+    <div aria-live="polite" className="empty:hidden">
+      {line === null ? null : (
+        <Button variant="outline" size="sm" disabled={busy} onClick={onShow}>
+          {t(line.key, line.values)}
+        </Button>
+      )}
+    </div>
+  )
 }

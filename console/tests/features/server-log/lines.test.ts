@@ -9,6 +9,9 @@ import {
   type CountStep,
   firstPage,
   foldOf,
+  foldTo,
+  freshLine,
+  keepsFolds,
   type LogPage,
   lastLine,
   levelWord,
@@ -305,4 +308,58 @@ test("the pager moves from the walk and the page that shows, and hides for an em
   assert.deepEqual(pagerOf(NEWEST, page()), { shown: false, newer: null, older: null, toNewest: false })
   assert.deepEqual(pagerOf(["e-9"], page()), { shown: true, newer: [], older: null, toNewest: true })
   assert.deepEqual(pagerOf(NEWEST, undefined), { shown: true, newer: null, older: null, toNewest: false })
+})
+
+test("the line of new lines counts them, says More than the size once a full count knows of more, and hides at 0", () => {
+  const fresh = (count: number, full = false, more = false) => ({ after: "e-1", count, full, more })
+  assert.equal(freshLine(fresh(0), 200), null)
+  assert.deepEqual(freshLine(fresh(1), 200), { key: "serverLog.newLines", values: { count: 1 } })
+  assert.deepEqual(freshLine(fresh(3, false, true), 200), { key: "serverLog.newLines", values: { count: 3 } })
+  assert.deepEqual(freshLine(fresh(200, true), 200), { key: "serverLog.newLines", values: { count: 200 } })
+  assert.deepEqual(freshLine(fresh(200, true, true), 200), { key: "serverLog.newMore", values: { size: 200 } })
+})
+
+test("a fold opens and closes one row, and gives the same set where nothing changes", () => {
+  const none: ReadonlySet<number> = new Set()
+  const one = foldTo(none, 7, true)
+  assert.deepEqual([...one], [7])
+  assert.deepEqual([...foldTo(one, 9, true)].sort(), [7, 9])
+  assert.equal(foldTo(one, 7, true), one)
+  assert.deepEqual([...foldTo(one, 7, false)], [])
+  assert.equal(foldTo(none, 7, false), none)
+  assert.deepEqual([...none], [])
+})
+
+// SL4-A-005. A find of the browser works within one part, so the cut goes back to a space.
+test("the cut of 600 characters goes back to the last space, and stays at 600 with no space", () => {
+  const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(" ")
+  const { shown, hidden } = foldOf(words)
+  assert.ok(shown.length <= 600)
+  assert.ok(shown.endsWith(" "), shown.slice(-10))
+  assert.ok(!/^\s/.test(hidden) && /^word\d+/.test(hidden), hidden.slice(0, 10))
+  assert.equal(shown + hidden, words)
+  assert.deepEqual(foldOf("z".repeat(650)), { shown: "z".repeat(600), hidden: "z".repeat(50) })
+})
+
+// SL4-A-007. A count carries the notes of the log, also with no new line.
+test("a count carries the largest lost and a stop into the newest page", () => {
+  const newest = page({ newer: "e-10", lost: 2 })
+  const noted = applyCount(newest, step("e-10"), answer({ newer: "e-10", lost: 5, stopped: true }))
+  assert.equal(noted.lost, 5)
+  assert.equal(noted.stopped, true)
+  assert.deepEqual(noted.fresh, newest.fresh)
+  const lower = applyCount(noted, step("e-10"), answer({ newer: "e-10", lost: 1, stopped: false }))
+  assert.equal(lower, noted)
+  const counted = applyCount(newest, step("e-10"), answer({ lines: [line(11)], newer: "e-11", lost: 3 }))
+  assert.equal(counted.lost, 3)
+  assert.equal(counted.fresh.count, 1)
+})
+
+// SL4-A-002 and SL4-A-004. A new read of the same page keeps the unfolded rows; a move and a new
+// run of the server fold them.
+test("a new read of the same page keeps the folds, and a move or a new run folds every line", () => {
+  assert.equal(keepsFolds("reread"), true)
+  assert.equal(keepsFolds("newest"), true)
+  assert.equal(keepsFolds("move"), false)
+  assert.equal(keepsFolds("newRun"), false)
 })

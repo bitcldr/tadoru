@@ -56,11 +56,33 @@ The table has three columns:
   time and the level again, as the log wrote them, which can be in UTC. A long line wraps in the
   cell.
 
+A line of more than 600 characters, or of more than 5 lines, shows its start. To read all of it,
+click "Show the whole line" under it. "Show less" folds it again. A move to another page folds
+each line again.
+
 On a phone, each line shows its time and its level on top, and the line under them. Tap the
 level of a line to see what it means.
 
-The browser's own find, such as Ctrl+F, searches the lines that show. The page has no filter by
-text, and no filter by the part of the server that wrote a line.
+The browser's own find, such as Ctrl+F, searches the lines that show. A recent Chrome or Firefox
+searches the folded parts too, and a find in a folded part opens its line. In other browsers,
+such as an older Safari, unfold the line first. The page has no filter by text, and no filter by
+the part of the server that wrote a line.
+
+## Notes above the lines
+
+- "12 lines of the log never reached the recent lines since the server started. Standard output
+  or the log file can still hold some of them.": the server lost lines before they reached its
+  memory, such as in a burst. The note is amber.
+- "The log of the server stopped after a fault, so no new line comes until the server
+  restarts.": the part of the server that writes the log ended. The page still shows the lines
+  that the server keeps. The note is red.
+
+The notes show on each page, also on an older page, because each read of the new lines brings
+them up to date.
+
+On the last page, a line under the lines says where the list ends. "No older lines. The oldest
+line that the server keeps is from 11-12 08:14:09." says that the memory of the server ends the
+list. "No older lines in this time range." says that the time range ends it.
 
 ## Pages
 
@@ -87,7 +109,10 @@ The page reads the server again every 15 seconds while the browser tab shows it.
 hidden, the page stops reading. When you show the tab again, the page reads at once.
 
 While you see the top of the newest page, each read shows the new lines on top. Further down, and
-on an older page, the lines do not move.
+on an older page, the lines do not move. A button above the lines then counts the new lines, such
+as "3 new lines. Show the newest". Click it to go to the top of the newest page. The count stops
+at the size of a page. When more lines wait than that, the button says "More than 200 new
+lines. Show the newest".
 
 The poll bar shows the time of the last read, for example "Read at 21:40:12".
 
