@@ -333,12 +333,21 @@ order (review DC-A-016):
 
 The burst is accepted. 60 quick queries in a row are taken, and the 61st is refused.
 
-**The path of the permit (review DC-A-008).** The permit travels inside the query to the task. The
-permit of a search does the same (`api/src/search.rs`). The task holds it until the last socket of
-the query is closed. It hands it back with the octets of the reply. The handler moves it into the
-blocking closure of the conversion, and it drops at the end of the conversion. The handler can be
-gone. Then the permit drops at the end of the task, after its last socket closes. So the permit
-covers the network work and the conversion, and never goes back while a socket of the query is open.
+**The path of the permit (review DC-A-008, decision 518).** The permit travels inside the query to
+the task. The permit of a search does the same (`api/src/search.rs`). The permit goes back when two
+waits have both ended: the conversion of the reply, and the wait on the register of the sockets of
+the query (`dns_client::Lingering::closed`). The handler and a cleanup task of the query hold the
+permit in one `Arc`, so it drops when the later of the two ends. The task answers the handler at the
+result of the query, with the octets of the reply. It does not wait for its sockets, because a socket
+of DoQ can outlive its answer: quinn closes it only when the drain of its connection ends (RFC 9000
+section 10.2). The handler moves its share into the blocking closure of the conversion. The cleanup
+task keeps its share until no socket of the query is open. The handler can be gone, and then the
+cleanup task alone holds the permit. So the permit covers the network work and the conversion, and
+never goes back while a socket of the query is open.
+
+The register counts the open sockets, so a wait on it that is cut loses nothing. The attempt adds
+each socket to the register when the socket opens, before any wait, so a cancel of the query cannot
+lose it.
 
 **Each query is a task of its own.** The task of the binary that reads the channel spawns one task
 for each query. `tadoru/src/search_route.rs` does the same for a search. So a panic fails that query
@@ -457,7 +466,8 @@ exchange, with the parts of the pool that make and use a connection:
   keeps it until the socket closes.
 - No connection serves a second attempt or a second query. So the time of an attempt holds its
   handshake, and the reply says how much of it was the handshake.
-- The task answers the handler after every socket of the query is closed. So the permit never goes
+- The task answers the handler at the result of the query. A cleanup task keeps the permit until
+  every socket of the query is closed, as "The path of the permit" says. So the permit never goes
   back while a socket of the query is open.
 
 **What a reply must be (reviews DC-P-009, DC-A-006 and DC-A-007).** A reply answers the attempt
@@ -609,6 +619,14 @@ certificate of the client, is `tls` with the reason of rustls, and a peer that e
 with no close_notify is `malformed` with the octets that came (`Broken::Closed`). The attempt drives
 the handshake and its one exchange itself, with no task, so nothing outlives it, and no query goes
 on in plain DNS after a failure of TLS.
+
+**As built in task 9a.** `dns_client::Lingering` is the register of the sockets of a query that
+can outlive its attempts (decision 518). It counts the open sockets in a watch channel, and
+`Lingering::closed` ends at a count of 0, so a wait on it that is cut loses nothing.
+`Transports::with_tls` makes the DoQ client of the DNS client: a copy of the client of DoQ of the
+forwarders with resumption off (decision 516), in the form that quinn takes. Where quinn cannot
+take it, each attempt over DoQ is `tls` with the reason of quinn. `Broken::Stopped` and
+`Unsent::NotQuic` are the two words of DoQ that the outcomes gain.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1080,6 +1098,10 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a server that sends a nonzero ID, and a length field that does not match the stream:
         `malformed`
       - repeated queries leave no endpoint open, and a full socket budget gives `local`
+      - [x] 9a. `resolver`: the parts that `over_doq` stands on: the register of the sockets of a
+            query (`Lingering`, decision 518), the DoQ client of `Transports` with resumption off,
+            `Broken::Stopped` and `Unsent::NotQuic` (decision 523)
+      - [ ] 9b. `resolver`: `over_doq` on the parts of 9a, and its tests (decision 523)
 - [ ] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
       redirect, the bound of the body, and `age` apart from the TTLs. With it comes `ask`, the one
       entry for every transport, which calls `ask_plain` for a plain server and the attempt of DoT,

@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use quinn::crypto::rustls::QuicClientConfig;
 use rustls::ClientConfig;
 use rustls::client::Resumption;
 
@@ -20,13 +21,27 @@ use crate::tls::TlsClients;
 ///
 /// Task 14 wires it: the binary is to build it with the budget of its `UpstreamClient`, so the DNS
 /// client and the forwarders share one ceiling of sockets. It holds the client of DoT of the DNS
-/// client too ([`Transports::with_tls`]), and the later tasks of the feature add those of DoH and DoQ.
-#[derive(Debug, Clone)]
+/// client and its client of DoQ too ([`Transports::with_tls`]), and task 10 adds that of DoH.
+#[derive(Clone)]
 pub struct Transports {
     budget: SocketBudget,
     ports: Option<PortSet>,
     sources: Vec<IpAddr>,
     dot: Option<Arc<ClientConfig>>,
+    doq: Option<Result<Arc<QuicClientConfig>, String>>,
+}
+
+impl std::fmt::Debug for Transports {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Transports")
+            .field("budget", &self.budget)
+            .field("ports", &self.ports)
+            .field("sources", &self.sources)
+            .field("dot", &self.dot.is_some())
+            .field("doq", &self.doq.is_some())
+            .finish()
+    }
 }
 
 impl Transports {
@@ -39,6 +54,7 @@ impl Transports {
             ports: None,
             sources: Vec::new(),
             dot: None,
+            doq: None,
         }
     }
 
@@ -70,6 +86,12 @@ impl Transports {
         let mut dot = ClientConfig::clone(clients.dot());
         dot.resumption = Resumption::disabled();
         self.dot = Some(Arc::new(dot));
+        // The same for DoQ, on TLS 1.3 with the ALPN `doq` and no 0-RTT. quinn takes the client in
+        // its own form, which `ring` always gives. Where it does not, each attempt over DoQ is
+        // `tls` with the reason of quinn (review DQ9-A-007).
+        let mut doq = ClientConfig::clone(clients.doq());
+        doq.resumption = Resumption::disabled();
+        self.doq = Some(quic_client(doq));
         self
     }
 
@@ -84,6 +106,15 @@ impl Transports {
         self.dot.as_ref()
     }
 
+    /// The QUIC client of DoQ of the DNS client, with resumption off, where the binary gave TLS
+    /// clients, or why quinn could not take the TLS client.
+    #[cfg_attr(not(test), allow(dead_code, reason = "over_doq of task 9b calls it"))]
+    pub(crate) fn doq(&self) -> Option<Result<&Arc<QuicClientConfig>, &str>> {
+        self.doq
+            .as_ref()
+            .map(|doq| doq.as_ref().map_err(String::as_str))
+    }
+
     /// Where a socket of an attempt binds.
     pub(crate) fn local(&self) -> Local<'_> {
         Local {
@@ -92,3 +123,15 @@ impl Transports {
         }
     }
 }
+
+/// The QUIC client of `tls`, or the reason that quinn gives where it cannot take it, such as a TLS
+/// client without the cipher suite of the Initial packets.
+fn quic_client(tls: ClientConfig) -> Result<Arc<QuicClientConfig>, String> {
+    QuicClientConfig::try_from(Arc::new(tls))
+        .map(Arc::new)
+        .map_err(|error| format!("quinn cannot take the TLS client of DoQ: {error}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

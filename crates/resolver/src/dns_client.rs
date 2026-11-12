@@ -37,7 +37,9 @@ mod tests;
 mod transports;
 mod udp;
 
-pub use attempt::{Attempt, AttemptOutcome, ClientReply, Local, NoRetry, NotRetried, Timeout};
+pub use attempt::{
+    Attempt, AttemptOutcome, ClientReply, Lingering, Local, NoRetry, NotRetried, Timeout,
+};
 pub use dot::over_dot;
 pub use gate::Gate;
 pub use plain::ask_plain;
@@ -287,7 +289,7 @@ fn padded(padded: Padded) -> Result<(), Unsent> {
 
 /// Why the query of an attempt was not written or not sent. A checked query reaches neither
 /// [`Unsent::Unwritable`] nor [`Unsent::Unpadded`], and [`Unsent::NotUdp`], [`Unsent::NotTcp`],
-/// [`Unsent::NotTls`] and [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
+/// [`Unsent::NotTls`], [`Unsent::NotQuic`] and [`Unsent::NotPlain`] are calls that no correct caller makes. Nothing panics for any of them.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unsent {
     /// The writer refused the message.
@@ -305,6 +307,11 @@ pub enum Unsent {
         "the query is for a server that is not asked over DNS over TLS, so it was not sent over it"
     )]
     NotTls,
+    /// The attempt over DoQ was given a query whose server is not asked over DoQ.
+    #[error(
+        "the query is for a server that is not asked over DNS over QUIC, so it was not sent over it"
+    )]
+    NotQuic,
     /// The attempt over TCP was given a query whose transport is not TCP.
     #[error("the query is not one for TCP, so it was not sent over TCP")]
     NotTcp,

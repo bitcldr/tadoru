@@ -1140,6 +1140,7 @@ fn kind(verdict: &Result<Answer, Broken>) -> &'static str {
         Err(Broken::Unreadable(_)) => "unreadable",
         Err(Broken::Keepalive) => "keepalive",
         Err(Broken::Framing { .. }) => "framing",
+        Err(Broken::Stopped { .. }) => "stopped",
         Err(Broken::Closed { .. }) => "closed",
     }
 }
@@ -1544,5 +1545,66 @@ fn a_refused_attempt_names_its_address() {
     assert!(
         outcome.to_string().contains("127.0.0.1 is loopback"),
         "{outcome}"
+    );
+}
+
+/// The register ends once no socket of it is open, and a wait that is dropped loses nothing: a
+/// wait that a zero timeout cut, while two sockets are open, leaves a later wait open until the
+/// second socket closes.
+#[test]
+fn the_register_ends_once_every_socket_closed() {
+    crate::dns_client::udp::tests::watchdog(10, false, || async {
+        let lingering = Lingering::default();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), lingering.closed())
+                .await
+                .is_ok(),
+            "an empty register is closed"
+        );
+        let one = lingering.hold();
+        let two = lingering.hold();
+        assert!(
+            tokio::time::timeout(Duration::ZERO, lingering.closed())
+                .await
+                .is_err()
+        );
+        let waiting = {
+            let lingering = lingering.clone();
+            tokio::spawn(async move { lingering.closed().await })
+        };
+        assert!(
+            !crate::dns_client::tcp::tests::ended(&waiting).await,
+            "two sockets are open"
+        );
+        drop(one);
+        assert!(
+            !crate::dns_client::tcp::tests::ended(&waiting).await,
+            "one socket is still open"
+        );
+        let three = lingering.hold();
+        drop(two);
+        assert!(
+            !crate::dns_client::tcp::tests::ended(&waiting).await,
+            "a socket that came later is open"
+        );
+        drop(three);
+        // The wait ended in time, and its task did not panic (review DQ9-003).
+        let ended = tokio::time::timeout(Duration::from_secs(2), waiting).await;
+        assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+    });
+}
+
+/// The text of a reply past the bound of its transport says that the count is a lower bound,
+/// because over DoQ it is where the reads stopped (review DQ9-A-005).
+#[test]
+fn a_reply_past_the_bound_says_at_least() {
+    let text = Broken::TooLong {
+        length: 65538,
+        most: 65537,
+    }
+    .to_string();
+    assert_eq!(
+        text,
+        "the reply has at least 65538 octets, past the 65537 that the transport takes"
     );
 }

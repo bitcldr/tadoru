@@ -53,9 +53,11 @@ impl Answer {
 /// reply, so a datagram that anybody sent writes nothing of its own into the answer or the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Broken {
-    /// Longer than a reply of the transport can be: 4096 octets over UDP, 65535 on a stream.
+    /// Longer than a reply of the transport can be: 4096 octets over UDP, 65535 in the length field
+    /// of a stream, and 65537 with the length field over DoQ.
     TooLong {
-        /// The octets that came.
+        /// The octets that came: the length of the datagram or of the length field, and over DoQ
+        /// the octets read when the count passed `most`, a lower bound (review DQ9-A-005).
         length: usize,
         /// The most that the transport takes.
         most: usize,
@@ -96,6 +98,12 @@ pub enum Broken {
         /// The octets that the stream held.
         got: usize,
     },
+    /// The server stopped the stream of the query (STOP_SENDING), which RFC 9250 section 4.3.3
+    /// makes a protocol error of DoQ.
+    Stopped {
+        /// The code of the stop.
+        code: u64,
+    },
     /// The stream ended before a whole reply: before the length field, inside it, or inside the
     /// message that it names.
     Closed {
@@ -109,7 +117,7 @@ impl fmt::Display for Broken {
         match self {
             Self::TooLong { length, most } => write!(
                 f,
-                "the reply has {length} octets, past the {most} that the transport takes"
+                "the reply has at least {length} octets, past the {most} that the transport takes"
             ),
             Self::NoHeader(error) => write!(f, "the reply has no header: {error}"),
             Self::Id { sent, got } => {
@@ -145,6 +153,11 @@ impl fmt::Display for Broken {
             Self::Framing { declared, got } => write!(
                 f,
                 "the length field names {declared} octets, and the stream held {got}"
+            ),
+            Self::Stopped { code } => write!(
+                f,
+                "the server stopped the stream of the query with the code {code}, which RFC 9250 \
+                 forbids"
             ),
             Self::Closed { got } => write!(
                 f,
