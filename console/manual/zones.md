@@ -496,12 +496,20 @@ To add a record:
 3. Pick the "Type", such as `A` or `MX`.
 4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
    and type gets the default TTL of the zone. A TTL is a whole number of seconds.
-5. Fill in the fields of the type. An A record has "IPv4 address", and an MX record has
+5. To put this record in the place of the records of the same name and type, turn on "Replace the
+   records of this name and type". For example, with the name `www` and the type `A`, a save
+   removes the old addresses of `www` and keeps the new address. A record of that name and type
+   that is off stays off. Every record of the name and type then takes the TTL of the new record.
+   With an empty TTL, it takes the new TTL that "Edit" gives the name and type, else the TTL of
+   another new record of it, else it keeps the TTL that the zone serves now, or the default of the
+   zone. When your changes replace that name and type already, the panel says so in place of the
+   box, and the record joins the new records.
+6. Fill in the fields of the type. An A record has "IPv4 address", and an MX record has
    "Preference" and "Mail server". A name in a field with no final dot goes under the zone, so
    `mail` becomes `mail.home.arpa.`. An IPv6 address goes in the form that the server writes, so
    `2001:DB8:0::10` becomes `2001:db8::10`. Under the fields, "The line of this record" shows the
    record that goes into your changes. Each part has its label: "Name", "TTL", "Type" and "Data".
-6. Click "Add to changes". The record shows under "New records", above the table, with the same
+7. Click "Add to changes". The record shows under "New records", above the table, with the same
    labels.
 
 "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a

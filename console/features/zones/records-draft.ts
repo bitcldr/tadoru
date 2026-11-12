@@ -169,6 +169,8 @@ export function ttlId(set: string): string {
 
 // The draft with the TTL that the Edit dialog gives the set of `line`. An
 // empty TTL, or the TTL that the set has on the server, removes the entry.
+// So does the TTL that the adds of a replaced set give it already, because
+// the server gives the set that TTL with no entry (ADR-074).
 export function withSetTtl(draft: RecordsDraft, line: string, ttl: string): RecordsDraft {
   const match = LINE.exec(line)
   if (match === null) return draft
@@ -176,7 +178,7 @@ export function withSetTtl(draft: RecordsDraft, line: string, ttl: string): Reco
   const set = setKey(owner, type)
   const at = draft.ttls.findIndex((entry) => setKey(entry.owner, entry.type) === set)
   const seconds = ttl.trim() === "" ? Number(serverTtl) : Number(ttl.trim())
-  if (seconds === Number(serverTtl)) {
+  if (seconds === Number(serverTtl) || seconds === replacedTtl(draft, owner, type)) {
     return at === -1 ? draft : { ...draft, ttls: draft.ttls.filter((_, index) => index !== at) }
   }
   // A new TTL of a set takes the place of its old one, so the order of the
@@ -367,8 +369,27 @@ export function replaceWhole(read: RecordsRead, set: string): boolean {
 export function draftTtl(draft: RecordsDraft, owner: string, type: string): number | undefined {
   const set = setKey(owner, type)
   const entry = draft.ttls.find((other) => setKey(other.owner, other.type) === set)
-  if (entry !== undefined) return entry.ttl
-  if (!draft.replaces.some((other) => setKey(other.owner, other.type) === set)) return undefined
+  return entry !== undefined ? entry.ttl : replacedTtl(draft, owner, type)
+}
+
+// The TTL that the draft gives the set of a line of the server, for the TTL
+// that "Edit" of the row opens with.
+export function draftTtlOfLine(draft: RecordsDraft, line: string): number | undefined {
+  const match = LINE.exec(line)
+  return match === null ? undefined : draftTtl(draft, match[1] ?? "", match[4] ?? "")
+}
+
+// The TTL that the first add of a replaced set states, which the server gives
+// the set where no new TTL names it. Undefined for a plain set, and for a
+// replaced set whose adds state none.
+export function replacedTtl(draft: RecordsDraft, owner: string, type: string): number | undefined {
+  return replacesSet(draft, owner, type) ? addTtl(draft, owner, type) : undefined
+}
+
+// The TTL that the first add of the set states, whether or not the draft
+// replaces the set. Undefined where no add of the set states one.
+function addTtl(draft: RecordsDraft, owner: string, type: string): number | undefined {
+  const set = setKey(owner, type)
   for (const edit of draft.edits) {
     const match = edit.kind === "add" ? ADD_PARTS.exec(edit.line) : null
     if (match !== null && match[2] !== undefined && setKey(match[1] ?? "", match[3] ?? "") === set) {
@@ -376,6 +397,35 @@ export function draftTtl(draft: RecordsDraft, owner: string, type: string): numb
     }
   }
   return undefined
+}
+
+// True where the draft replaces the set of `owner` and `type`.
+export function replacesSet(draft: RecordsDraft, owner: string, type: string): boolean {
+  const set = setKey(owner, type)
+  return draft.replaces.some((entry) => setKey(entry.owner, entry.type) === set)
+}
+
+// The TTL that a TTL of the record dialog must have, or undefined where any
+// TTL goes. The server takes one TTL for a set in one request: each add that
+// states one and the new TTL of the set must agree, replaced or not, else it
+// refuses them as `two-lifetimes`. "Add record" (`row` null) takes the new TTL
+// of the set, else the TTL that another add of the set states. "Edit" of the
+// line `row` sets the new TTL itself, so it takes the TTL that an add of the
+// set states. A TTL that is empty or the TTL of the row sends no new TTL, so
+// any one goes.
+export function ttlCheck(
+  draft: RecordsDraft,
+  owner: string,
+  type: string,
+  row: string | null,
+  ttl: string,
+): number | undefined {
+  if (row !== null) {
+    const served = LINE.exec(row)?.[2]
+    return ttl.trim() === "" || Number(ttl.trim()) === Number(served) ? undefined : addTtl(draft, owner, type)
+  }
+  const set = setKey(owner, type)
+  return draft.ttls.find((entry) => setKey(entry.owner, entry.type) === set)?.ttl ?? addTtl(draft, owner, type)
 }
 
 // The plain adds that state a TTL the server refuses as `lifetime-differs`,

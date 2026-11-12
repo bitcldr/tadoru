@@ -36,7 +36,11 @@ import {
   withSetTtl,
   ttlId,
   draftTtl,
+  draftTtlOfLine,
   replacedLines,
+  replacedTtl,
+  replacesSet,
+  ttlCheck,
   replaceId,
   replaceWhole,
   ttlConflicts,
@@ -648,4 +652,55 @@ test("ttlConflicts gives each plain add whose TTL differs from the new TTL of it
   assert.deepEqual(ttlConflicts(retimed, read([[MAIL, false]], false)), [`add ${NEW_TTL}`])
   assert.deepEqual(ttlConflicts(withSetTtl(after, WWW, "60"), lines), [])
   assert.deepEqual(ttlConflicts(after, null), [])
+})
+
+test("ttlCheck holds each TTL that a request states for one set to one value, replaced or not", () => {
+  const OWNER = "www.home.arpa."
+  const both = replaced(emptyDraft(), NEW_TTL)
+  assert.equal(ttlCheck(both, OWNER, "A", null, "300"), 60)
+  assert.equal(ttlCheck(both, OWNER, "A", WWW, "120"), 60)
+  assert.equal(ttlCheck(replaced(emptyDraft(), NEW), OWNER, "A", WWW, "120"), undefined)
+  // A plain add at 60: an add with the box, an add without it, and an Edit
+  // of a row of the set that sends a new TTL all take 60.
+  const plain = draft({ kind: "add", line: NEW_TTL })
+  assert.equal(ttlCheck(plain, OWNER, "A", null, "300"), 60)
+  assert.equal(ttlCheck(plain, OWNER, "A", WWW, "120"), 60)
+  // An Edit that keeps the TTL of the row, or leaves it empty, sends no new
+  // TTL, so any TTL goes.
+  assert.equal(ttlCheck(plain, OWNER, "A", WWW, "300"), undefined)
+  assert.equal(ttlCheck(plain, OWNER, "A", WWW, " "), undefined)
+  // A new TTL of 600, then an add at 600, then the replace: an Edit is held
+  // to the 600 of the add, and so is an add.
+  const entry = withSetTtl(emptyDraft(), WWW, "600")
+  const reached = withReplace(
+    withEdit(entry, { kind: "add", line: "www.home.arpa. 600 IN A 192.168.1.31" }),
+    OWNER,
+    "A",
+  )
+  assert.equal(ttlCheck(reached, OWNER, "A", WWW, "120"), 600)
+  assert.equal(ttlCheck(reached, OWNER, "A", null, "120"), 600)
+  assert.equal(ttlCheck(entry, OWNER, "A", null, "120"), 600)
+  assert.equal(ttlCheck(entry, OWNER, "A", WWW, "120"), undefined)
+  assert.equal(ttlCheck(emptyDraft(), OWNER, "A", null, "120"), undefined)
+  assert.equal(
+    recordFieldErrors({ ...FIELDS, ttl: "120" }, false, ttlCheck(reached, OWNER, "A", WWW, "120"))?.ttl?.key,
+    "zones.form.ttlSet",
+  )
+})
+
+test("replacedTtl and replacesSet know a replaced set, whatever the case of its owner", () => {
+  const both = replaced(emptyDraft(), NEW_TTL)
+  assert.equal(replacedTtl(both, "WWW.home.arpa.", "a"), 60)
+  assert.equal(replacesSet(both, "WWW.home.arpa.", "a"), true)
+  assert.equal(replacesSet(both, "mail.home.arpa.", "A"), false)
+  assert.equal(replacedTtl(draft({ kind: "add", line: NEW_TTL }), "www.home.arpa.", "A"), undefined)
+})
+
+test("Edit of a row of a replaced set opens with the TTL of its adds, and keeping it adds no new TTL", () => {
+  const both = replaced(emptyDraft(), NEW_TTL)
+  assert.equal(draftTtlOfLine(both, WWW), 60)
+  assert.equal(draftTtlOfLine(emptyDraft(), WWW), undefined)
+  assert.equal(draftTtlOfLine(emptyDraft(), "not a line"), undefined)
+  assert.deepEqual(withSetTtl(both, WWW, "60").ttls, [])
+  assert.deepEqual(withSetTtl(both, WWW, "120").ttls, [{ owner: "www.home.arpa.", type: "A", ttl: 120 }])
 })

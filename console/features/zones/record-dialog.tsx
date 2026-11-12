@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordInput } from "@/features/zones/fields/parts"
 import { LabeledRecord } from "@/components/records/labeled-record"
@@ -25,6 +26,7 @@ import {
   type RecordForm,
 } from "@/features/zones/record-forms"
 import {
+  absoluteName,
   dataExample,
   holdsName,
   nameHint,
@@ -36,6 +38,7 @@ import {
   type RecordFields,
   recordFieldErrors,
   withEdit,
+  withReplace,
 } from "@/features/zones/records-draft"
 
 // The help of Name for a type whose name has a form of its own.
@@ -62,8 +65,12 @@ type RecordDialogProps = {
   onChange: (change: (draft: RecordsDraft) => RecordsDraft) => void
   // The Edit dialog of a row: its new data and the TTL of its set.
   onRowEdit: (row: RecordLine, data: string, ttl: string) => void
-  // The new TTL that the draft gives the set of a name and a type, for an add.
-  ttlOf: (name: string, type: string) => number | undefined
+  // The TTL that the TTL `ttl` of the dialog must have for the set of a name
+  // and a type, or undefined where any TTL goes (ttlCheck). `row` is the line
+  // of the Edit dialog, and null in "Add record".
+  ttlOf: (name: string, type: string, row: string | null, ttl: string) => number | undefined
+  // True where the draft replaces the records of the name and the type.
+  replaces: (name: string, type: string) => boolean
 }
 
 // "Add record" and "Edit": one column of fields, in the form drawer beside
@@ -99,6 +106,7 @@ function DialogForm({
   onChange,
   onRowEdit,
   ttlOf,
+  replaces,
 }: Omit<RecordDialogProps, "mode"> & {
   mode: RecordDialogMode
   // False while the drawer slides out: the form then adds nothing.
@@ -113,6 +121,13 @@ function DialogForm({
   // What the form opened with, so a close asks only after a change.
   const [opened] = useState(() => ({ fields, entry }))
   const [errors, setErrors] = useState<RecordFieldErrors>({})
+  // "Replace the records of this name and type", in "Add record" alone
+  // (ADR-074 point 1). Where the draft replaces the set already, a line
+  // takes the place of the box.
+  const [replace, setReplace] = useState(false)
+  const replaced = !editing && fields.name.trim() !== "" && replaces(fields.name, fields.type)
+  const replacing = !editing && (replace || replaced)
+  const boxId = useId()
   const [formErrorsFound, setFormErrors] = useState<FormErrors>({})
   // The field that takes the focus after a switch between the fields and the
   // text. Set in the click, read in the effect, so the effect sets no state.
@@ -181,11 +196,8 @@ function DialogForm({
       submitWhenMade.current = true
       return
     }
-    const found = recordFieldErrors(
-      { ...fields, data },
-      !editing,
-      editing ? undefined : ttlOf(fields.name, fields.type),
-    )
+    const row = mode.kind === "edit" ? mode.line.record : null
+    const found = recordFieldErrors({ ...fields, data }, !editing, ttlOf(fields.name, fields.type, row, fields.ttl))
     // In the fields, the form checks the data, and a name of the data goes
     // under the zone.
     if (entry.kind === "fields") found.data = undefined
@@ -202,7 +214,14 @@ function DialogForm({
       return
     }
     const line = mode.kind === "add" ? newRecordLine({ ...fields, data }, apex) : null
-    if (mode.kind === "add" && line !== null) onChange((draft) => withEdit(draft, { kind: "add", line }))
+    // With the box, the add and then the replace of its set.
+    if (mode.kind === "add" && line !== null) {
+      const owner = absoluteName(fields.name, apex)
+      onChange((draft) => {
+        const added = withEdit(draft, { kind: "add", line })
+        return replace ? withReplace(added, owner, fields.type) : added
+      })
+    }
     // The data is a change of the row, and the TTL an entry of its set.
     if (mode.kind === "edit") onRowEdit(mode.line, data, fields.ttl)
     onClose()
@@ -253,12 +272,34 @@ function DialogForm({
         <RecordInput
           field="ttl"
           label={t("zones.ttl")}
-          help={editing ? t("zones.form.ttlSetHelp") : t("zones.form.ttlHelp")}
+          help={t(editing ? "zones.form.ttlSetHelp" : replacing ? "zones.replaceSet.ttlHelp" : "zones.form.ttlHelp")}
           value={fields.ttl}
           onChange={set("ttl")}
           error={errors.ttl ? textOf(errors.ttl, t) : null}
           numeric
         />
+        {editing ? null : (
+          <>
+            {replaced ? null : (
+              <Field orientation="horizontal">
+                <Checkbox
+                  id={boxId}
+                  checked={replace}
+                  onCheckedChange={(next) => setReplace(next === true)}
+                  aria-describedby={`${boxId}-help`}
+                />
+                <FieldContent>
+                  <FieldLabel htmlFor={boxId}>{t("zones.replaceSet.box")}</FieldLabel>
+                  <FieldDescription id={`${boxId}-help`}>{t("zones.replaceSet.help")}</FieldDescription>
+                </FieldContent>
+              </Field>
+            )}
+            {/* The status stays mounted, so a screen reader reads the line when it comes. */}
+            <p role="status" className="text-muted-foreground text-sm empty:sr-only">
+              {replaced ? t("zones.replaceSet.already") : null}
+            </p>
+          </>
+        )}
         {entry.kind === "fields" ? (
           <>
             <RecordFormFields
@@ -299,7 +340,7 @@ function DialogForm({
         ) : null}
       </FormDrawerBody>
       <FormDrawerFooter
-        edited={formEdited(opened, { fields, entry })}
+        edited={formEdited(opened, { fields, entry }) || replace}
         // A close that the user asks for drops a waiting "Add to changes".
         onCloseAsked={() => {
           submitWhenMade.current = false

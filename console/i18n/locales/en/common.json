@@ -2667,6 +2667,12 @@
       "unread": "The browser cannot read {{file}}. Choose it again."
     },
     "replace": "Replace records from a file",
+    "replaceSet": {
+      "box": "Replace the records of this name and type",
+      "help": "The records of this name and type that the zone serves now leave, and the new records of your changes take their place. For example, with the name www and the type A, the old addresses of www go, and the address of this record stays. A record that is off stays off.",
+      "already": "Your changes replace the records of this name and type. This record joins the new records.",
+      "ttlHelp": "In seconds. Every record of this name and type takes this TTL after the replace. An empty TTL takes the new TTL that Edit gives this name and type, else the TTL of your other new records of it. Without either, it keeps the TTL that the zone serves now, or the default of the zone."
+    },
     "updatesOnServer": "Takes updates: replace its records on the server.",
     "replaceTitle": "Replace the records of {{name}}?",
     "replaceDescription": "The server deletes every record of {{name}}, and serves the records of the file in their place. A record that the file does not hold is gone, also a record that is off. The serial comes from the file.",

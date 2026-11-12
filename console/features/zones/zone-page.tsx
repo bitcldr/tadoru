@@ -40,14 +40,16 @@ import { loadMoreCount } from "@/features/zones/paging"
 import {
   absoluteName,
   changeCount,
+  draftTtlOfLine,
   editFields,
+  replacesSet,
   type RecordsRead,
   setKey,
   editId,
   rowEdits,
-  setOfLine,
   setTtls,
   withEdit,
+  ttlCheck,
   withoutEdit,
 } from "@/features/zones/records-draft"
 import { reviewRows, shownSet } from "@/features/zones/review-rows"
@@ -156,8 +158,7 @@ function ZoneBody({ id }: { id: string }) {
         setTtls: ttls,
         onAction: (line: RecordLine, item: RecordMenuItem) => {
           if (item !== "edit") return setDraft((current) => withEdit(current, { kind: item, line: line.record }))
-          const set = setOfLine(line.record)
-          const fields = editFields(line.record, apex, edits.get(line.record), set === null ? undefined : ttls.get(set))
+          const fields = editFields(line.record, apex, edits.get(line.record), draftTtlOfLine(draft, line.record))
           setDialog({ kind: "edit", line, fields })
         },
         onUndo: (line) => {
@@ -305,7 +306,8 @@ function ZoneBody({ id }: { id: string }) {
           onClose={() => setDialog(null)}
           onChange={setDraft}
           onRowEdit={save.rowEdit}
-          ttlOf={(name, type) => ttls.get(setKey(absoluteName(name, apex), type))}
+          ttlOf={(name, type, row, ttl) => ttlCheck(draft, absoluteName(name, apex), type, row, ttl)}
+          replaces={(name, type) => replacesSet(draft, absoluteName(name, apex), type)}
         />
       ) : null}
       {menu.length > 0 ? (
