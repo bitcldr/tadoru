@@ -27,13 +27,13 @@ live) of a record, in seconds.
 
 ## Why
 
-The console of phase 06 waits for the zone functions (`tadoru-console/docs/06-serve/00-phase.md`,
-the exit criterion "A record carries a comment and an expiry time"). Its phase 07 waits for
-`ns_ttl` of `[zones]`, on the Zones tab of the DNS page. Its record dialog has no Comment
-field, no expiry time and no "Replace the records" box. The row "A comment, an expiry time and a
-replace flag of a record (11.01)" of `tadoru-console/docs/99-reference/server-requests.md` names
-the need. The parity plan of the console puts each function on a page
-(`tadoru-console/docs/07-parity/00-phase.md`, "Where each function goes"). The table of the routes
+The console of phase 06 waits for the zone functions (`console/docs/06-serve/00-phase.md`, the
+exit criterion "A record carries a comment and an expiry time"). Its phase 07 waits for `ns_ttl`
+of `[zones]`, on the Zones tab of the DNS page. Its record dialog has the "Replace the records"
+box, and no Comment field or expiry time yet. The row "A comment and an expiry time of a record
+(11.01)" of `console/docs/99-reference/server-requests.md` names the need. The parity plan of the
+console puts each function on a page (`console/docs/07-parity/00-phase.md`, "Where each function
+goes"). The table of the routes
 below names that page.
 
 Without them:
