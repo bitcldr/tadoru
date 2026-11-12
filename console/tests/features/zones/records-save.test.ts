@@ -4,10 +4,11 @@ import { test } from "node:test"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { RecordsChanged } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { withEdit } from "../../../features/zones/records-draft.ts"
+import { withEdit, withReplace } from "../../../features/zones/records-draft.ts"
 import {
   afterSave,
   discard,
+  withDraft,
   withRead,
   withRowEdit,
   initialRecords,
@@ -146,7 +147,27 @@ test("withRead keeps the read, drops what it makes stale, names it, and a save c
 
 test("withRowEdit uses the off state of the latest read", () => {
   const state = withRead(initialRecords(), { lines: [{ record: NAS, off: true }], complete: true })
-  assert.deepEqual(withRowEdit(state, { record: NAS, off: false }, "192.168.1.21", "300").draft, state.draft)
-  const on = withRowEdit(initialRecords(), { record: NAS, off: false }, "192.168.1.21", "300")
+  assert.deepEqual(withRowEdit(state, { record: NAS, off: false }, "192.168.1.21", "300", null).draft, state.draft)
+  const on = withRowEdit(initialRecords(), { record: NAS, off: false }, "192.168.1.21", "300", null)
   assert.equal(on.draft.edits.length, 1)
+})
+
+test("a replace through withDraft drops the change of the notes of a row that leaves, and keeps the line", () => {
+  const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
+  const read = withRead(initialRecords(), { lines: [{ record: WWW, off: false, comment: "old" }], complete: true })
+  const noted = withRowEdit(read, { record: WWW, off: false, comment: "old" }, "192.168.1.10", "", {
+    comment: "new",
+    expiry: { kind: "keep" },
+  })
+  assert.equal(noted.draft.edits[0]?.kind, "notes")
+  const replaced = withDraft(noted, (draft) =>
+    withReplace(withEdit(draft, { kind: "add", line: "www.home.arpa. IN A 192.168.1.30" }), "www.home.arpa.", "A"),
+  )
+  assert.deepEqual(
+    replaced.draft.edits.map((edit) => edit.kind),
+    ["add"],
+  )
+  assert.deepEqual(replaced.dropped, [{ kind: "note", line: WWW, why: "replaced" }])
+  const again = withDraft(replaced, (draft) => draft)
+  assert.deepEqual(again.dropped, replaced.dropped)
 })

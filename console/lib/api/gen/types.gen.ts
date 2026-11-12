@@ -3863,6 +3863,18 @@ export type RecordChange = {
  */
 export type RecordLine = {
     /**
+     * The comment of the record, served or turned off, as the zone keeps it. Absent where it has
+     * none. It comes from the files and the journal of the zone, so it is inside the version and
+     * the entity tag, unlike `modified_at`.
+     */
+    comment?: string;
+    /**
+     * The expiry time of the record, in seconds since 1970, after which the server removes it.
+     * Absent where it has none, and in a zone without `record_expiry`. Inside the version and the
+     * entity tag, as `comment` is.
+     */
+    expires_at?: number;
+    /**
      * When the record last changed on this server, in seconds since 1970: added, given another
      * lifetime, turned off or turned on. A note for a person, outside the version and the entity
      * tag. Absent where the time is not known, such as for a record from before this build, after
@@ -10221,7 +10233,7 @@ export type RecordsError = RecordsErrors[keyof RecordsErrors];
 
 export type RecordsResponses = {
     /**
-     * One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag
+     * One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version
      */
     200: RecordsPage;
 };

@@ -310,11 +310,19 @@ function ZoneBody({ id }: { id: string }) {
           saving={save.saving}
           shown={save.shown}
           unknown={save.unknown}
-          dropped={save.dropped.map((change) =>
-            change.kind === "edit"
-              ? { text: t("zones.edit.droppedOff"), record: splitRecord(change.line, apex) }
-              : { text: t("zones.edit.droppedTtl"), record: shownSet(change.set, apex) },
-          )}
+          dropped={save.dropped.map((change) => {
+            switch (change.kind) {
+              case "edit":
+                return { text: t("zones.edit.droppedOff"), record: splitRecord(change.line, apex) }
+              case "ttl":
+                return { text: t("zones.edit.droppedTtl"), record: shownSet(change.set, apex) }
+              case "note":
+                return {
+                  text: t(change.why === "gone" ? "zones.notes.dropped" : "zones.replaceSet.droppedNote"),
+                  record: splitRecord(change.line, apex),
+                }
+            }
+          })}
           empty={draft.ttls
             .filter((entry) => save.emptySets.includes(setKey(entry.owner, entry.type)))
             .map((entry) => ({

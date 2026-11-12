@@ -249,8 +249,14 @@ export type RecordEdit =
 - A new change of a row takes the `notes` of the change that it replaces. A turn off after a new
   comment keeps the comment. Take a second edit of the data, from A to B and then to C. It keeps
   the notes of the first, because both edits have the id of row A. A removal drops them, because the record
-  leaves.
+  leaves. A turn off or on after an edit of data drops the edit with its notes, because it names
+  the old record, which keeps the notes of the read.
 - "Undo" of a row drops its change and its notes together.
+- Two changes can name one record, such as an add that keeps a served record and a change of the
+  notes of its row. `changeBody` sends them as one note, and the later change wins for each field
+  that it sets, because the server refuses two notes of one record as `named-twice`.
+- New data that another served record of the read has already carries nothing: the add is in
+  effect, and that record keeps its own notes.
 - An edit of data carries the comment and the expiry time of the old record to the new line. The
   dialog starts from the notes of the change that the draft holds for the row, else from the read.
   The `notes` of the edit then hold every value that the new line keeps, because the new line has
@@ -262,8 +268,9 @@ export type RecordEdit =
   minutes, and the read can hold seconds. A clock that goes back an hour repeats a local time too.
   So an untouched time never goes as the value of the field. An unchanged field is absent, and
   an edit `notes` with no field left goes.
-- A replace drops the edit `notes` of each row that leaves (`withReplace` gives them as
-  `Dropped` of the kind `note`), with the line `zones.replaceSet.droppedNote` in the review. The
+- A replace drops the edit `notes` of each row that leaves. `dropReplacedNotes(draft, read)` runs
+  after each change of the draft (`withDraft` of `records-save.ts`) and gives them as `Dropped` of
+  the kind `note`, with the line `zones.replaceSet.droppedNote` in the review. The
   "Edit" of a row that leaves has no Comment field. The line `zones.replaceSet.noComment` takes
   its place. An edit of its data still carries its comment, because the add names the new line.
 - `dropStale` drops a note only with its change, as it drops an edit of a row that is now off. It
@@ -313,8 +320,9 @@ export type RecordEdit =
   drawer "Edit the comment of a record", with Name, Type, TTL and Data as text that the user cannot
   change, and Comment alone. From task 7, a zone with `record_expiry` names the item "Edit comment
   and expiry time". Its drawer, "Edit the comment and expiry time of a record", shows both.
-- `noteErrors(fields, read, now)` of `features/zones/notes.ts` checks before "Add to changes", by
-  the rules of the server. It judges a new value, and each value that an edit of data carries:
+- `noteErrors(read, fields, full, now)` of `features/zones/notes.ts` checks before "Add to
+  changes", by the rules of the server. It judges a new value, and each value that an add or an
+  edit of data carries (`full`):
   - a comment longer than 1,024 octets of UTF-8 (`zones.notes.commentLong`)
   - a control character, such as a tab or U+0085 (`zones.notes.commentControl`)
   - a word that starts with `;refreshed=` or `;expires=` (`zones.notes.commentMark`)
@@ -468,11 +476,11 @@ together, and before task 6, so the console carries a comment before it shows on
       `03-record-fields.md` that the replace has its route. Check the flow in Chrome against a
       scratch Tadoru, with screenshots before and after, in both themes and at 360 px. About 350
       lines.
-- [ ] 4. Write the comment and the expiry time in the draft, with no change on the screen, by
+- [x] 4. Write the comment and the expiry time in the draft, with no change on the screen, by
       ADR-074 points 3 to 5 (needs server 11.01 task 15). Write the API types, `NoteChange`
       on the changes of `RecordEdit`, the edit `notes`, and the carry of an edit of data. Add the
-      notes to `withEdit`, `withReplace`, `dropStale`, `changeBody` and its origins, and
-      `lineCount`. Write `noteErrors` and the rule of an unchanged time in
+      notes to `withEdit`, `withRowDialog`, `dropStale`, `changeBody` and its origins, and
+      `lineCount`, and write `dropReplacedNotes` for a replace. Write `noteErrors` and the rule of an unchanged time in
       `features/zones/notes.ts`. Write their tests. About 350 lines.
 - [ ] 5. Add "Comment" to "Add record" and "Edit" (needs server 11.01 task 15). Add the field
       with the carried value, and the expiry time as text with "Clear the expiry time". Add the

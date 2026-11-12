@@ -15,6 +15,7 @@ const WORDS: Record<Exclude<RecordEdit["kind"], "add">, string> = {
   edit: "zones.edit.changed",
   turnOff: "zones.edit.turningOff",
   turnOn: "zones.edit.turningOn",
+  notes: "zones.edit.changed",
 }
 
 // The mark of a row from its change, else from a replace that removes it. A

@@ -9121,7 +9121,7 @@
         ],
         "responses": {
           "200": {
-            "description": "One page of the records the zone serves and the records it turns off, with every update applied, and the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. The times are outside the version and the entity tag, and two reads of one version can give different times: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps a time by the version or the entity tag",
+            "description": "One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version",
             "headers": {
               "etag": {
                 "schema": {
@@ -9148,6 +9148,8 @@
                       "record": "www.example.net. 300 IN A 192.0.2.9"
                     },
                     {
+                      "comment": "the laptop of the office",
+                      "expires_at": 1796083200,
                       "modified_at": 1793534400,
                       "off": false,
                       "record": "pc.example.net. 3600 IN A 192.0.2.30",
@@ -14038,6 +14040,18 @@
         "description": "One record of a zone, as a line of the master file.",
         "required": ["record", "off"],
         "properties": {
+          "comment": {
+            "type": "string",
+            "description": "The comment of the record, served or turned off, as the zone keeps it. Absent where it has\nnone. It comes from the files and the journal of the zone, so it is inside the version and\nthe entity tag, unlike `modified_at`.",
+            "example": "the web server"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The expiry time of the record, in seconds since 1970, after which the server removes it.\nAbsent where it has none, and in a zone without `record_expiry`. Inside the version and the\nentity tag, as `comment` is.",
+            "example": 1796083200,
+            "minimum": 0
+          },
           "modified_at": {
             "type": "integer",
             "format": "int64",

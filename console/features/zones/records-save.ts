@@ -14,6 +14,7 @@ import {
   changeBody,
   currentRow,
   type Dropped,
+  dropReplacedNotes,
   dropStale,
   emptyDraft,
   type RecordsRead,
@@ -22,6 +23,7 @@ import {
   type RecordsSave,
   recordsSave,
 } from "./records-draft.ts"
+import type { NoteFields } from "./notes.ts"
 import { recordsPendingAfter, recordsStep } from "./records-outcome.ts"
 
 // The words of the server in the review, and the id of the change that they
@@ -142,9 +144,24 @@ export function withRead(state: RecordsState, read: RecordsRead): RecordsState {
 }
 
 // The draft after the Edit dialog of a row, with the off state of the latest
-// read, so a record that another change turned off gets no edit.
-export function withRowEdit(state: RecordsState, row: RecordLine, data: string, ttl: string): RecordsState {
-  return { ...state, draft: withRowDialog(state.draft, currentRow(state.read, row), data, ttl) }
+// read, so a record that another change turned off gets no edit. `notes` are
+// the comment and the expiry time of the dialog, or null where it has none.
+export function withRowEdit(
+  state: RecordsState,
+  row: RecordLine,
+  data: string,
+  ttl: string,
+  notes: NoteFields | null,
+): RecordsState {
+  return withDraft(state, (draft) => withRowDialog(draft, currentRow(state.read, row), data, ttl, notes, state.read))
+}
+
+// The state after a change of the draft. A replace that the change adds drops
+// the change of the notes of each row that leaves, and the review names it
+// (dropReplacedNotes).
+export function withDraft(state: RecordsState, change: (draft: RecordsDraft) => RecordsDraft): RecordsState {
+  const { draft, dropped } = dropReplacedNotes(change(state.draft), state.read)
+  return dropped.length === 0 ? { ...state, draft } : { ...state, draft, dropped: [...state.dropped, ...dropped] }
 }
 
 // "Discard": the draft and the lines go. Where a save with no answer kept its

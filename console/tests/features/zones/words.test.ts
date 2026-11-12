@@ -41,6 +41,8 @@ const REPLACE_LANDED = [
   "zones.replaceSet.morePages",
   "zones.replaceSet.noneLoaded",
   "zones.edit.ttlDiffers",
+  "zones.replaceSet.droppedNote",
+  "zones.notes.dropped",
 ]
 
 // The rows of the table of zone replication that the page of a zone uses.

@@ -11,6 +11,7 @@ import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/fea
 import {
   afterSave,
   discard as discardState,
+  withDraft,
   withRead,
   withRowEdit,
   initialRecords,
@@ -82,8 +83,7 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
 
   return {
     draft: state.draft,
-    setDraft: (change: (draft: RecordsDraft) => RecordsDraft) =>
-      setState((current) => ({ ...current, draft: change(current.draft) })),
+    setDraft: (change: (draft: RecordsDraft) => RecordsDraft) => setState((current) => withDraft(current, change)),
     open: state.open,
     setOpen: (open: boolean) => (saving ? undefined : setState((current) => withReview(current, open))),
     shown: state.shown,
@@ -95,8 +95,10 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     // The latest read, for the records that a replace removes.
     read: state.read,
     // The Edit dialog of a row, with the off state of the latest read.
+    // The dialog sends no comment and no expiry time yet, so an edit of data
+    // carries those of the read (withRowDialog).
     rowEdit: (row: RecordLine, data: string, ttl: string) =>
-      setState((current) => withRowEdit(current, row, data, ttl)),
+      setState((current) => withRowEdit(current, row, data, ttl, null)),
     block: saveBlock(state.draft, etag, state.read),
     emptySets: emptySets(state.draft, state.read),
     saving,
