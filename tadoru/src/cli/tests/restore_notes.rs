@@ -1,12 +1,14 @@
 //! The notes of records and the zone clock over a backup and a restore (task 25 of
-//! `11-console-parity/01-zone-editing.md`, "The backup boundary", review ZE-P-011): a zone that a
-//! restore onto a new machine lists keeps a record past its time until the way out of its reason.
+//! `11-console-parity/01-zone-editing.md`, "The backup boundary", review ZE-P-011): an archive
+//! carries the notes of the files and none of the journal, a restore onto a root with no clock file
+//! holds the clock until the resume, a zone that a restore onto a new machine lists keeps a record
+//! past its time until the way out of its reason, and the manual says each of these.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::{Reading, SharedClock, ZoneClock};
+use config::zone_clock::{Found, Reading, SharedClock, ZoneClock};
 
 use super::*;
 
@@ -116,6 +118,17 @@ fn archive_of(dir: &tempfile::TempDir, roots: &Roots, name: &str) -> PathBuf {
     archive
 }
 
+/// The text of `records.zone` of `home` in the generation that runs on `roots`.
+fn records_of(roots: &Roots) -> String {
+    let manager = ConfigManager::open(roots).unwrap();
+    let running = manager.generations().current().unwrap().unwrap();
+    let files = manager.files_of(running).unwrap();
+    let (octets, _) = files
+        .get(Path::new("zones/home/records.zone"))
+        .unwrap_or_else(|| panic!("revision {running} holds no records.zone of home"));
+    String::from_utf8(octets.clone()).unwrap()
+}
+
 /// A restore of `archive` onto the fresh node `roots`, and what a new machine needs before its
 /// restored zone serves, as `manual/backup.md` says: the accept of the serial witness, a start,
 /// and the statement that the zone, whose journal the archive does not carry, is not frozen.
@@ -130,6 +143,156 @@ fn restored_onto(roots: &Roots, archive: &Path) {
     .unwrap();
     drop(started(roots));
     witness::settle_freeze(roots, "home", config::Stated::NotFrozen).unwrap();
+}
+
+/// The zone `home` that a start of `roots` serves.
+fn served(roots: &Roots) -> zone::Zone {
+    let (_manager, live) = started(roots);
+    live.load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "home")
+        .unwrap()
+        .clone()
+}
+
+/// A note in the journal, after the last checkpoint, is in no archive: a restore of an archive of
+/// then gives the comment of the file and no expiry time. After a checkpoint, the archive holds
+/// the note in `records.zone`, with its `;expires=` mark, and the restored zone gives both
+/// ("The backup boundary"). Break: a backup that carries the journal.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_holds_the_notes_of_the_files_alone() {
+    let (dir, roots) = noted_node();
+    let later = seconds() + 30 * 24 * 3600;
+    {
+        let (manager, _live) = started(&roots);
+        note_www(&manager, "k1", "the new web server", later);
+    }
+    let before = archive_of(&dir, &roots, "before");
+    let (_other_dir, other) = adopted();
+    restored_onto(&other, &before);
+    let zone = served(&other);
+    let text = records_of(&other);
+    assert!(
+        text.contains("the web server") && !text.contains("the new web server"),
+        "{text}"
+    );
+    assert!(!text.contains(";expires="), "{text}");
+    assert_eq!(
+        zone.comment_of(&www()).map(zone::RecordComment::as_str),
+        Some("the web server")
+    );
+    assert_eq!(zone.expiry_of(&www()), None);
+
+    {
+        let (manager, _live) = started(&roots);
+        manager
+            .checkpoint(
+                &zone::ZoneId::new("home").unwrap(),
+                tadoru_core::ChangeOrigin::Filesystem,
+                state::backup::now(),
+            )
+            .unwrap();
+    }
+    let after = archive_of(&dir, &roots, "after");
+    let (_third_dir, third) = adopted();
+    restored_onto(&third, &after);
+    let text = records_of(&third);
+    assert!(text.contains("the new web server"), "{text}");
+    assert!(text.contains(";expires="), "{text}");
+    let zone = served(&third);
+    assert_eq!(
+        zone.comment_of(&www()).map(zone::RecordComment::as_str),
+        Some("the new web server")
+    );
+    assert_eq!(zone.expiry_of(&www()).map(zone::Expiry::get), Some(later));
+}
+
+/// A restore keeps the `aging.clock` of the root that it writes and puts none of the archive in its
+/// place, so a restore onto a fresh root starts with no file. The restored root's own starts give
+/// the reliance from its zones, `record_expiry`, after its first start and after the statement of
+/// its freeze state, and its clock is held until the resume, by the rule of failing closed. The
+/// resume with the server stopped ends the hold. A restore over the root of the node keeps its file,
+/// and the clock runs (reviews ZE-P-011, T25A-A-002, T25A-A-005). Break: a missing file read as a
+/// new clock.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
+    let (dir, roots) = noted_node();
+    // The node runs its clock once, which writes its file. Its zone takes a change of its
+    // journal, so the restored root needs the statement of its freeze state, as a new machine does.
+    let reliance_of = |roots: &Roots| {
+        let (_manager, live) = started(roots);
+        crate::zone_clock::reliance(&live.load().zones)
+    };
+    {
+        let (manager, _live) = started(&roots);
+        note_www(&manager, "k1", "the web", seconds() + 30 * 24 * 3600);
+    }
+    let reliance = reliance_of(&roots);
+    assert_eq!(reliance, config::zone_clock::Reliance::RecordExpiry);
+    let (clock, started_at) = ZoneClock::start(&roots.state.path, Reading::now(), reliance);
+    assert_eq!(
+        started_at.found,
+        Found::Lost,
+        "a new node of record_expiry holds too"
+    );
+    clock.stop(Reading::now()).unwrap();
+    config::zone_clock::resume_stopped(
+        &roots.state.path,
+        Reading::now(),
+        tadoru_core::Clock::Synchronized,
+    )
+    .unwrap();
+    let archive = archive_of(&dir, &roots, "node");
+
+    let (_other_dir, other) = adopted();
+    restore(&other, &archive, None, true, "0.1.0").unwrap();
+    assert!(!other.state.path.join("aging.clock").exists());
+    witness::run(
+        &other,
+        ZoneWitnessCommand::Accept {
+            max_expire: Some(604_800),
+        },
+    )
+    .unwrap();
+    let first = reliance_of(&other);
+    assert_eq!(
+        first,
+        config::zone_clock::Reliance::RecordExpiry,
+        "after the first start"
+    );
+    witness::settle_freeze(&other, "home", config::Stated::NotFrozen).unwrap();
+    let restored = reliance_of(&other);
+    assert_eq!(
+        restored,
+        config::zone_clock::Reliance::RecordExpiry,
+        "after the statement"
+    );
+    let (clock, started_at) = ZoneClock::start(&other.state.path, Reading::now(), restored);
+    assert_eq!(started_at.found, Found::Lost);
+    assert!(clock.hold().is_some(), "held until the resume");
+    clock.stop(Reading::now()).unwrap();
+    config::zone_clock::resume_stopped(
+        &other.state.path,
+        Reading::now(),
+        tadoru_core::Clock::Synchronized,
+    )
+    .unwrap();
+    let (clock, started_at) = ZoneClock::start(&other.state.path, Reading::now(), restored);
+    assert!(clock.hold().is_none(), "{:?}", started_at.found);
+    clock.stop(Reading::now()).unwrap();
+
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    let (clock, started_at) = ZoneClock::start(&roots.state.path, Reading::now(), reliance);
+    assert_eq!(
+        started_at.found,
+        Found::Clean,
+        "the restore kept the file of the node"
+    );
+    assert!(clock.hold().is_none());
+    clock.stop(Reading::now()).unwrap();
 }
 
 /// A zone restored onto a new machine has no journal, and the revision lists it as unmarked. Its
@@ -283,4 +446,34 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     );
     assert!(!holds(&live), "the sweep removed it");
     clock.stop().unwrap().unwrap();
+}
+
+/// `manual/backup.md` says each point of "The backup boundary" and of "A downgrade", so a later
+/// edit cannot drop one in silence (review T25A-A-003): the notes of the journal after the last
+/// checkpoint are not in the archive, and a checkpoint before a backup carries them; a restore keeps
+/// the clock file of its root, so a root with none holds the clock until the resume; a zone that a
+/// restore lists keeps a record past its expiry time until the way out of its reason; and a build
+/// before schema 24 refuses the root, so the way back takes the older binary and a fresh state root.
+/// Break: a sentence of the section dropped.
+#[test]
+fn the_manual_says_what_the_backup_boundary_and_a_downgrade_say() {
+    let page =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/backup.md"))
+            .unwrap();
+    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "## Notes, expiry times and the way back",
+        "A note that the journal took after the last checkpoint is not in the archive",
+        "before a backup to carry the notes of the journal too",
+        "A restore keeps the `aging.clock` of the state root that it writes",
+        "the server then holds the zone clock until `tadoru zone clock resume`",
+        "A restore over a state root that has the file keeps it",
+        "So a record past its expiry time stays until the zone serves its journal again",
+        "### Going back to an older build",
+        "a build before schema 24 refuses its `control.sqlite` at the open, and names both versions",
+        "takes the older binary and a fresh state root",
+        "The older restore refuses the state root of this build",
+    ] {
+        assert!(flat.contains(said), "manual/backup.md lacks: {said}");
+    }
 }

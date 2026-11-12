@@ -466,6 +466,42 @@ them:
   `control.sqlite`, the journals and the witness back together, and each zone goes back with no
   word.
 
+## Notes, expiry times and the way back
+
+The comment and the expiry time of a record are in the archive where the files of a generation
+hold them. A note that the journal took after the last checkpoint is not in the archive. A restore
+loses it, as it loses an update after the last checkpoint. Run `tadoru zone checkpoint
+<zone-id>` before a backup to carry the notes of the journal too.
+
+A restore keeps the `aging.clock` of the state root that it writes, the file of the zone clock, and
+puts none of the archive in its place. So a restore onto a state root with no such file, such as a
+new machine, starts with none. Where a zone has `record_expiry`, the server then holds the zone
+clock until `tadoru zone clock resume`, and no record expires until then. A restore over a state
+root that has the file keeps it, and the clock runs.
+
+A zone that a restore lists serves its restored files and takes no change, and the expiry sweep
+passes over it. So a record past its expiry time stays until the zone serves its journal again, as
+the way out of its reason says. [Troubleshooting](troubleshooting.md) names the way out of each
+reason.
+
+### Going back to an older build
+
+An older build does not run on the state root of this build. This build writes schema 24 of
+`control.sqlite`, and a build before schema 24 refuses its `control.sqlite` at the open, and names
+both versions. An older build also refuses the new settings of `zone.toml`, and reads a journal frame
+with notes as damage. So the way back takes the older binary and a fresh state root:
+
+1. Stop the server of this build. Move its state root aside, and keep it unchanged.
+2. Install the older binary.
+3. With the older binary, restore an archive that the older build made. Restore it into a new, empty
+   state root and a new, empty config root.
+4. Start the older server on the new roots.
+
+The restore loses each change after that archive. The older restore refuses the state root of this
+build, because its `control.sqlite` is newer, so step 3 needs the new roots. The journals of the
+state root of this build stay in it, apart, and no build reads them. Each zone that took updates
+comes back as on a new machine.
+
 ## After a restore
 
 Start the server and read `GET /api/health`, which says the revision it is running. `GET
