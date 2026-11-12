@@ -814,7 +814,7 @@ fn an_incoherent_sample_holds_the_clock() {
 }
 
 /// Use up the failures that a stop left in the queue of the hook.
-fn write_nothing() -> Result<(), ConfigError> {
+fn write_nothing() -> Result<(), Unwritten> {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), &Stored::new(at(T), false, None))
 }

@@ -32,6 +32,7 @@ mod tlsa;
 mod transfer_rules;
 mod trust_store;
 mod updates;
+mod zone_clock;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -2994,6 +2995,15 @@ async fn run(
         Arc::clone(&passing),
     ));
 
+    // The zone clock of this run, started once on the active generation, and its tick once a
+    // minute (task 18 of `11-console-parity/01-zone-editing.md`). The expiry sweep reads it.
+    let zone_clock = zone_clock::start(
+        &manager.roots().state.path,
+        &live.snapshot().zones,
+        Arc::clone(clock),
+        zone_clock::EVERY,
+    );
+
     let api = api::ApiState {
         config: Arc::clone(manager),
         live: Arc::clone(live),
@@ -3040,6 +3050,7 @@ async fn run(
     // alone; and the socket of the API is spawned, not served here.
     if let Some(signal) = stops.pending() {
         tracing::info!(%signal, "stopping before the start ends");
+        zone_clock.stop().await;
         return Ok(());
     }
     begin();
@@ -3122,6 +3133,9 @@ async fn run(
             Ok(())
         }
     };
+    // Before the process ends. A resume that comes after it is refused, so no write of the zone
+    // clock follows its stop.
+    zone_clock.stop().await;
     stopped.map_err(Into::into)
 }
 

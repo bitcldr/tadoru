@@ -680,6 +680,11 @@ sum over the lists can count rules that no longer serve. The health line says wh
 | `dns_ledger_prune_start_hold`     | gauge   |          | The state of the start hold of the prune of the ledger at its last batch: 1 in the first 7 days and 1 hour after a start, while the prune deletes nothing, and 0 after it. Each batch sets it, also a batch that fails |
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
+| `dns_zone_clock_held`             | gauge   |          | 1 while the zone clock is held, and 0 otherwise. No record expires while it holds |
+
+`dns_zone_clock_held` is set at the start of the server, at each tick of the zone clock once a
+minute, and at each resume. So a metrics endpoint that a later revision turns on reads it within a
+minute. An open outage of a stopped server alone reads 0.
 
 `dns_journal_transactions` is sampled every ten seconds. Its label is the zone id, such as
 `home-arpa`, and not the name of the zone. A count that grows says that a zone takes updates and no

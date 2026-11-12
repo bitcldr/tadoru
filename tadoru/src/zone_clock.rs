@@ -1,0 +1,206 @@
+//! The runtime of the zone clock: its start, its tick once a minute, and its clean stop (task 18 of
+//! `11-console-parity/01-zone-editing.md`, ADR-334 point 7).
+//!
+//! The server starts the clock once, after it publishes the active generation, so the reliance of
+//! the clock is read from that generation. A zone that gains `record_expiry` later runs on the
+//! clock as it is, because the file is then the clock's own. The tick runs on the blocking pool,
+//! because a write syncs the disk. The scheduler of the expiry sweep (task 21) reads the clock that
+//! this module runs.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use config::zone_clock::{
+    ClockGone, ClockUnread, Found, HoldEnd, Reading, Reliance, SharedClock, Started, Step, Tick,
+    Unwritten, ZoneClock,
+};
+use tadoru_core::ClockGate;
+
+/// How often the task ticks the clock: the step test, the bound of the clock against the wall, the
+/// end of a quiet hour and the hourly write (ADR-156 point 9).
+pub(crate) const EVERY: Duration = Duration::from_secs(60);
+
+/// The clock of this run and the task that ticks it.
+pub(crate) struct Running {
+    pub(crate) shared: Arc<SharedClock>,
+    ticking: tokio::task::JoinHandle<()>,
+}
+
+/// What the zones of the active generation say: a zone with `record_expiry`, frozen or stopped
+/// too, relies on the clock.
+pub(crate) fn reliance(zones: &zone::Zones) -> Reliance {
+    match zones.iter().any(zone::Zone::record_expiry) {
+        true => Reliance::RecordExpiry,
+        false => Reliance::Nothing,
+    }
+}
+
+/// Start the clock on `state_root`, with the gate of the process, and its tick every `every`:
+/// [`EVERY`] in the server.
+pub(crate) fn start(
+    state_root: &Path,
+    zones: &zone::Zones,
+    gate: Arc<ClockGate>,
+    every: Duration,
+) -> Running {
+    let (clock, started) = ZoneClock::start(state_root, Reading::now(), reliance(zones));
+    log_started(&started, clock.hold().map(|hold| hold.ends()));
+    let shared = Arc::new(SharedClock::new(clock, Reading::now, move |wall| {
+        gate.clock(wall, Instant::now())
+    }));
+    let ticking = tokio::spawn(ticks(Arc::clone(&shared), every));
+    Running { shared, ticking }
+}
+
+/// Tick `shared` every `every`, the first time `every` after the start, until the stop.
+pub(crate) async fn ticks(shared: Arc<SharedClock>, every: Duration) {
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let clock = Arc::clone(&shared);
+        match tokio::task::spawn_blocking(move || clock.tick()).await {
+            Ok(Ok(tick)) => log_tick(&tick),
+            Ok(Err(ClockGone::Stopped)) => return,
+            Ok(Err(ClockGone::Poisoned)) | Err(_) => {
+                log_broken("a tick");
+                return;
+            }
+        }
+    }
+}
+
+impl Running {
+    /// The clean stop: the tick ends first, then the clock clears its running mark. No write of
+    /// the clock follows.
+    pub(crate) async fn stop(self) {
+        self.ticking.abort();
+        let _ = self.ticking.await;
+        let shared = self.shared;
+        match tokio::task::spawn_blocking(move || shared.stop()).await {
+            Ok(Ok(Ok(()))) => tracing::info!("stopped the zone clock"),
+            Ok(Ok(Err(error))) => tracing::warn!(
+                detail = error.detail(),
+                file = %error.error().logged(),
+                "the stop of the zone clock failed at its clear of the running mark: {}",
+                error.clear_detail()
+            ),
+            Ok(Err(ClockGone::Stopped)) => {}
+            Ok(Err(ClockGone::Poisoned)) | Err(_) => log_broken("the stop"),
+        }
+    }
+}
+
+/// A panic broke the clock: nothing writes its file in this run, and the next start finds the
+/// running mark and holds for a quiet hour (review ZC3-A-002).
+fn log_broken(during: &'static str) {
+    tracing::error!(
+        during,
+        "the zone clock broke after a panic, so it is ticked no more and holds until a restart; \
+         the next start holds it for one quiet hour"
+    );
+}
+
+/// One line for what the start found.
+fn log_started(started: &Started, ends: Option<HoldEnd>) {
+    let way_out = "`tadoru zone clock resume` ends the hold";
+    match &started.found {
+        Found::New | Found::Clean => tracing::info!("started the zone clock"),
+        Found::Kept => match ends {
+            Some(HoldEnd::Resume) => tracing::warn!(
+                %way_out,
+                "the zone clock is held until the resume, as the file of the last run says"
+            ),
+            _ => tracing::warn!(
+                %way_out,
+                "the zone clock is held, as the file of the last run says, until one quiet hour \
+                 with the gate Synchronized, or the resume"
+            ),
+        },
+        Found::Lost => tracing::warn!(
+            %way_out,
+            "aging.clock is missing and a zone has record_expiry, so the zone clock holds until the \
+             resume"
+        ),
+        Found::Unread(why) => {
+            let reason = match why {
+                ClockUnread::Damaged(reason) => *reason,
+                ClockUnread::Version(_) => "it is of another version",
+                ClockUnread::Io(_) => "the system refused the read",
+            };
+            tracing::warn!(
+                reason,
+                %way_out,
+                "aging.clock does not read, so the zone clock holds until the resume, which keeps \
+                 the file as aging.clock.damaged"
+            );
+        }
+        Found::Unclean => tracing::warn!(
+            "the last run did not stop cleanly, so the zone clock holds for one quiet hour"
+        ),
+        Found::Unsampled => tracing::warn!(
+            "the clocks of the host gave no coherent reading at the start, so the zone clock holds \
+             for one quiet hour"
+        ),
+        Found::BackwardGap => tracing::warn!(
+            "the wall clock is more than 5 minutes before the time of aging.clock, so the zone \
+             clock holds for one quiet hour"
+        ),
+    }
+    if let Some(error) = &started.unwritten {
+        log_unwritten(error);
+    }
+}
+
+/// One line for each thing that a tick did.
+fn log_tick(tick: &Tick) {
+    let seconds = |step: &Step| match step {
+        Step::Forward(size) => ("forward", size.as_secs()),
+        Step::Backward(size) => ("backward", size.as_secs()),
+    };
+    if let Some(step) = &tick.step {
+        let (direction, seconds) = seconds(step);
+        tracing::warn!(
+            direction,
+            seconds,
+            "the wall clock stepped, so the zone clock holds for one quiet hour"
+        );
+    }
+    if let Some(drift) = &tick.drift {
+        let (direction, seconds) = seconds(drift);
+        tracing::warn!(
+            direction,
+            seconds,
+            "the wall clock ran more than 5 minutes away from the zone clock, so the zone clock \
+             holds for one quiet hour"
+        );
+    }
+    if tick.unsampled {
+        tracing::warn!(
+            "the clocks of the host gave no coherent reading, so the zone clock holds for one \
+             quiet hour"
+        );
+    }
+    if tick.ended {
+        tracing::info!("the quiet hour ended the hold of the zone clock");
+    }
+    if tick.outage_ended {
+        tracing::info!("the quiet hour ended the outage of the stopped server");
+    }
+    if let Some(error) = &tick.unwritten {
+        log_unwritten(error);
+    }
+}
+
+/// A failed write: the clock holds until the resume.
+fn log_unwritten(error: &Unwritten) {
+    tracing::warn!(
+        detail = error.detail(),
+        file = %error.error().logged(),
+        "a write of aging.clock failed, so the zone clock holds until `tadoru zone clock resume`"
+    );
+}
+
+#[cfg(test)]
+mod tests;

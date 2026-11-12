@@ -579,6 +579,37 @@ then the clock, then the outage. The gate `Wrong` or `Unconfirmed` gives the rea
 clock or an incoherent sample gives `clock`. A record after the limit and at or before now gives
 `outage`.
 
+**The runtime (task 18a).** The server starts the clock once, after it publishes the active
+generation, with `Reliance` from the zones of that generation. A frozen or stopped zone counts too.
+A zone that gains `record_expiry` later runs on the clock as it is, and a reload never starts the
+clock again. A task ticks it every 60 seconds. The clock of a running server sits behind one lock,
+and each call samples the host and reads the gate under that lock. The stop takes the clock out
+under the lock before the process ends, so no tick and no resume writes after it. The clock sets
+`dns_zone_clock_held` at its start, at each tick and at each resume.
+
+The resume with the server stopped starts the clock on its file, which writes the running mark,
+then resumes it, then stops it. It starts as if a zone relied on the clock, so a missing file
+starts with a hold of the resume (review ZC3-A-001). A damaged file goes aside before the end of
+the hold, and a crash between them leaves no file, which holds until the resume. So the hold or the
+mark stays on the disk until the end of the hold is renamed:
+
+| A crash during                 | Before its rename          | After its rename            |
+| ------------------------------ | -------------------------- | --------------------------- |
+| The write of the mark          | The hold stays             | The hold stays              |
+| The write of the end of a hold | The hold stays             | A hold for one quiet hour   |
+| The clear of the mark          | A hold for one quiet hour  | The clock runs              |
+
+A failed end of the hold is `Unwritten`, and the hold stays. A failed clear after a good end is
+`Unfinished`. Where the clear failed before its rename, the mark stays, and the next start holds
+for one quiet hour. Where it failed at the sync of its directory, the clear is in place, and the
+next start runs, but a power loss can bring the mark back (review ZC3-003). A move aside that
+fails names the move, not a write (review ZC3-004).
+
+A panic under the lock of the clock breaks it for the rest of the run. Each tick, resume and stop
+then says so: the loop and the stop log it as an error, and the route answers 500 `clock-broken`.
+Nothing writes the file, so the next start finds the mark and holds for one quiet hour (review
+ZC3-A-002).
+
 The outage of expiry. A stopped server cannot tell a real stop from a jump of the clock while it was
 stopped. So at a start, a record whose expiry time falls after the last time of the file and at or
 before now waits. It goes after one quiet hour with the gate `Synchronized`, or after the resume. A
@@ -1417,6 +1448,41 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       root refuses a sync (some mounts, such as some network file systems, refuse it): the error
       names the sync, every write of `aging.clock` fails there, so the clock stays held, and the
       way out is a state root on a file system that syncs a directory (review ZC-A-008).
+      Task 18 also runs the clock: its start, its tick once a minute and its clean stop, which
+      moved here from task 21 (Zeus, after the plan pass ZC3-P). In two commits that land together:
+      - [x] 18a. `config` and `tadoru`: the runtime of the clock, the gauge, and the resume with the
+            server stopped.
+
+            What it built: `config::zone_clock::SharedClock` holds the clock of a running server
+            behind one lock, with the sampler of the host and the verdict of the gate. A tick and a
+            resume sample and judge under the lock, so a call that waited never acts on an older
+            reading (ZC3-P-002). The stop takes the clock out under the same lock, so no tick and
+            no resume writes after it (ZC3-P-001). `tadoru/src/zone_clock.rs` starts the clock once,
+            with `Reliance` from the zones of the active generation. It ticks it every 60 seconds
+            on the blocking pool, and logs what each start and tick did. It stops it before the
+            process ends. The clock sets `dns_zone_clock_held` at its start, at each tick and at each
+            resume (ZC3-P-005). `resume_stopped` starts the clock on its file, which writes the
+            running mark, then resumes it and stops it. So the mark stays on the disk until the
+            end of the hold is synced (ZC3-P-003). A failed write carries its step in
+            `Unwritten` and `Failed`. `Unwritten::detail` names a failed sync of the directory in
+            the words of the server (ZC3-P-004). A hook of the tests fails the next sync of the
+            directory of one state root, on any thread (ZC3-P-006). Tests:
+            - a resume that waits while the wall moves below the floor
+            - no write after the stop, in each order of the calls
+            - the gauge after a recorder comes
+            - the stopped resume: refused, over a missing and a damaged file, a crash after each
+              step of its three writes, a failed end and a failed clear
+            - the hook of a state root on another thread
+            - the loop with a controlled host (ZC3-P-008): a step, the quiet hour under
+              `Synchronized` and not under `Assumed`, the end of an outage, the hourly write, a
+              write again after a failed one, and the stop
+            - after the review: a resume at a rendezvous right before the lock (ZC3-002), a
+              retry that only the retry of a failed write gives (ZC3-001), a stopped resume over
+              a missing and a damaged file with a crash after each step, a clear that fails at
+              its directory, a failed move aside, a poisoned lock, and the start with its
+              interval
+      - [ ] 18b. `api` and `tadoru`: the route with the socket rule, the command, and the manual
+            pages.
 - [x] 19. `zone`: `Zone::remove_expired(limit)`, pure: the records served and off whose expiry time
       is at or before `limit`, oldest first, the bound of one sweep, and the serial. A new fuzz
       target `record_expiry` holds it to a model of its own, with seeds from
@@ -1466,7 +1532,9 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - the prune of a finished row of `expiry` after 7 days, and the control of a newer one
 - [ ] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
       retry and its outage, the limit of a sweep, the order of the zones and the waits after a
-      failure (review ZE-A-006, ZE-A-011). Tests with a fake clock:
+      failure (review ZE-A-006, ZE-A-011). The clock itself, its start, its tick and its stop, runs
+      from task 18. The scheduler reads its limit, and takes a note of each tick of the clock for
+      its wake of the clock. Tests with a fake clock:
       - a record leaves within a second of its time, and the journal holds the frame
       - a failed sweep with a past record tries again once after 1 minute, with no loop between
       - a frozen zone with a past time and no publish wakes the task once a tick, and its record
