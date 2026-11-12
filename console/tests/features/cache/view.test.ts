@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
+
+import i18next from "i18next"
 
 import type { CacheView, FlushCounts } from "../../../lib/api/cache.ts"
 import {
@@ -15,6 +18,8 @@ import {
   flushSummary,
   flushedMessage,
   serverName,
+  spanPhrases,
+  spanText,
   validationOf,
 } from "../../../features/cache/view.ts"
 import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
@@ -265,4 +270,28 @@ test("rootHelp names the list below only when the page shows it", () => {
   assert.equal(rootHelp({ below, names_hidden: false }), "cache.rootHelp")
   assert.equal(rootHelp({ below: [], names_hidden: true }), "cache.rootHelp")
   assert.equal(rootHelp({ below: [], names_hidden: false }), "cache.rootHelpAlone")
+})
+
+test("spanPhrases gives a key of common.json for each part of a time left", () => {
+  assert.deepEqual(spanPhrases(86_200), [
+    { key: "cache.span.hour", values: { n: 23 } },
+    { key: "cache.span.minute", values: { n: 56 } },
+  ])
+  assert.deepEqual(spanPhrases(90_061), [
+    { key: "cache.span.day", values: { n: 1 } },
+    { key: "cache.span.hour", values: { n: 1 } },
+  ])
+  assert.deepEqual(spanPhrases(30), [{ key: "cache.span.second", values: { n: 30 } }])
+})
+
+test("spanText gives the time left in the words of the screen", async () => {
+  const messages = JSON.parse(readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8"))
+  const i18n = i18next.createInstance()
+  await i18n.init({ lng: "en", resources: { en: { common: messages } }, defaultNS: "common" })
+  const t = (key: string, values?: Record<string, unknown>) => i18n.t(key, values)
+  assert.equal(spanText(86_200, t), "23 h 56 min")
+  assert.equal(spanText(518_390, t), "5 d 23 h")
+  assert.equal(spanText(212, t), "3 min 32 s")
+  assert.equal(spanText(45, t), "45 s")
+  assert.equal(spanText(1_209_600, t), "14 d")
 })

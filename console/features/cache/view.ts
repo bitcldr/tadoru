@@ -8,6 +8,7 @@ import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } 
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
 import { type AsciiName, MAX_NAME, ROOT, toAsciiName } from "../../lib/dns-name.ts"
+import { spanParts } from "../../lib/format.ts"
 import { textKeys } from "../../lib/nav-target.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
@@ -46,6 +47,19 @@ export function crumbsOf(name: string): Crumb[] {
     crumbs.push({ label: labels[i] ?? "", name: `${labels.slice(i).join(".")}.` })
   }
   return crumbs
+}
+
+// A time left, such as the TTL of an entry or the time left of a zone cut, as
+// a key of common.json for each part: "23 h 56 min" for 86,200 seconds.
+export function spanPhrases(seconds: number): Phrase[] {
+  return spanParts(seconds).map(({ unit, count }) => ({ key: `cache.span.${unit}`, values: { n: count } }))
+}
+
+// The words of spanPhrases, joined with a space.
+export function spanText(seconds: number, t: Translate): string {
+  return spanPhrases(seconds)
+    .map((part) => t(part.key, part.values))
+    .join(" ")
 }
 
 // The key of the line under the root. It names the list of the names below

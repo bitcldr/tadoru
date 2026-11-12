@@ -111,14 +111,16 @@ The table has one row for each record type that the cache holds at the name:
   - "Records": the cache holds records of the type.
   - "No records": the name has no record of the type.
   - "Failed": the last lookup of the type failed.
-- "TTL": the seconds left before the entry ends. "Stale" in yellow-brown means that the time is
-  over, and the server keeps the entry to answer while its sources do not.
+- "TTL": the time left before the entry ends, in its two largest units, such as "56 min 32 s",
+  "23 h 56 min" or "5 d 23 h". "d" is days, "h" hours, "min" minutes and "s" seconds. "Stale" in
+  yellow-brown means that the time is over, and the server keeps the entry to answer while its
+  sources do not.
 - "DNSSEC": "Secure" in green, "Bogus" in red, or "Insecure", "Unchecked" or "Indeterminate".
   The description of "DNSSEC" in the header gives each of these states on a line of its own, with
   what it means.
 - "Records": the records, one line each. Each part of a line has its label: "Name", "TTL", "Type"
-  and "Data". The TTL of a line is the seconds left. For a stale entry, it is the TTL that a client
-  gets with the stale answer. "TTL" and the type open their description.
+  and "Data". The TTL of a line is the same time left, as a count of seconds, the form of a zone
+  file. For a stale entry, it is the TTL that a client gets with the stale answer. "TTL" and the type open their description.
   For "No records", the line is the SOA record that came with the answer.
 
 The tab can also show the parts below. The cache does not always hold them, and the tab shows only
@@ -141,9 +143,9 @@ the parts that it holds.
 
 ### Zone cut
 
-This tab gives the "Time left" of the names of the servers, then "Servers": each server of the
-zone at this name, with its "Addresses". "Every server of this zone fails now." in red means that
-the server cannot reach any of them.
+This tab gives the "Time left" of the names of the servers, such as "23 h 56 min", then
+"Servers": each server of the zone at this name, with its "Addresses". "Every server of this zone
+fails now." in red means that the server cannot reach any of them.
 
 When the privacy settings of the server keep no names, the server does not name the servers.
 The tab then has no count, and "Servers" says "Hidden by privacy settings".

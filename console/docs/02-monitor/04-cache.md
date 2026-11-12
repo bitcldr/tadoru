@@ -52,9 +52,9 @@ and to remove it. Without this page, the user must wait for the time to live to 
 |                                                                            |
 | Answers (the default tab of a name with answers):                          |
 | Type   What        TTL     DNSSEC    Records                               |
-| A      Records     212 s   Secure    Name example.com.  TTL 212  Type A    |
-|                                      Data 93.184.215.14                    |
-| AAAA   No records  40 s    Insecure  (SOA, with the same labels)           |
+| A      Records     3 min 32 s  Secure    Name example.com.  TTL 212        |
+|                                          Type A  Data 93.184.215.14        |
+| AAAA   No records  40 s        Insecure  (SOA, with the same labels)       |
 |                                                                            |
 | Names below (the default tab of the root and of a name with no answers):   |
 | www   3 names                                                              |
@@ -170,6 +170,16 @@ The list is the main way to move through the cache, so it now has a tab of its o
   stale answer, so their lines carry that TTL, with the tip `cache.staleTtlInfo`. The parts wrap, and a long value, such as the strings of a TXT record, wraps anywhere. The
   records of an entry stack, one line each. The same lines show for the records of an answer for a
   client network and for the SOA of a denial. The maintainer asked for the labels on 2026-11-04.
+- Each time of the page is a time left: the TTL of an entry, of a denial and of an answer for a
+  client network, and the time left of a zone cut. Each shows in its two largest units, such as
+  "23 h 56 min", "5 d 23 h" or "45 s", not as a count of seconds such as "86,200 s" (the
+  maintainer, 2026-11-11, decision 502). `spanParts` of `lib/format.ts` gives the units, and
+  `spanText` of `features/cache/view.ts` gives their words. Each part rounds down, because a time
+  left must not say more than is left, and a second part of 0 is left out. The units are keys of
+  `common.json`, because the words of the zones page ("1h 30m", "6 hours") are a feature that the
+  cache page cannot import (ADR-048).
+- A record line keeps its TTL as a count of seconds: the same time left, in the form of a line of
+  a zone file. For a stale value, it is the TTL that goes out with the answer.
 - On a narrow screen, the entries table scrolls sideways inside its box, and the page does not.
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
@@ -251,7 +261,10 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.what`                     | What                                                              |
 | `cache.ttl`                      | TTL                                                               |
 | `cache.ttlInfo`                  | Time to live: how long the answer stays in the cache              |
-| `cache.seconds`                  | {{ttl, number}} s                                                 |
+| `cache.span.day`                 | {{n, number}} d                                                   |
+| `cache.span.hour`                | {{n, number}} h                                                   |
+| `cache.span.minute`              | {{n, number}} min                                                 |
+| `cache.span.second`              | {{n, number}} s                                                   |
 | `cache.timeLeft`                 | Time left                                                         |
 | `cache.soa`                      | Record of the zone (SOA)                                          |
 | `cache.dnssec`                   | DNSSEC                                                            |
@@ -266,7 +279,7 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.validation.indeterminate` | Indeterminate                                                     |
 | `cache.validation.other`         | {{state}}                                                         |
 | `cache.stale`                    | Stale                                                             |
-| `cache.staleSent`                | Stale, sent with a TTL of {{ttl, number}} s                       |
+| `cache.staleSent`                | Stale, sent with a TTL of {{span}}                                |
 | `cache.doesNotExist`             | The name does not exist, for any type.                            |
 | `cache.deniedBy`                 | The cache holds a denial of {{name}}, which covers this name too. |
 | `cache.forward`                  | The cache keeps names under <name>{{name}}</name> apart.          |
@@ -344,6 +357,8 @@ in the form of the language, such as "4,120".
 - [x] Put what the cache holds for a name in the tabs "Names below", "Answers" and "Zone cut",
       with a count each, the tab in `?tab=`, and no tab bar for one tab (the maintainer,
       2026-11-10, decision 482).
+- [x] Show each time left in its two largest units, such as "23 h 56 min", in place of a count of
+      seconds (the maintainer, 2026-11-11, decision 502).
 
 ## Testing
 
@@ -360,6 +375,10 @@ in the form of the language, such as "4,120".
   and below another name, the default tab of the root, of a name with answers and of a name with
   none, the tab of the address, a bad tab, and the layout with no tab, one tab and two.
   `tests/features/cache/view.test.ts` also holds `cacheSearch` and a `cacheHref` with no tab.
+- `tests/lib/format.test.ts` holds `spanParts`: two units, a second part of 0, and a time under one
+  second. `tests/features/cache/view.test.ts` holds `spanPhrases` and the words of `spanText`.
+  `tests/features/cache/times.test.ts` reads the source: each read of a TTL in the entries goes
+  through `Span` or `spanText`, and no text of the page is a count of seconds.
 - `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
   "Read again" reads each page with the `more` of the new pages, and stops where the new first page
   has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while

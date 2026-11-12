@@ -6,7 +6,7 @@ import { CodeTip } from "@/components/feedback/code-tip"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { DnssecTip } from "@/features/cache/dnssec-tip"
-import { entryPart, entryWhat, validationOf, type ValidationWord } from "@/features/cache/view"
+import { entryPart, entryWhat, spanText, validationOf, type ValidationWord } from "@/features/cache/view"
 import { recordTypeInfoKey } from "@/lib/query-rows"
 import { splitRecord } from "@/lib/record-line"
 
@@ -46,13 +46,13 @@ export function Answers({ view }: { view: CacheView }) {
             {/* A stale denial goes out with the TTL of a stale answer, so it
                 says so, and no label calls it the time left. */}
             {denial.stale ? (
-              <span className="text-ochre tabular-nums">{t("cache.staleSent", { ttl: denial.ttl })}</span>
+              <span className="text-ochre tabular-nums">{t("cache.staleSent", { span: spanText(denial.ttl, t) })}</span>
             ) : (
               <span className="tabular-nums">
                 <span className="text-muted-foreground mr-2">
                   <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>
                 </span>
-                {t("cache.seconds", { ttl: denial.ttl })}
+                <Span seconds={denial.ttl} />
               </span>
             )}
             <span>
@@ -95,12 +95,22 @@ function Label({ text }: { text: string }) {
   return <span className="text-muted-foreground mr-2">{text}</span>
 }
 
-// The time to live in seconds, and "Stale" in ochre for a value past it.
+// A time left in its two largest units, such as "23 h 56 min" (decision
+// 502): the TTL of an entry, of a denial and of an answer for a client
+// network, and the time left of a zone cut. A record line keeps its TTL as a
+// count of seconds: the same time left, in the form of a line of a zone
+// file, and for a stale value the TTL that goes out with it.
+function Span({ seconds }: { seconds: number }) {
+  const { t } = useTranslation()
+  return <>{spanText(seconds, t)}</>
+}
+
+// The time to live that is left, and "Stale" in ochre for a value past it.
 function Ttl({ ttl, stale }: { ttl: number; stale: boolean }) {
   const { t } = useTranslation()
   return (
     <span className="tabular-nums">
-      {t("cache.seconds", { ttl })}
+      <Span seconds={ttl} />
       {stale ? <span className="text-ochre ml-2">{t("cache.stale")}</span> : null}
     </span>
   )
@@ -256,7 +266,7 @@ function Tailored({ view }: { view: CacheView }) {
                 <span className="text-muted-foreground mr-2">
                   <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>
                 </span>
-                {t("cache.seconds", { ttl: answer.ttl })}
+                <Span seconds={answer.ttl} />
               </span>
             </p>
             <RecordList lines={answer.records} />
@@ -282,7 +292,7 @@ export function Delegation({ delegation, namesHidden }: DelegationProps) {
     <div className="flex flex-col gap-2">
       <p className="text-sm tabular-nums">
         <Label text={t("cache.timeLeft")} />
-        {t("cache.seconds", { ttl: delegation.ttl })}
+        <Span seconds={delegation.ttl} />
       </p>
       {delegation.failing ? <p className="text-crimson text-sm">{t("cache.failing")}</p> : null}
       {namesHidden ? (

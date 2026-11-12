@@ -14,6 +14,7 @@ import {
   formatHour,
   formatHourOfDate,
   formatShare,
+  spanParts,
 } from "../../lib/format.ts"
 import { withZone } from "../helpers.ts"
 
@@ -151,4 +152,37 @@ test("formatAgo gives the largest unit that the time fills once", () => {
 
 test("formatAgo of a time after now gives now", () => {
   assert.equal(formatAgo(AT + 5_000, AT, "en"), "now")
+})
+
+// A time left in seconds, in its two largest units (decision 502). The page
+// shows "23 h 56 min", not "86,200 s". The parts round down, because a time
+// left must not say more than is left.
+test("spanParts gives the two largest units of a time in seconds", () => {
+  assert.deepEqual(spanParts(86_200), [
+    { unit: "hour", count: 23 },
+    { unit: "minute", count: 56 },
+  ])
+  assert.deepEqual(spanParts(212), [
+    { unit: "minute", count: 3 },
+    { unit: "second", count: 32 },
+  ])
+  assert.deepEqual(spanParts(518_390), [
+    { unit: "day", count: 5 },
+    { unit: "hour", count: 23 },
+  ])
+  assert.deepEqual(spanParts(45), [{ unit: "second", count: 45 }])
+})
+
+test("spanParts leaves out a second part of 0, and goes no lower", () => {
+  assert.deepEqual(spanParts(3_600), [{ unit: "hour", count: 1 }])
+  assert.deepEqual(spanParts(3_605), [{ unit: "hour", count: 1 }])
+  assert.deepEqual(spanParts(86_400 + 1_800), [{ unit: "day", count: 1 }])
+  assert.deepEqual(spanParts(60), [{ unit: "minute", count: 1 }])
+})
+
+test("spanParts gives 0 seconds for 0, a negative time and a fraction under one", () => {
+  assert.deepEqual(spanParts(0), [{ unit: "second", count: 0 }])
+  assert.deepEqual(spanParts(-5), [{ unit: "second", count: 0 }])
+  assert.deepEqual(spanParts(0.4), [{ unit: "second", count: 0 }])
+  assert.deepEqual(spanParts(59.9), [{ unit: "second", count: 59 }])
 })
