@@ -7,11 +7,11 @@ sessions have one lifecycle, so they live in one place.
 
 ## The three roles
 
-| Role       | Can do                                                                                                                                                                |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `admin`    | Anything, including the accounts and setting somebody else's password                                                                                                 |
-| `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log and the statistics, clears the query log, and flushes the cache |
-| `viewer`   | Reads the configuration, the zones and their records, the query log, the statistics and the cache                                                                     |
+| Role       | Can do                                                                                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `admin`    | Anything, including the accounts and setting somebody else's password                                                                                                                              |
+| `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log, the statistics and the recent lines of the log, clears the query log, and flushes the cache |
+| `viewer`   | Reads the configuration, the zones and their records, the query log, the statistics and the cache                                                                                                  |
 
 There will not be a fourth.
 
@@ -21,8 +21,15 @@ connected and treats that caller as an operator. That holds for the configuratio
 routes, the blocking routes, the two cache routes, `GET /api/cache` and `POST /api/cache/flush`,
 and the zone routes: the list, a zone, its records and its export, making, changing and deleting a
 zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. Every other
-route wants a token or a session. Only an administrator reads the account list, so "reads" for an
-operator and a viewer does not include who exists.
+route wants a token or a session. Only an administrator reads the account list, so a viewer does
+not learn who exists. An operator sees the names of accounts in the recent lines of the log, such
+as the line of a failed login or of a change, so an operator can learn who exists there.
+
+The recent lines of the log, `GET /api/logs`, need an operator or an admin, with a token or a
+session on the socket too. The lines hold the names of accounts, the addresses of clients and the
+paths of files. With `store_names` off, a line at `info` or `warn` names no query. At `debug` and
+`trace` the log names queries whatever `store_names` says, and the route shows what the log wrote.
+[Observability](observability.md) says more.
 
 ## The first administrator
 
@@ -129,8 +136,8 @@ name from another address does not lock you out.
 Each failed login writes the line `a login failed` at `INFO`, with the door, the client and the
 uid. The line names a name only where an account has that name, as the stored name of that
 account. Where no account has the name, the line says `an unknown name`. It never holds a
-password, or a name that no account has, because such a name can be a password that went into
-the wrong field.
+password, or a name that no account has, because operators read the recent lines of the log, and
+such a name can be a password that went into the wrong field.
 
 ## Names and passwords
 

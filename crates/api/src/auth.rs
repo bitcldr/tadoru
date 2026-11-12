@@ -86,6 +86,21 @@ impl Caller {
         )))
     }
 
+    /// Refuse unless this caller may read what needs an operator, such as the recent lines of the
+    /// log. The check is that of a change, and the text says that a read is asked for.
+    pub fn may_read_as_operator(&self) -> Result<(), Problem> {
+        if self.role.may_write() {
+            return Ok(());
+        }
+        Err(Problem::forbidden(format!(
+            "{} is a {}, and this needs {} or {}",
+            self.name,
+            self.role.label(),
+            Role::Admin.label(),
+            Role::Operator.label()
+        )))
+    }
+
     /// Refuse unless this caller may change who exists.
     pub fn may_manage_accounts(&self) -> Result<(), Problem> {
         if self.role.may_manage_accounts() {
@@ -270,6 +285,19 @@ pub async fn reader(
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     caller(state, headers, client.0, now, Changes::No).await
+}
+
+/// Who is calling, for a read that needs an operator or an admin, such as the recent lines of the
+/// log. The word of the kernel on the socket proves nobody here (task 8b).
+pub async fn operator_reader(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+    now: impl Fn() -> i64,
+) -> Result<Caller, Problem> {
+    let caller = reader(state, headers, client, now).await?;
+    caller.may_read_as_operator()?;
+    Ok(caller)
 }
 
 /// Who is calling, for a request that changes something.

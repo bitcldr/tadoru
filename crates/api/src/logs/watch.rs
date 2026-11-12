@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 /// How long a body may take to go out from the moment it is registered.
-pub const DELIVERY: Duration = Duration::from_secs(30);
+pub(crate) const DELIVERY: Duration = Duration::from_secs(30);
 
 /// The most octets that one chunk of a [`Delivery`] copies out of its bytes.
 const CHUNK: usize = 16 * 1024;
@@ -55,7 +55,7 @@ impl Slot {
 /// The bodies of one connection that are not sent yet, each with its deadline. A clone is another
 /// handle to the same connection's watch.
 #[derive(Clone, Default)]
-pub struct Watch(Arc<Inner>);
+pub(crate) struct Watch(Arc<Inner>);
 
 impl std::fmt::Debug for Watch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,18 +81,22 @@ struct Inner {
 
 impl Watch {
     /// The watch of a new connection, with no body.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Hold `payload` for its delivery, with the deadline of [`DELIVERY`] from now, and give the
     /// body that sends it.
-    pub fn register(&self, payload: impl AsRef<[u8]> + Send + 'static) -> Delivery {
+    pub(crate) fn register(&self, payload: impl AsRef<[u8]> + Send + 'static) -> Delivery {
         self.register_by(payload, Instant::now() + DELIVERY)
     }
 
     /// Hold `payload` for its delivery, with the deadline `at`, and give the body that sends it.
-    pub fn register_by(&self, payload: impl AsRef<[u8]> + Send + 'static, at: Instant) -> Delivery {
+    pub(crate) fn register_by(
+        &self,
+        payload: impl AsRef<[u8]> + Send + 'static,
+        at: Instant,
+    ) -> Delivery {
         let length = payload.as_ref().len();
         let slot = Arc::new(Slot {
             payload: Mutex::new(Some(Box::new(payload))),
@@ -111,14 +115,14 @@ impl Watch {
     }
 
     /// The earliest deadline of a body that is not sent yet. The others are pruned.
-    pub fn due(&self) -> Option<Instant> {
+    pub(crate) fn due(&self) -> Option<Instant> {
         let mut bodies = self.bodies();
         prune(&mut bodies);
         bodies.iter().map(|(_, at)| *at).min()
     }
 
     /// Whether a body that is not sent yet has its deadline at `now` or before.
-    pub fn overdue(&self, now: Instant) -> bool {
+    pub(crate) fn overdue(&self, now: Instant) -> bool {
         self.bodies()
             .iter()
             .any(|(slot, at)| *at <= now && slot.upgrade().is_some_and(|slot| slot.waits()))
@@ -127,7 +131,7 @@ impl Watch {
     /// Drop the bytes of each body that is not sent at its deadline, which is `now` or before, and
     /// say how many there were. Each such body ends with an error the next time the transport asks
     /// it for more.
-    pub fn drop_overdue(&self, now: Instant) -> usize {
+    pub(crate) fn drop_overdue(&self, now: Instant) -> usize {
         let overdue: Vec<Arc<Slot>> = self
             .bodies()
             .iter()
@@ -144,7 +148,7 @@ impl Watch {
     /// Resolves once a body that is not sent yet passes its deadline, and never where every body
     /// goes out in time. A connection waits on it beside its own future. It can be dropped and made
     /// again at any moment.
-    pub async fn expired(&self) {
+    pub(crate) async fn expired(&self) {
         loop {
             match self.due() {
                 None => {
@@ -182,7 +186,7 @@ fn prune(bodies: &mut Vec<(Weak<Slot>, Instant)>) {
 /// so the transport keeps copies of a few chunks and never the bytes themselves. The bytes, and
 /// what they hold, drop when the last chunk is out, when the body drops, or when the watch drops
 /// them at their deadline. A body whose bytes the watch dropped ends with [`NotTaken`].
-pub struct Delivery {
+pub(crate) struct Delivery {
     slot: Arc<Slot>,
     /// The octets already given to the transport.
     sent: usize,
@@ -201,7 +205,7 @@ impl std::fmt::Debug for Delivery {
 /// The end of a body that was not taken within its deadline.
 #[derive(Debug, thiserror::Error)]
 #[error("the body was not taken within its deadline, so its bytes were dropped")]
-pub struct NotTaken;
+pub(crate) struct NotTaken;
 
 impl hyper::body::Body for Delivery {
     type Data = Bytes;

@@ -127,6 +127,7 @@ pub fn router() -> Router<ApiState> {
         .route("/stats/top", get(top))
         .route("/stats/top-blocked", get(top_blocked))
         .route("/stats/latency", get(latency))
+        .route("/logs", get(crate::logs::route::logs))
         .route("/blocking/search", get(crate::search::search))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
@@ -194,6 +195,7 @@ pub const PATHS: &[&str] = &[
     "/api/stats/top",
     "/api/stats/top-blocked",
     "/api/stats/latency",
+    "/api/logs",
     "/api/blocking/catalog",
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
@@ -7707,6 +7709,7 @@ pub(crate) fn now_seconds() -> i64 {
         top,
         top_blocked,
         latency,
+        crate::logs::route::logs,
         crate::info::read,
         crate::search::search,
         crate::cache::browse,

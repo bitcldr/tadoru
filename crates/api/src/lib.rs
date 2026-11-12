@@ -179,6 +179,9 @@ pub struct ApiState {
     /// read it for `waits_for_restart`. `None` where the state is built by hand, and then the list
     /// is empty.
     pub serving: Option<Arc<arc_swap::ArcSwap<tadoru_core::Serving>>>,
+    /// The ring of recent lines of the log that `GET /api/logs` reads, with the permits of its
+    /// reads (task 8b). `None` where the state is built by hand, and then the route answers 503.
+    pub logs: Option<logs::Served>,
 }
 
 /// A value that a task beside the API publishes, which a route reads and never writes.
@@ -1125,6 +1128,7 @@ pub(crate) mod testing {
             anames: Published::default(),
             info: None,
             serving: None,
+            logs: None,
         };
         (dir, state, manager, token)
     }
@@ -1399,6 +1403,7 @@ pub(crate) mod testing {
             anames: Published::default(),
             info: None,
             serving: None,
+            logs: None,
         };
         (dir, state, manager, whole.expose().to_string(), writer)
     }

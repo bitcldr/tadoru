@@ -3585,6 +3585,46 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+## Logs
+
+### GET /api/logs
+
+The recent lines of the log, from the ring of the server: the newest lines, a page of the
+past with `before`, or a poll with `after`.
+
+The ring keeps the last 10,000 lines, or 4 MiB of them, from the start of the server, at the
+levels that the log writes. Two reads run at once for the whole server. A page stops at
+`limit` lines, or at the first line that takes its JSON to 1 MiB or past it, so it can hold that
+line more. A page that the client does not take within 30 seconds of its build loses its bytes,
+and its connection closes gracefully: the other streams of HTTP/2 finish within 10 seconds.
+
+Role: operator or admin. The word of the kernel on the socket proves nobody for this route,
+so a call on the socket needs a token or a session.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `level` | [`LogLevel`](#schema-loglevel) | no | The quietest level to give: `error`, `warn`, `info`, `debug` or `trace`. `warn` gives the warnings and the errors. `info` by default. |
+| query | `since` | integer | no | The oldest time to give, in seconds since 1970. |
+| query | `until` | integer | no | The newest time to give, in seconds since 1970, and not that second itself. |
+| query | `before` | string | no | A cursor of a page: the lines older than it, newest first. A page of the past. |
+| query | `after` | string | no | A cursor of a page: the lines newer than it, oldest first. A poll. |
+| query | `limit` | integer | no | The most lines of the page, 1 to 1000. 200 by default. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`LogPage`](#schema-logpage) as `application/json` | A page of the recent lines of the log, by level and by time. `older` and `more_newer` say that more lines match |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A parameter given twice, or one that is not text: the detail is `a parameter is given twice, or is not text`. Or a value that does not read: a level, a number of seconds, a cursor, a `limit` out of 1 to 1000, `since` past `until`, or `before` with `after`, where the detail names the parameter and not its value. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Two reads of the log run already (`logs-busy`), with `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the log failed. The detail names the task, and the log says why |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | This server keeps no recent lines, or this connection cannot watch the delivery of a page (`logs-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/logs?level=warn&since=1762790000&limit=200"
+```
+
 ## Schemas
 
 <a id="schema-accepting"></a>
@@ -4790,6 +4830,46 @@ The open answer of `/api/health` on a TCP door, to a caller with no credential.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `live` | boolean | yes | Always `true`: a server that cannot answer this does not answer at all. |
+
+<a id="schema-loglevel"></a>
+
+### LogLevel
+
+The level of a line, as the JSON names it.
+
+One of `error`, `warn`, `info`, `debug`, `trace`.
+
+<a id="schema-logline"></a>
+
+### LogLine
+
+One line of a page, as a view of a line of the ring.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at_ms` | integer | yes | The time of the event, in milliseconds since 1970. |
+| `level` | [`LogLevel`](#schema-loglevel) | yes |  |
+| `line` | string | yes | The line as the log wrote it, in the form of `log_format`, with no line end. A line longer than 64 KiB is its first 64 KiB, with the mark `[cut at 64 KiB]` at its end. |
+| `seq` | integer | yes | The place of the line in the order of the ring. |
+| `target` | string | yes | The target of the event, such as `tadoru::listeners`. |
+
+<a id="schema-logpage"></a>
+
+### LogPage
+
+The answer of `GET /api/logs`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `gap` | integer | yes | For `after`: the lines that left the ring between the cursor and its oldest line. |
+| `lines` | array of [`LogLine`](#schema-logline) | yes | Newest first for no cursor and for `before`, oldest first for `after`. |
+| `lost` | integer | yes | The lines that never reached the ring since the start of the server. |
+| `more_newer` | boolean | yes | For `after`: more newer lines match than the page holds, so `newer` names its newest line. For `before`: the ring holds a line newer than the page. |
+| `newer` | string | no | The cursor to send in `after` at the next poll. With no cursor: the newest line of the ring, absent where the ring is empty. After a cursor: the newest line of the page where more lines match, else the newest line of the ring, and never below the cursor, so it is the cursor itself where the ring holds nothing newer, an empty ring too. Before a cursor: the newest line of the page, absent where the page is empty, whatever the ring holds. A read with no cursor gives the newest page, so a console with no `newer` starts from it. |
+| `older` | string | no | For no cursor and for `before`: the cursor of the oldest line of the page, where older lines match. Absent where none does, and for `after`. |
+| `oldest_at_ms` | integer | no | The time of the oldest line that the ring holds, in milliseconds since 1970. Absent where the ring is empty. |
+| `reset` | boolean | yes | The cursor was of another run of the server, so the page is the newest lines. Drop the loaded lines and start again from `newer`. |
+| `stopped` | boolean | yes | The thread of the log ended in a panic, so no new line comes until a restart. |
 
 <a id="schema-login"></a>
 

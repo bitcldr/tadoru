@@ -1507,6 +1507,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 zones: zone_handles(&service, aname_read),
                 started,
                 serving: Arc::clone(&reload.serving),
+                logs: pipe.logs(),
             },
             api_socket,
             &mut stops,
@@ -2890,6 +2891,8 @@ struct Parts<'a> {
     started: api::info::Started,
     /// What the process serves that only a restart moves, which each commit writes.
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
+    /// The reader of the ring of recent lines of the log, for `GET /api/logs`.
+    logs: api::logs::Reader,
 }
 
 /// The two read-only handles of the zone routes of the API: the stub routes that the query path has
@@ -2950,6 +2953,7 @@ async fn run(
         zones: (stubs_in_force, anames),
         started,
         serving,
+        logs,
     } = parts;
     held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
@@ -3039,6 +3043,7 @@ async fn run(
         anames,
         info: Some(Arc::new(process(started))),
         serving: Some(serving),
+        logs: Some(api::logs::Served::new(logs)),
     };
     // The one look for a stop of the start, the last step before anybody outside sees the server.
     // A signal that came at any step of the start up to here stops it before NOTIFY, the updates
