@@ -1342,6 +1342,11 @@ impl ConfigManager {
                 "a change of records through the API goes through submit_record_change",
             ));
         }
+        if matches!(command.payload, Payload::RecordExpiry { .. }) {
+            return Err(UpdateFailed::failed(
+                "an expiry sweep goes through submit_record_expiry",
+            ));
+        }
         self.submit_change(command, now, wanted, serial_now)
     }
 

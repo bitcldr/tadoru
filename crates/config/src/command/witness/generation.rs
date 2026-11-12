@@ -61,7 +61,8 @@ pub(in crate::command) fn class_of(payload: &Payload) -> Class {
         Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
-        | Payload::SerialMove { .. } => Class::Edit,
+        | Payload::SerialMove { .. }
+        | Payload::RecordExpiry { .. } => Class::Edit,
     }
 }
 

@@ -1581,7 +1581,15 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             revision; migration 24 on a ledger at 23, which keeps every row of every table; a build
             at 23 that refuses the ledger and changes nothing; the refusal of a journal command of
             the origin.
-      - [ ] 20b. The outcome and the payload.
+      - [x] 20b. The outcome and the payload.
+
+            What it built: `ExpiryOutcome` and its reasons, `ClockBlock`, `PassedOver` with the word
+            of `state`, `SweepCheck`, `SweepRecorded` and `SweepFinished`, named from `config` for
+            tasks 21 and 22 (review SW-001). `Payload::RecordExpiry { zone, through, removed }`,
+            which every other path refuses, with its summary and its hash.
+            `SharedClock::with_limit` runs a closure with the limit of a sweep under the lock of the
+            clock, and lets the lock go before a panic of the closure goes on, so a panic leaves
+            the clock whole (review SW-A-001).
       - [ ] 20c. The writer.
 - [ ] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
       retry and its outage, the limit of a sweep, the order of the zones and the waits after a
