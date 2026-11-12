@@ -139,6 +139,84 @@ pub fn publish(
     Ok(paths)
 }
 
+/// The body and the artifact of a set, written durably under temporary names beside their own,
+/// and not yet named. For a pass whose disk output may only replace the pair under a condition
+/// that its caller checks later, such as the accept of an upload pinned to its revision
+/// (`11-console-parity/02-allow-and-block-lists.md`, "A smaller list", review UA-P-002).
+///
+/// [`Prepared::commit`] renames the body, then the artifact, so the commit point is the artifact,
+/// as for [`publish`]. A prepared pair that is not committed removes its two files as it drops.
+#[derive(Debug)]
+pub struct Prepared {
+    paths: Paths,
+    body: Option<PathBuf>,
+    artifact: Option<PathBuf>,
+}
+
+/// Write the body and the artifact of `compiled` under temporary names, durably, and name neither.
+pub fn prepare(
+    state_root: &Path,
+    compiled: &Compiled,
+    record: &Record,
+    body: &[u8],
+) -> Result<Prepared, Problem> {
+    let paths = Paths::of(state_root, &compiled.id);
+    make_directory(state_root)?;
+    let mut prepared = Prepared {
+        paths,
+        body: None,
+        artifact: None,
+    };
+    prepared.body = Some(write_temporary(&prepared.paths.body, body)?);
+    prepared.artifact = Some(write_temporary(
+        &prepared.paths.artifact,
+        &artifact::encode(compiled, record),
+    )?);
+    Ok(prepared)
+}
+
+impl Prepared {
+    /// Name the body, then the artifact, and flush their directory.
+    ///
+    /// The renames and the flush are file IO, so a caller on the runtime runs this on a blocking
+    /// thread, never under a lock that a runtime thread waits for (review UA2-001). Each temporary
+    /// file stays in `self` until its own rename: a rename that fails removes its file, and the
+    /// drop removes the one that was not reached (review UA2-002).
+    pub fn commit(mut self) -> Result<Paths, Problem> {
+        let unwritable = |what: &Path, error: &std::io::Error| {
+            Problem::Unreachable(format!("{} does not write: {error}", what.display()))
+        };
+        if let Some(temporary) = self.body.take()
+            && let Err(error) = std::fs::rename(&temporary, &self.paths.body)
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(unwritable(&self.paths.body, &error));
+        }
+        if let Some(temporary) = self.artifact.take()
+            && let Err(error) = std::fs::rename(&temporary, &self.paths.artifact)
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(unwritable(&self.paths.artifact, &error));
+        }
+        let parent = self.paths.artifact.parent().unwrap_or(Path::new("."));
+        let directory = std::fs::File::open(parent).map_err(|e| unwritable(parent, &e))?;
+        directory.sync_all().map_err(|e| unwritable(parent, &e))?;
+        Ok(self.paths.clone())
+    }
+}
+
+impl Drop for Prepared {
+    /// A pair that was not committed leaves no file behind.
+    fn drop(&mut self) {
+        for temporary in [self.body.take(), self.artifact.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = std::fs::remove_file(temporary);
+        }
+    }
+}
+
 /// What this source has on disk.
 ///
 /// A refusal covers every way there is no compiled set to use: no artifact, an artifact this build
@@ -264,6 +342,12 @@ pub struct Forgotten {
 /// temporary file of a write in flight is left alone by the same rule: its name ends in neither
 /// suffix.
 ///
+/// The temporary file of another process is not in flight, though. The name of a temporary file
+/// carries the process that writes it, one server holds a state root, and a server that stopped
+/// between the write of a temporary file and its rename leaves it for ever. So a temporary file of
+/// a source id whose process is not this one goes, whether or not the source is named (review
+/// UA2-A-003). A process that reuses the number of a dead one leaves that file for its successor.
+///
 /// The answer names only the sources whose files all went. A source whose deletion half worked is
 /// left for the next pass to try again, and the log carries the reason.
 pub fn forget_unnamed(state_root: &Path, named: &[SourceId]) -> Vec<SourceId> {
@@ -286,6 +370,16 @@ pub fn forget_unnamed(state_root: &Path, named: &[SourceId]) -> Vec<SourceId> {
 
     let mut found: std::collections::BTreeSet<SourceId> = std::collections::BTreeSet::new();
     for name in names_inside(&directory) {
+        if left_by_another_process(&name) {
+            if let Err(error) = unlink_inside(&directory, &name) {
+                tracing::warn!(
+                    file = %name,
+                    reason = %error,
+                    "a temporary blocklist file of a server that stopped did not go"
+                );
+            }
+            continue;
+        }
         let Some(stem) = name
             .strip_suffix(".bin")
             .or_else(|| name.strip_suffix(".body"))
@@ -308,6 +402,27 @@ pub fn forget_unnamed(state_root: &Path, named: &[SourceId]) -> Vec<SourceId> {
         }
     }
     gone
+}
+
+/// Whether `name` is the temporary file of [`write_temporary`] for a source id, written by a process
+/// other than this one: `<id>.body.writing.<pid>.<count>` or `<id>.bin.writing.<pid>.<count>`.
+fn left_by_another_process(name: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    let (Some(count), Some(pid), Some("writing"), Some(file)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(_), Ok(pid)) = (count.parse::<u64>(), pid.parse::<u32>()) else {
+        return false;
+    };
+    let Some(stem) = file
+        .strip_suffix(".bin")
+        .or_else(|| file.strip_suffix(".body"))
+    else {
+        return false;
+    };
+    SourceId::new(stem).is_ok() && pid != std::process::id()
 }
 
 /// A directory this holds open, so a deletion inside it walks no path.
@@ -710,6 +825,25 @@ fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
 /// pass that believes it published and finds nothing later would send the validators of a body
 /// it does not have (`02-atomic-list-compilation.md`).
 fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
+    let unwritable = |what: &Path, error: &std::io::Error| {
+        Problem::Unreachable(format!("{} does not write: {error}", what.display()))
+    };
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let temporary = write_temporary(path, bytes)?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        // Up to the rename a failure leaves nothing behind: the caller is being told the write did
+        // not happen, and a stray temporary file would contradict that.
+        let _ = std::fs::remove_file(&temporary);
+        return Err(unwritable(path, &error));
+    }
+
+    let directory = std::fs::File::open(parent).map_err(|e| unwritable(parent, &e))?;
+    directory.sync_all().map_err(|e| unwritable(parent, &e))
+}
+
+/// Write `bytes` durably to a temporary file beside `path`, and give its name. Nothing names it
+/// `path` yet. A failure leaves no file.
+fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf, Problem> {
     use std::io::Write as _;
 
     let unwritable = |what: &Path, error: &std::io::Error| {
@@ -738,19 +872,14 @@ fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), Problem> {
         let mut file = std::fs::File::create(&temporary).map_err(|e| unwritable(&temporary, &e))?;
         file.write_all(bytes)
             .map_err(|e| unwritable(&temporary, &e))?;
-        // Before the rename, so the rename can only publish bytes that are on the disk.
-        file.sync_all().map_err(|e| unwritable(&temporary, &e))?;
-        std::fs::rename(&temporary, path).map_err(|e| unwritable(path, &e))
+        // Before any rename, so a rename can only publish bytes that are on the disk.
+        file.sync_all().map_err(|e| unwritable(&temporary, &e))
     })();
     if let Err(problem) = written {
-        // Up to the rename a failure leaves nothing behind: the caller is being told the write did
-        // not happen, and a stray temporary file would contradict that.
         let _ = std::fs::remove_file(&temporary);
         return Err(problem);
     }
-
-    let directory = std::fs::File::open(parent).map_err(|e| unwritable(parent, &e))?;
-    directory.sync_all().map_err(|e| unwritable(parent, &e))
+    Ok(temporary)
 }
 
 #[cfg(test)]
@@ -814,6 +943,148 @@ pub(crate) mod tests {
         assert_eq!(held.artifact.rules, compiled.rules);
         assert_eq!(held.artifact.record, record);
         assert_eq!(held.artifact.counts, compiled.counts);
+    }
+
+    /// The names of the files under the directory of the sets.
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join(DIRECTORY))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A prepared pair names nothing until its commit, and then reads back as the new pair, with
+    /// no file left behind (review UA-P-002).
+    #[test]
+    fn a_prepared_pair_replaces_the_old_one_only_at_its_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = b"old.example.com\n";
+        publish(
+            dir.path(),
+            &compiled("ours", &["old.example.com"]),
+            &record(old),
+            old,
+        )
+        .unwrap();
+        let body = b"ads.example.com\nmore.example.net\n";
+        let new = compiled("ours", &["ads.example.com", "more.example.net"]);
+        let prepared = prepare(dir.path(), &new, &record(body), body).unwrap();
+        assert_eq!(
+            held(dir.path(), &new.id).unwrap().body,
+            Some(old.to_vec()),
+            "the old pair until the commit"
+        );
+        assert_eq!(files_in(dir.path()).len(), 4, "{:?}", files_in(dir.path()));
+        prepared.commit().unwrap();
+        assert_eq!(files_in(dir.path()), ["ours.bin", "ours.body"]);
+        let held = held(dir.path(), &new.id).unwrap();
+        assert_eq!(held.body, Some(body.to_vec()));
+        assert_eq!(held.artifact.rules, new.rules);
+    }
+
+    /// A prepared pair that is dropped leaves the old pair and no file of its own.
+    #[test]
+    fn a_prepared_pair_that_is_dropped_leaves_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = b"old.example.com\n";
+        publish(
+            dir.path(),
+            &compiled("ours", &["old.example.com"]),
+            &record(old),
+            old,
+        )
+        .unwrap();
+        let body = b"ads.example.com\n";
+        let prepared = prepare(
+            dir.path(),
+            &compiled("ours", &["ads.example.com"]),
+            &record(body),
+            body,
+        )
+        .unwrap();
+        drop(prepared);
+        assert_eq!(files_in(dir.path()), ["ours.bin", "ours.body"]);
+        let id = SourceId::new("ours").unwrap();
+        assert_eq!(held(dir.path(), &id).unwrap().body, Some(old.to_vec()));
+    }
+
+    /// A body rename that fails leaves the old pair and neither temporary file: the artifact's
+    /// file goes as the pair drops, though its rename was never tried (review UA2-002).
+    #[test]
+    fn a_commit_whose_body_does_not_rename_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = b"old.example.com\n";
+        let paths = publish(
+            dir.path(),
+            &compiled("ours", &["old.example.com"]),
+            &record(old),
+            old,
+        )
+        .unwrap();
+        let body = b"ads.example.com\n";
+        let prepared = prepare(
+            dir.path(),
+            &compiled("ours", &["ads.example.com"]),
+            &record(body),
+            body,
+        )
+        .unwrap();
+        // A directory with a file in it where the body goes: no rename replaces it.
+        std::fs::remove_file(&paths.body).unwrap();
+        std::fs::create_dir(&paths.body).unwrap();
+        std::fs::write(paths.body.join("inside"), b"x").unwrap();
+        assert!(prepared.commit().is_err());
+        assert_eq!(files_in(dir.path()), ["ours.bin", "ours.body"]);
+        let id = SourceId::new("ours").unwrap();
+        assert_eq!(
+            held(dir.path(), &id).unwrap().artifact.rules,
+            compiled("ours", &["old.example.com"]).rules,
+            "the old artifact serves"
+        );
+    }
+
+    /// The temporary files of another process go, and those of this process, of a name that is
+    /// not a source id, or of another shape stay (review UA2-A-003).
+    #[test]
+    fn temporary_files_of_another_process_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"ads.example.com\n";
+        publish(
+            dir.path(),
+            &compiled("ours", &["ads.example.com"]),
+            &record(body),
+            body,
+        )
+        .unwrap();
+        let other = std::process::id().wrapping_add(1);
+        let ours = std::process::id();
+        let inside = dir.path().join(DIRECTORY);
+        let stale = [
+            format!("ours.body.writing.{other}.0"),
+            format!("ours.bin.writing.{other}.1"),
+            format!("gone.bin.writing.{other}.7"),
+        ];
+        let kept = [
+            format!("ours.body.writing.{ours}.2"),
+            format!("ours.txt.writing.{other}.3"),
+            format!("ours.bin.writing.{other}.x"),
+            format!("Not An Id.bin.writing.{other}.4"),
+            String::from("notes.txt"),
+        ];
+        for name in stale.iter().chain(&kept) {
+            std::fs::write(inside.join(name), b"x").unwrap();
+        }
+        let id = SourceId::new("ours").unwrap();
+        assert!(forget_unnamed(dir.path(), std::slice::from_ref(&id)).is_empty());
+        let mut wanted: Vec<String> = kept
+            .iter()
+            .cloned()
+            .chain([String::from("ours.bin"), String::from("ours.body")])
+            .collect();
+        wanted.sort();
+        assert_eq!(files_in(dir.path()), wanted);
     }
 
     /// A body that is not the one the artifact names is dropped, and the set still serves.

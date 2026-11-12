@@ -69,6 +69,8 @@ test-support = []
 # handshake rather than mocked away.
 rcgen.workspace = true
 tempfile.workspace = true
+# A paused clock, for the test of a guard that comes free after the deadline of its wait.
+tokio = { workspace = true, features = ["test-util"] }
 # The log of a test, in both forms, to hold that a line quotes no value of a file (task 8s).
 tracing-subscriber.workspace = true
 
