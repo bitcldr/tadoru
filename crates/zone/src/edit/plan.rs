@@ -23,20 +23,31 @@ pub enum Outcome {
 }
 
 /// The outcome of each line of a request, in the order of the fingerprint: every add in the order
-/// sent, then every removal, and so on.
+/// sent, then every removal, and so on, and how many served records the replace items take.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Outcomes(Vec<(EditList, Outcome)>);
+pub struct Outcomes {
+    lines: Vec<(EditList, Outcome)>,
+    taken: usize,
+}
 
 impl Outcomes {
     pub fn lines(&self) -> &[(EditList, Outcome)] {
-        &self.0
+        &self.lines
     }
 
     /// Whether every line was in effect already.
     pub fn unchanged(&self) -> bool {
-        self.0
+        self.lines
             .iter()
             .all(|(_, outcome)| *outcome == Outcome::InEffect)
+    }
+
+    /// How many served records the replace items take, which no line of the request names
+    /// (ADR-334 point 8). The count `removed` of the merge of a file. A retime takes none, and
+    /// neither does the SOA that the serial moves, so the removals of the change are no count of
+    /// it.
+    pub fn taken(&self) -> usize {
+        self.taken
     }
 }
 
@@ -296,6 +307,12 @@ pub(crate) fn plan(
     }
     let taken_keys: HashSet<RecordKey> =
         taken.iter().map(|(_, record)| record_key(record)).collect();
+    // The records that each replace takes, grouped once, so the outcome and the steps of a replace
+    // read its own records and not every record taken (review ZI-P-003).
+    let mut taken_by: HashMap<EditLine, Vec<&Record<'static>>> = HashMap::new();
+    for (line, record) in &taken {
+        taken_by.entry(*line).or_default().push(*record);
+    }
 
     // How many records each named set holds after the request.
     let mut ends: HashMap<SetKey, usize> = before
@@ -441,16 +458,44 @@ pub(crate) fn plan(
         .iter()
         .filter(|line| line.list() == EditList::Replace)
     {
-        let takes = taken.iter().any(|(taker, _)| taker == line);
+        let takes = taken_by.contains_key(line);
         acts.insert(*line, takes || retimed.contains(line));
     }
 
     // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
     // serves and that the request does not remove, turn off or take by a replace (ADR-095
     // Decision 3). Two lines of the request that replace each other are refused alone (ADR-158).
-    for line in ranked.iter().filter(|line| {
+    let replacing = |line: &&EditLine| {
         matches!(line.list(), EditList::Add | EditList::TurnOn) && acts.get(*line) == Some(&true)
-    }) {
+    };
+    // The data of the WKS records that stay in each set that such a line names, by the address and
+    // protocol of each, read once for the plan. A set holds one CNAME and one DNAME at most, but a
+    // set of WKS records can hold many, and a walk of the set for each add of it was quadratic
+    // (review ZI-A-001).
+    let wks_sets: HashSet<SetKey> = ranked
+        .iter()
+        .filter(replacing)
+        .filter(|line| {
+            edit.item(**line)
+                .is_some_and(|item| item.record_type() == WKS)
+        })
+        .filter_map(|line| set_of(edit, *line))
+        .collect();
+    let mut wks_kept: HashMap<(SetKey, Vec<u8>), HashSet<Vec<u8>>> = HashMap::new();
+    for set in &wks_sets {
+        for held in before.records.get(set).into_iter().flatten() {
+            let Some(head) = wks_head(held) else {
+                continue;
+            };
+            if !gone.contains(&record_key(held)) {
+                wks_kept
+                    .entry((set.clone(), head))
+                    .or_default()
+                    .insert(crate::canonical_data(&held.rdata));
+            }
+        }
+    }
+    for line in ranked.iter().filter(replacing) {
         let Some(item) = edit
             .item(*line)
             .filter(|item| replaces_at_its_name(item.record_type()))
@@ -458,13 +503,23 @@ pub(crate) fn plan(
             continue;
         };
         let record = item.record(Ttl::ZERO);
-        let Some(held) = set_of(edit, *line).and_then(|set| before.records.get(&set)) else {
+        let Some(set) = set_of(edit, *line) else {
             continue;
         };
-        if held
-            .iter()
-            .any(|held| !gone.contains(&record_key(held)) && replaces(&record, held))
-        {
+        let replaced = match record.record_type() == WKS {
+            // Another record of its address and protocol stays: one with other data.
+            true => {
+                let data = crate::canonical_data(&record.rdata);
+                wks_head(&record)
+                    .and_then(|head| wks_kept.get(&(set, head)))
+                    .is_some_and(|kept| kept.len() > usize::from(kept.contains(&data)))
+            }
+            false => before.records.get(&set).is_some_and(|held| {
+                held.iter()
+                    .any(|held| !gone.contains(&record_key(held)) && replaces(&record, held))
+            }),
+        };
+        if replaced {
             return Err(EditRefusal::ReplacesRecord { line: *line });
         }
     }
@@ -589,7 +644,7 @@ pub(crate) fn plan(
                 };
                 // Each record that a replace takes is a removal of step 2, its octets those of the
                 // record as a removal writes it, which no line names, so the order stays total.
-                for (_, record) in taken.iter().filter(|(taker, _)| *taker == line) {
+                for record in taken_by.get(&line).into_iter().flatten() {
                     let item = Item::new(record.name.clone(), record.rdata.clone());
                     steps.push(Step {
                         line,
@@ -619,6 +674,14 @@ pub(crate) fn plan(
         .map(|item| (item.key(), item))
         .collect();
     let turned_off: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOff);
+    // Each served record at the names of the request by its identity, built once, so a note finds
+    // its record without a walk of its set (review ZI-P-003).
+    let served_by_key: HashMap<RecordKey, &Record<'static>> = before
+        .records
+        .values()
+        .flatten()
+        .map(|record| (record_key(record), *record))
+        .collect();
     let mut noted: Vec<(&[u8], Noted)> = Vec::new();
     for line in notes.iter().filter(|line| acts.get(*line) == Some(&true)) {
         let (Some(item), Some(set), Some(stated)) = (
@@ -629,10 +692,7 @@ pub(crate) fn plan(
             continue;
         };
         let key = item.key();
-        let served = before
-            .records
-            .get(&set)
-            .and_then(|records| records.iter().find(|record| record_key(record) == key));
+        let served = served_by_key.get(&key);
         let off = before.off.get(&key);
         let record = match (served, off) {
             (Some(record), _) if turned_off.contains(&key) => (*record).clone(),
@@ -666,8 +726,9 @@ pub(crate) fn plan(
         ));
     }
     noted.sort_by(|left, right| left.0.cmp(right.0));
-    let outcomes = Outcomes(
-        edit.each()
+    let outcomes = Outcomes {
+        lines: edit
+            .each()
             .map(|line| {
                 let outcome = match acts.get(&line) {
                     Some(true) => Outcome::Acted,
@@ -676,7 +737,8 @@ pub(crate) fn plan(
                 (line.list(), outcome)
             })
             .collect(),
-    );
+        taken: taken.len(),
+    };
     Ok(Plan {
         outcomes,
         steps,

@@ -5,9 +5,8 @@
 //! [`RecordImport::read`] reads and checks the file alone, before any lock: the reader of a master
 //! file with the apex as its origin, at most [`MAX_IMPORT_RECORDS`] records, the SOA records and
 //! the records turned off skipped, and every rule of a record change that the file decides alone.
-//! The edit of the planner under the lock, with the notes of the file resolved against the zone,
-//! comes with the second half of the import. The name stays apart from the import of a whole zone
-//! in `config`.
+//! [`Edit::of_import`] makes the edit of the planner under the lock, with the notes of the file
+//! resolved against the zone. The name stays apart from the import of a whole zone in `config`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,8 +14,8 @@ use dns_proto::{Name, RecordType, Ttl};
 
 use crate::master::{self, Files, Problem};
 use crate::{
-    Add, Edit, EditLine, EditList, Expiry, Item, Lists, Note, NoteField, RecordComment, Replace,
-    RequestError, Sent, Zone, key_of,
+    Add, Edit, EditLine, EditList, Expiry, Item, Lists, Note, NoteField, RecordComment, RecordKey,
+    Replace, RequestError, Sent, Zone, key_of,
 };
 
 /// The most records that the file of a merge holds, the skipped ones and the ANAME lines counted.
@@ -199,7 +198,7 @@ impl RecordImport {
         };
         // The notes of the file as a record new to the zone takes them: each field that the file
         // gives, set.
-        import.edit(Imported::noted)?;
+        import.edit(|imported| imported.noted(Absent::Keep))?;
         Ok(import)
     }
 
@@ -267,6 +266,13 @@ impl RecordImport {
     }
 }
 
+/// What the note of a record does to a field that the file does not give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Absent {
+    Keep,
+    Clear,
+}
+
 impl Imported {
     /// The line of the file where the record starts.
     pub fn line(&self) -> usize {
@@ -288,16 +294,22 @@ impl Imported {
         self.expiry
     }
 
-    /// The note of this record: each field that the file gives, set, and each other field kept.
-    /// `None` where the file gives neither, which writes no note.
-    fn noted(&self) -> Option<Note> {
+    /// The note of this record: each field that the file gives, set, and each field that it does
+    /// not give as `absent` says. `None` where both fields keep, which writes no note.
+    fn noted(&self, absent: Absent) -> Option<Note> {
+        fn missing<T>(absent: Absent) -> NoteField<T> {
+            match absent {
+                Absent::Keep => NoteField::Keep,
+                Absent::Clear => NoteField::Clear,
+            }
+        }
         let comment = match &self.comment {
             Some(comment) => NoteField::Set(comment.as_str().to_owned()),
-            None => NoteField::Keep,
+            None => missing(absent),
         };
         let expires_at = match self.expiry {
             Some(expiry) => NoteField::Set(expiry.get()),
-            None => NoteField::Keep,
+            None => missing(absent),
         };
         match (&comment, &expires_at) {
             (NoteField::Keep, NoteField::Keep) => None,
@@ -307,6 +319,56 @@ impl Imported {
                 expires_at,
             }),
         }
+    }
+}
+
+impl Edit {
+    /// The edit of the planner for `import` into `zone`, with the notes of the file resolved
+    /// against the zone, and the line of the file of each of its lines. The planner and the
+    /// engine then judge it as any record change, at [`Zone::edit`].
+    ///
+    /// The note of each record that the merge adds:
+    ///
+    /// - A record that the zone does not serve takes the comment and the expiry time that the file
+    ///   gives it.
+    /// - Without `replace`, a record that the zone serves keeps its own notes, whatever the file
+    ///   says. One exception: in a zone without `record_expiry`, a record with an expiry time in
+    ///   the file gets a note that sets it, so the planner refuses it with `expiry-off`, in its
+    ///   order of rules (review ZI-P-002). So a mark that the zone cannot hold is refused whatever
+    ///   the zone serves.
+    /// - With `replace`, a record that the zone serves takes the notes of the file, and each field
+    ///   that the file does not give is cleared. So each named set ends as the file states it.
+    ///
+    /// The checks of the request alone ran in [`RecordImport::read`] on the same lines, and these
+    /// notes change no field that they checked, so a refusal here is a defect of this build.
+    pub fn of_import(
+        import: &RecordImport,
+        zone: &Zone,
+    ) -> Result<(Edit, ImportLines), ImportRefusal> {
+        // The records that the zone serves at the names of the file, read once (review ZI-P-003).
+        let mut owners: HashMap<Vec<u8>, &Name<'static>> = HashMap::new();
+        for imported in &import.adds {
+            let owner = imported.add.item.owner();
+            owners.entry(key_of(owner)).or_insert(owner);
+        }
+        let served: HashSet<RecordKey> = owners
+            .values()
+            .flat_map(|owner| zone.held_at(owner))
+            .map(crate::record_key)
+            .collect();
+        let expiry_off = !zone.record_expiry();
+        import.edit(|imported| {
+            let held = served.contains(&imported.add.item.key());
+            match (held, import.replace) {
+                (false, _) => imported.noted(Absent::Keep),
+                (true, true) => imported.noted(Absent::Clear),
+                (true, false) => imported.expiry.filter(|_| expiry_off).map(|expiry| Note {
+                    item: imported.add.item.clone(),
+                    comment: NoteField::Keep,
+                    expires_at: NoteField::Set(expiry.get()),
+                }),
+            }
+        })
     }
 }
 
