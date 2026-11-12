@@ -171,3 +171,12 @@ test("a replace through withDraft drops the change of the notes of a row that le
   const again = withDraft(replaced, (draft) => draft)
   assert.deepEqual(again.dropped, replaced.dropped)
 })
+
+test("withRowEdit of a row that the read shows off keeps the draft, also with a comment in the fields", () => {
+  const state = withRead(initialRecords(), { lines: [{ record: NAS, off: true }], complete: true })
+  const after = withRowEdit(state, { record: NAS, off: false }, "192.168.1.21", "300", {
+    comment: "new",
+    expiry: { kind: "keep" },
+  })
+  assert.deepEqual(after.draft, state.draft)
+})

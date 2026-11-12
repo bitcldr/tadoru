@@ -186,6 +186,37 @@ export function notesOfEdit(edit: RecordEdit): NoteChange | undefined {
   return edit.kind === "remove" ? undefined : edit.notes
 }
 
+// The draft after "Edit comment" of a row: a change of its comment and expiry
+// time alone (ADR-074 point 6). It never changes the data of the row or the
+// TTL of its set, so a row that another change turned on since keeps its
+// TTL. The notes ride on the change that the draft holds for the row: a turn
+// on or off, an edit of data, whose notes hold each value of its new line,
+// or a change of the notes alone. A removal takes none, because the record
+// leaves. Notes equal to the read drop a change of the notes alone.
+export function withRowNotes(draft: RecordsDraft, row: RecordLine, fields: NoteFields): RecordsDraft {
+  const id = `row ${row.record}`
+  const had = draft.edits.find((other) => editId(other) === id)
+  if (had?.kind === "remove") return draft
+  const read = notesOfLine(row)
+  let next: RecordEdit | null
+  if (had?.kind === "edit") {
+    const full = noteChange(read, fields, true)
+    next = full === undefined ? { kind: "edit", old: had.old, line: had.line } : { ...had, notes: full }
+  } else {
+    const change = noteChange(read, fields, false)
+    if (had?.kind === "turnOn" || had?.kind === "turnOff") {
+      next =
+        change === undefined ? { kind: had.kind, line: had.line } : { kind: had.kind, line: had.line, notes: change }
+    } else {
+      next = change === undefined ? null : { kind: "notes", line: row.record, notes: change }
+    }
+  }
+  if (next === null) return had === undefined ? draft : withoutEdit(draft, id)
+  if (had === undefined) return withEdit(draft, next)
+  if (sameValue(had, next)) return draft
+  return { ...draft, edits: draft.edits.map((other) => (editId(other) === id ? next : other)) }
+}
+
 // The id of the entry of the TTL of a set, for "Undo" and for a refusal.
 export function ttlId(set: string): string {
   return `ttl ${set}`
@@ -236,9 +267,7 @@ export function withRowDialog(
   // New data that another served record of the read has already: the add is
   // in effect, and that record keeps its own notes, so nothing is carried
   // onto it (review RN4-A-006).
-  const onto =
-    edit?.kind === "edit" &&
-    (read?.lines ?? []).some((line) => !line.off && line.record !== row.record && sameRecord(edit.line, line.record))
+  const onto = edit !== null && editOnto(edit, read?.lines ?? [])
   const next = onto && edit !== null ? edit : rowChange(row, had, edit, notes)
   let edited = draft
   if (next === null && had !== undefined) edited = withoutEdit(draft, id)
@@ -462,6 +491,13 @@ export function replacedLines(draft: RecordsDraft, read: RecordsRead | null): Re
 // record of this line of the server, so a replace keeps it.
 export function addNames(draft: RecordsDraft, record: string): boolean {
   return draft.edits.some((edit) => (edit.kind === "add" || edit.kind === "edit") && namesRow(edit.line, record))
+}
+
+// True where an edit gives a row the data of another served record of the
+// lines. The add is then in effect, and that record keeps its own notes.
+export function editOnto(edit: RecordEdit | undefined, lines: readonly RecordLine[]): boolean {
+  if (edit?.kind !== "edit") return false
+  return lines.some((line) => !line.off && line.record !== edit.old && sameRecord(edit.line, line.record))
 }
 
 // True where two lines, each with or without its TTL, name one record: the

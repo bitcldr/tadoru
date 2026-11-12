@@ -340,10 +340,10 @@ test("turnOnToEdit holds for a writer on a primary zone that is off, and nowhere
   assert.equal(turnOnToEdit(zone({ enabled: false, kind: "stub", state: "static" }), "admin"), false)
 })
 
-test("recordMenu offers edit, a turn and remove, and no edit for a record that is off", () => {
+test("recordMenu offers edit, a turn and remove, and for a record that is off no edit but Edit comment", () => {
   const on = { record: "www.home.arpa. 300 IN A 192.168.1.10", off: false }
   assert.deepEqual(recordMenu(on, "home.arpa."), ["edit", "turnOff", "remove"])
-  assert.deepEqual(recordMenu({ ...on, off: true }, "home.arpa."), ["turnOn", "remove"])
+  assert.deepEqual(recordMenu({ ...on, off: true }, "home.arpa."), ["turnOn", "comment", "remove"])
 })
 
 test("recordMenu offers nothing for the SOA, an ANAME, the types of a signer and a line that does not read", () => {

@@ -18,6 +18,9 @@ type NotesFieldsProps = {
   full: boolean
   // The clock of the browser, in seconds since 1970.
   now: number
+  // "Edit comment" of a row that is off: the comment alone, until the field of
+  // an expiry time comes with task 7 (ADR-074 point 6).
+  commentOnly?: boolean
 }
 
 // The comment of a record, and its expiry time where it has one, in the
@@ -27,7 +30,7 @@ type NotesFieldsProps = {
 // sweep, the time of the record shows as text, with "Clear the expiry time".
 // An edit of data carries the time to the new record, and a time in the past
 // stops "Add to changes" until the user clears it.
-export function NotesFields({ read, fields, onChange, errors, full, now }: NotesFieldsProps) {
+export function NotesFields({ read, fields, onChange, errors, full, now, commentOnly = false }: NotesFieldsProps) {
   const { t } = useTranslation()
   const id = useId()
   const cleared = fields.expiry.kind === "clear"
@@ -51,7 +54,7 @@ export function NotesFields({ read, fields, onChange, errors, full, now }: Notes
         <FieldDescription id={`${id}-comment-help`}>{t("zones.notes.commentHelp")}</FieldDescription>
         {errors.comment ? <FieldError id={`${id}-comment-error`}>{textOf(errors.comment, t)}</FieldError> : null}
       </Field>
-      {read.expiresAt === null ? null : (
+      {read.expiresAt === null || commentOnly ? null : (
         <div className="flex flex-col items-start gap-1 text-sm" data-record-field="expiry" tabIndex={-1}>
           <p className="text-muted-foreground">{t("zones.notes.expiry")}</p>
           <p className={cleared ? "text-muted-foreground" : "font-mono tabular-nums"}>

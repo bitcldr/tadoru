@@ -12,8 +12,10 @@ import {
   noteChange,
   noteErrors,
   noteFields,
+  noteLines,
   notesOfLine,
   takesNotes,
+  utcText,
 } from "../../../features/zones/notes.ts"
 import {
   changeBody,
@@ -26,8 +28,11 @@ import {
   rowEdits,
   withEdit,
   withoutEdit,
+  editOnto,
   withReplace,
   withRowDialog,
+  withRowNotes,
+  withSetTtl,
 } from "../../../features/zones/records-draft.ts"
 import { changedLines } from "../../../features/zones/row-marks.ts"
 import { reviewHelpKey, reviewRows } from "../../../features/zones/review-rows.ts"
@@ -338,4 +343,80 @@ test("the help of the review does not say that the serial moves for a draft of n
   assert.equal(reviewHelpKey(withEdit(noted, { kind: "remove", line: MAIL })), "zones.edit.reviewHelp")
   assert.equal(reviewHelpKey(emptyDraft()), "zones.edit.reviewHelp")
   assert.equal(typeof english("zones.edit.reviewHelpNotes"), "string")
+})
+
+test("noteLines gives the expiry time and then the comment, and none for a record with neither", () => {
+  assert.deepEqual(noteLines(notesOfLine(ROW), undefined, NOW), [
+    { kind: "expiry", at: LATER, past: false },
+    { kind: "comment", text: "the web server" },
+  ])
+  assert.deepEqual(noteLines(notesOfLine(BARE), undefined, NOW), [])
+  assert.deepEqual(noteLines(notesOfLine({ ...BARE, expires_at: NOW }), undefined, NOW), [
+    { kind: "expiry", at: NOW, past: true },
+  ])
+})
+
+test("noteLines shows a change of the draft over the read, struck only where the read had a value", () => {
+  const changed: RecordEdit = { kind: "notes", line: WWW, notes: { comment: null, expires_at: LATER + 60 } }
+  assert.deepEqual(noteLines(notesOfLine(ROW), changed, NOW), [
+    { kind: "expiry", at: LATER + 60, old: LATER, past: false },
+    { kind: "comment", text: null, old: "the web server" },
+  ])
+  const added: RecordEdit = { kind: "notes", line: WWW, notes: { comment: "new" } }
+  assert.deepEqual(noteLines(notesOfLine(BARE), added, NOW), [{ kind: "comment", text: "new" }])
+  // A removal changes no note; the table passes it as gone, which strikes them.
+  assert.deepEqual(
+    noteLines(notesOfLine(ROW), { kind: "remove", line: WWW }, NOW),
+    noteLines(notesOfLine(ROW), undefined, NOW),
+  )
+})
+
+test("utcText writes a time as the zone file does", () => {
+  assert.equal(utcText(1796083200), "2026-12-01T00:00:00Z")
+})
+
+test("Edit comment of a row that is off changes its notes alone, and rides on its turn on", () => {
+  const off = { ...ROW, off: true }
+  const noted = withRowNotes(emptyDraft(), off, { comment: "before the move", expiry: keep })
+  assert.deepEqual(noted.edits, [{ kind: "notes", line: WWW, notes: { comment: "before the move" } }])
+  const on = withEdit(emptyDraft(), { kind: "turnOn", line: WWW })
+  const both = withRowNotes(on, off, { comment: "back", expiry: keep })
+  assert.deepEqual(both.edits, [{ kind: "turnOn", line: WWW, notes: { comment: "back" } }])
+  assert.equal(withRowNotes(noted, off, { comment: "the web server", expiry: keep }).edits.length, 0)
+  assert.equal(
+    withRowNotes(withEdit(emptyDraft(), { kind: "remove", line: WWW }), off, { comment: "x", expiry: keep }).edits[0]
+      ?.kind,
+    "remove",
+  )
+})
+
+test("Edit comment never changes the data or the TTL, also of a row that another change turned on", () => {
+  // The dialog opened on an off row; the read now shows it on, and the draft
+  // has a new TTL of its set.
+  const retimed = withSetTtl(emptyDraft(), WWW, "600")
+  const after = withRowNotes(retimed, ROW, { comment: "x", expiry: keep })
+  assert.deepEqual(after.ttls, retimed.ttls)
+  assert.deepEqual(after.edits, [{ kind: "notes", line: WWW, notes: { comment: "x" } }])
+  assert.ok(after.edits.every((edit) => edit.kind !== "edit"))
+})
+
+test("Edit of a row that another change turned off stays a no-op, whatever its fields", () => {
+  const off = { ...ROW, off: true }
+  const draft = withSetTtl(emptyDraft(), WWW, "600")
+  assert.equal(withRowDialog(draft, off, "192.168.1.21", "300", { comment: "new", expiry: keep }), draft)
+})
+
+test("noteLines strikes the notes of a row that leaves, and gives nothing new for it", () => {
+  assert.deepEqual(noteLines(notesOfLine(ROW), { kind: "remove", line: WWW }, NOW, true), [
+    { kind: "expiry", at: LATER, past: false, struck: true },
+    { kind: "comment", text: "the web server", struck: true },
+  ])
+  // New data that another served record has: no "No comment" under it.
+  const onto: RecordEdit = { kind: "edit", old: WWW, line: "www.home.arpa. IN A 192.168.1.11" }
+  const other = { record: "www.home.arpa. 300 IN A 192.168.1.11", off: false, comment: "kept" }
+  assert.ok(editOnto(onto, [ROW, other]))
+  const lines = noteLines(notesOfLine(ROW), onto, NOW, editOnto(onto, [ROW, other]))
+  assert.ok(lines.every((line) => line.struck === true))
+  assert.ok(!lines.some((line) => (line.kind === "comment" ? line.text === null : line.at === null)))
+  assert.equal(editOnto(onto, [ROW]), false)
 })

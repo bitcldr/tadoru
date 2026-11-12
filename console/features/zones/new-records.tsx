@@ -5,6 +5,8 @@ import type { ReplaceItem, SetTtl } from "@/lib/api/zones"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import { editId, type RecordEdit, replaceId, setKey, ttlId } from "@/features/zones/records-draft"
 import { shownSet } from "@/features/zones/review-rows"
+import { noteLines, notesAfter, notesOfLine } from "@/features/zones/notes"
+import { RowNotes } from "@/features/zones/row-notes"
 import { relativeOwner, splitRecord } from "@/lib/record-line"
 
 type NewRecordsProps = {
@@ -39,6 +41,11 @@ export function NewRecords({ edits, conflicts, onUndo }: NewRecordsProps) {
             >
               {t("zones.edit.undo")}
             </Button>
+            {/* The comment and the expiry time that the new record gets. The
+                dialog checked that a new time is to come, so none is past. */}
+            <div className="w-full empty:hidden">
+              <RowNotes lines={noteLines(notesAfter(notesOfLine(undefined), edit.notes, true), undefined, 0)} />
+            </div>
             {conflicts.has(editId(edit)) ? <p className="text-crimson w-full">{t("zones.edit.ttlDiffers")}</p> : null}
           </li>
         ))}

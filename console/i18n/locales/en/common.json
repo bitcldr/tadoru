@@ -2920,7 +2920,10 @@
       "commentControl": "This comment holds a tab, a line end or another control character. Take it out.",
       "commentMark": "The zone file reads a word of this comment as a time. Put a space after the semicolon at the start of that word.",
       "expiryPast": "This time is in the past. Pick a time that is still to come.",
-      "expiryFar": "This time is after the year 9999. Pick an earlier time."
+      "expiryFar": "This time is after the year 9999. Pick an earlier time.",
+      "past": "Past its expiry time",
+      "editComment": "Edit comment",
+      "editTitle": "Edit the comment of a record"
     }
   },
   "settingsTableMembers": {
