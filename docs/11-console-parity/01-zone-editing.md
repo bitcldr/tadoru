@@ -700,7 +700,11 @@ under the lock of the applier, as the sweep of aging does (ADR-156 point 13). Th
 - It counts from the serial witness, and writes its row before its append, through `judge_writer`
   and `write_writer_row` (task 11 of `12-zone-replication/01-serial-witness.md`). Its publish adds
   one difference to the list of differences of its zone, so IXFR and NOTIFY follow it.
-- It joins the writers that try an owed result first (ADR-095 Decision 6).
+- It joins the writers that try an owed result first (ADR-095 Decision 6). It passes over a zone
+  with a command at `received`, such as a sweep whose finish did not take (review SW-P-002).
+- It reads the limit under the lock of the applier, and holds the lock of the zone clock from the
+  limit through its publish, so no hold and no stop of the clock lands between them (review
+  SW-P-001). The locks go in that order.
 
 **The wakes (review ZE-P-009).** A task of `tadoru` keeps four kinds of wake, and sleeps until the
 earliest of them:
@@ -1560,7 +1564,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             time of a delegation, and glue below one cut that the NS of another names (ZE-A-005).
             The fuzz target holds a shrink and a refusal to every prefix between them and the
             bound, and a refusal to its own change and frame (ZE-002, ZE-A-004, ZE-F-001).
-- [ ] 20. `config` and `state`: the writer of the sweep, `Payload::RecordExpiry` of the origin
+- [x] 20. `config` and `state`: the writer of the sweep, `Payload::RecordExpiry` of the origin
       `expiry`. It computes its change before its row, writes no row for an empty sweep, and is all
       or nothing with the checks across files. It writes its row of the witness before its append,
       and adds its difference. The prune of the ledger takes the origin `expiry` beside `aging`
@@ -1590,7 +1594,35 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             `SharedClock::with_limit` runs a closure with the limit of a sweep under the lock of the
             clock, and lets the lock go before a panic of the closure goes on, so a panic leaves
             the clock whole (review SW-A-001).
-      - [ ] 20c. The writer.
+      - [x] 20c. The writer.
+
+            What it built: `ConfigManager::submit_record_expiry(id, &SharedClock, now)`. Under the
+            lock of the applier it tries the owed result, passes over a zone with a command at
+            `received` (review SW-P-002) and each state of ADR-156 point 14, makes a missing journal
+            again, and reads the replays of the held zones. A record of the revision that does not
+            read fails the sweep (review SW-A-003). Then, under the lock of the clock too, it takes
+            the limit, the change of `Zone::remove_expired`, the serial witness, the room, the
+            checks across files and the list of differences. It encodes the frame and holds it to
+            the bound of the writer, and only then writes the row of the ledger, the first journal
+            of a zone with none, the row of the witness, the append, the publish and the finish. The
+            selection of a sweep holds a group to the same bound, `MAX_FRAME` of the journal, in
+            place of the limit of a u32 (review SW-002). A frame past it, and due records that no
+            frame holds with nothing else, are a refusal of the reason `rule`, tried again after an
+            hour, with nothing written (decision 522). A refusal counts every due record that it
+            keeps, those that the bound left included (review SW-A-004). A settle or a finish that
+            fails says what the ledger holds (review SW-P-003). The serial counts by the wall clock
+            of the process, as for every writer. Tests: the sweep of a served and a turned-off
+            record in one frame, an empty sweep, the list of differences, a refusal of a check
+            across files, of a rule and of the bound of the writer, a refusal with records left,
+            each block of the clock, the lock of the clock before the row and after the publish, a
+            panic in the publish, each zone passed over with a control (at its files, unsettled, off,
+            frozen, without the key), the serial of a date zone after midnight with a row ahead, a
+            crash after each of five steps with the next start, and a failed row, first journal,
+            settle, row of the witness (three ways, review SW-P-004), finish, taken id, and append:
+            refused by the journal, failed at its write, failed at its sync, and torn or whole with
+            the tail that a crash keeps (reviews SW-003, SW-A-006). A listed zone has no test of
+            its own: the state needs a revision whose record lists the zone, and the check is one
+            arm of the same match as at its files.
 - [ ] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
       retry and its outage, the limit of a sweep, the order of the zones and the waits after a
       failure (review ZE-A-006, ZE-A-011). The clock itself, its start, its tick and its stop, runs

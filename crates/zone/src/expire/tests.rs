@@ -394,18 +394,18 @@ fn a_sweep_removes_in_the_order_of_the_zone() {
     assert_eq!(change.removed[3].record_type(), RecordType::A);
 }
 
-/// The bound of a sweep holds 1,000 removed records and a frame of 1 MiB, both taken in, and the
-/// journal format holds a count of a u32 and a length of a u32 (A4P-013). Breaks: `<` for `<=`; the
-/// hard limit one less.
+/// The bound of a sweep holds 1,000 removed records and a frame of 1 MiB, both taken in. The
+/// journal format holds a count of a u32, and the writer a whole frame of `MAX_FRAME` (A4P-013,
+/// SW-002). Breaks: `<` for `<=`; the hard limit one less; the limit of a u32 for the length.
 #[test]
 fn the_bounds_take_their_edges() {
     assert!(LIMITS.within(1_000, 1 << 20));
-    assert!(!LIMITS.within(1_001, 1 << 20));
     assert!(!LIMITS.within(1_000, (1 << 20) + 1));
-    let most = u64::from(u32::MAX);
-    assert!(LIMITS.representable(usize::try_from(u32::MAX).unwrap(), most + 8));
+    assert!(!LIMITS.within(1_001, 1 << 20));
+    let most = u64::try_from(crate::journal::MAX_FRAME).unwrap();
+    assert!(LIMITS.representable(usize::try_from(u32::MAX).unwrap(), most));
     assert!(!LIMITS.representable(usize::try_from(u32::MAX).unwrap() + 1, 100));
-    assert!(!LIMITS.representable(1, most + 9));
+    assert!(!LIMITS.representable(1, most + 1));
 }
 
 /// A group that the journal format cannot hold, even in a frame of its own, is kept as `bound`, and

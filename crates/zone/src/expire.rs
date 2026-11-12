@@ -19,9 +19,12 @@ use crate::{
 
 /// The bounds of one sweep: the bound of ADR-156 point 8, 1,000 removed records and 1 MiB of the
 /// frame, its header and the SOA before and after included, and the hard limit of a journal frame.
-/// The journal format holds a count of a u32 and a length field of a u32, which holds the frame
-/// less the length and its check. Review chose the limit of the format over a smaller one
-/// (A4P-002). The tests give a smaller limit, which no zone of this build reaches (A4N-007).
+/// The journal format holds a count of a u32, and the writer holds a whole frame to
+/// [`crate::journal::MAX_FRAME`], its length and the check of its length included. So a group past
+/// what the writer takes is kept as `bound`, and never selected for a frame that the append then
+/// refuses (review SW-002 of task 20 of `11-console-parity/01-zone-editing.md`, in place of the
+/// limit of a u32 that review A4P-002 chose). The tests give a smaller limit, which no zone of this
+/// build reaches (A4N-007).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     records: usize,
@@ -35,8 +38,12 @@ pub(crate) const LIMITS: Limits = Limits {
     records: 1_000,
     octets: 1 << 20,
     format_records: 4_294_967_295,
-    format_length: 4_294_967_295,
+    format_length: FRAME_LIMIT,
 };
+
+/// The most octets of a frame past its length and the check of its length, which the writer
+/// takes: [`crate::journal::MAX_FRAME`] less those 8 octets.
+const FRAME_LIMIT: u64 = (crate::journal::MAX_FRAME - 8) as u64;
 
 /// What a frame of the journal holds past its records: the length and its check, the kind, the
 /// sequence, the two serials, the time, the command, the two counts and the checksum

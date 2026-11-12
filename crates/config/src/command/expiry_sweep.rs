@@ -18,6 +18,17 @@ use tadoru_core::Clock;
 
 use crate::zone_clock::{ClockGone, HoldEnd};
 
+mod sweep;
+mod write;
+
+#[cfg(test)]
+pub(in crate::command) use sweep::NEXT_ID;
+#[cfg(test)]
+pub(in crate::command) use write::{
+    AFTER_PUBLISH, APPEND_REFUSES, BEFORE_ROW, CRASH, FINISH_FAILS, RECORD_FAILS, SETTLE_FAILS,
+    SweepCrash,
+};
+
 /// What one expiry sweep of a zone came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpiryOutcome {
