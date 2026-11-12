@@ -10,6 +10,7 @@ import {
   cacheHref,
   cacheSearch,
   childName,
+  crumbsAbove,
   crumbsOf,
   rootHelp,
   entryPart,
@@ -17,6 +18,7 @@ import {
   flushQuestion,
   flushSummary,
   flushedMessage,
+  nameFlushes,
   serverName,
   spanPhrases,
   spanText,
@@ -294,4 +296,28 @@ test("spanText gives the time left in the words of the screen", async () => {
   assert.equal(spanText(212, t), "3 min 32 s")
   assert.equal(spanText(45, t), "45 s")
   assert.equal(spanText(1_209_600, t), "14 d")
+})
+
+// The breadcrumb is the way up, so it gives the names above the name. The
+// heading under it names the name itself (decision 502).
+test("crumbsAbove gives the names above the name, from the root down", () => {
+  assert.deepEqual(crumbsAbove("www.example.com."), [
+    { label: ".", name: "." },
+    { label: "com", name: "com." },
+    { label: "example", name: "example.com." },
+  ])
+  assert.deepEqual(crumbsAbove("com."), [{ label: ".", name: "." }])
+})
+
+test("crumbsAbove of the root gives nothing, so the page shows no breadcrumb", () => {
+  assert.deepEqual(crumbsAbove("."), [])
+})
+
+// "Flush all" sits beside the title. At the root, "Flush with below" would
+// flush the whole cache too, so only "Flush this name" shows there
+// (decision 504).
+test("nameFlushes gives both flushes of a name, and only Flush this name at the root", () => {
+  assert.deepEqual(nameFlushes("."), ["name"])
+  assert.deepEqual(nameFlushes("com."), ["name", "below"])
+  assert.deepEqual(nameFlushes("www.example.com."), ["name", "below"])
 })

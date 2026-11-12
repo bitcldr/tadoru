@@ -39,15 +39,16 @@ and to remove it. Without this page, the user must wait for the time to live to 
 
 ```
 +----------------------------------------------------------------------------+
-| Cache                                                                      |
-| [Look up a name: example.com      ] [Look up]                              |
-| . / com / example     [Read again] [Flush this name] [Flush with below]    |
-|                       [Flush all]   (the flush buttons: operator, admin)   |
-+----------------------------------------------------------------------------+
-| 4,120 names, 3.2 MB in memory                                              |
-| 12 answers for client networks, 40 zone cuts, 3 zones with proven gaps    |
-+----------------------------------------------------------------------------+
-| example.com.                                                               |
+| Cache                                          [Read again] [Flush all]    |
+| +-- Whole cache -----------------------------------------------------+     |
+| | 4,120 names   3.4 MB in memory                                     |     |
+| | 12 answers for client networks   40 zone cuts   3 zones with ...   |     |
+| +--------------------------------------------------------------------+     |
+| Browse                                                                     |
+| Look up a name                                                             |
+| [example.com.                      ] [Look up]                             |
+| All names > com                                                            |
+| example.com.                       [Flush this name] [Flush with below]    |
 | [Names below 2] [Answers 2] [Zone cut 2]   (only the tabs with something)  |
 |                                                                            |
 | Answers (the default tab of a name with answers):                          |
@@ -63,7 +64,38 @@ and to remove it. Without this page, the user must wait for the time to live to 
 +----------------------------------------------------------------------------+
 ```
 
-The design stays small, so a change after the review is cheap.
+The design stays small, so a change after the review is cheap. The flush buttons show only for
+`operator` and `admin`.
+
+### The layout
+
+The maintainer chose this layout on 2026-11-11 (decision 502). Before, the name field came first,
+then a row with the breadcrumb and four buttons, then the numbers of the whole cache with no label.
+Those numbers looked like the numbers of the open name. The four buttons mixed three scopes: the
+page, the open name and the whole cache. The name showed three times: in the field, in the
+breadcrumb and in the heading.
+
+- The title "Cache" comes first, with "Read again" and "Flush all" on its right. Both act on the
+  page as a whole. Where the row is too narrow, the buttons wrap under the title.
+- The numbers of the whole cache come next, in a box with the label "Whole cache"
+  (`PanelSection` of `components/feedback/states.tsx`). Before the first read, the box shows gray
+  rows. If the first read fails, the box shows the problem and "Try again". The one read gives
+  both the numbers and the name, so the box holds the one error of that read. A later failure
+  keeps the numbers, and its line shows in the box above them.
+- "Browse" is a section with its own heading. It holds the field, the breadcrumb, the heading of
+  the name with its flushes, and the tabs. Before the first read, the tabs show gray rows. If the
+  first read fails, the section holds the field alone, because the box above names the problem.
+- The heading names the name. So the breadcrumb lists only the names above it, as the way up
+  (`crumbsAbove`), and the root, with nothing above it, shows no breadcrumb. The field keeps the
+  name of the address, as before, so a name can be changed in place (decision 505). A name that
+  is not valid stays in the field with its error, and the page shows the title and "Browse" alone.
+- "Flush this name" and "Flush with below" sit on the right of the heading of the name. At the
+  root, "Flush with below" does not show, because there it flushes the whole cache, as "Flush all"
+  does. "Flush this name" stays at the root, for what the root holds of its own (decision 504,
+  `nameFlushes`). Each flush asks its question as before.
+- The heading levels: "Cache" is level 1, "Whole cache" and "Browse" are level 2, the name is
+  level 3, and the label of one tab is level 4. "Whole cache", "Browse", the name and the label of
+  one tab are all at the size of the body, so no heading is drawn larger than the one above it.
 
 ### The route functions
 
@@ -94,9 +126,10 @@ The design stays small, so a change after the review is cheap.
 - The helper also refuses a name that `URL` cuts or decodes, such as one with a path, a port
   or a `%`. It refuses an empty label, a label of more than 63 octets, and a name of more than
   253 octets.
-- `crumbsOf(name)` gives the labels from the root down, each with its own name, for the links of
-  the breadcrumb. The breadcrumb shows the root as "All names", in the sans face, not as a dot.
-- At the root, the heading is "All names", with a line that says the root ends every name. The
+- `crumbsOf(name)` gives the labels from the root down, each with its own name. `crumbsAbove(name)`
+  leaves out the last, the name itself, for the links of the breadcrumb. The breadcrumb shows the
+  root as "All names", in the sans face, not as a dot.
+- At the root, the heading is "All names", with one short line that says what the root is. The
   line points at "Names below" only when the page shows it (`rootHelp(view)`). An empty root
   shows no empty box. Another empty name shows the box with a line that says how an answer gets
   into the cache.
@@ -108,8 +141,7 @@ records, then the zone cut with the same root servers, and the list of the names
 The list is the main way to move through the cache, so it now has a tab of its own.
 
 - Under the heading of the name, and under the line of the root, three tabs: "Names below",
-  "Answers" and "Zone cut". The name field, the breadcrumb, the buttons and the totals stay above
-  the heading.
+  "Answers" and "Zone cut". The field and the breadcrumb stay above the heading, in "Browse".
 - "Names below" holds the list of the labels below the name, with "Show more", or, at the root,
   the line "Hidden by privacy settings". "Answers" holds the line of the forwarder, the denial of a name
   above (`denied_by`), the denial of the whole name, the entries table and the answers for client
@@ -155,8 +187,8 @@ The list is the main way to move through the cache, so it now has a tab of its o
   keys move the focus between the tabs, Enter or Space opens one, and the focus ring shows. The
   open panel is the next focus stop after the tabs (Base UI gives it `tabIndex` 0), so it shows
   the ring of focus too. On a phone, the tab bar scrolls sideways inside its own box.
-- "Answers for client networks" is a heading of level 4 at `text-sm`, under the tab or under the
-  heading of the one tab.
+- "Answers for client networks" is a heading at `text-sm`, one level below what is above it: level
+  4 in a tab, under the heading of the name, and level 5 under the label of the one tab.
 
 ### The entries
 
@@ -199,7 +231,8 @@ The list is the main way to move through the cache, so it now has a tab of its o
   holds.
 - "Names below" lists each label with its count. A click opens that name. "Show more" reads the
   next page with `after`. If `names_hidden` is true, the tab says "Hidden by privacy settings".
-- The totals line uses `totals.answers`. The other three stores show as small text under it.
+- The first line of "Whole cache" uses `totals.answers`. The other three stores show as small text
+  under it.
 - The read is an infinite query under `["cache", name]`, in `features/cache/reads.ts`, and each
   page of "Show more" is a page of it. "Read again" reads the name and each page again, and keeps
   the view on the screen while it reads. A failed page of "Show more" gives a toast, and the view
@@ -211,16 +244,19 @@ The list is the main way to move through the cache, so it now has a tab of its o
   new name, still runs on the server. So after the first 429 of a read, the page waits one second
   and reads once more (`busyRetryMs` of `lib/busy-retry.ts`). A second 429 shows. The rule is the `retry` of the query,
   so it covers a page of "Show more" too.
-- While "Read again" runs, the red line above the totals hides the problem of the read before, and
+- While "Read again" runs, the red line in "Whole cache" hides the problem of the read before, and
   a failed page of "Show more" never shows there (`alertProblem`).
 
 ### The flush
 
 - The flush buttons show only for `operator` and `admin`. The server refuses the flush for any
   other role.
-- The three buttons sit in one row with "Read again", above the totals. On a narrow screen, the row
-  wraps. "Flush all" uses the red style of a destructive button. While a read of the name runs,
+- "Flush all" sits beside "Read again", on the right of the title, in the red style of a
+  destructive button. "Flush this name" and "Flush with below" sit on the right of the heading of
+  the name, and the root shows only "Flush this name". On a narrow screen, each row wraps. While a read of the name runs,
   the buttons are disabled, because the server refuses a flush during a browse.
+- `useFlushes(view)` of `features/cache/flush.tsx` holds the one flush and the one question that
+  both rows share, so one flush runs at a time.
 - `flushQuestion(target, view)` gives `{ key, values }` for the question, and the key of the
   button. `Ask` asks it before the flush.
 - `flushSummary(counts)` gives a list of `{ key, values }` for the toast. A part of 0 is left out.
@@ -252,7 +288,9 @@ The labels of a record line are `recordLine.*` of "Record lines" in `01-foundati
 | `cache.lookUp`                   | Look up a name                                                    |
 | `cache.lookUpButton`             | Look up                                                           |
 | `cache.nameInvalid`              | Type a valid domain name.                                         |
-| `cache.crumbs`                   | The labels of the name                                            |
+| `cache.whole`                    | Whole cache                                                       |
+| `cache.browse`                   | Browse                                                            |
+| `cache.crumbs`                   | The names above this name                                         |
 | `cache.readAgain`                | Read again                                                        |
 | `cache.empty`                    | The cache holds nothing for this name.                            |
 | `cache.emptyHelp`                | A device that asks for the name puts its answer here.             |
@@ -319,8 +357,8 @@ does not know DNS well, with an example where that helps (decision 241).
 
 | Key                                  | Text                                                                                                                                                                                                                                                                      |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cache.rootHelp`                     | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Open a name below.                                                                                                |
-| `cache.rootHelpAlone`                | The root <dot>.</dot> is the top of DNS, above com, org and net. Every name ends in it, so www.example.com in full is www.example.com with a final dot. Look up a name above.                                                                                             |
+| `cache.rootHelp`                     | The root <dot>.</dot> is the top of DNS, above com, org and net. Open a name below.                                                                                                                                                                                       |
+| `cache.rootHelpAlone`                | The root <dot>.</dot> is the top of DNS, above com, org and net. Look up a name above.                                                                                                                                                                                    |
 | `cache.staleTtlInfo`                 | The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. "Lifetime of an old answer" in the DNS settings sets it, 30 seconds by default. |
 | `cache.dnssecTip`                    | Whether DNSSEC signatures prove that the answer is real.                                                                                                                                                                                                                  |
 | `cache.validationInfo.secure`        | A chain of signatures runs from the root to the answer.                                                                                                                                                                                                                   |
@@ -359,6 +397,11 @@ in the form of the language, such as "4,120".
       2026-11-10, decision 482).
 - [x] Show each time left in its two largest units, such as "23 h 56 min", in place of a count of
       seconds (the maintainer, 2026-11-11, decision 502).
+- [x] Lay out the page in the order of decision 502: the title with "Read again" and "Flush all",
+      the numbers in a box "Whole cache" with its own loading and error states, then "Browse"
+      with the field, the breadcrumb of the names above, and the name with its flushes. The root
+      keeps "Flush this name" and hides "Flush with below" (decision 504), and the field keeps
+      the name (decision 505). The maintainer chose these on 2026-11-11.
 
 ## Testing
 
@@ -379,6 +422,11 @@ in the form of the language, such as "4,120".
   second. `tests/features/cache/view.test.ts` holds `spanPhrases` and the words of `spanText`.
   `tests/features/cache/times.test.ts` reads the source: each read of a TTL in the entries goes
   through `Span` or `spanText`, and no text of the page is a count of seconds.
+- `tests/features/cache/view.test.ts` holds `crumbsAbove` and `nameFlushes`.
+  `tests/features/cache/layout.test.ts` reads the source of the page: the order of the parts, the
+  label of "Whole cache" and its own states, the flushes of the name beside its heading with the
+  kinds of `nameFlushes`, the field that holds the name, "Browse" with the field alone after a
+  failed first read, and the sizes and levels of the headings.
 - `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
   "Read again" reads each page with the `more` of the new pages, and stops where the new first page
   has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while

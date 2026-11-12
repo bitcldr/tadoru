@@ -7,23 +7,29 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import type { CacheView, FlushTarget } from "@/lib/api/cache"
 import { flushChange } from "@/features/cache/reads"
-import { flushedMessage, flushQuestion } from "@/features/cache/view"
+import { flushedMessage, flushQuestion, type NameFlush } from "@/features/cache/view"
 import { failed, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 
-type FlushProps = {
-  view: CacheView
-  // A read of the name runs. The server refuses a flush during a browse with
-  // a 429, so the buttons wait for it.
-  busy: boolean
+// The flushes of the page: the whole cache beside the title, and the name
+// with its two flushes beside the heading of the name (decision 502). One
+// flush runs at a time, so both parts share one state and one question.
+export type Flushes = {
+  // Only an operator and an admin see the buttons, because the server
+  // refuses a flush from a viewer.
+  allowed: boolean
+  // A flush runs.
+  running: boolean
+  ask: (target: FlushTarget) => void
+  // The question before the flush, drawn once by the page.
+  question: React.ReactNode
 }
 
-// The three flush buttons: this name, this name with every name below it,
-// and the whole cache. Only an operator and an admin see them, because the
-// server refuses a flush from a viewer. Each button asks first with the
-// words of flushQuestion. After the flush, a toast counts what went, and the
-// page reads the name again (flushChange).
-export function Flush({ view, busy }: FlushProps) {
+// Each button asks first with the words of flushQuestion. After the flush, a
+// toast counts what went, and the page reads the name again (flushChange).
+// The question of "Flush all" counts the names of `view`, so it waits for
+// the first read.
+export function useFlushes(view: CacheView | undefined): Flushes {
   const { t, i18n } = useTranslation()
   const session = useSession()
   const [asked, setAsked] = useState<FlushTarget | null>(null)
@@ -41,38 +47,18 @@ export function Flush({ view, busy }: FlushProps) {
     }),
   )
 
-  if (!session || !canWrite(session.identity.role)) return null
-
   const ask = (target: FlushTarget) => {
     setShown(target)
     setAsked(target)
   }
 
-  const words = shown ? flushQuestion(shown, view) : null
+  const words = shown && view ? flushQuestion(shown, view) : null
 
-  return (
-    <>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={running || busy}
-          onClick={() => ask({ kind: "name", name: view.name })}
-        >
-          {t("cache.flushName")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={running || busy}
-          onClick={() => ask({ kind: "below", name: view.name })}
-        >
-          {t("cache.flushBelow")}
-        </Button>
-        <Button variant="destructive" size="sm" disabled={running || busy} onClick={() => ask({ kind: "all" })}>
-          {t("cache.flushAll")}
-        </Button>
-      </div>
+  return {
+    allowed: session !== null && canWrite(session.identity.role),
+    running,
+    ask,
+    question: (
       <Ask
         open={asked !== null}
         onOpenChange={(open) => {
@@ -84,6 +70,58 @@ export function Flush({ view, busy }: FlushProps) {
           if (asked) mutate(asked)
         }}
       />
-    </>
+    ),
+  }
+}
+
+type FlushProps = {
+  flushes: Flushes
+  // A read of the name runs. The server refuses a flush during a browse with
+  // a 429, so the buttons wait for it.
+  busy: boolean
+}
+
+// "Flush all", in the red style, beside the title of the page.
+export function FlushAll({ flushes, busy }: FlushProps) {
+  const { t } = useTranslation()
+  if (!flushes.allowed) return null
+  return (
+    <Button
+      variant="destructive"
+      size="sm"
+      disabled={flushes.running || busy}
+      onClick={() => flushes.ask({ kind: "all" })}
+    >
+      {t("cache.flushAll")}
+    </Button>
+  )
+}
+
+const NAME_FLUSH_KEYS: Readonly<Record<NameFlush, string>> = {
+  name: "cache.flushName",
+  below: "cache.flushBelow",
+}
+
+type NameFlushesProps = FlushProps & { name: string; kinds: readonly NameFlush[] }
+
+// "Flush this name" and "Flush with below", beside the heading of the name,
+// for each kind that nameFlushes gives.
+export function NameFlushes({ flushes, busy, name, kinds }: NameFlushesProps) {
+  const { t } = useTranslation()
+  if (!flushes.allowed) return null
+  return (
+    <div className="flex flex-wrap gap-2">
+      {kinds.map((kind) => (
+        <Button
+          key={kind}
+          variant="outline"
+          size="sm"
+          disabled={flushes.running || busy}
+          onClick={() => flushes.ask({ kind, name })}
+        >
+          {t(NAME_FLUSH_KEYS[kind])}
+        </Button>
+      ))}
+    </div>
   )
 }
