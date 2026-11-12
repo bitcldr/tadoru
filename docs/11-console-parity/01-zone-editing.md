@@ -427,15 +427,17 @@ feature builds the clock half of A6a now, and leaves the graces of aging parked:
   A step holds the clock, and so does a clock that runs more than 5 minutes away from the wall
   (ADR-354). After one quiet hour with the clock gate `Synchronized`, the anchor moves to the wall
   clock. Otherwise only the resume moves it. The gate `Wrong` refuses the resume.
-- The state is durable, in `STATE_ROOT/aging.clock`, with a version: the last time of the clock,
-  the hold, its start and the sum of its steps, and the running mark. The writes follow ADR-156
+- The state is durable, in `STATE_ROOT/aging.clock`, with a version: the time of the file, the
+  hold, its start and the sum of its steps, and the running mark. The time of the file is the
+  start of an open outage of expiry, and otherwise the last time of the clock (ADR-355). The writes follow ADR-156
   point 10: a `.new` file, a sync, a rename and a sync of the directory. A hold is on the disk
   before the step goes on. The end of a hold is on the disk before a sweep that it allows.
 - A restart during a hold stays held. A start with the running mark set, or with a `.new` that a
   crash left, is held until one quiet hour or the resume.
-- It fails closed. Where a zone has `record_expiry` and the file is missing, does not read, has
-  another version, or cannot be written, the clock is held until the resume. A node with no such
-  zone and no state of aging starts a new file.
+- It fails closed. Where a zone has `record_expiry` and the file is missing, the clock is held until
+  the resume. A file that does not read or has another version holds it until the resume on every
+  node, and stays as it is. A write that fails holds it until the resume too. A node with no such
+  zone and no file starts a new file.
 - The per-zone fields of aging in the file, the outages and the graces, wait for A6a. The version of
   the file names which fields it holds, so A6a adds them as a new version.
 
@@ -489,7 +491,8 @@ sample and the verdict of the gate, and no rule reads a clock itself.
   reading.
 - The quiet hour counts boot time from the last step, or from the start for a hold that the start
   found.
-- The hourly write writes the clock time into `time`.
+- The hourly write writes the clock time into `time`, or keeps the start of an open outage there
+  (task 17).
 
 The start removes a `.new` that a crash left, and reads the file. The clock begins at the later of the
 wall and the time of the file. The first rule that holds gives the hold:
@@ -500,8 +503,8 @@ wall and the time of the file. The first rule that holds gives the hold:
 4. A wall more than 300 seconds before the time of the file holds for a quiet hour, as a step back
    across the stop. The ADRs name only the forward gap, which task 17 judges, so this rule is new.
 
-Then the start writes the running mark. A missing file starts a new clock. Task 17 decides what a file
-that does not read does.
+Then the start writes the running mark. Before these rules, "Failing closed (task 17)" below decides
+what a missing file and a file that does not read do.
 
 A change that holds the clock takes effect first, and then it writes. The end of a hold, by its quiet
 hour or by the resume, writes first. It takes effect only after a good write. The resume takes the wall
@@ -529,6 +532,52 @@ A hold of the resume whose write was synced stays on the disk, with one exceptio
 clear it, reach its rename and fail at its directory. Then the repair can fail before its rename, or
 at its directory. A restart can then see the clear, and it holds only for a quiet hour. The protocol
 cannot hold more, because the rename shows the clear before the sync of the directory can fail.
+
+**Failing closed (task 17).** The caller of the start says whether a zone relies on the clock
+(`Reliance`). It reads that from the published configuration of the active generation, and a zone
+with `record_expiry` that is frozen or stopped counts too.
+
+| The file at the start                 | A zone relies on the clock              | No zone relies on it      |
+| ------------------------------------- | --------------------------------------- | ------------------------- |
+| Missing                               | A hold of the resume, in a new file     | A new clock, as task 16   |
+| Damaged, of another version, unread   | A hold of the resume, and the file kept | The same                  |
+
+A file that does not read stays as it is. The clock writes nothing over it, not the running mark, not
+the hourly write and not the stop. So a damaged file stays for a person, and a file of a later version
+keeps the state of that build. For a damaged file and a file of another version, the next start reads
+it the same way and holds again. A read that the system refused can read at the next start. A node
+where no zone relies on the clock keeps such a file too, so a zone that gains `record_expiry` later
+waits for the resume.
+
+The resume over a file that did not read moves it to `aging.clock.damaged` first, which replaces an
+older copy, and syncs the directory. A file that is gone by then has nothing to move, and the resume
+goes on. Where the copy is in the way, such as a directory under its name, the error names it. Then it writes the new file. A failed rename moves nothing, and
+the next resume tries again. After the rename the file is the clock's own. A failed sync of the
+directory there is a failed write: the clock holds until the resume and writes that hold. A second
+resume then writes the new file, and does not move the copy again. A restart after that failure finds
+the hold, or no file where the hold failed too. A power loss can bring back the old file.
+
+**The outage (task 17).** The time of the file is the clock time of the last write of the server. A
+start whose clock begins after it opens the outage of the stopped server, from that time. Every start
+does, a short and clean stop included. While the outage is open,
+each write keeps that time in the file: the mark of the start, the hourly write, a hold, a repair and
+the stop. So a crash or a restart during the outage opens the same outage again. The limit of a sweep
+is then the time of the file. The outage ends under the gate `Synchronized`. It ends at the tick that
+ends a quiet hold, in the same write, or at a later tick of a clock that is not held. That tick comes
+at least one hour of boot time after the last step or the start. The gate is read at that tick, and
+need not say `Synchronized` for the whole hour. The resume ends it too. Its end writes the clock time
+into the file before the limit moves to now.
+
+A write of the end of the outage can fail. Before its rename, the file keeps the frozen time. At its
+sync of the directory, the repair writes the hold of the resume with the frozen time again. Where the
+repair fails before its rename, the file of the end stays. A restart then opens a new outage from the
+time of that file, and the records before it go after its hold. A power loss can bring back any file
+since the last synced one. In each case the run stays held until the resume.
+
+`ZoneClock::limit` gives the limit of a sweep from the state on the disk. It checks the gate first,
+then the clock, then the outage. The gate `Wrong` or `Unconfirmed` gives the reason `gate`. A held
+clock or an incoherent sample gives `clock`. A record after the limit and at or before now gives
+`outage`.
 
 The outage of expiry. A stopped server cannot tell a real stop from a jump of the clock while it was
 stopped. So at a start, a record whose expiry time falls after the last time of the file and at or
@@ -1325,7 +1374,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       In two commits that land together: 16a, the file of `aging.clock` and the boot-time clock;
       16b, the clock, with ADR-354 (a running clock more than 5 minutes from the wall holds, as
       after a step; decision 508).
-- [ ] 17. `config`: the zone clock, 2 of 3: failing closed, the outage rule of expiry at a start, and
+- [x] 17. `config`: the zone clock, 2 of 3: failing closed, the outage rule of expiry at a start, and
       the end of a hold before the sweep that it allows. Tests:
       - a missing file, a damaged file and a file of a newer version
       - a forward jump while stopped, with a record inside the outage and one before it

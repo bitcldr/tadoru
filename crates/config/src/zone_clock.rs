@@ -12,6 +12,10 @@
 //! the resume, ends the hold. A change that holds the clock takes effect before its write, and
 //! the end of a hold takes effect only after its write, the sync of the directory included. A
 //! write that fails holds the clock until the resume.
+//!
+//! It fails closed: a missing file where a zone relies on the clock, and a file that does not
+//! read, hold it until the resume. A start after a stop opens the outage of the stopped server,
+//! and [`ZoneClock::limit`] keeps the records of the outage until it ends.
 
 mod boot;
 mod file;
@@ -24,7 +28,8 @@ use tadoru_core::Clock;
 use crate::ConfigError;
 
 pub use boot::COUNTS_SUSPEND;
-pub use file::{ClockFile, ClockUnread, FILE, Hold, HoldEnd, NEW, Stored, read, write};
+use file::{Aside, set_aside};
+pub use file::{ClockFile, ClockUnread, DAMAGED, FILE, Hold, HoldEnd, NEW, Stored, read, write};
 
 /// One reading of the wall clock and the boot-time clock, taken together.
 ///
@@ -139,13 +144,58 @@ pub struct ZoneClock {
     #[cfg_attr(not(test), allow(dead_code))]
     published: Option<Stored>,
     file_time: Option<SystemTime>,
+    /// The start of the outage of the stopped server: the time of the file at the start, where the
+    /// clock began later. Each write keeps it as the time of the file until the outage ends, so a
+    /// restart opens the same outage again.
+    outage: Option<SystemTime>,
+    /// The file on the disk did not read, and the clock does not write over it. The file itself
+    /// holds the clock over a restart. Only the resume moves it aside.
+    keeps_file: bool,
+}
+
+/// Whether a zone of the active generation relies on the clock, from its published
+/// configuration. A zone that is frozen or stopped counts too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reliance {
+    /// A zone has `record_expiry`, so a missing file holds the clock until the resume.
+    RecordExpiry,
+    /// No zone relies on the clock.
+    Nothing,
+}
+
+/// The limit of one sweep, from [`ZoneClock::limit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    /// Each record whose expiry time is at or before this goes.
+    pub through: SystemTime,
+    /// The clock time now.
+    pub now: SystemTime,
+    /// The start of an open outage. A record whose time is after `through` and at or before `now`
+    /// waits for its end: the reason `outage`.
+    pub outage: Option<SystemTime>,
+}
+
+/// Why no sweep can run now. The order of the checks is the gate, then the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blocked {
+    /// The gate says `Wrong` or `Unconfirmed`: the reason `gate`.
+    Gate(Clock),
+    /// The clock is held: the reason `clock`.
+    Held(HoldEnd),
+    /// The sample is incoherent: the reason `clock`.
+    Unsampled,
 }
 
 /// What a start found, for the log of its caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    /// No file: a new clock.
+    /// No file, and no zone relies on the clock: a new clock.
     New,
+    /// No file, and a zone relies on the clock: the clock holds until the resume, and the new file
+    /// holds that hold (ADR-334 point 7).
+    Lost,
+    /// A file that does not read: the clock holds until the resume, and keeps the file.
+    Unread(ClockUnread),
     /// A file of a clean stop, with no hold.
     Clean,
     /// A file with a hold, which stays.
@@ -181,6 +231,8 @@ pub struct Tick {
     pub unsampled: bool,
     /// The quiet hour ended a hold.
     pub ended: bool,
+    /// The quiet hour ended the outage of the stopped server.
+    pub outage_ended: bool,
     /// A write failed, so the clock holds until the resume.
     pub unwritten: Option<ConfigError>,
 }
@@ -215,15 +267,17 @@ impl ZoneClock {
     pub const STEP: Duration = Duration::from_secs(5 * 60);
     /// The boot time without a step, with the gate `Synchronized`, that ends a hold of `quiet`.
     pub const QUIET: Duration = Duration::from_secs(60 * 60);
-    /// The boot time after which a tick writes the time of the clock again.
+    /// The boot time after which a tick writes the file again.
     pub const WRITE_EVERY: Duration = Duration::from_secs(60 * 60);
 
     /// Start the clock on the file in `state_root`, and write the running mark, synced, before it
-    /// returns. A file that is there and does not read is the error: the caller decides.
+    /// returns. It fails closed: a file that does not read, and a missing file where a zone relies
+    /// on the clock, hold until the resume.
     pub fn start(
         state_root: &Path,
         sample: impl Into<Sample>,
-    ) -> Result<(Self, Started), ClockUnread> {
+        reliance: Reliance,
+    ) -> (Self, Started) {
         let sample = sample.into();
         let at = sample.reading();
         let new = state_root.join(NEW);
@@ -232,10 +286,10 @@ impl ZoneClock {
             // A removal that fails leaves the `.new`. The write below then fails, and holds.
             let _ = std::fs::remove_file(&new);
         }
-        let stored = match read(state_root) {
-            ClockFile::Missing => None,
-            ClockFile::Read(stored) => Some(stored),
-            ClockFile::Unread(why) => return Err(why),
+        let (stored, unread) = match read(state_root) {
+            ClockFile::Missing => (None, None),
+            ClockFile::Read(stored) => (Some(stored), None),
+            ClockFile::Unread(why) => (None, Some(why)),
         };
         let file_time = stored.map(|stored| stored.time());
         // The clock never begins before the time of the file (ADR-156 point 10).
@@ -244,15 +298,22 @@ impl ZoneClock {
             .and_then(|time| time.duration_since(at.wall).ok())
             .is_some_and(|gap| gap > Self::STEP);
         let quiet = Some(Hold::new(begins, Duration::ZERO, HoldEnd::Quiet));
-        let (found, hold) = match stored.and_then(|stored| stored.hold().copied()) {
-            Some(kept) => (Found::Kept, Some(kept)),
-            None if crashed || stored.is_some_and(|stored| stored.running()) => {
+        let resume = Some(Hold::new(begins, Duration::ZERO, HoldEnd::Resume));
+        let lost = stored.is_none() && reliance == Reliance::RecordExpiry;
+        let (found, hold) = match (
+            unread.clone(),
+            stored.and_then(|stored| stored.hold().copied()),
+        ) {
+            (Some(why), _) => (Found::Unread(why), resume),
+            (None, _) if lost => (Found::Lost, resume),
+            (None, Some(kept)) => (Found::Kept, Some(kept)),
+            (None, None) if crashed || stored.is_some_and(|stored| stored.running()) => {
                 (Found::Unclean, quiet)
             }
-            None if matches!(sample, Sample::Incoherent(_)) => (Found::Unsampled, quiet),
-            None if behind => (Found::BackwardGap, quiet),
-            None if stored.is_none() => (Found::New, None),
-            None => (Found::Clean, None),
+            (None, None) if matches!(sample, Sample::Incoherent(_)) => (Found::Unsampled, quiet),
+            (None, None) if behind => (Found::BackwardGap, quiet),
+            (None, None) if stored.is_none() => (Found::New, None),
+            (None, None) => (Found::Clean, None),
         };
         let mut clock = Self {
             state_root: state_root.to_path_buf(),
@@ -264,9 +325,12 @@ impl ZoneClock {
             unwritten: false,
             published: stored,
             file_time,
+            // The outage of the stopped server: from the time of the file to the start.
+            outage: file_time.filter(|time| *time < begins),
+            keeps_file: unread.is_some(),
         };
         let unwritten = clock.publish_or_hold(at);
-        Ok((clock, Started { found, unwritten }))
+        (clock, Started { found, unwritten })
     }
 
     /// One tick, about once a minute: the step test, the bound of the clock against the wall,
@@ -304,8 +368,16 @@ impl ZoneClock {
             && quiet
             && gate == Clock::Synchronized
         {
+            let outage = self.outage.is_some();
             match self.release(at) {
-                Ok(()) => tick.ended = true,
+                Ok(()) => (tick.ended, tick.outage_ended) = (true, outage),
+                Err(error) => tick.unwritten = Some(self.failed(at, error)),
+            }
+            return tick;
+        }
+        if self.hold.is_none() && self.outage.is_some() && quiet && gate == Clock::Synchronized {
+            match self.release(at) {
+                Ok(()) => tick.outage_ended = true,
                 Err(error) => tick.unwritten = Some(self.failed(at, error)),
             }
             return tick;
@@ -327,16 +399,54 @@ impl ZoneClock {
         let Sample::Coherent(at) = sample.into() else {
             return Err(ResumeRefused::Unsampled);
         };
+        if self.keeps_file {
+            // A file that did not read goes aside first, for a person. A rename that fails moves
+            // nothing, and the next resume tries again. After the rename the file is the clock's
+            // own, so the writes go on, and a failed sync of the directory is a failed write.
+            match set_aside(&self.state_root) {
+                Ok(()) => {}
+                Err(Aside::Unmoved(error)) => return Err(ResumeRefused::Unwritten(error)),
+                Err(Aside::Unsynced(error)) => {
+                    self.keeps_file = false;
+                    return Err(ResumeRefused::Unwritten(self.failed(at, error)));
+                }
+            }
+            self.keeps_file = false;
+        }
         self.release(at)
             .map_err(|error| ResumeRefused::Unwritten(self.failed(at, error)))
     }
 
+    /// The limit of a sweep now, read from the state that is on the disk. The gate comes first,
+    /// then the hold and the sample. A clock that runs gives the limit: now, or the start of an
+    /// open outage, where the records after it wait.
+    pub fn limit(&self, sample: impl Into<Sample>, gate: Clock) -> Result<Limit, Blocked> {
+        if matches!(gate, Clock::Wrong | Clock::Unconfirmed) {
+            return Err(Blocked::Gate(gate));
+        }
+        if let Some(hold) = &self.hold {
+            return Err(Blocked::Held(hold.ends));
+        }
+        let Sample::Coherent(at) = sample.into() else {
+            return Err(Blocked::Unsampled);
+        };
+        let now = self.now(at);
+        Ok(Limit {
+            through: self.outage.map_or(now, |since| since.min(now)),
+            now,
+            outage: self.outage,
+        })
+    }
+
     /// The clean stop: the file with the running mark clear, and the hold as it is.
     pub fn stop(self, sample: impl Into<Sample>) -> Result<(), ConfigError> {
+        if self.keeps_file {
+            return Ok(());
+        }
         let at = sample.into().reading();
         write(
             &self.state_root,
-            &Stored::new(self.now(at), false, self.hold),
+            &Stored::new(self.time_to_write(at), false, self.hold),
         )
     }
 
@@ -353,9 +463,14 @@ impl ZoneClock {
         self.hold.as_ref()
     }
 
-    /// The time of the file at the start, `None` where there was no file.
+    /// The time of the file at the start, `None` where there was no file or it did not read.
     pub fn file_time(&self) -> Option<SystemTime> {
         self.file_time
+    }
+
+    /// The start of the open outage of the stopped server, `None` where none is open.
+    pub fn outage(&self) -> Option<SystemTime> {
+        self.outage
     }
 
     /// The state of the last good write.
@@ -378,24 +493,35 @@ impl ZoneClock {
         self.quiet_from = at.boot;
     }
 
+    /// The time that a write gives the file: the clock time, or the start of an open outage, which
+    /// stays the time of the file until the outage ends.
+    fn time_to_write(&self, at: Reading) -> SystemTime {
+        self.outage.unwrap_or_else(|| self.now(at))
+    }
+
     /// Write the state as it is, with the running mark, or hold until the resume.
     fn publish_or_hold(&mut self, at: Reading) -> Option<ConfigError> {
         let error = self
-            .publish(at, Stored::new(self.now(at), true, self.hold))
+            .publish(at, Stored::new(self.time_to_write(at), true, self.hold))
             .err()?;
         Some(self.failed(at, error))
     }
 
-    /// The end of a hold at `at`: the write first, and the change only after it.
+    /// The end of a hold or of the outage at `at`: the write first, and the change only after it.
     fn release(&mut self, at: Reading) -> Result<(), ConfigError> {
         self.publish(at, Stored::new(at.wall, true, None))?;
         self.hold = None;
+        self.outage = None;
         self.anchor = at;
         self.last = at;
         Ok(())
     }
 
+    /// One write. Over a file that did not read, a write writes nothing, and the file stays.
     fn publish(&mut self, at: Reading, stored: Stored) -> Result<(), ConfigError> {
+        if self.keeps_file {
+            return Ok(());
+        }
         write(&self.state_root, &stored)?;
         self.published = Some(stored);
         self.written_at = at.boot;
@@ -416,7 +542,7 @@ impl ZoneClock {
         };
         self.hold = Some(hold);
         self.unwritten = true;
-        let _ = self.publish(at, Stored::new(self.now(at), true, self.hold));
+        let _ = self.publish(at, Stored::new(self.time_to_write(at), true, self.hold));
         error
     }
 }

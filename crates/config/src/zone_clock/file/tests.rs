@@ -340,3 +340,10 @@ fn a_failed_sync_of_the_directory_says_so() {
         "{error}"
     );
 }
+
+/// The restore of `state` refuses the file of the zone clock under its own copy of the name, since
+/// `state` cannot depend on `config` (decision 517).
+#[test]
+fn the_restore_knows_the_name_of_the_file() {
+    assert_eq!(state::backup::ZONE_CLOCK_FILE, FILE);
+}

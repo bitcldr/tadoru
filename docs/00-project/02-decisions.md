@@ -5396,6 +5396,8 @@ Safety comes first.
   of the gauge. The refresh encoding rules of point 2 stand.
 - **Superseded in part by ADR-354:** point 9, "a slower drift is none". A running clock that is
   more than 5 minutes away from the wall holds, as after a step.
+- **Superseded in part by ADR-355:** point 10, "the last aging time". While an outage of expiry is
+  open, the file holds its start in place of the last time of the clock.
 
 ## ADR-157: The ledger forgets a finished update, ACME or aging command at least 7 days after it finishes, and the id of each holds 128 fresh random bits (adds to ADR-079, ADR-082 and ADR-095 Decision 10, supersedes part of ADR-075)
 
@@ -11355,3 +11357,35 @@ Decided 2026-11-11 by the maintainer (decision 508), with task 16 of
     `Synchronized` it lasts until the resume.
   - A host whose time client makes many small corrections in one direction holds the clock once
     their sum passes 5 minutes, for a quiet hour, and longer without the gate `Synchronized`.
+
+## ADR-355: The time of the zone clock file is the start of an open outage of expiry (supersedes part of ADR-156 point 10)
+
+Decided 2026-11-12 by the maintainer, with task 17 of `11-console-parity/01-zone-editing.md`
+(Codex plan pass ZC2-P-002, review ZC2-A-004).
+
+- **Context:**
+  - ADR-156 point 10 says that `aging.clock` holds the last aging time. ADR-334 point 7 adds the
+    outage of expiry. At a start, a record waits where its expiry time falls after the time of the
+    file and at or before now. It waits for one quiet hour with the gate `Synchronized`, or for the
+    resume.
+  - The hourly write moves the time of the file forward. After a crash or a restart inside
+    the outage, the records of the old outage then fell before the time of the file. So they went at
+    the first sweep after the next hold.
+- **Decision:**
+  1. In version 1 of `aging.clock`, `time` is the start of the open outage of expiry, where one is
+     open. Otherwise it is the last time of the clock. Every write keeps the start while the outage
+     is open: the mark of a start, the hourly write, a hold, a repair and the stop.
+  2. The end of the outage writes the clock time into `time`, synced, before the limit of a sweep
+     moves to now.
+  3. No key is added, and the version stays 1.
+- **Why not:**
+  - A table `[outage]` with its own start: it adds a key that every reader must agree on, for a
+    fact that `time` already holds.
+- **Consequences:**
+  - A restart inside the outage opens the same outage again, so its records still wait.
+  - The floor of a start, the later of the wall and the time of the file, is an older time while
+    an outage is open. The clock then begins at the wall, which is the safe side.
+  - The backward gap of a start compares the wall with that older time. A wall that went back by
+    less than the age of the outage is then no backward gap. The clock begins at that wall, so its
+    records leave late, never early.
+  - The outages of aging of A6a read `time` with this meaning.
