@@ -5,7 +5,10 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::sync::watch;
 
 use tadoru_core::Transport;
 use tadoru_core::destination::Refusal;
@@ -364,4 +367,48 @@ pub struct NotRetried {
     pub first: Attempt,
     /// The attempt that was to be its retry.
     pub retry: Attempt,
+}
+
+/// The sockets of one query that can outlive its attempts: the socket of a QUIC endpoint, which the
+/// driver of quinn keeps until the drain of its connection ends (`11-console-parity/03-dns-client.md`,
+/// "The path of the permit", decision 518).
+///
+/// The owner of the query makes one and gives it to each attempt. An attempt registers its socket
+/// here as soon as the socket exists, before any wait, so a cancel of the attempt cannot lose it.
+/// The owner keeps the permit of the route until [`Lingering::closed`] ends. A clone shares the
+/// register, which counts the sockets that are still open.
+#[derive(Debug, Clone)]
+pub struct Lingering(Arc<watch::Sender<usize>>);
+
+impl Default for Lingering {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(0)))
+    }
+}
+
+impl Lingering {
+    /// Count one more open socket, until the [`Closes`] that this gives drops.
+    #[cfg_attr(not(test), allow(dead_code, reason = "over_doq of task 9b calls it"))]
+    pub(crate) fn hold(&self) -> Closes {
+        self.0.send_modify(|open| *open += 1);
+        Closes(Arc::clone(&self.0))
+    }
+
+    /// End once no socket of the register is open, those that register meanwhile included. A
+    /// cancel of this wait loses nothing: a later wait sees the same count.
+    pub async fn closed(&self) {
+        let mut open = self.0.subscribe();
+        // `self` keeps the sender, so the wait ends only at a count of 0.
+        let _ = open.wait_for(|open| *open == 0).await;
+    }
+}
+
+/// One open socket of a [`Lingering`]: the count goes down when this drops.
+#[derive(Debug)]
+pub(crate) struct Closes(Arc<watch::Sender<usize>>);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        self.0.send_modify(|open| *open = open.saturating_sub(1));
+    }
 }
