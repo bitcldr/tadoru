@@ -1,0 +1,183 @@
+// One page of the server log, and the rule of the poll (ADR-073). reads.ts runs the reads on the
+// cache of queries, and lib/page-walk.ts holds the walk of the pages. Only the newest page takes
+// new lines, while the reader sees its top. Anywhere else the lines do not move, and the poll
+// counts the new lines. The design is in docs/07-parity/05-server-log.md.
+import { format } from "date-fns"
+
+import type { LogAnswer, LogAsk, LogFilter, LogLevel, LogLine } from "../../lib/api/logs.ts"
+import { formatClock, formatDayClock } from "../../lib/format.ts"
+import { NEWEST, type Walk } from "../../lib/page-walk.ts"
+import {
+  SERVER_LOG_RANGE_MS,
+  type ServerLogFilters,
+  type ServerLogRange,
+} from "../../lib/polling/server-log-filters.ts"
+
+// The read of one page. `before` is null for the newest page. A range sends `since`: the clock of
+// the browser at the read, less the range, in whole seconds, rounded down. "Everything" sends no
+// `since`. No read sends `until`, so the server reads up to its own clock.
+export function logRead(filters: ServerLogFilters, before: string | null, now: number): LogAsk {
+  return before === null ? filterRead(filters, now) : { ...filterRead(filters, now), before }
+}
+
+// The filters of a read, which a page and a count share: the level, `since` and the size.
+function filterRead({ level, range, size }: ServerLogFilters, now: number): LogFilter {
+  const read: LogFilter = { level }
+  const length = SERVER_LOG_RANGE_MS[range]
+  if (length !== null) read.since = Math.floor((now - length) / 1000)
+  read.limit = size
+  return read
+}
+
+// The new lines since the newest page was read. `after` is the cursor of the next count, or null
+// where the ring was empty. `full` says that the count reached the size of a page, so the poll
+// only probes for one more line until the newest page reads again. `more` says that the last
+// count or probe found more lines than the count holds.
+export type Fresh = { after: string | null; count: number; full: boolean; more: boolean }
+
+// One page. `older` reads the next page, and is null on the last page. `oldestAt` is the time of
+// the oldest line of the ring. `reset` says that the cursor was of another run of the server.
+// `fresh` counts on the newest page only.
+export type LogPage = {
+  lines: readonly LogLine[]
+  older: string | null
+  lost: number
+  stopped: boolean
+  oldestAt: number | null
+  reset: boolean
+  fresh: Fresh
+}
+
+export function firstPage(answer: LogAnswer): LogPage {
+  return {
+    lines: answer.lines,
+    older: answer.older ?? null,
+    lost: answer.lost,
+    stopped: answer.stopped,
+    oldestAt: answer.oldest_at_ms ?? null,
+    reset: answer.reset,
+    fresh: { after: answer.newer ?? null, count: 0, full: false, more: false },
+  }
+}
+
+// What the page shows in place of the table, if it has no line: nothing on a page with lines.
+// The newest page says "empty" for no line of the level in the range, and "none" for an empty
+// ring. An older page with no line says "gone" under "Everything", because the ring dropped its
+// lines, and "endRange" under a range, because the range starts later at each read.
+export function pageParts(
+  page: LogPage,
+  newest: boolean,
+  range: ServerLogRange,
+): "rows" | "empty" | "none" | "gone" | "endRange" {
+  if (page.lines.length > 0) return "rows"
+  if (newest) return page.oldestAt === null ? "none" : "empty"
+  return range === "all" ? "gone" : "endRange"
+}
+
+// The line under the last row of the last page, or null on a page with an older one. "end" names
+// the time of the oldest line of the ring, where the ring and not the range ends the list:
+// under "Everything", and where the range starts before that line.
+export function lastLine(
+  page: LogPage,
+  range: ServerLogRange,
+  now: number,
+): { kind: "end"; at: number } | { kind: "endRange" } | null {
+  if (page.older !== null || page.lines.length === 0) return null
+  if (page.oldestAt === null) return { kind: "endRange" }
+  const length = SERVER_LOG_RANGE_MS[range]
+  if (length === null || now - length < page.oldestAt) return { kind: "end", at: page.oldestAt }
+  return { kind: "endRange" }
+}
+
+// The time of a line in the zone of the browser: the time of day for the short ranges, and the
+// month and the day too where the ring can hold more than one day. `full` is for the hover.
+export function lineTime(at: number, range: ServerLogRange): { text: string; full: string } {
+  const text = range === "15m" || range === "1h" ? formatClock(at) : formatDayClock(at)
+  return { text, full: format(at, "yyyy-MM-dd HH:mm:ss.SSS") }
+}
+
+// The longest part of a line that shows folded, in characters, and in lines inside it.
+export const FOLD_CHARACTERS = 600
+export const FOLD_LINES = 5
+
+// The two parts of a line: `shown`, and `hidden`, the rest that the fold hides, which is "" for a
+// line that does not fold. A line folds past 600 characters or past 5 lines inside it, at the
+// shorter of the two. The cut never splits a character of two UTF-16 units.
+export function foldOf(line: string): { shown: string; hidden: string } {
+  let cut = line.length
+  let ends = 0
+  for (let index = 0; index < line.length; index++) {
+    if (line[index] === "\n" && ++ends === FOLD_LINES) {
+      cut = index
+      break
+    }
+  }
+  const characters = Array.from(line.slice(0, cut))
+  const shown = characters.length > FOLD_CHARACTERS ? characters.slice(0, FOLD_CHARACTERS).join("") : line.slice(0, cut)
+  return { shown, hidden: line.slice(shown.length) }
+}
+
+// A count of new lines: the lines since `after`, at most `limit`, so the count stops at the size
+// of a page. A probe asks for one line after a count that filled a page, to learn whether more
+// lines wait.
+export type CountStep = { ask: LogAsk; after: string; size: number; probe: boolean }
+
+// Where the reader is: whether the newest page shows, and whether the reader sees the top of the
+// table.
+export type Place = { newest: boolean; atTop: boolean }
+
+// What the next poll does. `first` reads the newest page again: before its first read, for an
+// empty ring, which has no cursor, and at the top of the newest page. `count` counts the lines
+// since the last count. After a count that filled a page with no more lines, it is a probe of one
+// line. `wait` reads nothing once a full count knows that more lines wait.
+export type PollPlan = { kind: "first" } | { kind: "count"; step: CountStep } | { kind: "wait" }
+
+export function pollPlan(newest: LogPage | undefined, filters: ServerLogFilters, place: Place, now: number): PollPlan {
+  if (newest === undefined || newest.fresh.after === null || (place.newest && place.atTop)) return { kind: "first" }
+  const { after, count, full, more } = newest.fresh
+  if (full && more) return { kind: "wait" }
+  const limit = full ? 1 : filters.size - count
+  const ask = { ...filterRead(filters, now), after, limit }
+  return { kind: "count", step: { ask, after, size: filters.size, probe: full } }
+}
+
+// The answer of a count adds its lines to the count of the newest page, and moves the cursor to
+// its `newer`. If the newest page read again, or another count moved the cursor first, the answer
+// no longer fits, and nothing changes. A count that the bound of 1 MiB cut has `more_newer` and
+// fewer lines than its limit, and the next poll goes on from its `newer`.
+// A probe adds no line to the count: a line back says that more lines wait than the count holds.
+export function applyCount(page: LogPage, step: CountStep, answer: LogAnswer): LogPage {
+  const { fresh } = page
+  if (fresh.after !== step.after) return page
+  const after = answer.newer ?? step.after
+  if (after === step.after && answer.lines.length === 0) return page
+  if (step.probe) return { ...page, fresh: answer.lines.length > 0 ? { ...fresh, more: true } : { ...fresh, after } }
+  const count = fresh.count + answer.lines.length
+  return { ...page, fresh: { after, count, full: count >= step.size, more: answer.more_newer } }
+}
+
+// What the answer of the page that shows does to the walk. A page with a cursor whose answer has
+// `reset` holds the newest lines of a new run of the server, not an older page. The walk then
+// goes to the newest page, and the panel shows the note of a restart (ADR-073.4).
+export function afterReset(walk: Walk, page: LogPage | undefined): { walk: Walk; restart: boolean } {
+  return walk.length > 0 && page?.reset === true ? { walk: NEWEST, restart: true } : { walk, restart: false }
+}
+
+// Whether a new read of the newest page comes from a new run of the server. In one run a `seq`
+// only grows, so a newest line whose `seq` is below the newest one that the page held is of a new
+// run. A new run that already passed the old `seq` gives false.
+export function restartedAt(before: LogPage | undefined, after: LogPage): boolean {
+  const held = before?.lines[0]?.seq
+  const fresh = after.lines[0]?.seq
+  return held !== undefined && fresh !== undefined && fresh < held
+}
+
+// The key of the word of a level, and its state color: crimson for an error and ochre for a
+// warning. Info has the color of the text, and Debug and Trace are gray.
+export function levelWord(level: LogLevel): { key: string; color: "crimson" | "ochre" | "muted" | null } {
+  const key = `serverLog.level.${level}`
+  if (level === "error") return { key, color: "crimson" }
+  if (level === "warn") return { key, color: "ochre" }
+  if (level === "info") return { key, color: null }
+  return { key, color: "muted" }
+}

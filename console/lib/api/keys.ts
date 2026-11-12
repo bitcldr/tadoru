@@ -35,6 +35,8 @@ export const keys = {
   ],
   queries: ["queries"],
   queryPage: (filters: Readonly<Record<string, unknown>>) => ["queries", filters],
+  logs: ["logs"],
+  logPage: (filters: Readonly<Record<string, unknown>>) => ["logs", filters],
   cache: ["cache"],
   cacheName: (name: string) => ["cache", name],
   settings: (file: SettingsFile) => ["settings", file],
@@ -62,6 +64,8 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.blocking, kind: "plain" },
   // A page of the log reads with a cursor, and its poll merges a count into the newest page (ADR-053).
   { key: keys.queries, kind: "pages" },
+  // A page of the server log reads with a cursor, and its poll counts the new lines (ADR-073).
+  { key: keys.logs, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },
   // The History page and the history of the accounts keep their rows while they read again.

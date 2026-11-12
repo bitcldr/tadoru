@@ -80,6 +80,7 @@
     "overview": "Overview",
     "queries": "Query log",
     "cache": "Cache",
+    "serverLog": "Server log",
     "blocklists": "Blocklists",
     "rules": "Rules",
     "devices": "Devices",
@@ -1813,6 +1814,71 @@
     "ttl": "TTL",
     "type": "Type",
     "data": "Data"
+  },
+  "serverLog": {
+    "title": "Server log",
+    "intro": "The recent lines of the log of this server, newest first, from its last start.",
+    "closed": "Only an operator or an administrator can read the server log.",
+    "range": {
+      "label": "Time range",
+      "15m": "Last 15 minutes",
+      "1h": "Last hour",
+      "24h": "Last 24 hours",
+      "all": "Everything"
+    },
+    "level": {
+      "label": "Level",
+      "error": "Error",
+      "warn": "Warning",
+      "info": "Info",
+      "debug": "Debug",
+      "trace": "Trace"
+    },
+    "gives": {
+      "error": "Errors only.",
+      "warn": "Warning and the more serious levels.",
+      "info": "Info and the more serious levels.",
+      "debug": "Debug and the more serious levels.",
+      "trace": "Every level."
+    },
+    "levelInfo": {
+      "error": "A part of the server failed, and needs a look.",
+      "warn": "Something is wrong, and the server goes on.",
+      "info": "A normal event, such as a start, a change or a failed login.",
+      "debug": "Detail that helps to find a fault.",
+      "trace": "Each step of the server, with each query."
+    },
+    "levelTip": "What each level means",
+    "timeInfo": "The time in the time zone of this browser. The line shows the time as the log wrote it, which can be UTC.",
+    "kept": "The server keeps only the lines that its log writes. The setting Log level of This node sets them, unless the environment variable TADORU_LOG sets them.",
+    "keptLink": "Log level on This node",
+    "column": {
+      "time": "Time",
+      "level": "Level",
+      "line": "Line"
+    },
+    "rows": "Lines of the server log",
+    "whole": "Show the whole line",
+    "less": "Show less",
+    "newLines": "{{count}} new lines. Show the newest",
+    "newLines_one": "{{count}} new line. Show the newest",
+    "newMore": "More than {{size}} new lines. Show the newest",
+    "lost": "{{count}} lines of the log never reached the recent lines since the server started. Standard output or the log file can still hold some of them.",
+    "lost_one": "{{count}} line of the log never reached the recent lines since the server started. Standard output or the log file can still hold it.",
+    "stopped": "The log of the server stopped after a fault, so no new line comes until the server restarts.",
+    "restarted": "The server started again, so the lines from before its start are gone.",
+    "end": "No older lines. The oldest line that the server keeps is from {{time}}.",
+    "endRange": "No older lines in this time range.",
+    "empty": "No lines of this level in this time range.",
+    "emptyQuieter": "A quieter level can show more lines, where the log writes them.",
+    "none": "The server has no recent lines yet.",
+    "gone": "The server no longer keeps these lines.",
+    "busy": "The server already runs two reads of its log. Try again in a moment.",
+    "unavailable": "The server cannot give its recent lines now. Read its log on the machine, such as with journalctl.",
+    "pages": {
+      "label": "Pages of the server log",
+      "size": "Lines per page"
+    }
   },
   "cache": {
     "title": "Cache",
