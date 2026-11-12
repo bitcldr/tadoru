@@ -64,9 +64,11 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
    feature 10.05. Search lists comes ahead of the rest of this phase, because its route is in the
    server now. The maintainer chose this on 2026-11-05 (decision 175). The file holds its design,
    and the design of the DNS client joins it with server feature 11.03.
-5. `05-server-log.md` - a Monitor page, Server log (`/logs/`), with server feature 11.04. The
-   server filters by level and by time, and the console never filters the loaded lines in the
-   browser (ADR-015). The page polls while the tab is visible (ADR-009).
+5. `05-server-log.md` - a Monitor page, Server log (`/logs/`), with `GET /api/logs` of server
+   feature 11.04. The server filters by level and by time, and the console never filters the
+   loaded lines in the browser (ADR-015). The page polls while the tab is visible (ADR-009), and
+   moves one page at a time, as the query log does (ADR-053, ADR-073). Only an operator and an
+   administrator see it, because a line can name an account.
 6. `06-update-notice.md` - the update check of server feature 11.09. While the check is on and
    a newer release exists, the popup of the status icon names it, with a link to its release notes.
 

@@ -1202,7 +1202,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The branch of the PEM record fields waits, and is done again after the path addresses.
   - `docs/01-foundation/06-single-page-app.md` holds the design and the tasks.
 
-## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029, point 9 changed by ADR-048, point 11 by ADR-053)
+## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029, point 9 changed by ADR-048, point 11 by ADR-053 and ADR-073)
 
 - **Context:** Each page holds its reads in its own state, with its own abort and its own rule for
   the data after a failed read. A change on one page does not tell another page that its answer is
@@ -1481,7 +1481,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
 - **Consequences:** A form with two views needs a key on each view. The comments of
   `components/forms/form-drawer.tsx` and `docs/01-foundation/04-feedback.md` say so.
 
-## ADR-053: The query log shows one page at a time, on the cursors of the server (supersedes ADR-019, changes point 11 of ADR-046)
+## ADR-053: The query log shows one page at a time, on the cursors of the server (supersedes ADR-019, changes point 11 of ADR-046, point 6 amended for the server log by ADR-073)
 
 - **Context:** The query log read up to 1,000 rows on open, and "Load older queries" added 1,000
   more below them (ADR-019). The maintainer found that the page took too long to load, and asked
@@ -2226,3 +2226,41 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     and the import of ADR-069 take the same rules when they land.
   - A server that names the command in a member of the problem would let the console tell the two
     `500` apart. `docs/99-reference/server-requests.md` lists it.
+
+## ADR-073: The server log pages and polls as the query log does, and a restart of the server shows a note (extends ADR-009 and ADR-053, amends point 11 of ADR-046 and point 6 of ADR-053)
+
+- **Context:** Server feature 11.04 serves `GET /api/logs`: the ring of the recent lines of the
+  server log, newest first, by level and by time, with the cursors `before` and `after`. A cursor
+  of another run of the server gives the newest lines, with `reset`. A restart empties the ring.
+  ADR-053 pages the query log. Its point 6 ends the walk on a refused cursor with no message.
+  ADR-046.11 makes the count of new rows of the query log the one read of a poll that goes around
+  a query function. The design is in `docs/07-parity/05-server-log.md`. The maintainer took each
+  option that the design recommended (decision 533).
+- **Decision:**
+  1. The Server log page shows one page of lines, newest first, with "Newer", "Older" and "Back to
+     newest", as points 1 to 5 of ADR-053 say. A page holds 100, 200 or 500 lines, and 200 by
+     default.
+  2. The page polls every 15 seconds while the tab is visible (ADR-009). At the top of the newest
+     page, the poll reads that page again through its query. Elsewhere, the poll counts the new
+     lines with `after`, from the cursor that the count before gave, until the count fills a page.
+  3. That count is a second read of a poll that goes around a query function, beside the count of
+     the query log (amends ADR-046.11).
+  4. A `reset` on a page with a cursor or on a count ends the walk, as ADR-053.6 does: the pages
+     with a cursor go with no read, and the newest page reads again. Unlike ADR-053.6, a note says
+     that the server started again, because the lines from before the start are gone (amends
+     ADR-053.6). A new read of the newest page whose newest `seq` is below the one that the page
+     held gives the same note.
+  5. The console never filters the loaded lines in the browser (ADR-015.2).
+- **Options rejected:**
+  - A list that grows under "Load older lines". It grows with each click, and the maintainer
+    asked for pages in the query log.
+  - New lines of `after` added on top of the newest page. A cursor is opaque, so the console cannot
+    make the `older` of a page that it cut to its size.
+  - A poll every 5 seconds. It needs more reads of a route that runs two reads at a time for the
+    whole server.
+- **Consequences:**
+  - The page does not use `gap`: no line is missing between two pages that it shows, and a line
+    that left the ring is gone from every page.
+  - A new run of the server that already passed the old `seq` before the next poll gives no note.
+    Its lines show on top as new lines.
+  - The walk and the pager of the query log move to the core, so both pages use them (ADR-048).
