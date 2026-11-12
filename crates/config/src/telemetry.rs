@@ -15,6 +15,9 @@ pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
 /// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
 /// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
 pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
+/// 1 while the zone clock is held, and 0 otherwise: no record expires while it holds (ADR-334
+/// point 7). The clock sets it at its start, at each tick and at each resume.
+pub const ZONE_CLOCK_HELD: &str = "dns_zone_clock_held";
 /// The label of [`SERIAL_MOVES`] and of [`WITNESS_STOPS`].
 pub const REASON: &str = "reason";
 
@@ -26,7 +29,12 @@ mod tests {
     /// `pipeline::telemetry`: the prefix, lowercase, and `_total` for a counter alone.
     #[test]
     fn every_name_follows_the_convention() {
-        for name in [DIFFERENCES_EMPTIED, SERIAL_MOVES, WITNESS_STOPS] {
+        for name in [
+            DIFFERENCES_EMPTIED,
+            SERIAL_MOVES,
+            WITNESS_STOPS,
+            ZONE_CLOCK_HELD,
+        ] {
             assert!(name.starts_with("dns_"), "{name} lacks the prefix");
             assert!(
                 name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
@@ -36,5 +44,6 @@ mod tests {
         assert!(DIFFERENCES_EMPTIED.ends_with("_total"), "a counter says so");
         assert!(SERIAL_MOVES.ends_with("_total"), "a counter says so");
         assert!(!WITNESS_STOPS.ends_with("_total"), "a gauge does not");
+        assert!(!ZONE_CLOCK_HELD.ends_with("_total"), "a gauge does not");
     }
 }

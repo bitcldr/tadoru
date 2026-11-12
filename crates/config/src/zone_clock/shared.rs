@@ -1,0 +1,149 @@
+//! The zone clock of a running server, which its tick and the resume route share, and the resume
+//! with the server stopped (task 18 of `11-console-parity/01-zone-editing.md`).
+//!
+//! One lock holds the clock. Each call takes its sample and its verdict of the gate under that
+//! lock, so a call that waited never acts on a reading older than the one before it (review
+//! ZC3-P-002). The stop takes the clock out under the same lock, so no tick and no resume that
+//! waited writes after it (review ZC3-P-001).
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use tadoru_core::Clock;
+
+use super::{Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten, ZoneClock};
+
+/// How a call reads the two host clocks.
+type Sampler = Box<dyn Fn() -> Sample + Send + Sync>;
+
+/// How a call judges a wall time: the verdict of the clock gate.
+type Judge = Box<dyn Fn(SystemTime) -> Clock + Send + Sync>;
+
+/// The zone clock of a running server. `None` in the lock after the stop.
+pub struct SharedClock {
+    clock: Mutex<Option<ZoneClock>>,
+    sample: Sampler,
+    judge: Judge,
+    /// A test waits here, right before the lock of a resume (review ZC3-002).
+    #[cfg(test)]
+    before_lock: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// Why a call found no clock to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockGone {
+    /// The stop took the clock.
+    Stopped,
+    /// A panic left the lock poisoned, so nothing writes the file again in this run (review
+    /// ZC3-A-002). The next start finds the running mark and holds for a quiet hour.
+    Poisoned,
+}
+
+impl std::fmt::Debug for SharedClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedClock")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedClock {
+    /// The clock of a server that `clock` started, sampled by `sample` and judged by `judge`: the
+    /// host and the gate of the process, or a fake of each in a test.
+    pub fn new(
+        clock: ZoneClock,
+        sample: impl Fn() -> Sample + Send + Sync + 'static,
+        judge: impl Fn(SystemTime) -> Clock + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            clock: Mutex::new(Some(clock)),
+            sample: Box::new(sample),
+            judge: Box::new(judge),
+            #[cfg(test)]
+            before_lock: None,
+        }
+    }
+
+    /// The same, where a test waits in `before_lock` right before the lock of each resume.
+    #[cfg(test)]
+    fn with_before_lock(mut self, before_lock: impl Fn() + Send + Sync + 'static) -> Self {
+        self.before_lock = Some(Box::new(before_lock));
+        self
+    }
+
+    /// Whether a call holds the lock of the clock now, for a test whose sampler or gate checks
+    /// that it runs under the lock (review ZC3-F-001). A call of the same thread sees its own lock.
+    #[cfg(test)]
+    fn locked(&self) -> bool {
+        matches!(
+            self.clock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
+    /// One tick, sampled and judged under the lock.
+    pub fn tick(&self) -> Result<Tick, ClockGone> {
+        let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
+        let clock = clock.as_mut().ok_or(ClockGone::Stopped)?;
+        let sample = (self.sample)();
+        Ok(clock.tick(sample, (self.judge)(sample.reading().wall())))
+    }
+
+    /// The resume, sampled and judged under the lock, after any call that came first.
+    pub fn resume(&self) -> Result<Resumed, ResumeRefused> {
+        #[cfg(test)]
+        if let Some(before_lock) = &self.before_lock {
+            before_lock();
+        }
+        let mut clock = self.clock.lock().map_err(|_| ResumeRefused::Poisoned)?;
+        let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
+        let sample = (self.sample)();
+        clock.resume(sample, (self.judge)(sample.reading().wall()))
+    }
+
+    /// Whether the clock is held now. `None` after the stop.
+    pub fn held(&self) -> Option<bool> {
+        let clock = self.clock.lock().ok()?;
+        Some(clock.as_ref()?.hold().is_some())
+    }
+
+    /// The clean stop: the clock leaves the lock, and its file clears the running mark.
+    pub fn stop(&self) -> Result<Result<(), Unwritten>, ClockGone> {
+        let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
+        let stopped = clock.take().ok_or(ClockGone::Stopped)?;
+        Ok(stopped.stop((self.sample)()))
+    }
+}
+
+/// The resume with the server stopped, by `tadoru zone clock resume`. The caller holds the lock of
+/// the state root. It refuses under the gate `Wrong` and on an incoherent sample, and then the disk
+/// does not change.
+///
+/// It starts the clock on the file, which writes the running mark, synced. A missing file starts
+/// as if a zone relied on the clock, so its file holds a hold of the resume until the end of the
+/// hold is written (review ZC3-A-001). Then it resumes, which moves a file that did not read aside
+/// and writes the end of the hold with the mark still set. Then it stops, which clears the mark. So
+/// a crash before the end of the hold is renamed finds the hold at the next start, and a crash
+/// before the clear finds the mark (review ZC3-P-003). A failed clear of the mark after a good
+/// resume is [`ResumeRefused::Unfinished`], and [`Unwritten::clear_detail`] says what the next
+/// start does.
+pub fn resume_stopped(
+    state_root: &Path,
+    sample: impl Into<Sample>,
+    gate: Clock,
+) -> Result<Resumed, ResumeRefused> {
+    if gate == Clock::Wrong {
+        return Err(ResumeRefused::Wrong);
+    }
+    let Sample::Coherent(at) = sample.into() else {
+        return Err(ResumeRefused::Unsampled);
+    };
+    let (mut clock, _) = ZoneClock::start(state_root, at, Reliance::RecordExpiry);
+    let resumed = clock.resume(at, gate)?;
+    clock.stop(at).map_err(ResumeRefused::Unfinished)?;
+    Ok(resumed)
+}
+
+#[cfg(test)]
+mod tests;

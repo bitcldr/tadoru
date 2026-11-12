@@ -278,11 +278,11 @@ fn version_line(bytes: &[u8]) -> Option<i64> {
 /// comes after the rename: the file then holds `stored`, and a power loss can bring back the file
 /// before it. Either way the caller holds the clock (ADR-156 point 10: "cannot be written or
 /// synced").
-pub fn write(state_root: &Path, stored: &Stored) -> Result<(), ConfigError> {
+pub fn write(state_root: &Path, stored: &Stored) -> Result<(), Unwritten> {
     let path = state_root.join(FILE);
     let new = state_root.join(NEW);
-    let staged = stage(&new, stored.to_text().as_bytes()).and_then(|()| {
-        hook::io(WriteStep::Rename)
+    let staged = stage(state_root, &new, stored.to_text().as_bytes()).and_then(|()| {
+        step(WriteStep::Rename, state_root)
             .and_then(|()| std::fs::rename(&new, &path))
             .map_err(|error| ConfigError::unwritable(&path, &error))?;
         hook::after(WriteStep::Rename, &path)
@@ -291,9 +291,9 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), ConfigError> {
         if !hook::crashed() {
             let _ = std::fs::remove_file(&new);
         }
-        return Err(error);
+        return Err(Unwritten::new(Failed::BeforeRename, error));
     }
-    hook::io(WriteStep::SyncDirectory)
+    step(WriteStep::SyncDirectory, state_root)
         .and_then(|()| File::open(state_root)?.sync_all())
         .map_err(|error| {
             let why = format!(
@@ -301,15 +301,101 @@ pub fn write(state_root: &Path, stored: &Stored) -> Result<(), ConfigError> {
                  can bring back the file before it: {error}"
             );
             ConfigError::unwritable(state_root, &std::io::Error::new(error.kind(), why))
-        })?;
-    hook::after(WriteStep::SyncDirectory, state_root)
+        })
+        .and_then(|()| hook::after(WriteStep::SyncDirectory, state_root))
+        .map_err(|error| Unwritten::new(Failed::DirectorySync, error))
+}
+
+/// A write of the file of the clock that failed, and the step where it failed (review ZC3-P-004).
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct Unwritten {
+    failed: Failed,
+    error: ConfigError,
+}
+
+/// Where a write of the file of the clock failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// Before the rename: the file is as it was.
+    BeforeRename,
+    /// At the sync of the directory, after the rename: the file is written, and a power loss can
+    /// bring back the file before it.
+    DirectorySync,
+    /// The move aside of a file that did not read: the rename failed, and the file stays.
+    AsideRename,
+    /// The move aside: the file is at `aging.clock.damaged`, and the sync of the directory failed,
+    /// so a power loss can bring it back (review ZC3-004).
+    AsideSync,
+}
+
+impl Unwritten {
+    fn new(failed: Failed, error: ConfigError) -> Self {
+        Self { failed, error }
+    }
+
+    /// Where the write failed.
+    pub fn failed(&self) -> Failed {
+        self.failed
+    }
+
+    /// The error, with the text of the system, for the log through [`ConfigError::logged`].
+    pub fn error(&self) -> &ConfigError {
+        &self.error
+    }
+
+    /// The sentence of a refused resume, the same in the answer of the route and in the command
+    /// with the server stopped (review ZC3-A-007).
+    pub fn still_held(&self) -> String {
+        format!(
+            "{}, so the zone clock still holds until a resume",
+            self.detail()
+        )
+    }
+
+    /// What a failed clear of the running mark leaves, for the stop of a server and the resume with
+    /// the server stopped (review ZC3-003).
+    pub fn clear_detail(&self) -> &'static str {
+        match self.failed {
+            Failed::DirectorySync => {
+                "the clear of the running mark is written and not synced, so a power loss can bring \
+                 the mark back, and the next start then holds the zone clock for one quiet hour"
+            }
+            _ => {
+                "the running mark stays, so the next start holds the zone clock for one quiet hour"
+            }
+        }
+    }
+
+    /// What failed, in the words of this server and with no text of the system, for the answer of
+    /// a route and a log line.
+    pub fn detail(&self) -> &'static str {
+        match self.failed {
+            Failed::BeforeRename => {
+                "aging.clock could not be written, and the file before it stays"
+            }
+            Failed::DirectorySync => {
+                "aging.clock is written, and the directory of the state root could not be synced, \
+                 so a power loss can bring back the file before it. Some mounts refuse the sync of \
+                 a directory, and then every write of the file fails"
+            }
+            Failed::AsideRename => {
+                "aging.clock could not be moved to aging.clock.damaged, and it stays where it is"
+            }
+            Failed::AsideSync => {
+                "aging.clock is moved to aging.clock.damaged, and the directory of the state root \
+                 could not be synced, so a power loss can bring back the file that did not read. \
+                 Some mounts refuse the sync of a directory"
+            }
+        }
+    }
 }
 
 /// Steps 1 and 2: the text in a new `.new`, synced. A `.new` that a crash left goes first, and
 /// `create_new` follows no link.
-fn stage(new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
+fn stage(state_root: &Path, new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     let unwritable = |error: std::io::Error| ConfigError::unwritable(new, &error);
-    let file = hook::io(WriteStep::Write)
+    let file = step(WriteStep::Write, state_root)
         .and_then(|()| {
             std::fs::remove_file(new).or_else(|error| match error.kind() {
                 ErrorKind::NotFound => Ok(()),
@@ -335,7 +421,7 @@ fn stage(new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
         })
         .map_err(unwritable)?;
     hook::after(WriteStep::Write, new)?;
-    hook::io(WriteStep::Sync)
+    step(WriteStep::Sync, state_root)
         .and_then(|()| file.sync_all())
         .map_err(unwritable)?;
     hook::after(WriteStep::Sync, new)
@@ -349,7 +435,7 @@ fn stage(new: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
 pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
     let path = state_root.join(FILE);
     let damaged = state_root.join(DAMAGED);
-    hook::io(WriteStep::Aside)
+    step(WriteStep::Aside, state_root)
         .and_then(|()| std::fs::rename(&path, &damaged))
         .or_else(|error| match error.kind() {
             ErrorKind::NotFound if std::fs::symlink_metadata(&path).is_err() => Ok(()),
@@ -361,31 +447,36 @@ pub(super) fn set_aside(state_root: &Path) -> Result<(), Aside> {
                 true => &damaged,
                 false => &path,
             };
-            Aside::Unmoved(ConfigError::unwritable(named, &error))
+            Aside::Unmoved(Unwritten::new(
+                Failed::AsideRename,
+                ConfigError::unwritable(named, &error),
+            ))
         })?;
-    hook::after(WriteStep::Aside, &path).map_err(Aside::Unsynced)?;
-    hook::io(WriteStep::AsideSync)
+    hook::after(WriteStep::Aside, &path)
+        .map_err(|error| Aside::Unsynced(Unwritten::new(Failed::AsideSync, error)))?;
+    step(WriteStep::AsideSync, state_root)
         .and_then(|()| File::open(state_root)?.sync_all())
         .map_err(|error| {
             let why = format!(
                 "aging.clock is moved to aging.clock.damaged, and the directory could not be \
                  synced, so a power loss can bring it back: {error}"
             );
-            Aside::Unsynced(ConfigError::unwritable(
-                state_root,
-                &std::io::Error::new(error.kind(), why),
+            Aside::Unsynced(Unwritten::new(
+                Failed::AsideSync,
+                ConfigError::unwritable(state_root, &std::io::Error::new(error.kind(), why)),
             ))
         })?;
-    hook::after(WriteStep::AsideSync, state_root).map_err(Aside::Unsynced)
+    hook::after(WriteStep::AsideSync, state_root)
+        .map_err(|error| Aside::Unsynced(Unwritten::new(Failed::AsideSync, error)))
 }
 
 /// Why a move aside failed.
 #[derive(Debug)]
 pub(super) enum Aside {
     /// The rename failed, and the file is where it was.
-    Unmoved(ConfigError),
+    Unmoved(Unwritten),
     /// The file is aside, and the sync of the directory failed.
-    Unsynced(ConfigError),
+    Unsynced(Unwritten),
 }
 
 /// The steps of a write, and of the move aside, for the hooks of the tests.
@@ -419,6 +510,68 @@ fn steps_up(steps: Duration) -> u64 {
     up.min(i64::MAX.unsigned_abs())
 }
 
+/// The result of `step` of a write in `state_root`, where a hook of a test fails it, in place of
+/// the result of the system.
+fn step(step: WriteStep, state_root: &Path) -> std::io::Result<()> {
+    hook::io(step)?;
+    match by_root::take(state_root, step) {
+        true => Err(std::io::Error::other("a step failed in a test")),
+        false => Ok(()),
+    }
+}
+
+/// The failures of a test that hold for one state root alone, so a write on another thread, such
+/// as the blocking pool of a route, meets them, and a test beside it does not (review ZC3-P-006).
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(super) mod by_root {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::WriteStep;
+
+    static FAILS: Mutex<Vec<(PathBuf, WriteStep)>> = Mutex::new(Vec::new());
+
+    /// The next write in `state_root` that reaches `step` fails there.
+    pub(in crate::zone_clock) fn arm(state_root: &Path, step: WriteStep) {
+        if let Ok(mut fails) = FAILS.lock() {
+            fails.push((state_root.to_path_buf(), step));
+        }
+    }
+
+    /// Whether a failure of `state_root` waits at `step`, and takes it.
+    pub(super) fn take(state_root: &Path, step: WriteStep) -> bool {
+        let Ok(mut fails) = FAILS.lock() else {
+            return false;
+        };
+        let Some(at) = fails.iter().position(|(root, _)| root == state_root) else {
+            return false;
+        };
+        let fails_here = fails.get(at).is_some_and(|(_, waiting)| *waiting == step);
+        if fails_here {
+            fails.remove(at);
+        }
+        fails_here
+    }
+
+    /// The failures of `state_root` that no write met.
+    pub(in crate::zone_clock) fn left(state_root: &Path) -> usize {
+        FAILS.lock().map_or(0, |fails| {
+            fails.iter().filter(|(root, _)| root == state_root).count()
+        })
+    }
+}
+
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod by_root {
+    use std::path::Path;
+
+    use super::WriteStep;
+
+    pub(super) fn take(_: &Path, _: WriteStep) -> bool {
+        false
+    }
+}
+
 /// The hooks that make a step of a write fail, or stop a write as a crash stops it. Nothing in a
 /// build that is not a test.
 #[cfg(test)]
@@ -433,6 +586,9 @@ pub(crate) mod hook {
     thread_local! {
         static FAIL: RefCell<VecDeque<WriteStep>> = const { RefCell::new(VecDeque::new()) };
         static STOP: Cell<Option<WriteStep>> = const { Cell::new(None) };
+        static SKIP: Cell<u32> = const { Cell::new(0) };
+        static PASS: Cell<u32> = const { Cell::new(0) };
+        static PASSING: Cell<bool> = const { Cell::new(false) };
         static DEAD: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -444,7 +600,19 @@ pub(crate) mod hook {
     /// The next write stops after `step`, and no write touches the disk after it, as after a
     /// crash, until [`revive`].
     pub(crate) fn crash_after(step: WriteStep) {
+        crash_after_skipping(step, 0);
+    }
+
+    /// The crash of [`crash_after`], at the write that comes after `skip` writes that reach `step`.
+    pub(crate) fn crash_after_skipping(step: WriteStep, skip: u32) {
+        SKIP.with(|left| left.set(skip));
         STOP.with(|stop| stop.set(Some(step)));
+    }
+
+    /// The failures of [`fail`], for the writes that come after `writes` writes that pass.
+    pub(crate) fn fail_after(writes: u32, steps: &[WriteStep]) {
+        PASS.with(|pass| pass.set(writes));
+        fail(steps);
     }
 
     /// The failures that no write has met yet.
@@ -471,6 +639,18 @@ pub(crate) mod hook {
         if crashed() {
             return Err(std::io::Error::other("the process crashed in a test"));
         }
+        // Each write starts at the step `Write`, and a move aside at `Aside`.
+        match step {
+            WriteStep::Write => {
+                let passes = PASS.with(|pass| pass.replace(pass.get().saturating_sub(1))) > 0;
+                PASSING.with(|passing| passing.set(passes));
+            }
+            WriteStep::Aside => PASSING.with(|passing| passing.set(false)),
+            _ => {}
+        }
+        if PASSING.with(Cell::get) {
+            return Ok(());
+        }
         let fails = FAIL.with(|fail| {
             let mut fail = fail.borrow_mut();
             let fails = fail.front() == Some(&step);
@@ -486,6 +666,11 @@ pub(crate) mod hook {
     }
 
     pub(super) fn after(step: WriteStep, path: &Path) -> Result<(), ConfigError> {
+        if STOP.with(Cell::get) == Some(step)
+            && SKIP.with(|left| left.replace(left.get().saturating_sub(1))) > 0
+        {
+            return Ok(());
+        }
         if STOP.with(Cell::get) == Some(step) {
             DEAD.with(|dead| dead.set(true));
             return Err(refused(path, "the process crashed in a test"));
