@@ -536,7 +536,7 @@ A failure of the target is a result of the query, not a failure of the route. So
 RFC 8467 section 4.1, to a block of 128 octets. A query without EDNS has no OPT record to hold it,
 and the DNS client adds no record that the person did not ask for, so the message stays as asked.
 Over DoQ, RFC 9250 section 5.4 asks for padding, so the attempt pads the QUIC packets that carry
-such a query. Where quinn cannot, task 9 refuses that query with a clear message. Over DoT and DoH,
+such a query. quinn can pad them (`pad_to_mtu`), so task 9 refuses no query for it. Over DoT and DoH,
 a query without EDNS goes unpadded, because the person asked for no OPT record (decision 501).
 
 **As built in tasks 5a to 5c.** `tadoru_core::client_query` holds `ClientQuestion`, the name, the
@@ -627,6 +627,36 @@ can outlive its attempts (decision 518). It counts the open sockets in a watch c
 forwarders with resumption off (decision 516), in the form that quinn takes. Where quinn cannot
 take it, each attempt over DoQ is `tls` with the reason of quinn. `Broken::Stopped` and
 `Unsent::NotQuic` are the two words of DoQ that the outcomes gain.
+
+**As built in task 9b.** `dns_client::over_doq` asks once over DNS over QUIC. It is public until
+`ask` calls it in task 10. One absolute deadline covers the bind, the handshake, the open of the
+stream, the write with its FIN, and the reads. The attempt owns its endpoint, on a socket of the
+outbound rules that holds its place of the budget. The gate for QUIC comes before that place. The
+handshake uses the DoQ client of 9a, the ALPN `doq` and the name rules of DoT. The server may open
+no stream. The query goes with the ID 0 and its length field on one stream, then FIN. The attempt
+reads the stream to its FIN in counted reads, at most 65537 octets, so a cut stream gives the true
+count.
+
+A reply that breaks a rule of 5b, a length field that does not match the stream, and a stop of the
+stream of the query by the server are `malformed`, and the connection closes with the code 2
+(`DOQ_PROTOCOL_ERROR`). A stop that is ready comes before octets that are ready too, so a reply
+that came with the stop cannot hide it. quinn drops a stop that comes after the server acknowledged
+the whole query, so the attempt then waits for the reply until its deadline. A TLS alert is `tls`,
+in the handshake and after it, also where the peer closes the connection with it, as a server that
+asks for a certificate of the client does. A stream that the server resets with any code, and
+another close of the connection by the server after the handshake, are `unreachable`
+(`ConnectionReset`). A timeout of quinn is a timeout, and quinn reads no ICMP, so a closed port is a
+timeout too.
+
+An answer closes the connection with the code 0. An attempt that the deadline or a cancel ends
+cancels its stream with the code 3 (`DOQ_REQUEST_CANCELLED`). The close, the close of the endpoint
+and the drain run in a task of their own, so the attempt returns at its result. That task tries to
+send the code 3 first: it waits until quinn counts the STOP_SENDING sent, at most one round trip,
+from 1 ms to 50 ms, and then closes. Past that bound, the server can see the close alone. The
+socket says when it closed through the register of 9a. A query without EDNS has its datagrams of
+application data padded to the MTU, 1200 octets at least, with `pad_to_mtu` of quinn. quinn does
+not pad a loss probe. RFC 9000 pads the datagrams that carry an Initial packet, and a datagram of
+Handshake packets alone can go unpadded. So no query is refused for padding.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1089,7 +1119,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - an answer over DoT, and no reuse of its connection by a second query
       - a certificate for another name, and an address that the certificate does not list: `tls`
       - a handshake that stalls past a short deadline: the attempt and its driver end
-- [ ] 9. `resolver`: the attempt over DoQ, from the parts of `Doq`: an owned endpoint, the ALPN
+- [x] 9. `resolver`: the attempt over DoQ, from the parts of `Doq`: an owned endpoint, the ALPN
       `doq`, an ID of 0, the length field, and the close of the endpoint with no wait past the
       deadline. The socket keeps its place in the budget until it closes. A query without EDNS has
       its QUIC packets padded (RFC 9250 section 5.4), or the attempt refuses it with a clear message
@@ -1101,7 +1131,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - [x] 9a. `resolver`: the parts that `over_doq` stands on: the register of the sockets of a
             query (`Lingering`, decision 518), the DoQ client of `Transports` with resumption off,
             `Broken::Stopped` and `Unsent::NotQuic` (decision 523)
-      - [ ] 9b. `resolver`: `over_doq` on the parts of 9a, and its tests (decision 523)
+      - [x] 9b. `resolver`: `over_doq` on the parts of 9a, and its tests (decision 523)
 - [ ] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
       redirect, the bound of the body, and `age` apart from the TTLs. With it comes `ask`, the one
       entry for every transport, which calls `ask_plain` for a plain server and the attempt of DoT,

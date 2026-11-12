@@ -25,6 +25,7 @@ use crate::client::transaction_id;
 use crate::request::Recursion;
 
 mod attempt;
+mod doq;
 mod dot;
 mod gate;
 mod plain;
@@ -40,6 +41,7 @@ mod udp;
 pub use attempt::{
     Attempt, AttemptOutcome, ClientReply, Lingering, Local, NoRetry, NotRetried, Timeout,
 };
+pub use doq::over_doq;
 pub use dot::over_dot;
 pub use gate::Gate;
 pub use plain::ask_plain;
@@ -194,7 +196,7 @@ pub enum QueryPadding {
     /// with EDNS.
     Block,
     /// DoQ without EDNS. The message stays as the person asked, with no OPT record, and the attempt
-    /// pads the QUIC packets that carry it (RFC 9250 section 5.4), or refuses itself where it cannot.
+    /// pads the datagrams of application data that carry it to the MTU (RFC 9250 section 5.4).
     QuicPackets,
 }
 

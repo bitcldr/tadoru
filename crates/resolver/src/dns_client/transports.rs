@@ -108,7 +108,6 @@ impl Transports {
 
     /// The QUIC client of DoQ of the DNS client, with resumption off, where the binary gave TLS
     /// clients, or why quinn could not take the TLS client.
-    #[cfg_attr(not(test), allow(dead_code, reason = "over_doq of task 9b calls it"))]
     pub(crate) fn doq(&self) -> Option<Result<&Arc<QuicClientConfig>, &str>> {
         self.doq
             .as_ref()
