@@ -627,6 +627,11 @@ pub struct File {
     /// file, in the order that the reader met them (ADR-174). The word keeps the CR, as in every
     /// build.
     pub crlf_escapes: Vec<CrlfEscapes>,
+    /// The line where each record of `records` starts, by its place, where the read asked for the
+    /// lines ([`Files::for_import`]). Empty otherwise, so the read of a zone keeps none.
+    pub lines: Vec<usize>,
+    /// The line of the first ANAME, where the read asked for the lines.
+    pub first_aname: Option<usize>,
 }
 
 /// The lines of one master file that end in a backslash right before a CRLF line end (ADR-174).
@@ -651,6 +656,11 @@ pub struct Files<'a> {
     /// Whether the zone has `record_expiry`, so the reader reads the mark `;expires=`. In any other
     /// zone the text is a comment (ADR-334 point 2).
     record_expiry: bool,
+    /// The most records that the read takes, the records turned off and the ANAME lines counted:
+    /// [`crate::MAX_RECORDS`] for a zone, and less for the merge of a file ([`Files::for_import`]).
+    record_limit: usize,
+    /// Whether the read keeps the line of each record ([`File::lines`]).
+    lines: bool,
 }
 
 impl<'a> Files<'a> {
@@ -663,6 +673,20 @@ impl<'a> Files<'a> {
         Self {
             files: BTreeMap::from([(Self::START, text)]),
             record_expiry: false,
+            record_limit: crate::MAX_RECORDS,
+            lines: false,
+        }
+    }
+
+    /// The file `text` to merge into a zone (`11-console-parity/01-zone-editing.md`, "The import
+    /// into a zone that exists"): one file, the mark `;expires=` read whatever the zone says, so the
+    /// zone judges it, at most `limit` records, and the line of each record kept.
+    pub(crate) fn for_import(text: &'a str, limit: usize) -> Self {
+        Self {
+            record_expiry: true,
+            record_limit: limit,
+            lines: true,
+            ..Self::one(text)
         }
     }
 
@@ -743,6 +767,17 @@ pub(crate) fn read_document(
     let mut document = Document::new(start_of(files), files.record_expiry);
     let file = read_into(files, apex, Some(&mut document))?;
     Ok((file, document))
+}
+
+/// The line and the problem of the first backslash that a new text holds right before a line end
+/// (ADR-174), or at its very end where it escapes nothing (ADR-173), or `None`. A line end comes
+/// first, because each one comes before the last line. [`crate::Zone::check_new_text`] names the
+/// zone and the file of it, and the merge of a file names the line alone.
+pub(crate) fn new_text_refusal(text: &str) -> Option<(usize, Problem)> {
+    match line_end_escapes(text).next() {
+        Some(escape) => Some((escape.line, Problem::EscapedLineEnd)),
+        None => dangling_line(text).map(|line| (line, Problem::DanglingEscape)),
+    }
 }
 
 /// The line of a backslash at the very end of `text` that escapes nothing, or `None` where the text
@@ -1283,10 +1318,13 @@ impl<'a> Reader<'_, 'a, '_> {
                 [target] => name_of(target, origin, line)?,
                 _ => return Err(refuse(Problem::AnameWords)),
             };
-            if self.records() >= crate::MAX_RECORDS {
+            if self.records() >= self.files.record_limit {
                 return Err(refuse(Problem::TooManyRecords {
-                    limit: crate::MAX_RECORDS,
+                    limit: self.files.record_limit,
                 }));
+            }
+            if self.files.lines && self.file.first_aname.is_none() {
+                self.file.first_aname = Some(line);
             }
             let aname = crate::Aname {
                 owner: at,
@@ -1328,9 +1366,9 @@ impl<'a> Reader<'_, 'a, '_> {
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
-        if self.records() >= crate::MAX_RECORDS {
+        if self.records() >= self.files.record_limit {
             return Err(refuse(Problem::TooManyRecords {
-                limit: crate::MAX_RECORDS,
+                limit: self.files.record_limit,
             }));
         }
         let record = Record::new(at, Class::IN, ttl, rdata);
@@ -1383,12 +1421,15 @@ impl<'a> Reader<'_, 'a, '_> {
                 .expiries
                 .push((self.file.records.len(), expiry.time));
         }
+        if self.files.lines {
+            self.file.lines.push(line);
+        }
         self.file.records.push(record);
         Ok(None)
     }
 
     /// The records read so far, the ANAME records and the records turned off included, which
-    /// count toward [`crate::MAX_RECORDS`] together.
+    /// count toward the limit of the read together ([`crate::MAX_RECORDS`] for a zone).
     fn records(&self) -> usize {
         self.file.records.len() + self.file.anames.len() + self.file.off.len()
     }
