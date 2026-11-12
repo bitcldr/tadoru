@@ -1838,7 +1838,12 @@
     "ttl": "TTL",
     "ttlInfo": "Time to live: how long the answer stays in the cache",
     "staleTtlInfo": "The time to live that a device gets with a stale answer. A stale answer is past its own time to live, and the server sends it when no upstream answers in time, such as during an outage. \"Lifetime of an old answer\" in the DNS settings sets it, 30 seconds by default.",
-    "seconds": "{{ttl, number}} s",
+    "span": {
+      "day": "{{n, number}} d",
+      "hour": "{{n, number}} h",
+      "minute": "{{n, number}} min",
+      "second": "{{n, number}} s"
+    },
     "timeLeft": "Time left",
     "soa": "Record of the zone (SOA)",
     "dnssec": "DNSSEC",
@@ -1863,7 +1868,7 @@
       "unchecked": "The check is off."
     },
     "stale": "Stale",
-    "staleSent": "Stale, sent with a TTL of {{ttl, number}} s",
+    "staleSent": "Stale, sent with a TTL of {{span}}",
     "doesNotExist": "The name does not exist, for any type.",
     "deniedBy": "The cache holds a denial of {{name}}, which covers this name too.",
     "forward": "The cache keeps names under <name>{{name}}</name> apart.",

@@ -99,6 +99,36 @@ export function formatDayClock(ms: number): string {
   return format(ms, "MM-dd HH:mm:ss")
 }
 
+export type SpanUnit = "day" | "hour" | "minute" | "second"
+
+// From the largest unit to the smallest, with the count of seconds in one.
+const SPAN_UNITS = [
+  { unit: "day", seconds: 24 * 60 * 60 },
+  { unit: "hour", seconds: 60 * 60 },
+  { unit: "minute", seconds: 60 },
+  { unit: "second", seconds: 1 },
+] as const satisfies readonly { unit: SpanUnit; seconds: number }[]
+
+// A time in seconds, such as the time left of a cache entry, in its two
+// largest units: 86,200 seconds gives 23 hours and 56 minutes. The second
+// part is the next smaller unit, and a second part of 0 is left out, so
+// 3,605 seconds gives 1 hour. Each part rounds down, so the time never says
+// more than is left. A time under one second, or below 0, gives 0 seconds.
+// The page gives the words of each unit.
+export function spanParts(seconds: number): { unit: SpanUnit; count: number }[] {
+  const whole = Math.max(0, Math.floor(seconds))
+  const first = SPAN_UNITS.findIndex((each) => whole >= each.seconds)
+  if (first < 0) return [{ unit: "second", count: 0 }]
+  const big = SPAN_UNITS[first] ?? SPAN_UNITS[3]
+  const parts = [{ unit: big.unit, count: Math.floor(whole / big.seconds) }]
+  const small = SPAN_UNITS[first + 1]
+  if (small) {
+    const count = Math.floor((whole % big.seconds) / small.seconds)
+    if (count > 0) parts.push({ unit: small.unit, count })
+  }
+  return parts
+}
+
 // From the smallest unit to the largest, with the count of seconds in one.
 const AGO_UNITS = [
   { unit: "second", seconds: 1, below: 60 },
