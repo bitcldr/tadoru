@@ -1318,8 +1318,42 @@ no zone transfer, and it moves no serial. `GET /api/zones/{id}` gives `record_ex
 console knows whether to offer the field. `GET /api/zones/{id}/records` gives the expiry time of
 each record that has one in `expires_at`, in seconds since 1970, only in a zone with
 `record_expiry`. The comment and the expiry time come from the files and the journal, so a change
-of either moves the version of the records and their entity tag. This build reads and keeps the times, and removes no
-record at its time yet: a later release brings the removal.
+of either moves the version of the records and their entity tag.
+
+### When a record leaves
+
+The server removes each record at its expiry time, served or turned off, through the journal of
+its zone, so a zone transfer, IXFR and NOTIFY follow the removal. The ledger holds each removal
+as a command of the origin `expiry`. The time comes from the zone clock of the server, which a
+step of the wall clock or a restart cannot move
+([A zone clock that holds](troubleshooting.md#a-zone-clock-that-holds)).
+
+- The server looks at a zone within a second of the time of its record. It removes the records of
+  one zone at a time, so where the removal of another zone runs then, it looks once that removal
+  ends. Then the removal waits for the writer: a checkpoint or an update that runs takes it first.
+- While any update waits in the queue of the server, a due zone gives way to the updates for 10
+  minutes at most. A backlog that takes several removals gives way once, and then drains.
+- The timed records of a delegation leave together, at the latest expiry time among them: the NS
+  and DS records of its cut, and the glue below it or that its NS records name. So glue whose time
+  passed waits for the NS record of its cut.
+- One removal takes about 1,000 records or 1 MiB of the journal, and the next removal follows at
+  once. These bounds are soft: the records of a delegation stay one group, so the first group of a
+  removal goes whole even where it alone passes them.
+- No record leaves while the zone clock holds, after a step of the wall clock or a lost
+  `aging.clock`, while the clock gate says that the clock is wrong or not yet set, or while the
+  zone is frozen, turned off, stopped, at its files or listed. A record whose time fell while the
+  server was stopped waits for one quiet hour of a set clock after the start. Each of these is
+  looked at again at the next tick of the clock, once a minute, and at the next change of the
+  zone.
+- Where a removal would break a rule of the zone, or a check across the files of the
+  configuration, nothing leaves. The server logs a warning, and tries again after an hour, or at
+  once after a change of the records or of the expiry times of the zone. A change of a comment
+  alone keeps the hour. Change the time or the records that the rule names.
+- Where a write fails, the server logs a warning, and tries again after 1 minute, then 2, 4, 8, 16,
+  32 and 60 minutes. A warning of a zone and a reason comes once an hour at the most.
+- After a suspend of the host, the server looks again within a minute of the resume.
+- A downstream cache keeps a removed record for up to its lifetime, so give a record with an
+  expiry time a short lifetime.
 
 ## The time a record last changed
 

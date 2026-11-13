@@ -1509,6 +1509,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 started,
                 serving: Arc::clone(&reload.serving),
                 logs: pipe.logs(),
+                updates: service.update_queue().unwrap_or_default(),
             },
             api_socket,
             &mut stops,
@@ -2894,6 +2895,8 @@ struct Parts<'a> {
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
     /// The reader of the ring of recent lines of the log, for `GET /api/logs`.
     logs: api::logs::Reader,
+    /// The queue of updates of the query path, which a due expiry sweep gives way to (ADR-081).
+    updates: pipeline::UpdateQueue,
 }
 
 /// The two read-only handles of the zone routes of the API: the stub routes that the query path has
@@ -2955,6 +2958,7 @@ async fn run(
         started,
         serving,
         logs,
+        updates,
     } = parts;
     held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
@@ -3061,6 +3065,15 @@ async fn run(
         return Ok(());
     }
     begin();
+    // The expiry sweep, on the zone clock of this run, after the updates and the timer of the
+    // checkpoints began (task 21 of `11-console-parity/01-zone-editing.md`). It stops before the
+    // clock does.
+    let sweeping = expiry_sweep::start(expiry_sweep::Sweeper::new(
+        Arc::clone(manager),
+        Arc::clone(live),
+        Arc::clone(&zone_clock.shared),
+        Arc::new(move || !updates.is_empty()),
+    ));
 
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -3140,8 +3153,12 @@ async fn run(
             Ok(())
         }
     };
-    // Before the process ends. A resume that comes after it is refused, so no write of the zone
+    // The expiry sweep first: its stop waits for the sweep in flight, which can wait for a writer,
+    // so a second signal ends the process from here on (review SC21-P-005). Then the zone clock,
+    // before the process ends. A resume that comes after it is refused, so no write of the zone
     // clock follows its stop.
+    stops.begin_stop();
+    sweeping.stop().await;
     zone_clock.stop().await;
     stopped.map_err(Into::into)
 }
