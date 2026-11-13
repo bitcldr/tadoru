@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use super::attempt::Closes;
 use super::reply::Broken;
-use super::step::{Heard, Within, kind_of, within};
+use super::step::{Heard, Within, judged, kind_of, within};
 use super::tcp::frame;
 use super::{
     Attempt, AttemptOutcome, ClientProtocol, ClientQuery, Gate, Lingering, Local, QueryPadding,
@@ -315,13 +315,27 @@ async fn ask_on(
             Within::Late(_) | Within::Expired => return (heard.timeout(), DOQ_NO_ERROR),
         }
     }
-    let message = match unframe(&octets) {
-        Ok(message) => message,
-        Err(broken) => return (AttemptOutcome::Malformed(broken), DOQ_PROTOCOL_ERROR),
+    verdict(sent, &octets, deadline, heard, Instant::now)
+}
+
+/// The verdict of the whole stream of a reply and the code that the connection closes with: the
+/// length field, then the judge of 5b, read with `clock` after it. A verdict at the deadline or
+/// after it is dropped, and the connection closes with no error, because no rule was found broken
+/// in time (review DH10-003).
+pub(super) fn verdict(
+    sent: &Sent,
+    octets: &[u8],
+    deadline: Instant,
+    heard: &Heard,
+    clock: impl FnOnce() -> Instant,
+) -> (AttemptOutcome, VarInt) {
+    let (verdict, code) = match unframe(octets).map(|message| sent.judge(message)) {
+        Ok(Ok(answer)) => (AttemptOutcome::Answered(answer), DOQ_NO_ERROR),
+        Ok(Err(broken)) | Err(broken) => (AttemptOutcome::Malformed(broken), DOQ_PROTOCOL_ERROR),
     };
-    match sent.judge(message) {
-        Ok(answer) => (AttemptOutcome::Answered(answer), DOQ_NO_ERROR),
-        Err(broken) => (AttemptOutcome::Malformed(broken), DOQ_PROTOCOL_ERROR),
+    match judged(verdict, octets.len(), deadline, clock(), heard) {
+        AttemptOutcome::Timeout(timeout) => (AttemptOutcome::Timeout(timeout), DOQ_NO_ERROR),
+        verdict => (verdict, code),
     }
 }
 
