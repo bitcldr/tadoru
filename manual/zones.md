@@ -1350,10 +1350,54 @@ step of the wall clock or a restart cannot move
   once after a change of the records or of the expiry times of the zone. A change of a comment
   alone keeps the hour. Change the time or the records that the rule names.
 - Where a write fails, the server logs a warning, and tries again after 1 minute, then 2, 4, 8, 16,
-  32 and 60 minutes. A warning of a zone and a reason comes once an hour at the most.
+  32 and 60 minutes. A warning of a zone and a reason comes once a day at the most, and so does
+  the warning of the clock gate or of the zone clock, once for the server. A state of the zone and
+  the wait for the outage give no warning: `GET /api/zones/{id}` says them.
 - After a suspend of the host, the server looks again within a minute of the resume.
 - A downstream cache keeps a removed record for up to its lifetime, so give a record with an
   expiry time a short lifetime.
+
+### What blocks a removal
+
+`GET /api/zones/{id}` of a zone with `record_expiry` gives `expiry`, and the list of the zones does
+not. Read it where a record is past its expiry time and is still in the zone.
+
+```json
+"expiry": { "next_at": 1796083200, "blocked": "rule", "retry_at": 1796086800 }
+```
+
+- `next_at` is the earliest time at which a group of records of the zone is due, in seconds since
+  1970: a record alone at its expiry time, and the timed records of a delegation together at the
+  latest of their times. It is `null` where no record of the zone has an expiry time.
+- `blocked` says why a group past its time is still in the zone. Where more than one reason holds,
+  it gives the first of this list:
+  - `gate`: the clock gate says that the clock of this machine is wrong or not yet set.
+  - `clock`: the zone clock holds after a step of the wall clock or at a start, the clocks of the
+    host did not read together, or the zone clock or the task of the removals ended, after a panic
+    or at the stop.
+  - `outage`: the time of the record fell while the server was stopped, and it waits for one quiet
+    hour of a set clock.
+  - `state`: the zone is in a state that the removals pass over, which `state` names: `frozen`,
+    `off`, `stopped`, `at-files` or `listed` for a zone that serves its files, `unsettled` for a
+    change of the zone that did not settle, or `received` for a zone whose command the writer took
+    and did not yet finish.
+  - `rule` or `cross-file`: a rule of the zone, or a check across the files of the configuration,
+    refused the last removal.
+  - `failed`: the last removal failed.
+- `blocked` is absent where no group is past its time, and where the zone is due and its removal
+  is still to come: behind the removal of another zone, the writer, or the updates that wait, as
+  [When a record leaves](#when-a-record-leaves) says. It is also absent for a short time after a
+  change of the zone, until the server looks at the zone as it is now. It looks after each change
+  and at least once a minute. So a reason never belongs to the records before the change.
+- `retry_at` is when the server tries the zone again, with `blocked` `rule`, `cross-file` or
+  `failed` alone, in seconds since 1970. It is an estimate from the wall clock and the time that
+  the wait had left, so it can move by a few seconds between two reads.
+
+`GET /api/health` with a credential, and `tadoru health`, name the zone clock and the clock gate
+once, and list each zone whose last removal a check refused or that failed. A zone held by a state
+is not listed there. The zone clock shows where it holds a zone past its time, where it or the
+task of the removals broke, and where a write of `aging.clock` failed. An outage shows only where
+a record waits for it, because each start after a stop opens one.
 
 ## The time a record last changed
 

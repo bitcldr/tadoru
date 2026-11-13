@@ -57,11 +57,19 @@ pub(crate) fn start(
 pub(crate) async fn ticks(shared: Arc<SharedClock>, every: Duration) {
     let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut unwritten = Daily::default();
     loop {
         interval.tick().await;
         let clock = Arc::clone(&shared);
         match tokio::task::spawn_blocking(move || clock.tick()).await {
-            Ok(Ok(tick)) => log_tick(&tick),
+            Ok(Ok(tick)) => {
+                log_tick(&tick, &mut unwritten, Instant::now());
+                // A write that takes ends the failure, so a new failure warns at once (review
+                // ES22-A-006).
+                if shared.snapshot().failed.is_none() {
+                    unwritten.clear();
+                }
+            }
             Ok(Err(ClockGone::Stopped)) => return,
             Ok(Err(ClockGone::Poisoned)) | Err(_) => {
                 log_broken("a tick");
@@ -153,8 +161,37 @@ fn log_started(started: &Started, ends: Option<HoldEnd>) {
     }
 }
 
-/// One line for each thing that a tick did.
-fn log_tick(tick: &Tick) {
+/// A warning that goes to the log once a day at most (decision 545).
+#[derive(Debug, Default)]
+struct Daily {
+    last: Option<Instant>,
+}
+
+impl Daily {
+    /// The time between two warnings.
+    const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// Forget the last warning, so the next goes at once.
+    fn clear(&mut self) {
+        self.last = None;
+    }
+
+    /// Whether the warning goes at `now`.
+    fn due(&mut self, now: Instant) -> bool {
+        match self.last {
+            Some(last) if now.saturating_duration_since(last) < Self::EVERY => false,
+            _ => {
+                self.last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+/// One line for each thing that a tick did. A failed write is tried again at each tick, so its
+/// warning goes once a day, at `now` through `unwritten` (review ES22-P-010); the health report says
+/// it at once. The other lines are events, one for each.
+fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
     let seconds = |step: &Step| match step {
         Step::Forward(size) => ("forward", size.as_secs()),
         Step::Backward(size) => ("backward", size.as_secs()),
@@ -188,17 +225,21 @@ fn log_tick(tick: &Tick) {
     if tick.outage_ended {
         tracing::info!("the quiet hour ended the outage of the stopped server");
     }
-    if let Some(error) = &tick.unwritten {
+    if let Some(error) = &tick.unwritten
+        && unwritten.due(now)
+    {
         log_unwritten(error);
     }
 }
 
-/// A failed write: the clock holds until the resume.
+/// A failed write: the clock holds until the resume, which needs the fix of the step first: a
+/// resume on a mount that refuses the sync of a directory fails again (review ES22-005).
 fn log_unwritten(error: &Unwritten) {
     tracing::warn!(
         detail = error.detail(),
         file = %error.error().logged(),
-        "a write of aging.clock failed, so the zone clock holds until `tadoru zone clock resume`"
+        way_out = format!("{}, then run `tadoru zone clock resume`", error.failed().fix()),
+        "a write of aging.clock failed, so the zone clock holds until the resume"
     );
 }
 

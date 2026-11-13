@@ -1748,7 +1748,7 @@ Each of these holds it, with a warning in the log:
 | A start that finds the hold in the file of the last run | `the zone clock is held, as the file of the last run says`, with its end | The end that the file names: a quiet hour, or the resume alone |
 | A start that finds no `aging.clock`, and a zone with `record_expiry` | `aging.clock is missing and a zone has record_expiry` | The resume alone |
 | A start that finds an `aging.clock` that does not read | `aging.clock does not read`, with the reason | The resume alone |
-| A write of `aging.clock` that failed | `a write of aging.clock failed`, with `detail` | The resume alone |
+| A write of `aging.clock` that failed | `a write of aging.clock failed`, with `detail` and `way_out`, once a day while the writes fail | The fix that `way_out` names, then the resume |
 | A panic in the clock | `the zone clock broke after a panic` | A restart, which then holds for one quiet hour |
 
 A quiet hour is an hour with no step, counted by the boot-time clock of the host. At its end, the
@@ -1788,6 +1788,34 @@ aging.clock is written, and the directory of the state root could not be synced,
 
 Put the state root on a file system that syncs a directory, such as ext4, XFS or Btrfs on a local
 disk, then resume.
+
+## A record past its expiry time is still there
+
+A record of a zone with `record_expiry` leaves at its expiry time, as
+[When a record leaves](zones.md#when-a-record-leaves) says, unless something holds it. `GET /api/zones/{id}` says what holds it in `expiry.blocked`
+([What blocks a removal](zones.md#what-blocks-a-removal)). `tadoru health` names the zone clock, the
+clock gate and the zones whose removal was refused or failed:
+
+```
+ok, revision 12, zone clock held until the resume, 1 zone with a refused expiry sweep
+```
+
+| `blocked` | What to change |
+| --------- | -------------- |
+| `gate` | Set the clock of the host with a time client. The record leaves once the gate says `Synchronized` or `Assumed` |
+| `clock` | Read [A zone clock that holds](#a-zone-clock-that-holds). Where `tadoru health` says that the expiry sweep ended or the zone clock broke, read the log for the panic, and restart the server. Where it says that the host clocks gave no coherent reading, the server looks again at the next tick, once a minute |
+| `outage` | Nothing: the record leaves after one quiet hour with a set clock, or at `tadoru zone clock resume` |
+| `state` | The record leaves once the zone leaves the state that `state` names: thaw a `frozen` zone, and turn on an `off` zone. `tadoru health` and `tadoru zone list` say the other states. At `received`, a command of the zone is not yet finished, and the record leaves after it. `at-files` and `listed` are a zone that serves its files and takes no change |
+| `rule`, `cross-file` | Read the warning `an expiry sweep was refused` in the log, which names the rule in `detail`. Change the time or the records that it names. The server tries again at once after the change, or after an hour |
+| `failed` | Read the warning `an expiry sweep failed` in the log, with `detail`. The server tries again after its wait, up to an hour |
+
+The log gives each of these warnings once a day for a zone and a reason. The full health report,
+`GET /api/health` with a credential, gives the same as `expiry`: `clock` with `state`, `ends`,
+`unwritten` and `way_out`, `gate`, and `zones` with the refused and failed zones and their
+`retry_at`. A failed write of `aging.clock` gives the step that failed in `unwritten`, and
+`way_out` says what to do in the words of the server. No text of the system goes there. Where the
+step is `directory-sync` or `aside-sync`, a resume fails again on the same mount: move the state
+root first ([The directory of the state root refuses a sync](#the-directory-of-the-state-root-refuses-a-sync)).
 
 ## A target that is an alias
 

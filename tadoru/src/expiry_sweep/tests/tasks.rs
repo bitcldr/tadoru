@@ -22,14 +22,14 @@ fn apex(label: &str, serial: u32) -> String {
 const DEADLINE: Duration = Duration::from_secs(3_600);
 
 /// The text of a time `seconds` since 1970, as a mark writes it.
-fn mark(seconds: u64) -> String {
+pub(super) fn mark(seconds: u64) -> String {
     let datetime = config::moment::to_datetime(at(seconds));
     format!(";expires={datetime}")
 }
 
 /// A manager in `dir` serving `example-test` with `records` after the apex, published into the
 /// live set that it gives.
-fn serving(
+pub(super) fn serving(
     records: &str,
 ) -> (
     tempfile::TempDir,
@@ -40,7 +40,7 @@ fn serving(
 }
 
 /// [`serving`] with a zone `label-test` at `label.test` for each label, with its records.
-fn serving_zones(
+pub(super) fn serving_zones(
     zones: &[(&str, &str)],
 ) -> (
     tempfile::TempDir,
@@ -76,7 +76,7 @@ fn serving_zones(
 }
 
 /// Submit `payload` as the command `name`, as an edit of the files does.
-fn submit(manager: &config::ConfigManager, name: &str, payload: config::Payload) {
+pub(super) fn submit(manager: &config::ConfigManager, name: &str, payload: config::Payload) {
     manager
         .submit(
             config::Command {
@@ -91,7 +91,7 @@ fn submit(manager: &config::ConfigManager, name: &str, payload: config::Payload)
 }
 
 /// The records of `example-test` as a hand edit writes them, at `serial`.
-fn records_at(serial: u32, records: &str) -> config::Payload {
+pub(super) fn records_at(serial: u32, records: &str) -> config::Payload {
     config::Payload::ReplaceFile {
         path: std::path::PathBuf::from("zones/example-test/records.zone"),
         content: format!("{}{records}", apex("example", serial)),
@@ -99,7 +99,7 @@ fn records_at(serial: u32, records: &str) -> config::Payload {
 }
 
 /// Whether `live` serves `label.example.test`, served or turned off.
-fn holds(live: &config::Live, label: &str) -> bool {
+pub(super) fn holds(live: &config::Live, label: &str) -> bool {
     holds_in(live, "example", label)
 }
 
@@ -128,7 +128,7 @@ fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 
 /// Let the task run until `done` holds, in steps of 10 ms of the runtime, for [`DEADLINE`] at most.
 /// Gives the time it took.
-async fn until(what: &str, done: impl Fn() -> bool) -> Duration {
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) -> Duration {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < DEADLINE, "{what}: no end");
@@ -138,7 +138,7 @@ async fn until(what: &str, done: impl Fn() -> bool) -> Duration {
 }
 
 /// The stop of `running`, which must end within a minute of the runtime (review SC21-F-004).
-async fn stopped(running: super::super::task::Running) {
+pub(super) async fn stopped(running: super::super::task::Running) {
     tokio::time::timeout(Duration::from_secs(60), running.stop())
         .await
         .expect("the task stops within a minute");
@@ -560,7 +560,7 @@ async fn a_publish_after_the_counts_wakes_the_task_again() {
 }
 
 /// The refused cut of the record-command tests: a timed NS whose DS has no time.
-fn refused_cut() -> String {
+pub(super) fn refused_cut() -> String {
     format!(
         "sec IN NS ns.example.test. {}\n\
          sec IN DS 12345 13 2 \
@@ -570,7 +570,7 @@ fn refused_cut() -> String {
 }
 
 /// The zone `example-test` that `live` serves.
-fn served(live: &config::Live) -> zone::Zone {
+pub(super) fn served(live: &config::Live) -> zone::Zone {
     live.load()
         .zones
         .iter()
@@ -584,7 +584,7 @@ fn served(live: &config::Live) -> zone::Zone {
 /// on a thread of its own, and the test waits for its answer 30 s at most, so a command that
 /// stalls fails the test and leaves no blocking task for the end of the runtime (review
 /// SC21-G-003).
-async fn noted(
+pub(super) async fn noted(
     manager: &Arc<config::ConfigManager>,
     live: &config::Live,
     key: &str,

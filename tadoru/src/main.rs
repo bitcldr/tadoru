@@ -3004,6 +3004,9 @@ async fn run(
         Arc::clone(&passing),
     ));
 
+    // What the expiry sweep last knew of each zone, which its task publishes and the API reads
+    // (task 22).
+    let expiry_report: Arc<arc_swap::ArcSwap<tadoru_core::ExpiryReport>> = Arc::default();
     // The zone clock of this run, started once on the active generation, and its tick once a
     // minute (task 18 of `11-console-parity/01-zone-editing.md`). The expiry sweep reads it.
     let zone_clock = zone_clock::start(
@@ -3040,7 +3043,7 @@ async fn run(
         signatures: Some(Arc::clone(signatures)),
         clock: Some(Arc::clone(clock)),
         zone_clock: Some(Arc::clone(&zone_clock.shared)),
-        expiry: None,
+        expiry: Some(api::Published::new(Arc::clone(&expiry_report))),
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
@@ -3074,6 +3077,7 @@ async fn run(
         Arc::clone(live),
         Arc::clone(&zone_clock.shared),
         Arc::new(move || !updates.is_empty()),
+        Arc::clone(&expiry_report),
     ));
 
     let snapshot = live.snapshot();

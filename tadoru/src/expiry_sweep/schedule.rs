@@ -6,12 +6,16 @@
 //! The task reads the zone clock and the zones on the blocking pool and gives the schedule a
 //! [`Read`] that it owns. Times of the zone clock become instants of the runtime once per read,
 //! from the instant that the limit was sampled at.
+//!
+//! The same facts give the timer of each zone and the reason that task 22 shows for it
+//! ([`Schedule::report`], review ES22-P-004), so the two never disagree.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
-use config::ExpiryOutcome;
-use config::zone_clock::{ClockGone, Limit};
+use config::zone_clock::{Blocked, ClockGone, Limit};
+use config::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck};
+use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, ZoneExpiry};
 use tokio::time::Instant;
 
 /// The longest that a timer of a zone reaches ahead. A record due later wakes the task at this
@@ -40,8 +44,9 @@ const FAILED: [Duration; 7] = [
     Duration::from_secs(60 * 60),
 ];
 
-/// How often one warning of a zone and a reason goes to the log at most (decision 535).
-pub(crate) const WARN_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often one warning of a zone and a reason, or of the node, goes to the log at most
+/// (decision 545, in place of the hour of decision 535).
+pub(crate) const WARN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A state of a zone that takes no sweep now, as the live set and the manager say at a read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,7 @@ pub(crate) enum Parked {
     Stopped,
     AtFiles,
     Unsettled,
+    Listed,
 }
 
 /// What the zone clock said at a read.
@@ -58,8 +64,8 @@ pub(crate) enum Parked {
 pub(crate) enum ClockRead {
     /// The clock runs: the limit, and the instant of the runtime beside its sample.
     Runs { limit: Limit, at: Instant },
-    /// The gate, a hold or an incoherent sample lets no sweep run.
-    Blocks,
+    /// The gate, a hold or an incoherent sample lets no sweep run, and which (review ES22-P-004).
+    Blocks(Blocked),
     /// The clock is stopped, or a panic broke it.
     Gone(ClockGone),
 }
@@ -77,6 +83,9 @@ pub(crate) struct ZoneRead {
     /// time. A change of an expiry time moves it where the serial stays, and a change of a comment
     /// does not (reviews SC21-F-002, SC21-G-001).
     pub(crate) expiries: u64,
+    /// The version of the records of the zone (ADR-095 Decision 7), for a reader of the report
+    /// (review ES22-P-003).
+    pub(crate) version: Option<String>,
 }
 
 /// What one read gives the schedule.
@@ -88,6 +97,9 @@ pub(crate) struct Read {
     /// keeps the state of the read before, but a freeze, which the zone itself says (review
     /// SC21-A-007).
     pub(crate) states: bool,
+    /// The wall time of the host in the sample of the read, for the times of the report, which
+    /// say wall time even where the zone clock runs apart from it (reviews ES22-P-009, ES22-004).
+    pub(crate) wall: SystemTime,
 }
 
 /// Why the task reads again.
@@ -116,7 +128,13 @@ struct Entry {
     failures: usize,
     /// An outcome that no read can undo, until a publish or an event of the clock: a state passed
     /// over, nothing found, or a block of the clock that the read did not see.
-    waits: bool,
+    waits: Option<Waiting>,
+    /// The refusal or the failure of the last sweep, while its retry waits, for the report.
+    held: Option<Held>,
+    /// A group of the zone is past its time at the last read.
+    past: bool,
+    /// The version of the records at the last read.
+    version: Option<String>,
     /// When the zone began to give way to waiting updates, kept while it stays due.
     since: Option<Instant>,
     /// The next look at the queue of a zone that gives way.
@@ -126,6 +144,21 @@ struct Entry {
     refused: Option<Shape>,
     /// What the zone was at the last read.
     shape: Shape,
+}
+
+/// Why a zone waits for a publish or an event of the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    Passed(PassedOver),
+    Nothing,
+    Blocked(ClockBlock),
+}
+
+/// What holds a zone until its retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Refused(SweepCheck),
+    Failed,
 }
 
 /// What a read says of the records of a zone: its serial, the digest of its expiry times, which
@@ -144,8 +177,10 @@ pub(crate) struct Schedule {
     entries: BTreeMap<zone::ZoneId, Entry>,
     /// Whether the clock let a sweep run at the last read.
     runs: bool,
-    /// The last warning of each zone and reason.
-    warned: HashMap<(zone::ZoneId, &'static str), Instant>,
+    /// What the clock said at the last read.
+    clock: Option<ClockRead>,
+    /// The wall time and the instant of the last read, for the times of the report.
+    read_at: Option<(SystemTime, Instant)>,
 }
 
 /// The instant at which a record due at `next` is due, where the clock read `limit` at `at`:
@@ -167,9 +202,15 @@ impl Schedule {
     pub(crate) fn refresh(&mut self, read: &Read, trigger: Trigger, now: Instant) {
         let (limit, at) = match read.clock {
             ClockRead::Runs { limit, at } => (Some(limit), at),
-            ClockRead::Blocks | ClockRead::Gone(_) => (None, now),
+            ClockRead::Blocks(_) | ClockRead::Gone(_) => (None, now),
         };
         self.runs = limit.is_some();
+        self.clock = Some(read.clock);
+        // The wall time of the sample, with the instant beside it where the clock runs (review
+        // ES22-004).
+        self.read_at = Some((read.wall, at));
+        // The time against which a group is past: the clock where it runs, the wall otherwise.
+        let clock_now = limit.map_or(read.wall, |limit| limit.now);
         let undo = matches!(trigger, Trigger::Start | Trigger::Publish | Trigger::Clock);
         let mut kept = BTreeMap::new();
         for zone in &read.zones {
@@ -193,13 +234,18 @@ impl Schedule {
             {
                 entry.refused = None;
                 entry.retry = None;
+                entry.held = None;
             }
+            entry.version = zone.version.clone();
+            entry.past = zone.next.is_some_and(|next| {
+                SystemTime::UNIX_EPOCH + Duration::from_secs(next.get()) <= clock_now
+            });
             entry.due = match (&limit, zone.next) {
                 (Some(limit), Some(next)) => due_at(next, limit, at),
                 _ => None,
             };
             if undo {
-                entry.waits = false;
+                entry.waits = None;
             }
             kept.insert(zone.id.clone(), entry);
         }
@@ -259,24 +305,35 @@ impl Schedule {
         }
         entry.poll = None;
         entry.refused = None;
+        entry.held = None;
         match outcome {
             // The records that the bound left are due at the next read, which comes at once.
             ExpiryOutcome::Removed { .. } => {
                 entry.failures = 0;
                 entry.retry = None;
             }
-            ExpiryOutcome::Refused { .. } => {
+            ExpiryOutcome::Refused { check, .. } => {
                 entry.failures = 0;
                 entry.retry = Some(now + REFUSED);
                 entry.refused = Some(entry.shape.clone());
+                entry.held = Some(Held::Refused(*check));
             }
             ExpiryOutcome::Failed { .. } => {
                 entry.retry = Some(now + FAILED[entry.failures]);
                 entry.failures = (entry.failures + 1).min(FAILED.len() - 1);
+                entry.held = Some(Held::Failed);
             }
-            ExpiryOutcome::Nothing | ExpiryOutcome::Passed(_) | ExpiryOutcome::Blocked(_) => {
-                entry.waits = true;
-            }
+            ExpiryOutcome::Nothing => entry.waits = Some(Waiting::Nothing),
+            ExpiryOutcome::Passed(state) => entry.waits = Some(Waiting::Passed(*state)),
+            ExpiryOutcome::Blocked(block) => entry.waits = Some(Waiting::Blocked(*block)),
+        }
+    }
+
+    /// Forget the version of the records of `id`, where its last outcome cannot be bound to the
+    /// records that the read gave (review ES22-F-001): no reader then matches its reason.
+    pub(crate) fn unversion(&mut self, id: &zone::ZoneId) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.version = None;
         }
     }
 
@@ -302,18 +359,6 @@ impl Schedule {
             .filter_map(|entry| entry.timer(false))
             .min()
     }
-
-    /// Whether a warning of zone `id` for `reason` goes to the log at `now`: once each
-    /// [`WARN_EVERY`] at most (decision 535).
-    pub(crate) fn warns(&mut self, id: &zone::ZoneId, reason: &'static str, now: Instant) -> bool {
-        match self.warned.get(&(id.clone(), reason)) {
-            Some(last) if now < *last + WARN_EVERY => false,
-            _ => {
-                self.warned.insert((id.clone(), reason), now);
-                true
-            }
-        }
-    }
 }
 
 impl Entry {
@@ -321,7 +366,7 @@ impl Entry {
     /// again where it gives way; `None` where it is parked or waits for an event (SC21-P-002).
     /// `by_records` leaves the poll out, for the test of whether the zone is still due.
     fn timer(&self, by_records: bool) -> Option<Instant> {
-        if self.parked.is_some() || self.waits {
+        if self.parked.is_some() || self.waits.is_some() {
             return None;
         }
         // A sweep that left records is due again at once: the records it left are due at the
@@ -335,18 +380,181 @@ impl Entry {
     }
 }
 
-/// The word of the reason of an outcome that is worth a warning, as "What blocks a sweep" names it.
-pub(crate) fn warning_reason(outcome: &ExpiryOutcome) -> Option<&'static str> {
-    match outcome {
-        ExpiryOutcome::Refused {
-            check: config::SweepCheck::CrossFile,
-            ..
-        } => Some("cross-file"),
-        ExpiryOutcome::Refused { .. } => Some("rule"),
-        ExpiryOutcome::Failed { .. } => Some("failed"),
-        ExpiryOutcome::Nothing
-        | ExpiryOutcome::Removed { .. }
-        | ExpiryOutcome::Blocked(_)
-        | ExpiryOutcome::Passed(_) => None,
+impl Schedule {
+    /// The report of the last read and the outcomes since, at `now` (task 22, "What blocks a
+    /// sweep"). The reason of a zone with a group past its time comes from the same facts as its
+    /// timer, first match:
+    /// 1. `gate` or `clock`: the clock read blocked, or the clock is gone;
+    /// 2. `outage`: the outage holds the group;
+    /// 3. `state`: the zone is parked, or its last sweep passed over it;
+    /// 4. `clock`: its last sweep met a block of the clock that the read did not see;
+    /// 5. `rule` or `cross-file`, or `failed`: a refusal or a failure, while its retry waits.
+    ///
+    /// A zone whose groups are all to come has no reason.
+    pub(crate) fn report(&self, task: ExpiryTask, now: Instant) -> ExpiryReport {
+        let Some((wall, read)) = self.read_at else {
+            return ExpiryReport {
+                task,
+                ..ExpiryReport::default()
+            };
+        };
+        let seconds = |at: SystemTime| {
+            at.duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .and_then(|since| i64::try_from(since.as_secs()).ok())
+        };
+        // The wall time now, from the read and the monotonic time since it.
+        let wall_now = wall + now.saturating_duration_since(read);
+        let zones: BTreeMap<String, ZoneExpiry> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| {
+                let retry = entry.retry.filter(|retry| *retry > now);
+                let blocked = entry
+                    .past
+                    .then(|| self.reason(entry, retry.is_some()))
+                    .flatten();
+                // A retry is said only where a refusal or a failure is the reason: under the gate or
+                // a state nothing is tried at it (review ES22-A-011).
+                let retried = matches!(
+                    blocked,
+                    Some(ExpiryBlocked::Rule | ExpiryBlocked::CrossFile | ExpiryBlocked::Failed)
+                );
+                let zone = ZoneExpiry {
+                    blocked,
+                    retry_at: retry
+                        .filter(|_| retried)
+                        .and_then(|retry| seconds(wall_now + (retry - now))),
+                    version: entry.version.clone(),
+                };
+                (id.as_str().to_owned(), zone)
+            })
+            .collect();
+        let holds = |reason: ExpiryBlocked| zones.values().any(|zone| zone.blocked == Some(reason));
+        // The verdict of the gate and an incoherent sample, from the read or from what a sweep met
+        // since, and only where they hold a zone (reviews ES22-002, ES22-A-001).
+        let waits = || {
+            self.entries
+                .values()
+                .filter(|entry| entry.past)
+                .filter_map(|entry| entry.waits)
+        };
+        let verdict = match self.clock {
+            Some(ClockRead::Blocks(Blocked::Gate(verdict))) => Some(verdict),
+            _ => waits().find_map(|waits| match waits {
+                Waiting::Blocked(ClockBlock::Gate(verdict)) => Some(verdict),
+                _ => None,
+            }),
+        };
+        let gate = verdict
+            .filter(|_| holds(ExpiryBlocked::Gate))
+            .map(|verdict| match verdict {
+                tadoru_core::Clock::Wrong => ExpiryGate::Wrong,
+                _ => ExpiryGate::Unconfirmed,
+            });
+        let unsampled = holds(ExpiryBlocked::Clock)
+            && (matches!(self.clock, Some(ClockRead::Blocks(Blocked::Unsampled)))
+                || waits().any(|waits| waits == Waiting::Blocked(ClockBlock::Unsampled)));
+        ExpiryReport {
+            task,
+            checked_at: seconds(wall),
+            gate,
+            unsampled,
+            zones,
+        }
+    }
+
+    /// The zones with a group past their time at the last read, for the end of the task.
+    pub(crate) fn past(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.past)
+            .map(|(id, _)| id.as_str().to_owned())
+            .collect()
+    }
+
+    /// The reason of `entry`, which has a group past its time; `waiting` says that its retry
+    /// waits.
+    fn reason(&self, entry: &Entry, waiting: bool) -> Option<ExpiryBlocked> {
+        match self.clock {
+            Some(ClockRead::Blocks(Blocked::Gate(_))) => return Some(ExpiryBlocked::Gate),
+            Some(ClockRead::Blocks(_) | ClockRead::Gone(_)) | None => {
+                return Some(ExpiryBlocked::Clock);
+            }
+            Some(ClockRead::Runs { .. }) => {}
+        }
+        if entry.past && entry.due.is_none() {
+            return Some(ExpiryBlocked::Outage);
+        }
+        if let Some(parked) = entry.parked {
+            return Some(ExpiryBlocked::State(state_of(parked)));
+        }
+        match entry.waits {
+            Some(Waiting::Passed(passed)) => {
+                return passed_state(passed).map(ExpiryBlocked::State);
+            }
+            Some(Waiting::Blocked(ClockBlock::Gate(_))) => return Some(ExpiryBlocked::Gate),
+            Some(Waiting::Blocked(_)) => return Some(ExpiryBlocked::Clock),
+            Some(Waiting::Nothing) | None => {}
+        }
+        match (entry.held, waiting) {
+            (Some(Held::Refused(SweepCheck::CrossFile)), true) => Some(ExpiryBlocked::CrossFile),
+            (Some(Held::Refused(_)), true) => Some(ExpiryBlocked::Rule),
+            (Some(Held::Failed), true) => Some(ExpiryBlocked::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// The state word of a parked zone.
+fn state_of(parked: Parked) -> ExpiryState {
+    match parked {
+        Parked::Frozen => ExpiryState::Frozen,
+        Parked::Off => ExpiryState::Off,
+        Parked::Stopped => ExpiryState::Stopped,
+        Parked::AtFiles => ExpiryState::AtFiles,
+        Parked::Unsettled => ExpiryState::Unsettled,
+        Parked::Listed => ExpiryState::Listed,
+    }
+}
+
+/// The state word of a state that the writer passed over, or `None` for a zone with no `expiry`.
+fn passed_state(passed: PassedOver) -> Option<ExpiryState> {
+    match passed {
+        PassedOver::Off => Some(ExpiryState::Off),
+        PassedOver::Stopped => Some(ExpiryState::Stopped),
+        PassedOver::Frozen => Some(ExpiryState::Frozen),
+        PassedOver::Unsettled => Some(ExpiryState::Unsettled),
+        PassedOver::AtFiles => Some(ExpiryState::AtFiles),
+        PassedOver::Listed => Some(ExpiryState::Listed),
+        PassedOver::Received => Some(ExpiryState::Received),
+        PassedOver::NotHeld | PassedOver::ExpiryOff => None,
+    }
+}
+
+/// The limit of the warnings: one for each key a day at most (decision 545). The time of the last
+/// warning of each key is kept whatever the reason of the zone is now, so reasons that alternate
+/// do not repeat a warning within the day (review ES22-P-010).
+#[derive(Debug, Default)]
+pub(crate) struct Warnings {
+    last: HashMap<(String, &'static str), Instant>,
+}
+
+impl Warnings {
+    /// Whether the warning of `key` goes to the log at `now`.
+    pub(crate) fn due(&mut self, key: (String, &'static str), now: Instant) -> bool {
+        match self.last.get(&key) {
+            Some(last) if now < *last + WARN_EVERY => false,
+            _ => {
+                self.last.insert(key, now);
+                true
+            }
+        }
+    }
+
+    /// Forget the zones that `keep` does not hold, so the map holds the zones of the report alone.
+    pub(crate) fn keep(&mut self, keep: &dyn Fn(&str) -> bool) {
+        self.last
+            .retain(|(zone, _), _| zone.is_empty() || keep(zone));
     }
 }

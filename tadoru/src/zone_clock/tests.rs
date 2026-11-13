@@ -294,3 +294,93 @@ async fn the_start_runs_its_tick_and_the_stop_ends_it() {
     assert!(!stored(dir.path()).running(), "the stop clears the mark");
     assert_eq!(shared.held(), None);
 }
+
+/// The limit of a warning: the first goes, the next within the day does not, and one after the day
+/// goes again.
+#[test]
+fn a_daily_warning_goes_once_a_day() {
+    let start = Instant::now();
+    let mut daily = Daily::default();
+    assert!(daily.due(start));
+    assert!(!daily.due(start + Duration::from_secs(60)));
+    assert!(!daily.due(start + Daily::EVERY - Duration::from_secs(1)));
+    assert!(daily.due(start + Daily::EVERY));
+    assert!(!daily.due(start + Daily::EVERY + Duration::from_secs(1)));
+}
+
+/// A write of `aging.clock` that fails at each tick warns once, though the tick tries it again and
+/// again (review ES22-P-010). The control: the failures are used up, so the tick did try again.
+/// Break: the limit left out, and each failed try warns. The hook is in a build with debug
+/// assertions alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_write_that_keeps_failing_warns_once() {
+    let kept = crate::aname::tests::Kept::default();
+    let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
+    let dir = tempfile::tempdir().unwrap();
+    let controls = Controls::new(at(T));
+    let shared = controls.shared(dir.path());
+    for _ in 0..6 {
+        config::zone_clock::fail_next_write_for_tests(dir.path());
+    }
+    let ticking = tokio::spawn(ticks(Arc::clone(&shared), QUICK));
+    controls.pass(MINUTE);
+    controls.jump(10 * MINUTE);
+    until("each failure used", || {
+        config::zone_clock::clock_failures_left_for_tests(dir.path()) == 0
+    })
+    .await;
+    ticks_more(&controls, 3).await;
+    ticking.abort();
+    let failed = kept
+        .text()
+        .lines()
+        .filter(|line| line.contains("a write of aging.clock failed"))
+        .count();
+    assert_eq!(failed, 1, "{}", kept.text());
+}
+
+/// A write that takes ends the limit of the warning: a failure, a resume that writes, and a new
+/// failure within the day give two warnings, and each names the way out of its step (review
+/// ES22-A-006, ES22-005). Break: the limit kept across the heal, and the second failure is quiet.
+/// The hook is in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_write_that_takes_ends_the_limit_of_the_warning() {
+    let kept = crate::aname::tests::Kept::default();
+    let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
+    let dir = tempfile::tempdir().unwrap();
+    let controls = Controls::new(at(T));
+    let shared = controls.shared(dir.path());
+    let ticking = tokio::spawn(ticks(Arc::clone(&shared), QUICK));
+    let failed = || {
+        kept.text()
+            .lines()
+            .filter(|line| line.contains("a write of aging.clock failed"))
+            .count()
+    };
+    for round in 1..=2 {
+        config::zone_clock::fail_next_write_for_tests(dir.path());
+        controls.pass(MINUTE);
+        controls.jump(10 * MINUTE);
+        until("the warning of the failed write", || failed() == round).await;
+        assert!(shared.snapshot().failed.is_some());
+        // The resume writes, which ends the failure, and a tick after it ends the limit.
+        let resumed = {
+            let shared = Arc::clone(&shared);
+            tokio::task::spawn_blocking(move || shared.resume().map(|_| ()))
+                .await
+                .unwrap()
+        };
+        assert!(resumed.is_ok(), "{resumed:?}");
+        assert_eq!(shared.snapshot().failed, None);
+        ticks_more(&controls, 3).await;
+    }
+    ticking.abort();
+    assert_eq!(failed(), 2, "{}", kept.text());
+    assert!(
+        kept.text().contains("then run `tadoru zone clock resume`"),
+        "{}",
+        kept.text()
+    );
+}
