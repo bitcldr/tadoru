@@ -3935,6 +3935,14 @@ One blocked name in the list of the most blocked.
 | `blocked` | integer | yes | How many questions for that name were blocked in the range. |
 | `key` | string | yes | The name, or `other` for the blocked questions the list left out. |
 
+<a id="schema-blockedreason"></a>
+
+### BlockedReason
+
+Why a group of records that is past its expiry time is still in its zone.
+
+One of `gate`, `clock`, `outage`, `state`, `rule`, `cross-file`, `failed`.
+
 <a id="schema-blocking"></a>
 
 ### Blocking
@@ -4625,6 +4633,33 @@ What a value of one type is.
 
 One of `records`, `no-records`, `failed`, `no-name`.
 
+<a id="schema-expiryhealth"></a>
+
+### ExpiryHealth
+
+What blocks the expiry sweep, for the full health report: the zone clock and the gate once,
+and each zone whose sweep a check refused or a write failed. Absent where nothing blocks a record
+past its time.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `checked_at` | integer | no | When the server last looked, in seconds since 1970. |
+| `clock` | [`ZoneClockHealth`](#schema-zoneclockhealth) | no | The zone clock, where it holds a zone past its time, where it or the task of the sweep broke, or where a write of `aging.clock` failed. |
+| `gate` | [`GateWord`](#schema-gateword) | no | The verdict of the clock gate, `wrong` or `unconfirmed`, where it lets no record leave. |
+| `zones` | array of [`ExpiryZoneHealth`](#schema-expiryzonehealth) | no | Each zone whose last sweep a rule or a check across files refused, or that failed. |
+
+<a id="schema-expiryzonehealth"></a>
+
+### ExpiryZoneHealth
+
+A zone whose expiry sweep a check refused, or that failed.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `blocked` | [`BlockedReason`](#schema-blockedreason) | yes | `rule`, `cross-file` or `failed`. |
+| `retry_at` | integer | no | When the server tries the zone again, in seconds since 1970, an estimate. |
+| `zone` | string | yes | The id of the zone. |
+
 <a id="schema-failure"></a>
 
 ### Failure
@@ -4721,6 +4756,14 @@ What a freeze answers.
 | `since` | integer | yes | When the freeze was made, in seconds since 1970. |
 | `zone` | string | yes | The id of the zone. |
 
+<a id="schema-gateword"></a>
+
+### GateWord
+
+The verdict of the clock gate.
+
+One of `wrong`, `unconfirmed`.
+
 <a id="schema-groupsources"></a>
 
 ### GroupSources
@@ -4743,6 +4786,7 @@ Whether the server is answering, and what it is answering with.
 | `clock` | [`ClockHealth`](#schema-clockhealth) | no | How far the server trusts the wall clock for DNSSEC. Present on every running server, in every state, whether or not anything validates. |
 | `discovery` | [`DiscoveryHealth`](#schema-discoveryhealth) | no | The encrypted endpoints this node names to a client that asks plain DNS for `_dns.resolver.arpa`, and why it names none where it does not. Absent where `node.toml` names no `tls_server_name`, or turns `advertise_encrypted` off. |
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no | What DNSSEC validation is doing, where it is on. Absent where no route validates, and before the first probe of a start finishes. |
+| `expiry` | [`ExpiryHealth`](#schema-expiryhealth) | no | What blocks the removal of records at their expiry times: the zone clock and the clock gate once, and each zone whose last sweep a check refused or that failed. Absent where nothing blocks, and on the answer that needs no credential. |
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
@@ -4750,6 +4794,14 @@ Whether the server is answering, and what it is answering with.
 | `revision` | integer | yes | The generation the query path is using. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
+
+<a id="schema-holdendword"></a>
+
+### HoldEndWord
+
+How a hold of the zone clock ends.
+
+One of `quiet`, `resume`.
 
 <a id="schema-hour"></a>
 
@@ -5295,6 +5347,14 @@ The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the val
 | --- | --- | --- | --- |
 | `in_force` | integer | yes | The lifetime of a new NS set, one that the zone does not serve, where an add names none, in seconds: `set`, else `ns_ttl` of `[zones]`, else the `default_ttl` of the zone, else `default_ttl` of `[zones]`. An add to a served NS set, the apex included, keeps the lifetime of that set. |
 | `set` | integer or `null` | yes | The `ns_ttl` of `zone.toml`, in seconds. `null` where the file names none, so the zone inherits. Sent back as `ns_ttl` of `PATCH /api/zones/{id}`, it changes nothing, and `null` clears it. |
+
+<a id="schema-passedstate"></a>
+
+### PassedState
+
+A state of a zone that the expiry sweep passes over.
+
+One of `frozen`, `off`, `stopped`, `at-files`, `unsettled`, `listed`, `received`.
 
 <a id="schema-pendingkeyhealth"></a>
 
@@ -6382,6 +6442,14 @@ The gate that refuses a list as unusable.
 
 One of `too_large`, `not_a_list`, `too_few`, `too_big`, `drifted`.
 
+<a id="schema-unwrittenstep"></a>
+
+### UnwrittenStep
+
+The step of a write of `aging.clock` that failed.
+
+One of `before-rename`, `directory-sync`, `aside-rename`, `aside-sync`.
+
 <a id="schema-uploadaction"></a>
 
 ### UploadAction
@@ -6400,6 +6468,19 @@ What DNSSEC says of a value. `unchecked` where validation is off, and the four s
 
 One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 
+<a id="schema-zoneclockhealth"></a>
+
+### ZoneClockHealth
+
+The zone clock, for the health report.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ends` | [`HoldEndWord`](#schema-holdendword) | no | How a hold ends: `quiet`, after one quiet hour with the gate `Synchronized`, or `resume`, with `tadoru zone clock resume` alone. |
+| `state` | [`ZoneClockState`](#schema-zoneclockstate) | yes | `broken` after a panic of the zone clock, `ended` where the task of the sweep ended, `stopped` once the server stops, `held` after a step or at a start, `outage` while a record whose time fell while the server was stopped waits, `unsampled` where the clocks of the host gave no coherent reading, and `running` where only a failed write is to say. The first that holds wins. |
+| `unwritten` | [`UnwrittenStep`](#schema-unwrittenstep) | no | The step of the last write of `aging.clock` that failed: `before-rename`, `directory-sync`, `aside-rename` or `aside-sync`. |
+| `way_out` | string | yes | What to do, in the words of this server. |
+
 <a id="schema-zoneclockresumed"></a>
 
 ### ZoneClockResumed
@@ -6410,6 +6491,14 @@ What a resume answers.
 | --- | --- | --- | --- |
 | `held_before` | boolean | yes | Whether a hold of the clock ended. False can still mean that the resume ended an open outage of a stopped server. |
 | `resumed_at` | integer | yes | The wall time that the clock took, in seconds since 1970. |
+
+<a id="schema-zoneclockstate"></a>
+
+### ZoneClockState
+
+Where the zone clock is.
+
+One of `broken`, `ended`, `stopped`, `held`, `outage`, `unsampled`, `running`.
 
 <a id="schema-zonedefaults"></a>
 
@@ -6440,6 +6529,20 @@ What a resume answers.
 How the records of a zone change.
 
 One of `dynamic`, `frozen`, `static`.
+
+<a id="schema-zoneexpiryrow"></a>
+
+### ZoneExpiryRow
+
+What blocks the expiry sweep of one zone. Present for a primary zone with `record_expiry` on
+`GET /api/zones/{id}` alone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `blocked` | [`BlockedReason`](#schema-blockedreason) | no | Why a group that is past its time is still in the zone, the first reason that holds: `gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed`. Absent where no group is past its time, where the zone is due and its sweep is still to come, and where the server has not yet looked at the zone as it is now, which it does after each change and at least once a minute. |
+| `next_at` | integer or `null` | yes | The earliest due time of a group of the zone, in seconds since 1970: a record alone at its expiry time, and the timed records of a delegation together at the latest of their times. `null` where no record of the zone has an expiry time. |
+| `retry_at` | integer | no | When the server tries the zone again, with `blocked` `rule`, `cross-file` or `failed` alone, in seconds since 1970: an estimate, from the wall clock of the last look and the time that the wait had left. |
+| `state` | [`PassedState`](#schema-passedstate) | no | The state of the zone that the sweep passes over, with `blocked` `state` alone. |
 
 <a id="schema-zonehealth"></a>
 
@@ -6482,6 +6585,7 @@ One zone of an operator, as the server runs it.
 | --- | --- | --- | --- |
 | `anames` | array of [`AnameRow`](#schema-anamerow) | no | Each ANAME owner of the zone, in the canonical order of its names, with where its set stands. Present for a zone with ANAME records on `GET /api/zones/{id}` alone. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
+| `expiry` | [`ZoneExpiryRow`](#schema-zoneexpiryrow) | no | What blocks the removal of the records of the zone at their expiry times: the next due time, and why a group past its time is still there. Present for a primary zone with `record_expiry` on `GET /api/zones/{id}` alone. |
 | `first_serial` | integer | no | The first serial of the history of the apex in the serial witness: every serial that the apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present with it alone. |
 | `frozen_since` | integer | no | When the freeze was made, in seconds since 1970. Present for a frozen zone alone. |
 | `id` | string | yes | The id of the zone, the name of its directory under `zones/`. |

@@ -29,6 +29,7 @@ pub mod console;
 pub mod difference;
 pub mod dry_run;
 mod entity_tag;
+pub mod expiry;
 pub mod guard;
 pub mod info;
 pub mod list_upload;
@@ -145,6 +146,11 @@ pub struct ApiState {
     /// The zone clock of this run, which the resume route reaches (ADR-334 point 7). `None` where
     /// the state is built by hand, and the route then answers `clock-off`.
     pub zone_clock: Option<Arc<config::zone_clock::SharedClock>>,
+    /// What the scheduler of the expiry sweep last knew of each zone, which it publishes after
+    /// each look and each sweep, for `expiry` of `GET /api/zones/{id}` and of the health report
+    /// (task 22). `None` where the state is built by hand: a group past its time then reads as
+    /// held by the clock.
+    pub expiry: Option<Published<tadoru_core::ExpiryReport>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
     pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<tadoru_core::NegativeAnchor>>>,
@@ -1120,6 +1126,7 @@ pub(crate) mod testing {
             signatures: None,
             clock: None,
             zone_clock: None,
+            expiry: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
@@ -1395,6 +1402,7 @@ pub(crate) mod testing {
             signatures: None,
             clock: None,
             zone_clock: None,
+            expiry: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
