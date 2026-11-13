@@ -846,7 +846,14 @@ to LD-P-008):
   refusal of the check of the binary, whose own words stay so the history keeps the reason, and a
   root that the words name alone by its name, such as "the state root". A root goes only where it
   is a whole path token, so a sibling such as `<root>+old` stays, and a root that the roots spell
-  with a `/` at its end goes too (reviews LD-H-002 and LD-H-003). No log line quotes them
+  with a `/` at its end goes too (reviews LD-H-002 and LD-H-003). As built in 20c and 20d, the root
+  is compared by its components, as `Path::components` reads them, and the words are read the same
+  way: a `/` and any run of `/` and `./` after it is one step, a `..` is a component, and the rest
+  keeps its own spelling. The start of a token comes from the original words, so a root that
+  repeats inside a longer path stays, and the root is read only where a token starts, so the scan
+  stays linear even for a long run of `/` (reviews LD-I-001, LD-I-002, LD-J-001 and LD-J-002). A
+  relative root of a development run starts with its first component and no `/`. No log line
+  quotes them
   (task 8s). This is `ConfigManager::recorded_words`, at the record of a failed `stage_and_flip`.
   The delete quotes none of them: a `422` of the applier or of the check gets fixed words with its
   `setting`, and a keyed repeat answers only words that the delete built itself, such as a list
@@ -1588,12 +1595,12 @@ AB-A-021).
         again
       - the place of the large bodies held by the bytes of a read, a stale or a damaged revision,
         a revision between the file and the tag, a projection of a delete that failed or stopped
-- [ ] 20c. `config`: a root that the roots spell with doubled slashes, such as `/srv//state`, comes
+- [x] 20c. `config`: a root that the roots spell with doubled slashes, such as `/srv//state`, comes
       out of the stored words of a refusal too (review LD-I-001). Compare the normalized
       components of the path with those of the root, and keep the original spelling of the rest of
       the path. Test: root `/srv//state` and a certificate at `/srv//state/cert.pem`, which is
       stored as `cert.pem`.
-- [ ] 20d. `config`: a root that repeats inside a longer path is not taken out of it (review
+- [x] 20d. `config`: a root that repeats inside a longer path is not taken out of it (review
       LD-I-002). Decide the boundaries of a path token from the original words, not from the
       words after an earlier match. Test: `/x/srv/state/srv/state/cert.pem`, with root `/srv/state`,
       stays as it is.
