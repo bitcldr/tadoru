@@ -1120,6 +1120,7 @@ dependencies = [
  "bytes",
  "cache",
  "dns-proto",
+ "h2",
  "http",
  "http-body-util",
  "hyper",

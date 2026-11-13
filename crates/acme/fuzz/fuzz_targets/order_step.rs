@@ -90,6 +90,7 @@ fuzz_target!(|data: &[u8]| {
             _ => ChallengeKind::TlsAlpn01,
         },
         replaces: None,
+        dns01_skip: Vec::new(),
     };
     let base64url = |text: &str| {
         !text.is_empty()
