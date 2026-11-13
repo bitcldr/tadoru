@@ -16,7 +16,7 @@ that order, so the zone editor does not wait for DHCP.
 - [x] A record carries a comment and an expiry time. "Replace the records" replaces the records of
       the same name and type.
 - [x] A zone file makes a new zone, and imports into a zone that exists.
-- [ ] "Add record" and "Edit" give fields for the data of each record type, and the data as text
+- [x] "Add record" and "Edit" give fields for the data of each record type, and the data as text
       for what the fields cannot hold.
 - [ ] The user adds secondary, catalog and stub zones and a local copy of the root zone. The user
       sets the zone transfer and NOTIFY of a zone, and changes the kind of a zone.
