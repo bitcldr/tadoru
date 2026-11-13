@@ -406,7 +406,12 @@ async fn connection(
                 // The idle close lets hyper close gracefully and refuses nothing itself: a
                 // browser retries a stream that the GOAWAY of hyper refuses, and not one that a
                 // refusal here resets. Found by review.
-                if activity.in_flight.load(Ordering::SeqCst) == 0 {
+                //
+                // A body that the watch holds and that is not sent yet is activity too, until it
+                // is sent or its deadline drops it: the handler of a large answer returns before
+                // its body goes out, and the idle close and the shutdown bound cut a slow download
+                // of a list file of 16 MiB at about 40 seconds (decision 520, review LD-A-001).
+                if activity.in_flight.load(Ordering::SeqCst) == 0 && watch.due().is_none() {
                     ends = Some(Instant::now() + limits.shutdown);
                     served.as_mut().graceful_shutdown();
                 } else {
@@ -1763,5 +1768,121 @@ mod tests {
         // The whole answer, with its empty body, and nothing after it.
         assert!(read.contains("content-length: 0"), "{read}");
         assert!(read.ends_with("\r\n\r\n"), "{read}");
+    }
+
+    /// A server whose source `id` reads `blocklists/<id>.txt`, which holds `lines` names.
+    fn list_server(id: &str, lines: usize) -> crate::list_upload::testing::Server {
+        let place = format!("blocklists/{id}.txt");
+        let text: String = (0..lines)
+            .map(|at| format!("n{at:07}.example.com\n"))
+            .collect();
+        crate::list_upload::testing::server(
+            &format!("min_rules = 1\n[[source]]\nid = \"{id}\"\npath = \"{place}\"\n"),
+            &[(&place, &text)],
+        )
+    }
+
+    /// The read of the list of `id`, with the token of the tests.
+    fn list_read(id: &str) -> hyper::Request<axum::body::Body> {
+        hyper::Request::builder()
+            .uri(format!(
+                "https://console.example.test/api/blocking/sources/{id}/list"
+            ))
+            .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// A slow download of a list larger than 1 MiB is not cut by the idle close of its connection:
+    /// the body that the watch holds counts as activity until it is sent (decision 520, review
+    /// LD-A-001). The client takes 64 KiB at a time with a pause, so the download outlasts the
+    /// idle bound and the shutdown bound together several times over, and gets every byte. Break:
+    /// the idle arm that looks at the requests in flight alone.
+    #[tokio::test]
+    async fn a_slow_download_of_a_large_list_is_not_cut_by_the_idle_close() {
+        const AT_MOST: Duration = Duration::from_secs(60);
+        let server = list_server("slow-door", 120_000);
+        let size = 120_000 * "n0000000.example.com\n".len();
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_millis(300),
+            shutdown: Duration::from_millis(300),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_with(server.state.clone(), tls, false, limits);
+        let (mut client, _connection) = stream_window(address, &root).await;
+        let answer = client.send_request(list_read("slow-door")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let started = Instant::now();
+        let mut body = answer.into_body();
+        let mut read = 0;
+        let whole = tokio::time::timeout(AT_MOST, async {
+            while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
+                let frame = frame.expect("the body is not cut");
+                if let Some(data) = frame.data_ref() {
+                    read += data.len();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(whole.is_ok(), "the download did not end in {AT_MOST:?}");
+        assert_eq!(read, size);
+        assert!(
+            started.elapsed() > (limits.idle + limits.shutdown) * 2,
+            "the download was not slow: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A large list that a stream of HTTP/2 does not take gives the place of the large bodies back
+    /// at its delivery deadline, long before the idle bound of the door (decision 520, reviews
+    /// LD-A-002 and LD-A-007). Break: a delivery with no deadline.
+    #[tokio::test]
+    async fn a_large_list_held_unread_gives_the_place_back_at_its_deadline() {
+        const DEADLINE: Duration = Duration::from_secs(1);
+        let server = list_server("held-door", 60_000);
+        crate::list_upload::read::hooks::shorten_delivery("held-door", DEADLINE);
+        let (tls, root) = certificate();
+        let limits = Limits {
+            idle: Duration::from_secs(120),
+            ..Limits::default()
+        };
+        let (address, _stop, _task) = door_with(server.state.clone(), tls, false, limits);
+        let (mut client, _connection) = stream_window(address, &root).await;
+        let sent = Instant::now();
+        let answer = client.send_request(list_read("held-door")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        assert!(
+            !server.state.bodies.large_free(),
+            "the place is held while the body waits"
+        );
+        assert!(
+            crate::testing::within(Duration::from_secs(30), || server.state.bodies.large_free())
+                .await,
+            "the place outlived the deadline"
+        );
+        assert!(sent.elapsed() >= DEADLINE, "{:?}", sent.elapsed());
+        assert!(sent.elapsed() < limits.idle, "{:?}", sent.elapsed());
+        drop(answer);
+    }
+
+    /// A list of 1 MiB or less reads at the door while the place of the large bodies is taken, as
+    /// by an upload (review LD-A-003).
+    #[tokio::test]
+    async fn a_small_list_reads_at_the_door_while_the_place_is_taken() {
+        let server = list_server("small-door", 100);
+        let taken = crate::guard::Charge::for_test(&server.state.bodies, 1).expect("the place");
+        let (tls, root) = certificate();
+        let (address, _stop, _task) =
+            door_with(server.state.clone(), tls, false, Limits::default());
+        let (mut client, _connection) = stream_window(address, &root).await;
+        let answer = client.send_request(list_read("small-door")).await.unwrap();
+        assert_eq!(answer.status(), hyper::StatusCode::OK);
+        let body = http_body_util::BodyExt::collect(answer.into_body())
+            .await
+            .unwrap();
+        assert_eq!(body.to_bytes().len(), 100 * "n0000000.example.com\n".len());
+        drop(taken);
     }
 }

@@ -295,6 +295,8 @@ pub const ROUTES: &[Route] = &[
     // No socket: no command of the command line reads the table of known lists.
     read("/api/blocking/catalog", Needs::Viewer, false),
     read("/api/blocking/sources", Needs::Viewer, true),
+    // No socket: no command of the command line reads a list file (ADR-093 point 2).
+    read(crate::list_upload::route::PATH, Needs::Viewer, false),
     read("/api/blocking/state", Needs::Viewer, true),
     // No socket: no command of the command line searches (ADR-093 point 2).
     read("/api/blocking/search", Needs::Viewer, false),
@@ -785,6 +787,37 @@ impl Budgets {
     pub(crate) fn large_free(&self) -> bool {
         self.large.available_permits() == 1
     }
+
+    /// The place of the large bodies for a large answer, the read of a list file of 16 MiB
+    /// (`11-console-parity/02-allow-and-block-lists.md`, "The list file of a source: read and
+    /// delete", review LD-P-001). It waits 1 second at most, and never past `deadline`, as a large
+    /// body does, and then answers `503 busy`.
+    ///
+    /// The answer takes no bytes of a budget, which count the bodies of requests. Its bound is the
+    /// place: one large body or large answer is in flight at a time. The caller hands the charge to
+    /// the bytes of its answer, so the place goes back when the last of those bytes is gone, not when
+    /// the handler returns.
+    pub(crate) async fn large_answer(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<std::sync::Arc<Charge>, Problem> {
+        let waiting = deadline.min(tokio::time::Instant::now() + LARGE_WAIT);
+        let taking = std::sync::Arc::clone(&self.large).acquire_owned();
+        match tokio::time::timeout_at(waiting, taking).await {
+            Ok(Ok(place)) => Ok(std::sync::Arc::new(Charge {
+                _place: place,
+                _bytes: None,
+            })),
+            _ => Err(Problem::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "Another large body is in flight",
+                "another large body or answer, an upload of a list, the import of a zone or the \
+                 read of a list file, held the one place of the large bodies for 1 second. Nothing \
+                 was read. Try again when it is done",
+            )),
+        }
+    }
 }
 
 /// What a large body holds: the place of the large bodies and the bytes of its budget.
@@ -1013,8 +1046,9 @@ fn one_at_a_time() -> Problem {
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "busy",
         "Another large body is in flight",
-        "another large body, an upload of a list or the import of a zone, held the one place of the \
-         large bodies for 1 second. Nothing of this request was read. Try again when it is done",
+        "another large body or answer, an upload of a list, the import of a zone or the read of a \
+         list file, held the one place of the large bodies for 1 second. Nothing of this request \
+         was read. Try again when it is done",
     )
 }
 
@@ -1134,9 +1168,9 @@ impl utoipa::Modify for TheGuardAnswers {
                     add(
                         &mut operation.responses,
                         "503",
-                        "Another large body, an upload of a list or the import of a zone, held the \
-                         one place of the large bodies for 1 second, and nothing of this one was \
-                         read (`busy`)",
+                        "Another large body or answer, an upload of a list, the import of a zone or \
+                         the read of a list file, held the one place of the large bodies for 1 \
+                         second, and nothing of this one was read (`busy`)",
                     );
                 }
             }

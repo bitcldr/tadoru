@@ -1948,7 +1948,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make. A replace of a zone with `record_expiry` whose text leaves no NS record of the apex without an expiry time is `apex-ns-expiry`, with `setting` `zones` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -3458,6 +3458,39 @@ curl -s -X POST --unix-socket $S -H "$A" \
   http://localhost/api/blocking/sources/{id}/accept
 ```
 
+### GET /api/blocking/sources/{id}/list
+
+Give the list file of source `id`, as the running revision holds it.
+
+A source with a `path` gives the bytes of its file in the generation of the running revision,
+at its path with each `./` step taken out. They are `text/plain; charset=utf-8` where they are
+UTF-8 and `application/octet-stream` where they are not, and never converted. The `ETag` names
+the revision, so the answer can go back as the `If-Match` of the delete. A file larger than 1 MiB
+takes the one place of the large bodies while its bytes are in flight. The body has 120 seconds
+to reach the client from the moment it is ready, and ends with an error after them.
+
+Role: any role. No socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the source: lower case letters, digits and hyphens, 40 bytes at most |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | string as `application/octet-stream` | The list file, byte for byte as the running revision holds it: `text/plain; charset=utf-8` where it is UTF-8, and `application/octet-stream` where it is not. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not an id a source can have, the running revision names no source with it, or the revision holds no file at the path of the source (`not-found`). The detail says which |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The source reads a URL, so it has no list file (`no-list-file`). Or the revision that the read named stopped running and its files went before they were read (`stale-revision`): read again |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Another large body or answer held the one place of the large bodies for 1 second (`busy`), which a file larger than 1 MiB takes, or the read did not end within 10 seconds (`out-of-time`). Send it again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/sources/{id}/list
+```
+
 ### PUT /api/blocking/sources/{id}/list
 
 Upload the text of a list as the list file of source `id`, `blocklists/<id>.txt`, in one
@@ -3505,7 +3538,7 @@ Role: `operator` or `admin`. No socket.
 | 422 | [`ListUnusable`](#schema-listunusable) or [`Problem`](#schema-problem) as `application/problem+json` | A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions` |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
