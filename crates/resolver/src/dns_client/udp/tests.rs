@@ -886,3 +886,36 @@ fn the_queue_reader_sees_a_datagram_that_arrived() {
     sender.send_to(b"two", silent.address()).unwrap();
     assert_eq!(silent.queued(), 2);
 }
+
+/// The verdict of a datagram counts only where the clock still reads before the deadline after the
+/// judge. A late answer is the timeout of the attempt, and a late datagram that breaks a rule is
+/// counted and ends it too (review DH10-003). Before the deadline, the answer answers, and a broken
+/// datagram is counted while the attempt waits.
+#[test]
+fn a_verdict_at_the_deadline_does_not_count() {
+    let query = query_to("127.0.0.1:53".parse().unwrap());
+    let sent = query.first().unwrap();
+    let good = answer(sent.octets(), [192, 0, 2, 1]);
+    let bad = other_id(&good);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let before = || deadline - Duration::from_millis(1);
+
+    let mut heard = Heard::default();
+    assert!(matches!(
+        on_datagram(&sent, &good, deadline, &mut heard, before),
+        Some(AttemptOutcome::Answered(_))
+    ));
+    assert!(on_datagram(&sent, &bad, deadline, &mut heard, before).is_none());
+    assert_eq!(heard.dropped, 1);
+
+    let mut heard = Heard::default();
+    assert_eq!(
+        on_datagram(&sent, &good, deadline, &mut heard, || deadline),
+        Some(AttemptOutcome::Timeout(Timeout::Silent))
+    );
+    assert!(matches!(
+        on_datagram(&sent, &bad, deadline, &mut heard, || deadline),
+        Some(AttemptOutcome::Timeout(Timeout::AfterDropped { .. }))
+    ));
+    assert_eq!(heard.dropped, 1);
+}

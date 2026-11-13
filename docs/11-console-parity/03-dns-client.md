@@ -693,6 +693,11 @@ server over DoT, DoH or DoQ gets one attempt, which ends at the smaller of its `
 deadline of the query. `ask_plain`, `over_dot`, `over_doh` and `over_doq` are crate-private, so task
 12 and task 14 call `ask` alone.
 
+**As built in task 10c.** Over UDP, TCP and DoT, the verdict of the judge counts only where the
+clock still reads before the deadline after the judge, as over DoH and DoQ. Over TCP and DoT, a late
+verdict gives `Partial` with the octets that came, length field included. Over UDP, a late answer is
+the timeout of the attempt, and a late datagram that breaks a rule is counted first.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1181,6 +1186,9 @@ route, so the route lands with its whole behavior (review DC-P-014).
             `Broken::Http`, on HTTP/2 that the attempt drives itself
       - [x] 10b. `resolver`: `ask`, the one entry for every transport, with `ask_plain` and the
             `over_*` crate-private
+      - [x] 10c. `resolver`: the clock after the judge over UDP, TCP and DoT too, as over DoH and
+            DoQ (`step::judged`, review DH10-003). Tests: a verdict at the deadline for each, on a
+            clock that the test gives
 - [ ] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
       shared with the record change, with the types that a zone file cannot hold as data. Tests: a
       line of each type of `HELD`, of MINFO and of an unknown type, each read by `zone::read_line`

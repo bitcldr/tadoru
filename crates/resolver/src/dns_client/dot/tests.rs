@@ -1129,3 +1129,28 @@ fn the_name_of_the_certificate_follows_the_target() {
         Ok(ServerName::IpAddress(_))
     ));
 }
+
+/// [`crate::dns_client::tcp::verdict`] takes a query over DoT: a reply whose judge ends at the
+/// deadline gives the octets that came, and one before it answers (review DH10-003).
+#[test]
+fn a_verdict_at_the_deadline_does_not_count() {
+    let heard = Heard::default();
+    let query = dot_query(NAME, "127.0.0.1:853".parse().unwrap());
+    let sent = query.first().unwrap();
+    let reply = answer(sent.octets(), [192, 0, 2, 1]);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    assert!(matches!(
+        crate::dns_client::tcp::verdict(&sent, &reply, reply.len() + 2, deadline, &heard, || {
+            deadline - Duration::from_millis(1)
+        }),
+        AttemptOutcome::Answered(_)
+    ));
+    assert_eq!(
+        crate::dns_client::tcp::verdict(&sent, &reply, reply.len() + 2, deadline, &heard, || {
+            deadline
+        }),
+        AttemptOutcome::Timeout(Timeout::Partial {
+            got: reply.len() + 2
+        })
+    );
+}

@@ -19,11 +19,12 @@ use super::reply::{Answer, Broken};
 /// Why an attempt ended with nothing that answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Timeout {
-    /// Nothing came back.
+    /// Nothing that counts came back in time: nothing came, or an answer whose verdict came at the
+    /// deadline.
     Silent,
     /// Datagrams came back, and none answered.
     AfterDropped {
-        /// How many came back.
+        /// How many that broke a rule came back.
         count: NonZeroU32,
         /// The rule that the last one broke.
         last: Broken,
@@ -31,9 +32,10 @@ pub enum Timeout {
     /// The query had no time left for the attempt, which made no step: the deadline had passed as it
     /// began, or less than 100 ms were left for the retry over TCP (decision 515).
     NoTimeLeft,
-    /// A part of a reply came on a stream, and the rest did not come in time (review DT-A-009).
+    /// A part of a reply came on a stream, and the rest did not come in time (review DT-A-009), or a
+    /// whole reply came whose verdict came at the deadline (review DH10-003).
     Partial {
-        /// The octets that came, the length field included.
+        /// The octets that came, the length field included where the transport has one.
         got: usize,
     },
 }

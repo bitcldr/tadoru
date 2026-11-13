@@ -774,3 +774,33 @@ fn the_close_detector_sees_an_open_stream_as_open() {
         assert!(saw_close(seen).await);
     });
 }
+
+/// The verdict of a whole reply on a stream counts only where the clock still reads before the
+/// deadline after the judge: a late one gives the octets that came, for a reply that answers and for
+/// one that breaks a rule (review DH10-003).
+#[test]
+fn a_verdict_at_the_deadline_does_not_count() {
+    let heard = Heard::default();
+    let query = tcp_query_to("127.0.0.1:53".parse().unwrap());
+    let sent = query.first().unwrap();
+    let good = answer(sent.octets(), [192, 0, 2, 1]);
+    let bad = other_id(&good);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let before = || deadline - Duration::from_millis(1);
+    assert!(matches!(
+        verdict(&sent, &good, good.len() + 2, deadline, &heard, before),
+        AttemptOutcome::Answered(_)
+    ));
+    assert!(matches!(
+        verdict(&sent, &bad, bad.len() + 2, deadline, &heard, before),
+        AttemptOutcome::Malformed(_)
+    ));
+    for reply in [&good, &bad] {
+        assert_eq!(
+            verdict(&sent, reply, reply.len() + 2, deadline, &heard, || deadline),
+            AttemptOutcome::Timeout(Timeout::Partial {
+                got: reply.len() + 2
+            })
+        );
+    }
+}
