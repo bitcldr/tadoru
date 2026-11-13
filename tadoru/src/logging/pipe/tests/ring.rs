@@ -585,7 +585,9 @@ fn an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_l
             let reader = pipe.logs();
             logged_lines(&dispatch, &sink, 5, || {
                 let ours = tracing::info_span!(target: "tadoru::listeners", "a door of the server", door = 4);
-                let drive = tracing::debug_span!(target: "quinn::connection", "drive", id = 7_777);
+                // A marker that no time stamp can hold: digits alone can, as `.077771Z`.
+                let drive =
+                    tracing::debug_span!(target: "quinn::connection", "drive", id = "conn-q7777");
                 let frames =
                     tracing::trace_span!(target: "h2::proto", "Connection", peer = "hunter2");
                 assert!(!ours.is_disabled(), "the span of the server is enabled");
@@ -624,7 +626,7 @@ fn an_event_of_the_server_in_a_span_of_a_library_reaches_the_ring_under_a_bare_l
             );
             for line in &held {
                 assert!(!line.contains("drive"), "{name} {format:?}: {line}");
-                assert!(!line.contains("7777"), "{name} {format:?}: {line}");
+                assert!(!line.contains("conn-q7777"), "{name} {format:?}: {line}");
                 assert!(!line.contains("hunter2"), "{name} {format:?}: {line}");
             }
             assert!(
