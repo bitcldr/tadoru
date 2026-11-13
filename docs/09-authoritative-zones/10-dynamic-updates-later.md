@@ -1,6 +1,6 @@
 # Dynamic Updates, Later Work
 
-Tracked in [#452](https://github.com/TadoruDNS/tadoru/issues/452).
+Tracked in [#452](https://github.com/bitcldr/tadoru/issues/452).
 
 ## What
 

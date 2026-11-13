@@ -1,6 +1,6 @@
 # Incremental Zone Transfer (IXFR)
 
-Tracked in [#501](https://github.com/TadoruDNS/tadoru/issues/501).
+Tracked in [#501](https://github.com/bitcldr/tadoru/issues/501).
 
 ## What
 

@@ -1,6 +1,6 @@
 # Query Log
 
-Tracked in [#361](https://github.com/Tadoru-DNS/tadoru/issues/361).
+Tracked in [#361](https://github.com/bitcldr/tadoru/issues/361).
 
 ## What
 

@@ -1,6 +1,6 @@
 # The Serial Witness
 
-Tracked in [#499](https://github.com/TadoruDNS/tadoru/issues/499).
+Tracked in [#499](https://github.com/bitcldr/tadoru/issues/499).
 
 ## What
 

@@ -1,6 +1,6 @@
 # Phase 11: Console Parity
 
-Milestone: [11 Console parity](https://github.com/TadoruDNS/tadoru/milestone/18). Its checklist is tracked in [#386](https://github.com/TadoruDNS/tadoru/issues/386).
+Milestone: [11 Console parity](https://github.com/bitcldr/tadoru/milestone/18). Its checklist is tracked in [#386](https://github.com/bitcldr/tadoru/issues/386).
 
 ## Goal
 

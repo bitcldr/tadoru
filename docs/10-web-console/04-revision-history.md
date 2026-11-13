@@ -1,6 +1,6 @@
 # Revision History
 
-Tracked in [#359](https://github.com/Tadoru-DNS/tadoru/issues/359).
+Tracked in [#359](https://github.com/bitcldr/tadoru/issues/359).
 
 ## What
 

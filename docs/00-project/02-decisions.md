@@ -1877,6 +1877,8 @@ Decided 2026-10-03, before the first release and with no install outside the mai
   repository of the project is `TadoruDNS/tadoru`, and `bitcldr/tadoru` redirects to it. The
   sentence on the redirect of the old URL of Ariadne is outside ADR-347, which did not check it
   again.
+- **Superseded in part by ADR-357:** the repository carries `bitcldr/tadoru` again, which is the
+  name of ADR-063. ADR-357 holds `TadoruDNS/tadoru` as an old name of the project.
 
 ## ADR-064: quinn pads every datagram of a DoQ connection (extends ADR-001)
 
@@ -11017,6 +11019,9 @@ fixes the number.
 - **What it changes of older rules:** the line of ADR-063 that names the GitHub repository
   `bitcldr/tadoru`. The public repository of the project is `TadoruDNS/tadoru`. The rest of ADR-063
   stands.
+- **Superseded in part by ADR-357:** the name of the public repository and the rejection of
+  `bitcldr/tadoru` as the feed. The repository carries `bitcldr/tadoru` again, and the feed and the
+  files of the tree name it. The rest of ADR-347 stands.
 - **Rejected:**
   - The check on by default: GitHub then learns the address of each node whose operator never
     asked for it.
@@ -11438,3 +11443,46 @@ LS4-001, short check LS4-F-001). The landing fixes the number.
   - Every crate in the lock that makes spans outside its tests, h2, quinn, quinn-proto, hyper,
     tower-http and tokio, is in a family of the cap, or makes spans only behind a configuration
     that this build does not set.
+
+## ADR-357: The public repository is `bitcldr/tadoru` (supersedes the repository name of ADR-347)
+
+Decided 2026-11-13 by the maintainer, with `11-console-parity/09-update-check.md`.
+
+- **Context:**
+  - ADR-347 named the public repository `TadoruDNS/tadoru`, because the API of GitHub gave that
+    name for all three owners that the tree held, and because the remote of the checkout said so.
+  - The repository carries the name `bitcldr/tadoru` again. The remote of the checkout of the
+    maintainer says `https://github.com/bitcldr/tadoru.git`, and the maintainer named that address
+    as the home of the project.
+  - ADR-347 rejected `bitcldr/tadoru` as the feed of the update check, because that name only
+    redirected then, and the check follows no redirect.
+  - The console is a part of this repository since ADR-351, so the two links of phase 10 to a
+    repository of the console alone name a repository that no longer holds it.
+- **Decision:**
+  1. The public repository of the project is `bitcldr/tadoru`. The feed of the update check is that
+     owner and that name.
+  2. `repository` of the workspace names `https://github.com/bitcldr/tadoru`, and every crate
+     inherits it, so `CARGO_PKG_REPOSITORY` gives it. `console/package.json` names the same
+     address, with `directory` set to `console`.
+  3. The CI badge of `README.md`, the clone commands of `manual/install.md` and
+     `manual/building.md`, the `Documentation=` lines of the units of `packaging/`, and the links of
+     the issues and the milestones of the feature files name `bitcldr/tadoru`.
+  4. The links of phase 10 to the console point at `console/` of this repository.
+  5. The project keeps every old owner name, `Tadoru-DNS` and `TadoruDNS`, as ADR-347 asks for an
+     old name. A party that takes a freed name can serve a false release to a binary of before a
+     move.
+- **What it changes of older rules:** the name of the public repository in ADR-347, and its
+  rejection of `bitcldr/tadoru` as the feed. The rest of ADR-347 stands: the feed is a constant of
+  the binary, the check follows no redirect and sends no token, and no setting names the feed.
+- **Rejected:**
+  - `TadoruDNS/tadoru` as the feed with `bitcldr` as the remote alone: the check then asks a name
+    that redirects, and a redirect that the check does not follow fails it with `unavailable`.
+  - A feed that follows a redirect: a moved or private repository then reaches the check by another
+    way, which ADR-347 rejected and this decision does not reopen.
+- **Consequences:**
+  - The tests of task 5 of `09-update-check.md` compare the feed with `CARGO_PKG_REPOSITORY`, so
+    they hold the two to `bitcldr/tadoru`.
+  - A binary of before this decision asks `TadoruDNS/tadoru`. While the project holds that name,
+    the request redirects and the check fails with `unavailable`, which costs a failed check and
+    nothing more.
+  - The website keeps its own repository, which this decision does not name.

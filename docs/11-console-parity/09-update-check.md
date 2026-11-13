@@ -62,11 +62,11 @@ Two settings of `node.toml`, because each node runs its own binary:
 The feed is a constant of the binary: the owner and the name of the public repository of the
 project, and the host `api.github.com`. No setting changes it.
 
-**The identity of the repository.** The public repository is `TadoruDNS/tadoru`, the remote of the
-checkout (decision 351). The tree also names `bitcldr/tadoru` and `Tadoru-DNS/tadoru`. The API of
-GitHub gives `TadoruDNS/tadoru`, the repository with the id 1350953204, as the full name of all
-three. The two old names redirect to it (decision 355). ADR-347 names `TadoruDNS/tadoru`, and
-`Cargo.toml` names it as the home of the project. The repository is private today, so the
+**The identity of the repository.** The public repository is `bitcldr/tadoru`, the remote of the
+checkout and the home that the maintainer names (ADR-357, which supersedes the name of ADR-347).
+The tree named `TadoruDNS/tadoru` and `Tadoru-DNS/tadoru` before that decision, and the project
+holds both old names so that nobody else can take one. `Cargo.toml` names `bitcldr/tadoru` as the
+home of the project, and every crate inherits the field. The repository is private today, so the
 anonymous feed answers 404, and the check fails with `unavailable` until it is public. A 404 does
 not tell a private repository from a missing one.
 
@@ -356,8 +356,9 @@ ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub abou
 newer release, off by default, and never installs one". Its points:
 
 1. Off by default, a setting of each node.
-2. One fixed feed, the releases of the public repository of the project, `TadoruDNS/tadoru`, which
-   the maintainer named (decision 351). Through the route of `updates`, with bounded pages and
+2. One fixed feed, the releases of the public repository of the project, `bitcldr/tadoru`, which
+   the maintainer named (ADR-357, which supersedes the name of decision 351). Through the route of
+   `updates`, with bounded pages and
    bodies, no redirect and no token.
 3. What the request tells GitHub, a proxy, the resolver of this machine and the network path: the
    name in the TLS handshake, and the request to the proxy in the clear. Nothing else goes.
@@ -379,6 +380,8 @@ newer release, off by default, and never installs one". Its points:
    before ADR-347.
 2. 351 (the maintainer, 2026-11-07): the check reads the public repository `TadoruDNS/tadoru`, the
    name of the remote of the checkout. `Cargo.toml` and the docs change to match it in task 2.
+   Superseded by ADR-357 (the maintainer, 2026-11-13): the repository carries `bitcldr/tadoru`
+   again, and the feed and the files name that.
 3. 355 to 357 (Zeus, on autopilot, for the review of the maintainer, review A347-A-001, A347-A-002
    and A347-A-007): GitHub gives `TadoruDNS/tadoru` for the three names of the tree. The project
    keeps every old owner name held, and a request by the id of the repository is rejected. The
@@ -396,7 +399,8 @@ brackets.
 - [x] 1. Docs: this feature file, with the row of phase 11 in `docs/README.md`. [docs]
 - [x] 2. Docs: the identity of the public repository, from the maintainer, and ADR-347 in
       `docs/00-project/02-decisions.md` with that identity. [about 100] The maintainer named
-      `TadoruDNS/tadoru` (decision 351, review UC-P-010). `Cargo.toml`, the CI badge of
+      `TadoruDNS/tadoru` (decision 351, review UC-P-010), and `bitcldr/tadoru` on 2026-11-13
+      (ADR-357), which is the name the files carry now. `Cargo.toml`, the CI badge of
       `README.md`, the clone commands of `manual/building.md` and `manual/install.md`, and the
       `Documentation=` lines of `packaging/tadoru.service` and
       `packaging/tadoru-clock-chrony.service` name it too.
@@ -482,10 +486,9 @@ brackets.
       - a revision that adds a proxy between page 1 and page 2: page 2 goes through it
       - each state of the table, with a viewer, an operator and an admin, and a 401 with no
         credential [about 400]
-- [ ] 8. Docs: the issue and milestone links of the feature files, under `bitcldr/tadoru` and
-      `Tadoru-DNS/tadoru`, and the template of `docs/00-project/04-doc-style.md` name
-      `TadoruDNS/tadoru`. The old links work by redirect until then (review A347-A-004). The
-      "Tracking on GitHub" part of `AGENTS.md` is for Zeus and the maintainer. [about 100]
+- [ ] 8. Docs: the template of `docs/00-project/04-doc-style.md` names `bitcldr/tadoru` (ADR-357).
+      The issue and milestone links of the feature files already name it. The "Tracking on GitHub"
+      part of `AGENTS.md` is for Zeus and the maintainer. [about 50]
 - [x] 9. `tadoru-core`: `http_date` reads the two obsolete forms of RFC 9110 section 5.6.7 too.
       The RFC 850 form needs the rule for a two-digit year more than 50 years ahead. The asctime
       form pads its day with a space. Both need refusal tests as the IMF-fixdate form has, and
@@ -499,7 +502,8 @@ Notes for Zeus:
   network input moved), 5, 6 and 7 (a request to a third party from a setting, its route, its
   cancellation, and what each role reads). Of medium risk: 1 and 3. Of low risk: 8, a change of
   links.
-- The maintainer named the public repository for task 2: `TadoruDNS/tadoru` (decision 351). The
+- The maintainer named the public repository for task 2: `bitcldr/tadoru` (ADR-357, which
+  supersedes the name of decision 351). The
   check is off by default, so a private repository costs a failed check, `unavailable`, and nothing
   more. An old owner name that somebody else takes costs more, so the project holds each one.
 - Tasks 3 to 6 land dormant. Task 7 turns them on with the settings, and alone calls `apply`.

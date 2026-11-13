@@ -1,6 +1,6 @@
 # Hourly Stats
 
-Tracked in [#362](https://github.com/Tadoru-DNS/tadoru/issues/362).
+Tracked in [#362](https://github.com/bitcldr/tadoru/issues/362).
 
 ## What
 

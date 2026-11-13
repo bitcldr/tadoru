@@ -11,7 +11,7 @@
 
 [Unit]
 Description=Tell Tadoru that chrony set the clock
-Documentation=https://github.com/TadoruDNS/tadoru
+Documentation=https://github.com/bitcldr/tadoru
 After=chronyd.service chrony.service
 Wants=chronyd.service chrony.service
 # No Before=tadoru.service, and nothing in tadoru.service waits for this unit. The server can be

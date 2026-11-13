@@ -1,6 +1,6 @@
 # Full Zone Transfer (AXFR)
 
-Tracked in [#500](https://github.com/TadoruDNS/tadoru/issues/500).
+Tracked in [#500](https://github.com/bitcldr/tadoru/issues/500).
 
 ## What
 

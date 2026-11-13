@@ -1,6 +1,6 @@
 # Blocking and Clients
 
-Tracked in [#360](https://github.com/Tadoru-DNS/tadoru/issues/360).
+Tracked in [#360](https://github.com/bitcldr/tadoru/issues/360).
 
 ## What
 

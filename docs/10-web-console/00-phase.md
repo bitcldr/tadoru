@@ -1,14 +1,14 @@
 # Phase 10: Web Console
 
-Milestone: [10 Web console](https://github.com/Tadoru-DNS/tadoru/milestone/17). Its checklist is tracked in [#352](https://github.com/Tadoru-DNS/tadoru/issues/352).
+Milestone: [10 Web console](https://github.com/bitcldr/tadoru/milestone/17). Its checklist is tracked in [#352](https://github.com/bitcldr/tadoru/issues/352).
 
 ## Goal
 
 Tadoru serves its web console from its own binary, on a listener with TLS. The API gives the
-console every answer that its pages wait for. The console is the repository
-[`tadoru-console`](https://github.com/Tadoru-DNS/tadoru-console). This phase is the server side of it.
+console every answer that its pages wait for. The console lives in [`console/`](../../console) of
+this repository, which ADR-351 moved here. This phase is the server side of it.
 ADR-086 puts it here. "Console ADR-NNN" names an entry of the
-[decision log of the console](https://github.com/Tadoru-DNS/tadoru-console/blob/main/docs/00-project/02-decisions.md).
+[decision log of the console](../../console/docs/00-project/02-decisions.md).
 
 ## Exit criteria
 
