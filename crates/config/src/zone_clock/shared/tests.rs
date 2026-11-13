@@ -558,3 +558,112 @@ fn the_hook_of_a_state_root_fails_a_write_on_another_thread() {
     );
     assert_eq!(super::super::clock_failures_left_for_tests(&mine_path), 0);
 }
+
+/// The count of the changes goes up after each tick, each resume, refused or not, and the stop,
+/// and not for a read of the limit (task 21, Q1 of its plan pass). It goes up after a tick whose
+/// sampler panicked too, so a reader that waits on it finds the clock broken (review SC21-P-011).
+#[test]
+fn the_count_of_the_changes_follows_each_call_that_can_change_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = held(dir.path(), &host);
+    let mut changes = clock.changes();
+    let seen = |changes: &mut tokio::sync::watch::Receiver<u64>| {
+        let changed = changes.has_changed().unwrap();
+        changes.borrow_and_update();
+        changed
+    };
+    assert!(!seen(&mut changes));
+    clock.with_limit(|limit| limit.is_err()).unwrap();
+    assert!(!seen(&mut changes), "a read of the limit");
+    clock.tick().unwrap();
+    assert!(seen(&mut changes), "a tick");
+    // A resume that the gate refuses, below the floor of the build.
+    let now = host.reading();
+    host.set(Reading::new(at(FLOOR - 1), now.boot()));
+    assert!(matches!(clock.resume(), Err(ResumeRefused::Wrong)));
+    assert!(seen(&mut changes), "a refused resume");
+    host.set(now);
+    clock.resume().unwrap();
+    assert!(seen(&mut changes), "a resume");
+    clock.stop().unwrap().unwrap();
+    assert!(seen(&mut changes), "the stop");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (started, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    let sampler = host.clone();
+    let panics = std::sync::atomic::AtomicBool::new(true);
+    let broken = Arc::new(SharedClock::new(
+        started,
+        move || {
+            assert!(
+                !panics.swap(false, std::sync::atomic::Ordering::SeqCst),
+                "a panic in the sampler of a test"
+            );
+            Sample::Coherent(sampler.reading())
+        },
+        judge,
+    ));
+    let mut changes = broken.changes();
+    let ticking = {
+        let broken = Arc::clone(&broken);
+        std::thread::spawn(move || broken.tick().map(|_| ()))
+    };
+    assert!(ticking.join().is_err(), "the tick panicked under the lock");
+    assert!(seen(&mut changes), "a tick that panicked");
+    assert!(matches!(
+        broken.with_limit(|_| ()),
+        Err(ClockGone::Poisoned)
+    ));
+}
+
+/// The count moves once the call lets the lock go: the sampler of a tick and of a resume, which
+/// runs under the lock, finds it unmoved (review SC21-A-003).
+#[test]
+fn the_count_moves_after_the_lock_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let (started, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    let watching: Arc<Mutex<Option<tokio::sync::watch::Receiver<u64>>>> = Arc::default();
+    let (sampler, watched) = (host.clone(), Arc::clone(&watching));
+    let clock = SharedClock::new(
+        started,
+        move || {
+            if let Some(changes) = watched.lock().unwrap().as_ref() {
+                assert!(
+                    !changes.has_changed().unwrap(),
+                    "the count moved under the lock"
+                );
+            }
+            Sample::Coherent(sampler.reading())
+        },
+        judge,
+    );
+    *watching.lock().unwrap() = Some(clock.changes());
+    clock.tick().unwrap();
+    assert!(
+        watching
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_changed()
+            .unwrap()
+    );
+    watching
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .borrow_and_update();
+    let _ = clock.resume();
+    assert!(
+        watching
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_changed()
+            .unwrap()
+    );
+}
