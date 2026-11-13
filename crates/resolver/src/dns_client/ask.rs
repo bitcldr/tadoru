@@ -16,7 +16,7 @@ use super::{ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Transport
 /// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the deadline
 /// of the query less the second that it keeps for the conversion (review DT-A-008).
 ///
-/// - A plain server goes to [`ask_plain`]: one attempt over UDP, with its retry over TCP after TC,
+/// - A plain server goes to `ask_plain`: one attempt over UDP, with its retry over TCP after TC,
 ///   or one attempt over TCP.
 /// - A server over DoT, DoH or DoQ gets one attempt, which ends at the smaller of its
 ///   `attempt_time` and `deadline`.

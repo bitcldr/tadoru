@@ -35,7 +35,9 @@ use crate::client::{MAX_DATAGRAM, bind_ephemeral};
 ///    still wait in the queue, so the attempt also reads the source of each datagram, and ignores
 ///    one from another address or port without counting it (RFC 5452 section 9.1).
 /// 8. The send, and then each read into 4097 octets, which [`super::Sent::judge`] judges. A datagram
-///    from the server that breaks a rule is dropped and counted, and the attempt reads on.
+///    from the server that breaks a rule is dropped and counted, and the attempt reads on. A verdict
+///    counts only where the clock is still before the deadline after it: a late datagram ends the
+///    attempt as its timeout, and a broken one is counted first (review DH10-003).
 ///
 /// An error of the connect or the send ends the attempt: the refusals of the network are
 /// `unreachable`, a timeout of the socket is the timeout of the attempt, and every other kind is
@@ -142,9 +144,35 @@ async fn exchange(
             continue;
         }
         let datagram = buffer.get(..length).unwrap_or(&buffer);
-        match sent.judge(datagram) {
-            Ok(answer) => return AttemptOutcome::Answered(answer),
-            Err(broken) => heard.record(broken),
+        if let Some(ended) = on_datagram(&sent, datagram, deadline, heard, Instant::now) {
+            return ended;
+        }
+    }
+}
+
+/// The verdict of one datagram from the target: the answer, or `None` where it broke a rule, which
+/// `heard` counts, and the attempt waits on. The verdict counts only where `clock` still reads
+/// before the deadline after the judge. A late one ends the attempt as its timeout, the rule of a
+/// late datagram counted (decision 515, review DH10-003).
+pub(super) fn on_datagram(
+    sent: &Sent,
+    datagram: &[u8],
+    deadline: Instant,
+    heard: &mut Heard,
+    clock: impl FnOnce() -> Instant,
+) -> Option<AttemptOutcome> {
+    let verdict = sent.judge(datagram);
+    let late = clock() >= deadline;
+    match (verdict, late) {
+        (Ok(answer), false) => Some(AttemptOutcome::Answered(answer)),
+        (Err(broken), false) => {
+            heard.record(broken);
+            None
+        }
+        (Ok(_), true) => Some(heard.timeout()),
+        (Err(broken), true) => {
+            heard.record(broken);
+            Some(heard.timeout())
         }
     }
 }

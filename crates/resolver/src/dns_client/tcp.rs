@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
 use super::reply::Broken;
-use super::step::{Heard, Within, connect_failed, socket_failed, tls_refusal, within};
+use super::step::{Heard, Within, connect_failed, judged, socket_failed, tls_refusal, within};
 use super::{Attempt, AttemptOutcome, Gate, Local, Sent, Timeout, Transports, Unsent};
 use crate::client::connect;
 
@@ -36,7 +36,9 @@ const LENGTH_FIELD: usize = 2;
 /// 7. The reads of the length field and of the message that it names, counted, so a stream that
 ///    ends early is `malformed` with the octets that came ([`Broken::Closed`]).
 /// 8. [`super::Sent::judge`]: on a stream the reply is the reply, so one that breaks a rule is
-///    `malformed`. TC is shown as the server sent it, and leads to no other attempt.
+///    `malformed`. TC is shown as the server sent it, and leads to no other attempt. The verdict
+///    counts only where the clock is still before the deadline after it, and a late one is
+///    [`Timeout::Partial`] with the octets that came (review DH10-003).
 ///
 /// A step that the deadline cuts is the timeout of the attempt, and where a part of the reply came,
 /// [`Timeout::Partial`] with its octets (decision 515, review DT-A-009). A reset after a part of the
@@ -117,7 +119,8 @@ pub(super) fn frame(sent: &Sent) -> Result<Vec<u8>, AttemptOutcome> {
 
 /// The exchange of one query on a stream that is open, TCP or TLS, by `deadline`: `framed` through
 /// one write and a flush, then the counted reads of the length field and of the message, then
-/// [`Sent::judge`].
+/// [`Sent::judge`], whose verdict counts only where the clock is still before the deadline after it
+/// ([`verdict`]).
 ///
 /// The flush matters over TLS, where a write can take the query and keep its records in the TLS
 /// state until a flush sends them (review DD-P-001). Over TCP it costs nothing. An error of the
@@ -147,10 +150,25 @@ pub(super) async fn exchange_on<S: AsyncRead + AsyncWrite + Unpin>(
     if let Some(ended) = fill(stream, &mut message, &mut got, deadline, heard).await {
         return ended;
     }
-    match sent.judge(&message) {
+    verdict(sent, &message, got, deadline, heard, Instant::now)
+}
+
+/// The verdict of a whole reply on a stream, of `got` octets with its length field, over TCP and
+/// DoT: the judge of 5b, read with `clock` after it, so a verdict at the deadline or after it is
+/// late, and the attempt gives the octets that came (decision 515, review DH10-003).
+pub(super) fn verdict(
+    sent: &Sent,
+    message: &[u8],
+    got: usize,
+    deadline: Instant,
+    heard: &Heard,
+    clock: impl FnOnce() -> Instant,
+) -> AttemptOutcome {
+    let verdict = match sent.judge(message) {
         Ok(answer) => AttemptOutcome::Answered(answer),
         Err(broken) => AttemptOutcome::Malformed(broken),
-    }
+    };
+    judged(verdict, got, deadline, clock(), heard)
 }
 
 /// Read `buffer` full from `stream` by `deadline`, adding each octet read to `got`. `None` where it
