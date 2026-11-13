@@ -1,9 +1,11 @@
 //! The schedule of the expiry sweep, pure, and its task on paused time with a fake host clock and a
 //! real manager (task 21 of `11-console-parity/01-zone-editing.md`).
 
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::Limit;
+use config::zone_clock::{Limit, Reading, Reliance, Sample, SharedClock, ZoneClock};
 use config::{ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
 use tokio::time::Instant;
 
@@ -11,7 +13,9 @@ use super::schedule::{
     ClockRead, FARTHEST, GIVE_WAY, POLL, Parked, REFUSED, Read, Schedule, Trigger, WARN_EVERY,
     ZoneRead,
 };
+use super::task::{Counts, Sweeper};
 
+mod tasks;
 
 /// 2027-03-01T00:00:00Z.
 const T: u64 = 1_803_859_200;
@@ -407,4 +411,73 @@ fn a_read_without_states_keeps_the_states_before() {
     );
     schedule.refresh(&with(None, true), Trigger::Publish, base);
     assert_eq!(schedule.next_wake(), Some(base));
+}
+
+/// A host that a test moves, on both clocks.
+#[derive(Clone)]
+struct Host(Arc<Mutex<Reading>>);
+
+impl Host {
+    fn at(wall: u64) -> Self {
+        Self(Arc::new(Mutex::new(Reading::new(
+            at(wall),
+            Duration::from_secs(1_000),
+        ))))
+    }
+
+    fn reading(&self) -> Reading {
+        *self.0.lock().unwrap()
+    }
+
+    /// Time passes on the host, and in the runtime.
+    async fn pass(&self, by: Duration) {
+        {
+            let mut reading = self.0.lock().unwrap();
+            *reading = Reading::new(reading.wall() + by, reading.boot() + by);
+        }
+        tokio::time::advance(by).await;
+    }
+
+    /// The wall clock steps by `by`, and the boot clock does not.
+    fn step(&self, by: Duration) {
+        let mut reading = self.0.lock().unwrap();
+        *reading = Reading::new(reading.wall() + by, reading.boot());
+    }
+}
+
+/// A shared zone clock on `host`, started in `dir` with `reliance`, under the gate
+/// `Synchronized`.
+fn clock_on(dir: &std::path::Path, host: &Host, reliance: Reliance) -> Arc<SharedClock> {
+    let (clock, _) = ZoneClock::start(dir, host.reading(), reliance);
+    let sampler = host.clone();
+    Arc::new(SharedClock::new(
+        clock,
+        move || Sample::Coherent(sampler.reading()),
+        |_| tadoru_core::Clock::Synchronized,
+    ))
+}
+
+/// The sweeper of the tests, with `busy` for the queue of updates.
+fn sweeper(
+    manager: &Arc<config::ConfigManager>,
+    live: &Arc<config::Live>,
+    clock: &Arc<SharedClock>,
+    busy: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> (Sweeper, Arc<Counts>) {
+    let sweeper = Sweeper::new(
+        Arc::clone(manager),
+        Arc::clone(live),
+        Arc::clone(clock),
+        busy,
+    );
+    let counts = Arc::clone(&sweeper.counts);
+    (sweeper, counts)
+}
+
+fn sweeps(counts: &Counts) -> usize {
+    counts.sweeps.load(Ordering::SeqCst)
+}
+
+fn reads(counts: &Counts) -> usize {
+    counts.reads.load(Ordering::SeqCst)
 }

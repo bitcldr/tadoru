@@ -9,7 +9,10 @@
 //! in memory alone: a start reads the zones and the clock again.
 
 mod schedule;
+mod task;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+pub(crate) use task::{Sweeper, start};

@@ -730,9 +730,16 @@ the host is no step, because the boot-time clock counts it.
 
 At a deadline, the task submits one sweep for each zone that is due, one zone at a time, in the
 order of the time. A sweep gives way to waiting updates for up to ten minutes, by the rule of
-ADR-081. So where the zone takes changes, the clock is not held and no update waits, a record
-leaves within a second of its time. Under a load of updates it leaves up to ten minutes after it
-(review ZE-A-012).
+ADR-081. So where the zone takes changes, the clock is not held and no update waits, the task
+looks at a record within a second of its time. Under a load of updates it looks up to ten minutes
+after it (review ZE-A-012). Then the sweep waits for the writer that holds the lock of the
+applier, such as a checkpoint, so these bound the scheduling and not the end of the removal
+(review SC21-P-007). The zones go one at a time, so a zone that falls due while the sweep of
+another waits looks right after that sweep (review SC21-002). A backlog that the bound cuts into
+several sweeps gives way to the updates once, for 10 minutes, and then drains (review SC21-A-005).
+A refusal waits an hour, unless the serial or the expiry times of the zone change first (review
+SC21-A-006). The task sleeps on the monotonic clock, so after a suspend of the host it
+looks again at the next tick, within a minute.
 
 A sweep can fail, such as at a write of the journal. The zone is then due again after 1 minute,
 and after twice the wait each time, up to 1 hour. A zone that a rule refused is due again after 1 hour.
@@ -1637,7 +1644,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
             the tail that a crash keeps (reviews SW-003, SW-A-006). A listed zone has no test of
             its own: the state needs a revision whose record lists the zone, and the check is one
             arm of the same match as at its files.
-- [ ] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
+- [x] 21. `tadoru`: the scheduler of the sweep: the four wakes, the deadline of a zone with its
       retry and its outage, the limit of a sweep, the order of the zones and the waits after a
       failure (review ZE-A-006, ZE-A-011). The clock itself, its start, its tick and its stop, runs
       from task 18. The scheduler reads its limit, and takes a note of each tick of the clock for
@@ -1648,6 +1655,30 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         goes after the thaw
       - a record inside the outage, and one before it, at the same start
       - a step during a long sleep, seen at the next tick
+
+      What it built (the plan pass of task 21, SC21-P-001 to SC21-P-011, decision 535): the task
+      of `tadoru/src/expiry_sweep/`, which `run()` starts after `begin()` and stops before the zone
+      clock, once the sweep in flight returns. `SharedClock::changes` is the note of the clock: it
+      moves after each tick, each resume and the stop, a panic included. At each wake the task
+      reads the clock, then the zones, on the blocking pool, and its pure schedule gives each zone
+      one timer: its records with no outage, or at once for those before the limit of an outage,
+      after its retry; none while the zone is parked or the clock blocks. A publish waits a second
+      at most, so a storm costs one read a second. The due zones go one at a time by the time of
+      their records, with the stop read before each, and a round that swept reads again at once.
+      A zone gives way to waiting updates for 10 minutes at most. The waits after failures are 1,
+      2, 4, 8, 16, 32 and 60 minutes, and an hour after a refusal; a warning of a zone and a reason
+      goes once an hour at the most. The fix round (reviews SC21-001 to SC21-004, SC21-A-001 to
+      SC21-A-009): a publish or a clock event during a round is taken as such; the states of the
+      zones are read at a start, a publish, a clock event and after a round, not at a poll; a
+      backlog gives way once; a change of the serial, the next due time or the expiry times of the
+      zone ends the wait of a refusal, and a change of a comment alone does not (SC21-G-001). The
+      short checks (SC21-F-001 to SC21-F-005, SC21-G-001 to SC21-G-003): the task takes each count
+      of the clock and of the publishes and marks it seen in one step, and compares it with the
+      count before. `manual/zones.md` says when a record leaves. Tests: the five of the task line, a busy queue, a resume, a
+      publish during a round, the stop during a sweep and between three zones, a zone due during a
+      slow sweep, a storm of publishes, the fix of a refusal by a hand edit and by the record
+      command, comments that keep the wait of a refusal, a publish right after the counts, the stop before the first read, and a broken
+      clock, each stop under a deadline; the schedule pure, at its bounds.
 - [ ] 22. `api` and `tadoru`: what blocks a sweep. `expiry` of `GET /api/zones/{id}` with each
       reason, `dns_records_expired_total` and `dns_record_expiry_blocked`, the warnings and
       `tadoru health`. `manual/zones.md`, `manual/api.md`, `manual/observability.md` and
