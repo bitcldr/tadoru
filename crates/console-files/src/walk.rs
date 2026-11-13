@@ -1088,14 +1088,17 @@ mod tests {
     }
 
     /// The build script prints the lines of a feature it lacks, so a plain build depends on no
-    /// console path and no variable (ADR-351). Cargo keeps what the script printed in `output`,
-    /// beside `OUT_DIR`. That is a layout of cargo: if cargo moves the file, this test fails and
-    /// says where it looked.
+    /// console path and no variable (ADR-351). Cargo keeps what the script printed beside
+    /// `OUT_DIR`: in `run/stdout` on 1.100, and in `output` on 1.98. That is a layout of cargo: if
+    /// cargo moves the file again, this test fails and says where it looked.
     #[cfg(not(feature = "embed"))]
     #[test]
     fn a_build_without_embed_names_no_console() {
         let out = Path::new(env!("OUT_DIR"));
-        let output = out.parent().expect("a parent of OUT_DIR").join("output");
+        let output = out
+            .parent()
+            .expect("a parent of OUT_DIR")
+            .join("run/stdout");
         let printed = fs::read_to_string(&output).unwrap_or_else(|error| {
             panic!(
                 "{}: {error}. The test reads what the build script printed there",

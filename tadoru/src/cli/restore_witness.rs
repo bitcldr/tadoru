@@ -421,11 +421,14 @@ thread_local! {
 
 /// Whether a test took the manager away from the next check of the frozen journals, which
 /// then reads no record of a cut or a remake. Outside tests it never does.
+#[cfg(all(test, debug_assertions))]
 fn no_manager() -> bool {
-    #[cfg(all(test, debug_assertions))]
-    if NO_MANAGER.with(|no| no.replace(false)) {
-        return true;
-    }
+    NO_MANAGER.with(|no| no.replace(false))
+}
+
+/// The twin of [`no_manager`] in a build without the hook.
+#[cfg(not(all(test, debug_assertions)))]
+fn no_manager() -> bool {
     false
 }
 

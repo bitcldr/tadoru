@@ -14,9 +14,9 @@ it dies with the terminal.
 
 ## What you need
 
-Tadoru needs a recent stable Rust. The workspace uses edition 2024, which needs 1.85 or
-newer. Nothing else: the binary is static apart from the system C library, and SQLite is
-built in.
+Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of the repository.
+`rustup` installs that version and `cargo` uses it, so you do not pick one. Nothing else: the
+binary is static apart from the system C library, and SQLite is built in.
 
 ```bash
 git clone https://github.com/TadoruDNS/tadoru.git
