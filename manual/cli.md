@@ -1402,6 +1402,19 @@ freeze. The exit code stays zero, because the rest of the server answers.
 [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
 says what each state means.
 
+The line also says what holds a record past its expiry time in a zone with `record_expiry`: the
+zone clock, the clock gate, and the count of the zones whose last removal a check refused or that
+failed. A failed write of `aging.clock` comes with what to change before the resume:
+
+```
+ok, revision 12, zone clock held until the resume, aging.clock not written (directory-sync): put the state root on a file system that syncs a directory, then run `tadoru zone clock resume`, 1 zone with a refused expiry sweep
+```
+
+The `expiry` object of `--json` holds the whole report, with `way_out` in the words of the server.
+The exit code stays zero, because DNS answers all the same.
+[A record past its expiry time is still there](troubleshooting.md#a-record-past-its-expiry-time-is-still-there)
+says what to do for each reason.
+
 So this answers "is it running", and the endpoint answers "is it doing its job". Read
 `blocking.ok` from `--json`, or the health route over the API, for the second question. A
 supervisor that restarts a server over an empty blocklist restarts it for ever. The list comes

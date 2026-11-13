@@ -706,10 +706,22 @@ sum over the lists can count rules that no longer serve. The health line says wh
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
 | `dns_zone_clock_held`             | gauge   |          | 1 while the zone clock is held, and 0 otherwise. No record expires while it holds |
+| `dns_records_expired_total`       | counter | `zone`   | Records that expiry sweeps removed from each zone, since the start of the server. `zone` is the zone id |
+| `dns_record_expiry_blocked`       | gauge   | `zone`, `reason` | 1 for the reason that holds a record of the zone past its expiry time, and 0 for a reason that held it before: `gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed` |
 
 `dns_zone_clock_held` is set at the start of the server, at each tick of the zone clock once a
 minute, and at each resume. So a metrics endpoint that a later revision turns on reads it within a
 minute. An open outage of a stopped server alone reads 0.
+
+`dns_record_expiry_blocked` is set each time the server looks at the zones with `record_expiry`:
+after each change of the zones, each event of the zone clock, each sweep, and at the time of the
+next record. So a metrics endpoint that a later revision turns on reads it at the next look. A zone
+has a series at 1 only while a record of it is past its expiry time and still in the zone, and
+`reason` says the first reason that holds it, as `GET /api/zones/{id}` does. The reason `state`
+stands for every state of the zone that the sweep passes over, so the series of a zone stay seven at
+most. A clean stop of the server sets each series to 0. A zone that a revision deletes reads 0
+until the server stops, because the exporter removes no series by name. The counter
+`dns_records_expired_total` counts from the start of the server, and starts again at a restart.
 
 `dns_journal_transactions` is sampled every ten seconds. Its label is the zone id, such as
 `home-arpa`, and not the name of the zone. A count that grows says that a zone takes updates and no

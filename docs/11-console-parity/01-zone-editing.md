@@ -760,6 +760,34 @@ group can be past its time and still in the zone. Then `blocked` names the first
 The field `expiry` is absent where the zone has no `record_expiry`. The list `GET /api/zones` leaves
 it out. `GET /api/zones/{id}` also gives `record_expiry`, and the `ns_ttl` of the zone (below).
 
+As built (task 22, the plan pass ES22-P-001 to ES22-P-012, decision 545): the scheduler publishes
+`tadoru_core::ExpiryReport` with one pointer swap after each read and after each outcome of a
+sweep. Its reason of a zone comes from the facts of its timer: the typed block of the clock, the
+parked state, the outcome that the writer gave (a state passed over or a block of the clock that
+the read did not see), and the refusal or the failure while its retry waits. Each entry carries
+the version of the records that the scheduler read, from the view of the very snapshot whose zones
+it read, or none where the two differ; then it looks again a second later. The route gives its
+reason only where the zone it serves has the same version, so a fix never shows the reason of the
+zone before (reviews ES22-001, ES22-A-003). A writer outcome keeps that version only where the
+live set is still the snapshot of the read after the writer, so the writer judged those records;
+else the zone has no version until the next read (ES22-F-001). `checked_at` and `retry_at` are wall time from the
+sample, while the limit judges the records (ES22-004), and `retry_at` comes with `rule`,
+`cross-file` or `failed` alone. The task publishes its end, `Stopped` or `Failed`, from a guard
+made before the spawn: an abort before its first poll, a panic and a broken clock included. After a
+failure, each zone past its time reads `clock`, and the route says so too where no report is there.
+The full health report, after a credential, names the zone clock and the gate once, and lists the
+zones that a check refused or that failed. The zone clock shows where it holds a zone, where it or
+the task broke, or where a write of `aging.clock` failed; an outage only where a zone waits for it
+(ES22-A-001). An ended task shows where a live zone holds a timed record, read from the live
+zones, so a task that died before its first report shows too (ES22-F-002). A terminal state comes
+first, with the restart in its way out, and a failed write
+adds the fix of its step beside it. An incoherent sample and a gate that a sweep met reach the
+report of the node too (ES22-002). A state and the outage give no warning; the warnings of a zone
+and a reason, of the gate and of the zone clock, and of a failed write of `aging.clock`, go once a
+day, in place of once an hour (decision 535), and a write that takes ends the limit of its warning.
+A sweep that panics still logs an error each time. The warning of a failed write, and `tadoru
+health`, name the fix of the step before the resume.
+
 ### A new zone takes its serial scheme
 
 `POST /api/zones` takes `serial`: `increment`, `unixtime` or `date`. The new primary writes it into
@@ -1679,7 +1707,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       slow sweep, a storm of publishes, the fix of a refusal by a hand edit and by the record
       command, comments that keep the wait of a refusal, a publish right after the counts, the stop before the first read, and a broken
       clock, each stop under a deadline; the schedule pure, at its bounds.
-- [ ] 22. `api` and `tadoru`: what blocks a sweep. `expiry` of `GET /api/zones/{id}` with each
+- [x] 22. `api` and `tadoru`: what blocks a sweep. `expiry` of `GET /api/zones/{id}` with each
       reason, `dns_records_expired_total` and `dns_record_expiry_blocked`, the warnings and
       `tadoru health`. `manual/zones.md`, `manual/api.md`, `manual/observability.md` and
       `manual/troubleshooting.md`. `manual/zones.md` also says that the timed records of a
@@ -1691,6 +1719,30 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - the gates `Wrong` and `Unconfirmed`, and a held clock
       - an outage, and a listed zone
       - a refusal, and a failed write
+
+      What it built: "What blocks a sweep" above, as built. `SharedClock::snapshot` gives the
+      hold, the outage, the step of the last failed write, a broken lock and the stop with no lock,
+      and `SharedClock::with_limit_and_wall` gives the wall time of its sample where the clock
+      blocks. `ConfigManager::expiry_states` gives the states that the sweep passes over, `listed`
+      and `received` among them. `api::expiry` turns the report and the snapshot into the words of
+      the routes, `tadoru health` names them, and the gauge sets the reason of each zone at each
+      report and its reason before to 0, and each gauge to 0 at a stop. Tests: each reason, with
+      competing reasons, in the pure report; a fix that ends a refusal at the next read; the times
+      of the report; the route with the version of the zone it serves, the list without `expiry`,
+      and the health report only after a credential; the task from its start to its stop with the
+      gauge and the counter, an abort before its first poll and after a report, a panic and a
+      broken clock; a route that reads what the scheduler saw; and the warnings once a day, of a
+      sweep that keeps failing and of a write of `aging.clock` that keeps failing. The fix round
+      (reviews ES22-001 to ES22-007, ES22-A-001 to ES22-A-011) adds: a publish between the read of
+      the zones and of their versions, at a hook; a comment that moves the version; each outcome
+      seen at a rendezvous before the next zone; wall time apart from the zone clock; the clock
+      shown only where it holds a zone; a terminal state before a hold, with a failed write beside
+      it; a panic under the lock of a read of the limit; a stop that ends a failure; a heal that
+      ends the limit of a warning; and the console door with no credential. The short check
+      (ES22-F-001 to ES22-F-003, decision 548) adds: an edit between the read and the writer, with
+      a rendezvous after the publish of the outcome, where the row of the older version gets no
+      reason; an abort before the first poll with a due zone, which health names as ended; and a
+      panic test that waits for the first report.
 - [x] 23. `zone` and `config`: the import, 1 of 2: `zone::RecordImport` and its admission, the
       skipped records, the resolution of the notes, and `Edit::of_import`, the edit of the planner
       for an import (review ZE-A-003, ZE-A-015). Tests:

@@ -5074,11 +5074,92 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             )),
         }
     }
+    if let Some(expiry) = health.get("expiry") {
+        said.push_str(&expiry_part(expiry));
+    }
     if health.get("last_failure").is_some() {
         said.push_str(", and a past change was refused");
     }
     if health.get("blocking_disabled").is_some() {
         said.push_str(", with blocking off");
+    }
+    said
+}
+
+/// The parts of the line for `expiry` of the health report: the zone clock, the gate, and the
+/// zones whose expiry sweep a check refused or that failed (task 22, review ES22-P-008).
+fn expiry_part(expiry: &serde_json::Value) -> String {
+    let word = |value: Option<&serde_json::Value>, key: &str| {
+        value
+            .and_then(|value| value.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let mut said = String::new();
+    let clock = expiry.get("clock");
+    match (
+        word(clock, "state").as_deref(),
+        word(clock, "ends").as_deref(),
+    ) {
+        (Some("held"), Some("quiet")) => said.push_str(", zone clock held for a quiet hour"),
+        (Some("held"), _) => said.push_str(", zone clock held until the resume"),
+        (Some("outage"), _) => {
+            said.push_str(", zone clock in the outage of the stop: records of it wait");
+        }
+        (Some("broken"), _) => said.push_str(", zone clock broken until a restart"),
+        (Some("ended"), _) => said.push_str(", expiry sweep ended until a restart"),
+        (Some("stopped"), _) => said.push_str(", zone clock stopped"),
+        (Some("unsampled"), _) => said.push_str(", host clocks gave no coherent reading"),
+        _ => {}
+    }
+    // The fix of the step comes first: a resume on a mount that refuses the sync of a directory
+    // fails again (reviews ES22-005, ES22-A-004).
+    if let Some(step) = word(clock, "unwritten") {
+        let fix = match step.as_str() {
+            "directory-sync" | "aside-sync" => {
+                "put the state root on a file system that syncs a directory"
+            }
+            _ => "make sure that the state root takes writes",
+        };
+        said.push_str(&format!(
+            ", aging.clock not written ({step}): {fix}, then run `tadoru zone clock resume`"
+        ));
+    }
+    if let Some(gate) = word(Some(expiry), "gate") {
+        said.push_str(&format!(", record expiry held by the clock gate ({gate})"));
+    }
+    let zones = expiry
+        .get("zones")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = |reasons: &[&str]| {
+        zones
+            .iter()
+            .filter(|zone| {
+                zone.get("blocked")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|blocked| reasons.contains(&blocked))
+            })
+            .count()
+    };
+    let zones_of = |count: usize| match count {
+        1 => String::from("1 zone"),
+        more => format!("{more} zones"),
+    };
+    match count(&["rule", "cross-file"]) {
+        0 => {}
+        refused => said.push_str(&format!(
+            ", {} with a refused expiry sweep",
+            zones_of(refused)
+        )),
+    }
+    match count(&["failed"]) {
+        0 => {}
+        failed => said.push_str(&format!(
+            ", {} with a failed expiry sweep",
+            zones_of(failed)
+        )),
     }
     said
 }
@@ -9014,6 +9095,66 @@ mod tests {
         assert_eq!(
             super::health_line(12, &zones(&["at_files", "at_files"])),
             "ok, revision 12, 2 zones serving files and taking no update"
+        );
+    }
+
+    /// The line says what blocks the expiry sweep, from `expiry` alone with no other problem: each
+    /// state of the zone clock, a failed write of `aging.clock`, the gate, and the count of the
+    /// refused and the failed zones apart (review ES22-P-008). No `expiry` says nothing.
+    #[test]
+    fn the_health_line_says_what_blocks_the_expiry_sweep() {
+        let line = |expiry: serde_json::Value| {
+            super::health_line(12, &serde_json::json!({ "expiry": expiry }))
+        };
+        let clock = |state: &str, ends: Option<&str>| {
+            let mut clock = serde_json::json!({"state": state, "way_out": "w"});
+            if let Some(ends) = ends {
+                clock["ends"] = serde_json::json!(ends);
+            }
+            serde_json::json!({ "clock": clock })
+        };
+        for (state, ends, said) in [
+            ("held", Some("quiet"), "zone clock held for a quiet hour"),
+            ("held", Some("resume"), "zone clock held until the resume"),
+            (
+                "outage",
+                None,
+                "zone clock in the outage of the stop: records of it wait",
+            ),
+            ("broken", None, "zone clock broken until a restart"),
+            ("ended", None, "expiry sweep ended until a restart"),
+            ("stopped", None, "zone clock stopped"),
+            ("unsampled", None, "host clocks gave no coherent reading"),
+        ] {
+            assert_eq!(line(clock(state, ends)), format!("ok, revision 12, {said}"));
+        }
+        assert_eq!(
+            line(serde_json::json!({
+                "clock": {"state": "running", "unwritten": "directory-sync", "way_out": "w"},
+                "gate": "wrong",
+                "zones": [
+                    {"zone": "a", "blocked": "rule"},
+                    {"zone": "b", "blocked": "cross-file"},
+                    {"zone": "c", "blocked": "failed"}
+                ]
+            })),
+            "ok, revision 12, aging.clock not written (directory-sync): put the state root on a \
+             file system that syncs a directory, then run `tadoru zone clock resume`, record \
+             expiry held by the clock gate (wrong), 2 zones with a refused expiry sweep, 1 zone \
+             with a failed expiry sweep"
+        );
+        assert!(
+            line(serde_json::json!({
+                "clock": {"state": "running", "unwritten": "before-rename", "way_out": "w"}
+            }))
+            .ends_with(
+                "aging.clock not written (before-rename): make sure that the state root takes \
+                 writes, then run `tadoru zone clock resume`"
+            )
+        );
+        assert_eq!(
+            super::health_line(12, &serde_json::json!({})),
+            "ok, revision 12"
         );
     }
 

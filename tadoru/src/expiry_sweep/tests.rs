@@ -11,10 +11,12 @@ use tokio::time::Instant;
 
 use super::schedule::{
     ClockRead, FARTHEST, GIVE_WAY, POLL, Parked, REFUSED, Read, Schedule, Trigger, WARN_EVERY,
-    ZoneRead,
+    Warnings, ZoneRead,
 };
 use super::task::{Counts, Sweeper};
 
+mod lifecycle;
+mod report;
 mod tasks;
 
 /// 2027-03-01T00:00:00Z.
@@ -47,6 +49,7 @@ fn read_of(limit: Limit, instant: Instant, zones: Vec<ZoneRead>) -> Read {
         clock: ClockRead::Runs { limit, at: instant },
         zones,
         states: true,
+        wall: at(T),
     }
 }
 
@@ -57,6 +60,7 @@ fn zone_at(name: &str, next: Option<u64>, parked: Option<Parked>) -> ZoneRead {
         next: next.map(expiry),
         serial: 1,
         expiries: 0,
+        version: None,
     }
 }
 
@@ -146,9 +150,12 @@ fn a_parked_zone_gives_neither_its_records_nor_its_retry() {
         assert!(schedule.due(later).is_empty(), "{parked:?}");
     }
     let held = Read {
-        clock: ClockRead::Blocks,
+        clock: ClockRead::Blocks(config::zone_clock::Blocked::Held(
+            config::zone_clock::HoldEnd::Resume,
+        )),
         zones: zone(None),
         states: true,
+        wall: at(T),
     };
     schedule.refresh(&held, Trigger::Clock, later);
     assert_eq!(schedule.next_wake(), None, "the clock holds");
@@ -298,17 +305,24 @@ fn an_outcome_that_waits_ends_at_a_publish_or_a_clock_event() {
     }
 }
 
-/// One warning of a zone and a reason an hour at most (decision 535), each reason apart.
+/// One warning of a key a day at most (decision 545), each key apart, and the time of the last
+/// warning of a key is kept whatever comes between, so reasons that alternate do not repeat a
+/// warning within the day (review ES22-P-010).
 #[test]
-fn a_warning_goes_once_an_hour_for_a_zone_and_a_reason() {
+fn a_warning_goes_once_a_day_for_a_key() {
     let base = Instant::now();
-    let mut schedule = Schedule::default();
-    let zone = id("example-test");
-    assert!(schedule.warns(&zone, "failed", base));
-    assert!(!schedule.warns(&zone, "failed", base + WARN_EVERY - POLL));
-    assert!(schedule.warns(&zone, "rule", base));
-    assert!(schedule.warns(&id("other-test"), "failed", base));
-    assert!(schedule.warns(&zone, "failed", base + WARN_EVERY));
+    let mut warnings = Warnings::default();
+    let key = |zone: &str, reason: &'static str| (zone.to_owned(), reason);
+    assert!(warnings.due(key("example-test", "failed"), base));
+    assert!(warnings.due(key("example-test", "rule"), base + POLL));
+    // The reason alternates back within the day.
+    assert!(!warnings.due(key("example-test", "failed"), base + 2 * POLL));
+    assert!(!warnings.due(key("example-test", "failed"), base + WARN_EVERY - POLL));
+    assert!(warnings.due(key("other-test", "failed"), base));
+    assert!(warnings.due(key("", "clock"), base));
+    assert!(!warnings.due(key("", "clock"), base + POLL));
+    assert!(warnings.due(key("example-test", "failed"), base + WARN_EVERY));
+    assert_eq!(WARN_EVERY, Duration::from_secs(24 * 60 * 60));
 }
 
 /// A backlog that the bound of a sweep cuts gives way to the updates for 10 minutes once, and then
@@ -357,8 +371,10 @@ fn a_change_of_the_zone_ends_the_wait_of_a_refusal() {
             next: Some(expiry(next)),
             serial,
             expiries,
+            version: None,
         }],
         states: true,
+        wall: at(T),
     };
     let refused = ExpiryOutcome::Refused {
         check: SweepCheck::Rule,
@@ -398,6 +414,7 @@ fn a_read_without_states_keeps_the_states_before() {
         },
         zones: vec![zone_at("example-test", Some(T - 1), parked)],
         states,
+        wall: at(T),
     };
     schedule.refresh(&with(Some(Parked::Stopped), true), Trigger::Start, base);
     schedule.refresh(&with(None, false), Trigger::Timer, base);
@@ -469,6 +486,7 @@ fn sweeper(
         Arc::clone(live),
         Arc::clone(clock),
         busy,
+        Arc::default(),
     );
     let counts = Arc::clone(&sweeper.counts);
     (sweeper, counts)

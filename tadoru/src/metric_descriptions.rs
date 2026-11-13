@@ -161,6 +161,7 @@ pub(crate) fn register() {
         api::BODIES_WAITING => "HTTP 503 busy responses because request bodies in flight fill their budget, by door: api or console.",
         api::AUTH_READS_LATE => "HTTP 503 accounts-busy responses because a read of auth.sqlite outlasted the budget of its request, by stage: place, thread, or read.",
         api::FORGED_PEERS => "Management connections dropped for an IPv4-mapped IPv6 peer address, by door: api or console.",
+        config::RECORDS_EXPIRED => "Records that expiry sweeps removed, by zone identifier, since the process started.",
     );
     descriptions!(describe_gauge,
         pipeline::TRANSFERS_IN_FLIGHT => "Zone transfers that stream now.",
@@ -196,6 +197,7 @@ pub(crate) fn register() {
         querylog::SCRUB_PENDING => "1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
         config::ZONE_CLOCK_HELD => "1 while the zone clock is held, and 0 otherwise. No record expires while it holds.",
+        config::EXPIRY_BLOCKED => "1 for the reason that holds a record of a zone past its expiry time, by zone identifier and reason, and 0 for a reason that held it before.",
         config::WITNESS_STOPS => "Zones that the serial witness stops now, by reason: witness-bound, witness-fenced, witness-history-lost, freeze-uncertain, or witness.",
         witness::WITNESS_ROWS => "Rows of the serial witness, including rows past the bound, at its last read or write.",
         api::CONNECTIONS_OPEN => "Management connections open now, including handshakes, by door: api or console.",
