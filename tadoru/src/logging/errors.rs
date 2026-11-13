@@ -97,7 +97,7 @@ impl Style {
 /// A flag that is set on the thread `errors`. Its type has a destructor, so a read with
 /// `try_with` fails once the locals of the thread are being destroyed, and the hook then does not
 /// call `std::thread::current`, which panics once std has dropped the handle of the thread. std
-/// 1.98 drops it in `thread_cleanup`, after every destructor of a Rust thread-local
+/// 1.100 drops it in `thread_cleanup`, after every destructor of a Rust thread-local
 /// (`library/std/src/sys/thread_local/guard/key.rs`), so a flag that reads means a live handle. A
 /// new toolchain can change that order: check it when `rust-toolchain.toml` moves.
 struct WriterFlag(Cell<bool>);
@@ -155,7 +155,7 @@ impl Shared {
 
     fn slot(&self) -> Option<Slot> {
         self.slots
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < self.bounds.slots).then_some(used + 1)
             })
             .inspect_err(|_| {

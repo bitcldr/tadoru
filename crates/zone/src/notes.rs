@@ -506,13 +506,15 @@ thread_local! {
     static APEX_NS_EXPIRY_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread runs inside [`without_apex_ns_expiry`]. Always no in a build without the
-/// hook.
+/// Whether this thread runs inside [`without_apex_ns_expiry`].
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn apex_ns_expiry_unchecked() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if APEX_NS_EXPIRY_UNCHECKED.with(std::cell::Cell::get) {
-        return true;
-    }
+    APEX_NS_EXPIRY_UNCHECKED.with(std::cell::Cell::get)
+}
+
+/// Always no in a build without the hook of [`without_apex_ns_expiry`].
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+fn apex_ns_expiry_unchecked() -> bool {
     false
 }
 

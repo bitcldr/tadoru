@@ -1440,13 +1440,15 @@ thread_local! {
     static SKIPPED_PATHS_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread runs inside [`without_list_path_refusals`]. Always no in a build without
-/// the hook.
+/// Whether this thread runs inside [`without_list_path_refusals`].
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn skipped_paths_taken() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if SKIPPED_PATHS_TAKEN.with(std::cell::Cell::get) {
-        return true;
-    }
+    SKIPPED_PATHS_TAKEN.with(std::cell::Cell::get)
+}
+
+/// Always no in a build without the hook of [`without_list_path_refusals`].
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+fn skipped_paths_taken() -> bool {
     false
 }
 

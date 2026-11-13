@@ -1936,13 +1936,15 @@ thread_local! {
     static WHOLE_FAMILY_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread runs inside [`without_whole_family_refusal`]. Always no in a build without
-/// the hook.
+/// Whether this thread runs inside [`without_whole_family_refusal`].
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn whole_family_unchecked() -> bool {
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    if WHOLE_FAMILY_UNCHECKED.with(std::cell::Cell::get) {
-        return true;
-    }
+    WHOLE_FAMILY_UNCHECKED.with(std::cell::Cell::get)
+}
+
+/// Always no in a build without the hook of [`without_whole_family_refusal`].
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+fn whole_family_unchecked() -> bool {
     false
 }
 

@@ -118,7 +118,6 @@ impl Scoped {
     /// denial and the records of the other sections go to the plain cache, which section 7.4 and
     /// the storage rules ask for.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &self,
         name: &Name<'_>,

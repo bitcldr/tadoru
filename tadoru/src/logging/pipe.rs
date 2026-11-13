@@ -243,7 +243,7 @@ impl Slot {
     fn claim(shared: &Arc<Shared>) -> Option<Self> {
         shared
             .control
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |taken| {
                 (taken < CONTROL).then_some(taken + 1)
             })
             .ok()
@@ -768,7 +768,7 @@ impl Budget {
         // `SeqCst`, as the channel moves its ends, so a line counted out here after its receipt
         // is a slot that a later send sees free.
         self.queued
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
                 (queued < self.bounds.lines).then_some(queued + 1)
             })
             .is_ok()

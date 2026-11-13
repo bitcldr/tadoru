@@ -33,8 +33,8 @@ jobs:
       # code that the new lints ask for.
       - name: Install the toolchain
         run: |
-          rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
-          rustup default 1.98.0
+          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.100.0
 
       - uses: Swatinem/rust-cache@v2
 

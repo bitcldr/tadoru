@@ -6,7 +6,6 @@ members = ["crates/*", "tadoru"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/TadoruDNS/tadoru"
 
 [workspace.dependencies]
 # Foundation (ADR-001). Protocol logic is always hand-rolled; these are the
@@ -171,7 +170,6 @@ notify = "8"
 # Internal crates
 acme = { path = "crates/acme" }
 dns-proto = { path = "crates/dns-proto" }
-dhcp-proto = { path = "crates/dhcp-proto" }
 tadoru-core = { path = "crates/core" }
 blocklist = { path = "crates/blocklist" }
 blocklist-sources = { path = "crates/blocklist-sources" }
