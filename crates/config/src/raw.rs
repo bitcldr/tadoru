@@ -378,9 +378,20 @@ pub struct Server {
     /// `"preferred"` tries IPv6 first for a server it has not measured.
     pub ipv6: Option<String>,
     /// Whether the recursive mode asks a second name server where the first takes three times
-    /// its own average to reply. On by default. The first reply that is of use wins. Off, every
-    /// zone gets one query at a time.
+    /// its own average to reply. On by default. The first reply that is of use wins. Off, a walk
+    /// that asks one server sends no second query. It acts on a walk that `recursion_parallel`
+    /// leaves at 1: where that setting is 1, and for background work, such as a prefetch. Off
+    /// leaves the groups of `recursion_parallel` on.
     pub hedge: Option<bool>,
+    /// How many addresses of the name servers of a zone the walk asks at once at its first
+    /// exchange with the zone, for a question that a client waits for. The first reply of use
+    /// wins. 1 to 3, and 1 by default, the walk of before with its hedge. With 2 or 3 the walk asks
+    /// up to that many: fewer where fewer addresses are known or the budget of the walk is short,
+    /// and one alone on a turn of exploration or where the query carries part of a client's
+    /// address. The name servers get up to that many times the queries of a first exchange.
+    /// Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge`
+    /// is on.
+    pub recursion_parallel: Option<u32>,
     /// How much of a name the recursive mode tells each server on the way down (RFC 9156).
     /// `relaxed` tells each one only the next label, and where a server denies a name in the
     /// middle of a chain, asks the whole name once at that zone. `strict` never sends the whole

@@ -556,6 +556,23 @@ impl Iteration {
         self
     }
 
+    /// How many name servers the first exchange with a zone asks at once, as
+    /// [`Iteration::with_parallel`] set it.
+    pub const fn parallel(&self) -> Parallel {
+        self.parallel
+    }
+
+    /// How many name servers the first exchange of `walk` asks at once: the setting, or one where
+    /// no client waits on the question of `walk`, such as a prefetch (ADR-341 point 4). The offer
+    /// of the question says so, and it reaches every walk of the question: a lookup of the address
+    /// of a name server, inside this walk or through a stub, and each chain question of its chase.
+    fn parallel_of(&self, walk: &Walk) -> Parallel {
+        match walk.budget().offer().waited_on() {
+            true => self.parallel,
+            false => Parallel::One,
+        }
+    }
+
     /// The same, never telling a server of a zone at one of `suffixes` part of a client's address.
     #[must_use]
     pub fn with_subnet_exclusions(mut self, suffixes: Vec<Name<'static>>) -> Self {
@@ -902,7 +919,17 @@ impl Iteration {
                 qclass: Class::IN,
             })
         };
-        let walked = probing.resolve(&request, deadline).await.ok();
+        // A probe is work of the server, so each walk of it sends no group, as the walk of a
+        // prefetch does (ADR-341 point 4). It still asks each server of the zone below, at once.
+        let walked = probing
+            .resolve_offering(
+                &request,
+                deadline,
+                &Offer::default().unwaited(),
+                &mut Path::off(),
+            )
+            .await
+            .ok();
         let mut states = vec![
             walked
                 .and_then(|walked| walked.verdict)
@@ -951,7 +978,17 @@ impl Iteration {
                 qclass: Class::IN,
             })
         };
-        let walked = probing.resolve(&request, deadline).await.ok();
+        // A probe is work of the server, so each walk of it sends no group, as the walk of a
+        // prefetch does (ADR-341 point 4). It still asks each server of the zone below, at once.
+        let walked = probing
+            .resolve_offering(
+                &request,
+                deadline,
+                &Offer::default().unwaited(),
+                &mut Path::off(),
+            )
+            .await
+            .ok();
         let mut replies =
             vec![ProbeReply::of(walked.map(|walked| walked.reply).filter(
                 |reply| !crate::resolution::is_failure_code(reply.rcode()),
@@ -1038,8 +1075,10 @@ impl Iteration {
         address: IpAddr,
         deadline: Instant,
     ) -> Option<(Walk, Step)> {
-        let mut walk =
-            Walk::new(self.limits).seeing(self.flushes.as_ref().map(|flushes| flushes.seen()));
+        // Work of the server: the chain questions of its judgement ask one server at a time.
+        let mut walk = Walk::new(self.limits)
+            .offering(&Offer::default().unwaited())
+            .seeing(self.flushes.as_ref().map(|flushes| flushes.seen()));
         walk.permit().ok()?;
         let now = Instant::now();
         if now >= deadline {
@@ -1846,7 +1885,7 @@ impl Iteration {
         // One still set at the end ends the walk with `NoSocketsLeft`, which is no failure of the
         // network, so the zone is not marked failing (plan 1.9, reviews WG2-03, 9D2-A-001). With
         // `One`, a refusal ends the walk at once, as before.
-        let marks_refusals = self.parallel != Parallel::One;
+        let marks_refusals = self.parallel_of(walk) != Parallel::One;
         let mut refused: Vec<IpAddr> = Vec::new();
         let mut refused_limit: Option<usize> = None;
         // A server with no address that leads while servers with one follow it leads on an
@@ -2663,7 +2702,7 @@ impl Iteration {
         query: Query,
         subnet_zone: bool,
     ) -> Option<Plan<'s>> {
-        let count = match self.parallel {
+        let count = match self.parallel_of(walk) {
             Parallel::One => {
                 return self
                     .hedge_for(servers, walk, asking, query)
@@ -5160,6 +5199,47 @@ mod tests {
             .expect("the server answers");
         assert_eq!(walk.spent().queries, 1, "the exchange of the probe");
         assert!(walk.asked(namespace.iteration.socket(addresses[0]), &request.question));
+    }
+
+    /// The probe of a negative trust anchor is work of the server (reviews RP10-P-004, RP10-004).
+    /// With `Three` and no hedge, on a cold chain, its walk to the name and the chain questions of
+    /// its judgement send no group: the walk asks the SOA of one server and the keys of the zone of
+    /// one server. The probe then asks the SOA of each server of the zone, so each state is still
+    /// there, and each is Secure. Control: a walk that a client waits on sends its first exchange,
+    /// the SOA, to all three. Break: probe with an offer of the default (the walk and its chain
+    /// questions send groups).
+    #[tokio::test]
+    async fn a_probe_on_a_cold_chain_sends_no_group() {
+        let (_root, servers, namespace) = split_example(&[true, true, true]).await;
+        let iteration = namespace
+            .iteration
+            .with_parallel(Parallel::Three)
+            .with_hedge(false);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let states = iteration.probe(&name("example"), deadline).await;
+        assert_eq!(states, vec![Some(Validation::Secure); 4]);
+        // The lead hears the SOA of the walk, the keys of the chain and its probe, and each other
+        // server its probe alone.
+        let heard: Vec<usize> = servers.iter().map(|(server, _)| server.queries()).collect();
+        assert_eq!(heard, [3, 1, 1]);
+
+        let (_root, servers, namespace) = split_example(&[true, true, true]).await;
+        let iteration = namespace
+            .iteration
+            .with_parallel(Parallel::Three)
+            .with_hedge(false);
+        let mut walk = Walk::new(Limits::default());
+        let request = Request::new(Question {
+            name: name("example"),
+            qtype: RecordType::SOA,
+            qclass: Class::IN,
+        });
+        iteration
+            .walk(&mut walk, &request, deadline, None)
+            .await
+            .expect("the walk answers");
+        let heard: Vec<usize> = servers.iter().map(|(server, _)| server.queries()).collect();
+        assert_eq!(heard, [1, 1, 1], "the control asks a group");
     }
 
     /// One broken server among fixed ones gives a Bogus state, so the entry stays (RFC 7646

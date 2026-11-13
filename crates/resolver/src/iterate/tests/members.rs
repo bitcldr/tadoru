@@ -2644,3 +2644,247 @@ async fn property_each_member_asks_once_and_the_budget_holds() {
         run.unwrap();
     }
 }
+
+// A question that no client waits on: the walk sends no group, whatever `recursion_parallel` says
+// (task 10, ADR-341 point 4). The offer of the question says so, and every walk of the question
+// reads it.
+
+/// A server that answers each A question with `address` for the name asked, so it serves the
+/// address of a name server as well as an answer.
+fn any_name(address: Ipv4Addr) -> Box<Table> {
+    Box::new(move |query| {
+        let qname = query.questions[0].name.to_string();
+        Some(answer(query, vec![a(&qname, address)]))
+    })
+}
+
+/// The offer of a question that a client waits on, or of one that nobody waits on.
+fn offer_of(waited: bool) -> Offer {
+    match waited {
+        true => Offer::default(),
+        false => Offer::default().unwaited(),
+    }
+}
+
+/// Wait until each of `servers` heard its query of a group, then open the first: the group sent
+/// its members at once, before any reply.
+async fn all_heard_then_open_first(servers: [&Gated; 3]) {
+    for server in servers {
+        one(&server.got).await;
+    }
+    servers[0].open();
+}
+
+/// With `Three`, a question that nobody waits on asks the lead alone at the first exchange, and
+/// reads its reply. Control: a question that a client waits on sends a group of three, which each
+/// server hears before any reply leaves. Break: read the setting and not the offer in `plan_for`
+/// (the unwaited walk sends three).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_nobody_waits_on_sends_no_group() {
+    for waited in [false, true] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(answering(6), waited).await;
+        let second = Gated::serve(answering(3), true).await;
+        let third = Gated::serve(answering(7), true).await;
+        let namespace = grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            Parallel::Three,
+            Limits::default(),
+        );
+        let request = question();
+        let mut walk = Walk::new(Limits::default()).offering(&offer_of(waited));
+        let walking = namespace.iteration.walk(
+            &mut walk,
+            &request,
+            Instant::now() + Duration::from_secs(3),
+            None,
+        );
+        let opening = async {
+            if waited {
+                all_heard_then_open_first([&first, &second, &third]).await;
+            }
+        };
+        let (resolved, ()) = within(async { tokio::join!(walking, opening) }).await;
+        let Ok(Resolved::Answer { records, .. }) = resolved else {
+            panic!("waited {waited}: {:?}", resolved.err());
+        };
+        assert!(
+            records
+                .iter()
+                .any(|record| record.rdata == RData::A(record_of(6))),
+            "waited {waited}"
+        );
+        let heard = (first.udp(), second.udp(), third.udp());
+        match waited {
+            true => assert_eq!(heard, (1, 1, 1)),
+            false => assert_eq!(heard, (1, 0, 0)),
+        }
+    }
+}
+
+/// The walk of a stub whose server is named outside it finds the address of that server through
+/// the public walk, with the walk state of the question (review RP10-P-002). With `Three` on the
+/// public walk, a question that nobody waits on sends no group in that lookup either. Control: a
+/// question that a client waits on sends the lookup to the three servers of `example.com` at once.
+/// Break: an offer of the default in the lookup (the unwaited lookup sends three).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_address_lookup_of_a_stub_server_follows_its_question() {
+    for waited in [false, true] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(any_name(ip(55)), waited).await;
+        let second = Gated::serve(any_name(ip(55)), true).await;
+        let third = Gated::serve(any_name(ip(55)), true).await;
+        let stub = FakeServer::serve(any_name(record_of(80))).await;
+        let mut public = grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            Parallel::Three,
+            Limits::default(),
+        );
+        public
+            .iteration
+            .routes
+            .push((IpAddr::V4(ip(55)), stub.socket));
+        let start = crate::stub::StubStart::new(
+            name("corp.example"),
+            vec![(name("ns.example.com"), Vec::new())],
+        )
+        .unwrap();
+        let outside = crate::stub::Outside::new(
+            crate::stub::Ordinary::Walk(public.iteration.clone()),
+            vec![],
+        );
+        let walk = crate::stub::StubWalk::new(&public.iteration, start, Some(outside)).unwrap();
+        let request = Request::new(Question {
+            name: name("www.corp.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let offer = offer_of(waited);
+        let mut path = Path::off();
+        let walking = walk.resolve_offering(
+            &request,
+            Instant::now() + Duration::from_secs(3),
+            &offer,
+            &mut path,
+        );
+        let opening = async {
+            if waited {
+                all_heard_then_open_first([&first, &second, &third]).await;
+            }
+        };
+        let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+        let reply = walked.unwrap().reply;
+        assert_eq!(address_in(&reply), Some(record_of(80)), "waited {waited}");
+        let heard = (first.udp(), second.udp(), third.udp());
+        match waited {
+            true => assert_eq!(heard, (1, 1, 1)),
+            false => assert_eq!(heard, (1, 0, 0)),
+        }
+    }
+}
+
+/// A server of a stub named under another stub gets its address from the walk of that stub, with
+/// the walk state of the question (review RP10-P-002). With `Three`, a question that nobody waits
+/// on asks one server of the other stub. Control: one that a client waits on asks its three at
+/// once. Break: an offer of the default in `look_up_for` (the unwaited lookup sends three).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_address_lookup_through_another_stub_follows_its_question() {
+    for waited in [false, true] {
+        let top = root_of(THREE).await;
+        let first = Gated::serve(any_name(ip(55)), waited).await;
+        let second = Gated::serve(any_name(ip(55)), true).await;
+        let third = Gated::serve(any_name(ip(55)), true).await;
+        let stub = FakeServer::serve(any_name(record_of(80))).await;
+        let mut base = grouped(
+            &top,
+            &[(6, &first), (3, &second), (7, &third)],
+            Parallel::Three,
+            Limits::default(),
+        );
+        base.iteration
+            .routes
+            .push((IpAddr::V4(ip(55)), stub.socket));
+        let lab = crate::stub::StubStart::new(
+            name("lab.example"),
+            [
+                ("ns1.lab.example", 6),
+                ("ns2.lab.example", 3),
+                ("ns3.lab.example", 7),
+            ]
+            .into_iter()
+            .map(|(server, last)| (name(server), vec![IpAddr::V4(ip(last))]))
+            .collect(),
+        )
+        .unwrap();
+        let other = crate::stub::StubWalk::new(&base.iteration, lab, None).unwrap();
+        let start = crate::stub::StubStart::new(
+            name("corp.example"),
+            vec![(name("ns.lab.example"), Vec::new())],
+        )
+        .unwrap();
+        let outside = crate::stub::Outside::new(
+            crate::stub::Ordinary::Walk(base.iteration.clone()),
+            vec![name("lab.example")],
+        )
+        .with_routes(vec![(
+            name("ns.lab.example"),
+            crate::stub::PrivateRoute::Stub(Box::new(other)),
+        )]);
+        let walk = crate::stub::StubWalk::new(&base.iteration, start, Some(outside)).unwrap();
+        let request = Request::new(Question {
+            name: name("www.corp.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let offer = offer_of(waited);
+        let mut path = Path::off();
+        let walking = walk.resolve_offering(
+            &request,
+            Instant::now() + Duration::from_secs(3),
+            &offer,
+            &mut path,
+        );
+        let opening = async {
+            if waited {
+                all_heard_then_open_first([&first, &second, &third]).await;
+            }
+        };
+        let (walked, ()) = within(async { tokio::join!(walking, opening) }).await;
+        let reply = walked.unwrap().reply;
+        assert_eq!(address_in(&reply), Some(record_of(80)), "waited {waited}");
+        let heard = (first.udp(), second.udp(), third.udp());
+        match waited {
+            true => assert_eq!(heard, (1, 1, 1)),
+            false => assert_eq!(heard, (1, 0, 0)),
+        }
+    }
+}
+
+/// The probe of a negative trust anchor is work of the server (review RP10-P-004). With `Three`,
+/// its walk to the name asks one server of the zone, and the probe still asks each server of the
+/// zone after it. So the lead hears two queries and each other server one. Break: probe with an
+/// offer of the default (the walk sends a group, and each server hears two).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_probe_walks_alone_and_still_asks_each_server() {
+    let soa_of =
+        || -> Box<Table> { Box::new(|query| Some(answer(query, vec![soa("example.com")]))) };
+    let top = root_of(THREE).await;
+    let first = Gated::serve(soa_of(), false).await;
+    let second = Gated::serve(soa_of(), true).await;
+    let third = Gated::serve(soa_of(), true).await;
+    let namespace = grouped(
+        &top,
+        &[(6, &first), (3, &second), (7, &third)],
+        Parallel::Three,
+        Limits::default(),
+    );
+    let replies = within(namespace.iteration.probe_replies(
+        &name("example.com"),
+        Instant::now() + Duration::from_secs(3),
+    ))
+    .await;
+    assert_eq!(replies.len(), 4, "the walk and each of the three servers");
+    assert_eq!((first.udp(), second.udp(), third.udp()), (2, 1, 1));
+}

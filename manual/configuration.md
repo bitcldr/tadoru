@@ -705,7 +705,8 @@ it is about one machine.
 | `dnssec_sha1`                 | `"insecure"`       | `insecure` or `validate`                 | What a zone signed only with SHA-1 proves. Under `insecure` it answers without the AD bit, as an unsigned zone does             |
 | `aggressive_nsec`             | `true`             | On or off                                | Whether a checked NSEC or NSEC3 record answers the other names it proves absent, with no query upstream                         |
 | `lame_interval_minutes`       | `30`               | 30 to 1440 min                           | How long a name server that answered for a zone it does not hold is left alone                                                  |
-| `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone                                                   |
+| `hedge`                       | `true`             | On or off                                | Whether a slow name server earns a second query to another server of its zone. It acts where the walk asks one server at its first exchange: where `recursion_parallel` is 1, and for background work, such as a prefetch. Off leaves the groups of `recursion_parallel` on |
+| `recursion_parallel`          | `1`                | 1 to 3                                   | How many addresses of the name servers of a zone the walk asks at once at its first exchange with the zone, for a question that a client waits for. The first reply of use wins. With 2 or 3 it asks up to that many: fewer where fewer addresses are known or the walk is short of queries, and one alone on a turn of exploration or where the query carries part of a client's address. The name servers get up to that many times the queries of a first exchange, and a walk spends its 64 queries sooner. A group counts nothing in `dns_hedged_queries_total`. Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge` is on. `hedge = false` leaves the groups on |
 | `rate_queries_per_minute`     | `1000`             | 0 to 1000000                             | Queries one client address can send in a minute. Zero turns the limit off                                                       |
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
@@ -715,7 +716,7 @@ it is about one machine.
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
 | `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
 | `ecs_exclude`                 | `[]`               | Up to 64 names                           | Zones whose servers never hear part of a client's address                                                                       |
-| `max_concurrent_resolutions`  | `256`              | 1 to 1024                                | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst, or three where `forwarder_concurrency = 2`: two exchanges and a chain question of the reply under its checks |
+| `max_concurrent_resolutions`  | `256`              | 1 to 1024                                | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst, or three where `forwarder_concurrency = 2`: two exchanges and a chain question of the reply under its checks. With `recursion_parallel = 3`, a walk holds three, and a race whose chain question goes to such a walk holds four |
 | `ipv6`                        | `"enabled"`        | `enabled`, `disabled` or `preferred`     | Whether the recursive mode reaches a name server over IPv6                                                                      |
 | `qname_minimization`          | `"relaxed"`        | `relaxed`, `strict` or `off`             | How much of a name the recursive mode tells each server on the way down                                                         |
 | `delegation_bytes`            | `8388608`          | 524288 or more                           | How much memory the recursive mode's store of zone cuts accounts for                                                            |
@@ -1174,7 +1175,16 @@ server that stays silent three times in a row is left alone for a minute and the
 The counter `dns_throttled_addresses_total` counts those rests. Where the chosen server takes
 three times its own average to reply, the server also asks the next one. The first reply of use
 wins. The counter `dns_hedged_queries_total` counts those second queries, and `hedge = false`
-turns them off.
+turns them off. With `recursion_parallel` at 2 or 3, the first exchange with a zone asks up to that
+many addresses of its servers at once instead, for a question that a client waits for, and that
+exchange sends no hedge. Three addresses of one name server can be the three. A query that carries
+part of a client's address goes alone. So with `ecs_send` on, the setting acts on the queries to
+the root, the top-level domains, the public suffixes and the zones of `ecs_exclude`. The walk of a
+stub zone takes the setting too, in both modes, and so does the lookup of the address of a name
+server inside a walk. `hedge = false` leaves these groups on. Background work, such as a prefetch,
+the fetch of the root keys and the probe of a negative trust anchor, walks as with 1: no group, and
+its hedge where `hedge` is on, the chain questions of its checks included. The probe still asks
+each server of the zone of its name.
 
 `ipv6` decides the family the walk reaches a name server over. `enabled` asks a new server over
 both families at once and then uses the faster. `disabled` never uses IPv6. Use it while a network

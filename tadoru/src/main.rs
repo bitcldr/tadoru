@@ -1996,6 +1996,11 @@ fn walk_of(
     .with_failure(Duration::from_secs(u64::from(settings.failure_ttl())))
     .with_lame_interval(settings.lame_interval())
     .with_hedge(settings.hedge())
+    .with_parallel(match settings.recursion_parallel() {
+        config::server::RecursionParallel::One => resolver::Parallel::One,
+        config::server::RecursionParallel::Two => resolver::Parallel::Two,
+        config::server::RecursionParallel::Three => resolver::Parallel::Three,
+    })
     .with_subnet_exclusions(settings.ecs_exclude().to_vec())
     .with_family(match settings.ipv6() {
         config::Ipv6::Enabled => resolver::Family::Enabled,
@@ -3765,6 +3770,11 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// `recursion_parallel` through the binary (11.05 task 10). The routes of the walk need debug
+    /// assertions.
+    #[cfg(debug_assertions)]
+    mod walk_groups;
 
     /// A task that panics is named by its id and how it ended, in the text form and the JSON form
     /// of the real log, and the message of the panic, with a sentinel, stays out (task 8s, kind
