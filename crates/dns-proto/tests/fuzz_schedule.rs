@@ -1,14 +1,20 @@
-//! Every fuzz target of this crate runs in CI and in the nightly fuzz job.
+//! Every fuzz target of the workspace runs in CI and in the nightly fuzz job.
 //!
 //! A target that no workflow names is never fuzzed after its first local run, and nothing says so.
 //! The matrices of `.github/workflows/ci.yml` and `.github/workflows/nightly-fuzz.yml` list each
-//! target by hand, so this test holds them to the binaries of `fuzz/Cargo.toml`.
+//! target by hand, so this test holds them to the binaries of each `crates/*/fuzz/Cargo.toml`.
+//! It lives in `dns-proto` because that crate has the most targets, but it reads every crate.
+//!
+//! `ci.yml` has one row per crate, with its targets in a folded `targets: >-` value, because one
+//! smoke job builds a crate once and runs all its targets. `nightly-fuzz.yml` has one row per
+//! target, `- { crate: <crate>, target: <target> }`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// The names of the `[[bin]]` sections of the fuzz manifest.
-fn fuzz_targets(manifest: &str) -> Vec<String> {
-    let mut targets = Vec::new();
+/// The names of the `[[bin]]` sections of a fuzz manifest.
+fn fuzz_targets(manifest: &str) -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
     let mut in_bin = false;
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -16,41 +22,187 @@ fn fuzz_targets(manifest: &str) -> Vec<String> {
             continue;
         }
         if let (true, Some(rest)) = (in_bin, line.strip_prefix("name = ")) {
-            targets.push(rest.trim_matches('"').to_owned());
+            targets.insert(rest.trim_matches('"').to_owned());
         }
     }
     targets
 }
 
+/// The rows of the smoke fuzz matrix of `ci.yml`: each `- crate: <crate>` line and the words of
+/// the `targets: >-` value under it, which goes on while its lines are indented deeper than the
+/// key. A line that is commented out starts with `#` and is no part of a row.
+fn ci_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut rows = BTreeMap::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(name) = line.trim().strip_prefix("- crate: ") else {
+            continue;
+        };
+        let mut targets = BTreeSet::new();
+        while let Some(next) = lines.peek() {
+            let trimmed = next.trim();
+            if trimmed.starts_with("- ") || trimmed.is_empty() {
+                break;
+            }
+            let lead = next.len() - next.trim_start().len();
+            let next = lines.next().unwrap_or_default();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed == "targets: >-" {
+                while let Some(word_line) = lines.peek() {
+                    let deeper = word_line.len() - word_line.trim_start().len() > lead;
+                    if !deeper || word_line.trim().is_empty() {
+                        break;
+                    }
+                    targets.extend(word_line.split_whitespace().map(str::to_owned));
+                    lines.next();
+                }
+            } else {
+                assert!(
+                    !trimmed.starts_with("targets:"),
+                    "ci.yml gives the targets of {name} as `{}`: use a folded `targets: >-` value",
+                    next.trim()
+                );
+            }
+        }
+        assert!(
+            rows.insert(name.to_owned(), targets).is_none(),
+            "ci.yml has two rows for {name}"
+        );
+    }
+    rows
+}
+
+/// The rows of the matrix of `nightly-fuzz.yml`, by crate: each whole line
+/// `- { crate: <crate>, target: <target> }`, with any spacing that YAML allows inside the braces.
+/// A flow entry that names a crate but no target is an error, so a row the scan cannot read
+/// fails the test rather than going unseen.
+fn nightly_rows(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut rows: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for line in text.lines().map(str::trim) {
+        let Some(entry) = line
+            .strip_prefix('-')
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('{'))
+            .and_then(|rest| rest.strip_suffix('}'))
+        else {
+            continue;
+        };
+        let field = |key: &str| {
+            entry.split(',').find_map(|pair| {
+                let (name, value) = pair.split_once(':')?;
+                (name.trim() == key).then(|| value.trim().to_owned())
+            })
+        };
+        let Some(name) = field("crate") else {
+            continue;
+        };
+        let target = field("target").unwrap_or_else(|| {
+            panic!("nightly-fuzz.yml has a row of {name} with no target: {line}")
+        });
+        rows.entry(name).or_default().insert(target);
+    }
+    rows
+}
+
 #[test]
 fn every_fuzz_target_is_in_both_workflow_matrices() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |path: &Path| {
         std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
     };
-    let targets = fuzz_targets(&read(&crate_dir.join("fuzz/Cargo.toml")));
+
+    let mut expected = BTreeMap::new();
+    let crates = root.join("crates");
+    let entries = std::fs::read_dir(&crates)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", crates.display()));
+    for entry in entries {
+        let dir = entry
+            .unwrap_or_else(|error| panic!("reading {}: {error}", crates.display()))
+            .path();
+        let manifest = dir.join("fuzz/Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_else(|| panic!("a crate directory without a name: {}", dir.display()))
+            .to_owned();
+        let targets = fuzz_targets(&read(&manifest));
+        assert!(
+            !targets.is_empty(),
+            "{} names no [[bin]]",
+            manifest.display()
+        );
+        expected.insert(name, targets);
+    }
     assert!(
-        targets.len() > 10,
-        "found only {targets:?} in fuzz/Cargo.toml"
+        expected
+            .get("dns-proto")
+            .is_some_and(|targets| targets.len() > 10),
+        "found only {expected:?} under crates/*/fuzz"
     );
 
-    let workflows = crate_dir.join("../../.github/workflows");
-    for workflow in ["ci.yml", "nightly-fuzz.yml"] {
-        let text = read(&workflows.join(workflow));
-        // The entries of the matrix as YAML reads them: a whole line `- { ... }`. A line that is
-        // commented out starts with `#` and is no entry, so a search of the text would count it.
-        let active: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("- {"))
-            .collect();
-        for target in &targets {
-            let entry = format!("- {{ crate: dns-proto, target: {target} }}");
-            assert!(
-                active.contains(&entry.as_str()),
-                "{workflow} does not fuzz {target}: add `{entry}` to its matrix"
-            );
-        }
-    }
+    let workflows = root.join(".github/workflows");
+    let ci = ci_rows(&read(&workflows.join("ci.yml")));
+    assert_eq!(
+        ci, expected,
+        "the smoke fuzz rows of ci.yml must name each crate with a fuzz workspace, and each of its \
+         targets in `targets: >-`"
+    );
+    let nightly = nightly_rows(&read(&workflows.join("nightly-fuzz.yml")));
+    assert_eq!(
+        nightly, expected,
+        "nightly-fuzz.yml must have `- {{ crate: <crate>, target: <target> }}` for each fuzz target"
+    );
+}
+
+#[test]
+fn the_rows_of_ci_read_a_folded_list_and_stop_at_the_next_row() {
+    let text = "\
+        include:
+          - crate: one
+            targets: >-
+              a b
+              c
+          # - crate: gone
+          - crate: two
+            # targets: >- z
+            targets: >-
+              d
+    steps:
+      - uses: x
+";
+    let rows = ci_rows(text);
+    let set = |words: &[&str]| {
+        words
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows["one"], set(&["a", "b", "c"]));
+    assert_eq!(rows["two"], set(&["d"]));
+}
+
+#[test]
+fn the_rows_of_nightly_read_any_spacing_inside_the_braces() {
+    let text = "\
+          - { crate: api, target: settings_body }
+          -   {crate: api,target:   extra}
+          # - { crate: api, target: gone }
+          - { os: linux }
+";
+    let rows = nightly_rows(text);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows["api"],
+        ["settings_body", "extra"]
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect::<BTreeSet<_>>()
+    );
 }

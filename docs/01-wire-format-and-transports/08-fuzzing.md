@@ -227,7 +227,13 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
 
 ## Workflow entry points
 
-`ci.yml` runs the Rust checks and short fuzz runs on pushes and pull requests.
+`ci.yml` runs the Rust checks and short fuzz runs on pushes and pull requests. Its smoke fuzz is one job per
+fuzz workspace: the job builds the crate once and runs its targets side by side, a minute each. Two
+jobs run at a time, and each runs at most half as many fuzzers as the host has cores, and one for each
+2.5 GB of free memory. The job fails where its list of targets in `ci.yml` and the targets of the crate
+differ, and `crates/dns-proto/tests/fuzz_schedule.rs` holds both workflows to every fuzz workspace, so
+a new target or a new fuzz crate needs its name in both. A newer push cancels an older run of the same
+branch, on `main` too.
 `packaging.yml` runs the image and systemd tests, with an optional ARM64 build on manual runs.
 `nightly-fuzz.yml` keeps the long fuzz runs separate and runs by hand.
 
@@ -238,6 +244,8 @@ reference server run only by hand. The commands and assertions stay the same as 
 ## Tasks
 
 - [x] Consolidate the workflow entry points into CI, packaging, extended checks and long fuzzing (ADR-350).
+- [x] Run the smoke fuzz as one job per fuzz workspace, and cancel an older run on `main` (the maintainer,
+      2026-11-13).
 
 - [x] `cargo fuzz init` with its own workspace; nightly and cargo-fuzz
       installed.

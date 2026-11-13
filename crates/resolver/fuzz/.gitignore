@@ -2,6 +2,7 @@ target
 corpus
 artifacts
 coverage
+logs
 
 # libFuzzer names every input it discovers with a 40-character hex digest, and
 # writes them into whichever corpus directory it is given first. Curated seeds
