@@ -547,9 +547,13 @@ last prune, plus each byte it appended since.
   system or 256 MiB, whichever is smaller. Before each write, the room that `fstatvfs` of the held
   directory gives must hold the floor plus the write (review LG-C-004). The write has up to four
   parts: the line, its line end, the line end that ends a pending cut line, and the line end of a
-  tail repair at an open. Where the room does not hold them, the thread takes no line, counted as
-  `file_full`, with one warning. It looks again at each new day and
-  each minute. So the log never fills the disk that `control.sqlite` and the generations need.
+  tail repair at an open. Where the room is under the floor, the thread takes no line, counted as
+  `file_full`, with one warning. It looks again at each new day and each minute. So the log never
+  fills the disk that `control.sqlite` and the generations need.
+- A line larger than the room above the floor, on a disk above the floor, is dropped and counted
+  apart from the stops, with a warning of its own at most once an hour. It does not stop the file,
+  so the next line can go in, and large and small lines in turn give no warnings that alternate
+  (decision 540).
 - The prune by days deletes the files older than `log_file_days`, at each new day, at a revision,
   and at a start. It never deletes the file of the day, and never touches a name that does not match
   `tadoru-YYYY-MM-DD.log`.
@@ -596,7 +600,7 @@ yet:
   write starts with, so it is written once, also after a failure.
 - A refused or failed line fails the next barrier, also where the day changes in between.
 
-As built in task 10a (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with no setting yet:
+As built in task 10 (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with no setting yet:
 
 - The limits are a byte cap and a count of days of at least one. They come with the start of the
   worker, and a control item of its queue changes them. New limits apply at once, before any line:
@@ -606,8 +610,8 @@ As built in task 10a (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with
   the total, with one warning (Q1).
 - Each inventory reads the directory from its first entry, through a new descriptor of `.`. It
   counts only after a whole scan. A scan or an `fstat` that fails, or a sum that does not fit, makes
-  the sizes unknown. Then each line counts as `file_full`, until an inventory reads them. The
-  inventory is tried again at each line.
+  the sizes unknown. Then each line counts as `file_full`, until an inventory a minute later reads
+  them.
 - A deletion checks the entry again just before `unlinkat`: its type, its owner, one link, the
   same inode and the same size. An entry that changed stays, and the inventory runs again. No check
   stands against a writer of the directory between the check and the deletion. Root and the
@@ -617,6 +621,14 @@ As built in task 10a (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with
   fails, the size of the file comes from `fstat`, so a cut write counts the octets that went in.
 - Where the file of the day alone is past the cap, the day stops, and the older files stay,
   because no deletion brings the total under the cap (decision 540).
+- The floor: a query of the free room that fails, or figures that do not fit or are zero, stop the
+  file for a minute, as a disk under the floor does (Q2). A line larger than the room above the
+  floor, on a disk above it, counts as `too_large`, apart from `full`. Its warning comes at most
+  once an hour, and it leaves the state of the stops as it is, so the next line can go in
+  (decision 540). The floor comes before the cap, so no file is deleted for a line that the floor
+  then drops (review LC10-A-008).
+- The minute of a pause and of the warnings follows a monotonic clock, so a step of the wall clock
+  does not move it. The names of the files follow the wall clock.
 - The prune by days counts back from the newest managed file or from the day of the clock,
   whichever is earlier (decision 542). At a start it runs before the file of the day opens, so the
   files of an earlier run keep their days. At each new day, it runs after the new file opens, also
@@ -625,9 +637,17 @@ As built in task 10a (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with
   monotonic clock passed since its last write. A failed write whose size cannot be read counts as
   one that appended. The cap can delete the earlier days of this run, but never the held file or
   the file of the clock's day.
-- The worker counts, for task 11, each line that a stop kept out as `full`, and each deleted
-  file. Task 11 gives such a line the public reason `file_full`.
-- The floor of free room and the warnings of the cap come with task 10b.
+- Every warning of the cap, the prune and the floor goes out through one place, which counts it.
+  Each kind has its own limit: the stops, the failed prunes and the entries left out at one a
+  minute, and a line too large at one an hour. Within its limit, a later warning of a kind takes
+  the place of the one that waits, so the latest change of state goes out once the minute passes.
+  Entries left out since the last warning add up into one, with their number. A scan that fails is
+  the stop for unknown sizes, so a scan that fails again does not warn again. The warning of a
+  deletion that failed names the file and the error. Task 11 sends them through the pipe (reviews
+  LC10-003, LC10-A-004, LC10-A-005 and LC10-A-007).
+- The worker counts, for task 11, each line that a stop kept out as `full`, each line too large
+  for the room above the floor as `too_large`, each deleted file, and each warning. Task 11 gives
+  both kinds of line the public reason `file_full`.
 
 ### Local time (decision 4, Zeus decision 284)
 
@@ -1311,7 +1331,7 @@ top. The estimate of each is in brackets.
       - a link at the name of a file, a pipe there, a file of two links, and a file of mode 0644
       - a short write and a write that fails after a part: one broken line, and the next whole
       - a file whose tail has no line end, read through its second descriptor [about 350]
-- [ ] 10. `tadoru`: the cap and the prune of the files, with a clock of the test: the total before
+- [x] 10. `tadoru`: the cap and the prune of the files, with a clock of the test: the total before
       each write, the deletion of the oldest, the day that stops, and the prune by days. Tests:
       - the total never passes `log_file_mib`, with a file of the day that grows
       - a lowered cap applied at once, and a file of the day already past it
@@ -1331,7 +1351,11 @@ top. The estimate of each is in brackets.
         The replay holds the lines up to `S`, and the live lines come after it (review LG-C-006).
       - a revision that lowers the days, and one that turns the file off
       - a failing file with standard output blocked: the warning goes through the pipe, and the
-        thread `log-file` does not wait [about 300]
+        thread `log-file` does not wait
+      - the manual says three things of task 10 (review LC10-P-011): the cap covers only the managed
+        files, and an entry with the name of a day that is not one is left out with a warning; the
+        cap can delete the earlier days of this run, but never the file of the day; and the check
+        of free room reserves nothing against other writers of the file system [about 300]
 - [ ] 12. `config` and `tadoru`: `log_local_time` and the timer of the two forms. A task finds the
       offset with the `time` crate. The day of the file follows the local zone. A machine with no
       zone gives UTC with a warning. `manual/configuration.md` and `manual/observability.md` (review

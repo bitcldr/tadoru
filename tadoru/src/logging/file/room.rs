@@ -1,4 +1,4 @@
-//! The cap and the prune by days of the log files (task 10,
+//! The cap, the prune by days and the floor of free room of the log files (task 10,
 //! `11-console-parity/04-logs-and-stats.md`, "The cap").
 //!
 //! A managed file is an entry of `logs` whose name is exactly that of a day, and that is a regular
@@ -18,6 +18,15 @@ use rustix::fs::{AtFlags, Dir};
 use rustix::io::Errno;
 
 use super::{Checked, Day, Facts, LogDir, Refused, Worker, euid, retried};
+pub(super) use notice::Notice;
+use notice::{Detail, Kind, Slots};
+
+mod notice;
+
+/// How long the floor pauses the file, and how long unknown sizes wait for an inventory again.
+const PAUSE: Duration = Duration::from_secs(60);
+/// The largest floor of free room, 256 MiB.
+const FLOOR_MOST: u64 = 256 << 20;
 
 /// The limits of the log files. Task 11 maps `log_file_mib` to `bytes`, and turns the file off for
 /// `log_file_days = 0` rather than send it, so a count of days is never zero.
@@ -66,8 +75,20 @@ pub(super) enum Stop {
     Cap,
     /// A deletion that the cap needed failed, or the entry changed twice before it.
     Delete,
+    /// The free room of the file system is under the floor.
+    Floor,
+    /// The free room could not be read, or its figures are of no use.
+    Query,
     /// The sizes of the files are not known.
     Sizes,
+}
+
+/// Why one line stays out: a stop of the file, or a line too large for the room above the floor,
+/// which is no stop, because the next line can fit (decision 540).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    Stopped(Stop),
+    TooLarge,
 }
 
 /// What a deletion did.
@@ -78,14 +99,47 @@ enum Deleted {
     Failed(Errno),
 }
 
-/// The state of the cap and the prune.
+/// The three figures of `fstatvfs` that the floor reads.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Space {
+    pub(super) avail: u64,
+    pub(super) frsize: u64,
+    pub(super) blocks: u64,
+}
+
+impl Space {
+    pub(super) fn of(dir: &LogDir) -> rustix::io::Result<Self> {
+        retried(|| rustix::fs::fstatvfs(&dir.fd)).map(|figures| Self {
+            avail: figures.f_bavail,
+            frsize: figures.f_frsize,
+            blocks: figures.f_blocks,
+        })
+    }
+
+    /// The free room above the floor, a twentieth of the file system and at most 256 MiB
+    /// (LG-A-019). Figures that overflow or are zero are `Query`, a disk under the floor `Floor`.
+    pub(super) fn above_floor(self) -> Result<u64, Stop> {
+        if self.frsize == 0 || self.blocks == 0 {
+            return Err(Stop::Query);
+        }
+        let free = self.avail.checked_mul(self.frsize).ok_or(Stop::Query)?;
+        let size = self.blocks.checked_mul(self.frsize).ok_or(Stop::Query)?;
+        free.checked_sub((size / 20).min(FLOOR_MOST))
+            .ok_or(Stop::Floor)
+    }
+}
+
+/// The state of the cap, the prune and the floor.
 pub(super) struct Room {
     limits: Limits,
     /// `None` where the last inventory failed, or a size could not be known: then no line goes in
-    /// until an inventory succeeds (review LC10-P-007).
+    /// until an inventory, tried again after `retry_at`, succeeds (review LC10-P-007).
     pub(super) files: Option<Files>,
+    retry_at: Duration,
     /// The day that the cap stopped, until the day or the limits change.
     capped: Option<(Day, Stop)>,
+    /// The end of a pause of the floor, by the monotonic clock (review LC10-P-004).
+    paused: Option<(Duration, Stop)>,
     /// Each day to whose file this run appended an octet, with the time of its last write by the
     /// monotonic clock. The prune by days keeps such a file until `days` times 24 hours passed
     /// since that write (decision 542).
@@ -95,6 +149,12 @@ pub(super) struct Room {
     /// The day of the last prune by days, so the open of a file prunes once for each new day,
     /// also after a day whose file was refused (review LC10-A-003).
     pub(super) last_prune: Option<Day>,
+    /// Why the last line was kept out, or `None` where it went in.
+    state: Option<Stop>,
+    /// What the warning of the next stop names: the file and the error of a deletion or a scan.
+    detail: Detail,
+    /// The warnings that wait, each kind with its own limit (reviews LC10-P-011 and LC10-A-004).
+    slots: Slots,
 }
 
 impl Room {
@@ -102,10 +162,15 @@ impl Room {
         Self {
             limits,
             files: None,
+            retry_at: Duration::ZERO,
             capped: None,
+            paused: None,
             written_by_run: BTreeMap::new(),
             excluded: BTreeSet::new(),
             last_prune: None,
+            state: None,
+            detail: Detail::default(),
+            slots: Slots::default(),
         }
     }
 }
@@ -178,9 +243,17 @@ impl Worker {
         me
     }
 
+    fn later(&self, wait: Duration) -> Duration {
+        self.today
+            .since()
+            .checked_add(wait)
+            .unwrap_or(Duration::MAX)
+    }
+
     /// Read the inventory, and prune by days where `prune` says so: at the open of the directory,
-    /// and at the open of the file of a day.
+    /// and at the open of the file of a day. A new day ends a pause of the floor.
     pub(super) fn reckon(&mut self, today: Day, prune: bool) {
+        self.room.paused = None;
         self.inventory();
         if prune && self.prune(today) {
             self.room.last_prune = Some(today);
@@ -200,28 +273,33 @@ impl Worker {
         ) {
             Ok((files, excluded)) => {
                 self.room.files = Some(files);
-                for (name, refused) in &excluded {
-                    if self.room.excluded.contains(name) {
-                        continue;
-                    }
-                    #[cfg(test)]
+                let new: Vec<(&String, &Refused)> = excluded
+                    .iter()
+                    .filter(|(name, _)| !self.room.excluded.contains(*name))
+                    .collect();
+                #[cfg(test)]
+                for (name, _) in &new {
                     self.hooks.excluded(name);
-                    tracing::warn!(
-                        file = %name,
-                        %refused,
-                        "an entry of the directory logs has the name of a log file but is not one, \
-                         so the cap and the prune leave it as it is and do not count it"
-                    );
+                }
+                // One warning for the entries left out since the last one, at one a minute
+                // (reviews LC10-003, LC10-A-007).
+                if let Some((name, refused)) = new.first() {
+                    let detail = Detail {
+                        file: Some((*name).clone()),
+                        error: Some(refused.to_string()),
+                        count: new.len(),
+                        ..Detail::default()
+                    };
+                    self.note(Kind::Exclusions, Notice::Excluded, detail);
                 }
                 self.room.excluded = excluded.into_keys().collect();
             }
             Err(errno) => {
                 self.room.files = None;
-                tracing::warn!(
-                    error = %std::io::Error::from(errno),
-                    "the directory logs could not be read, so no line is written to a file until \
-                     it can be"
-                );
+                self.room.retry_at = self.later(PAUSE);
+                // A stop of its own, so a scan that fails again warns once (review LC10-003).
+                self.room.detail = Detail::error(errno);
+                self.enter(Some(Stop::Sizes));
             }
         }
     }
@@ -262,11 +340,11 @@ impl Worker {
                 Deleted::Moved => again = true,
                 Deleted::Failed(errno) => {
                     again = true;
-                    tracing::warn!(
-                        file = day.name().as_deref().unwrap_or_default(),
-                        error = %std::io::Error::from(errno),
-                        "a log file older than the days to keep could not be deleted"
-                    );
+                    let detail = Detail {
+                        file: day.name(),
+                        ..Detail::error(errno)
+                    };
+                    self.note(Kind::Prunes, Notice::PruneFailed, detail);
                 }
             }
         }
@@ -350,41 +428,106 @@ impl Worker {
                     looked_again = true;
                     self.inventory();
                 }
-                Deleted::Moved | Deleted::Failed(_) => {
+                failed @ (Deleted::Moved | Deleted::Failed(_)) => {
+                    // The warning names the file and why it stayed (review LC10-A-005).
+                    let mut detail = match failed {
+                        Deleted::Failed(errno) => Detail::error(errno),
+                        _ => Detail {
+                            error: Some(String::from("it changed twice before its deletion")),
+                            ..Detail::default()
+                        },
+                    };
+                    detail.file = old.name();
                     self.room.capped = Some((day, Stop::Delete));
                     self.inventory();
+                    // After the scan, whose failure gives its own stop and details, so the stop
+                    // of the deletion keeps its file and error (review LC10-F-002).
+                    self.room.detail = detail;
                     return Some(Stop::Delete);
                 }
             }
         }
     }
 
-    /// Whether a write of `needed` octets to the file of `day` can go: the sizes are known, and
-    /// the cap holds once older files are deleted. A refusal counts the line as `full`.
+    /// Whether a write of `needed` octets to the file of `day` can go: the sizes are known, the cap
+    /// holds once older files are deleted, and the free room stays above the floor. A stop counts
+    /// the line as `full`. A line too large for the room above the floor counts as `too_large`,
+    /// with its own warning once an hour, and leaves the state of the stops as it is (decision
+    /// 540).
     pub(super) fn admit(&mut self, day: Day, needed: u64) -> bool {
-        if self.room_for(day, needed).is_none() {
-            return true;
+        match self.room_for(day, needed) {
+            None => {
+                self.enter(None);
+                true
+            }
+            Some(Kept::Stopped(stop)) => {
+                self.counts.full.fetch_add(1, Ordering::Relaxed);
+                self.enter(Some(stop));
+                false
+            }
+            Some(Kept::TooLarge) => {
+                self.counts.too_large.fetch_add(1, Ordering::Relaxed);
+                let detail = Detail {
+                    octets: Some(needed),
+                    ..Detail::default()
+                };
+                self.note(Kind::Large, Notice::TooLarge, detail);
+                false
+            }
         }
-        self.counts.full.fetch_add(1, Ordering::Relaxed);
-        false
     }
 
-    fn room_for(&mut self, day: Day, needed: u64) -> Option<Stop> {
+    fn room_for(&mut self, day: Day, needed: u64) -> Option<Kept> {
+        let now = self.today.since();
         match self.room.capped {
-            Some((capped, stop)) if capped == day => return Some(stop),
+            Some((capped, stop)) if capped == day => return Some(Kept::Stopped(stop)),
             Some(_) => self.room.capped = None,
             None => {}
         }
         if self.room.files.is_none() {
+            if now < self.room.retry_at {
+                return Some(Kept::Stopped(Stop::Sizes));
+            }
             self.inventory();
             if self.room.files.is_none() {
-                return Some(Stop::Sizes);
+                return Some(Kept::Stopped(Stop::Sizes));
+            }
+        }
+        // The floor before the cap, so no file is deleted for a line that the floor then drops
+        // (review LC10-A-008).
+        if let Some((until, stop)) = self.room.paused {
+            if now < until {
+                return Some(Kept::Stopped(stop));
+            }
+            self.room.paused = None;
+        }
+        match self.free_above_floor() {
+            Ok(above) if above >= needed => {}
+            // Room above the floor, but not for this line: this line alone stays out (review
+            // LC10-P-005).
+            Ok(_) => return Some(Kept::TooLarge),
+            Err(stop) => {
+                self.room.paused = Some((self.later(PAUSE), stop));
+                return Some(Kept::Stopped(stop));
             }
         }
         if let Some(stop) = self.make_room(day, needed) {
-            return Some(stop);
+            return Some(Kept::Stopped(stop));
         }
-        self.room.files.is_none().then_some(Stop::Sizes)
+        self.room
+            .files
+            .is_none()
+            .then_some(Kept::Stopped(Stop::Sizes))
+    }
+
+    fn free_above_floor(&self) -> Result<u64, Stop> {
+        let dir = self.dir.as_ref().ok_or(Stop::Query)?;
+        #[cfg(test)]
+        let space = self.hooks.space().unwrap_or_else(|| Space::of(dir));
+        #[cfg(not(test))]
+        let space = Space::of(dir);
+        // A query that fails gives no proof that the write leaves the floor (Q2).
+        space.map_err(|_| Stop::Query)?.above_floor()
     }
 
     /// Count the octets of a write to the file of `day` from the size that `fstat` of the held file
@@ -431,7 +574,11 @@ impl Worker {
                 files.by_day.insert(day, now);
                 files.total = total;
             }
-            _ => self.room.files = None,
+            (_, Some(_)) => {
+                self.room.files = None;
+                self.room.retry_at = self.later(PAUSE);
+            }
+            (_, None) => {}
         }
     }
 
@@ -447,7 +594,8 @@ impl Worker {
         self.inventory();
         self.prune(today);
         let held = self.held.as_ref().map_or(today, |(day, _)| *day);
-        // A file of the day alone past the cap stops the day, which `make_room` records.
-        let _ = self.make_room(held, 0);
+        if let Some(stop) = self.make_room(held, 0) {
+            self.enter(Some(stop));
+        }
     }
 }
