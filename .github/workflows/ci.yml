@@ -9,10 +9,11 @@ env:
   CARGO_TERM_COLOR: always
 
 # A push that supersedes an earlier one should not leave the earlier one
-# burning runner minutes, and the fuzz matrix is seven jobs at a time.
+# burning runner minutes. This holds on `main` too: pushes come in batches, and
+# the newest run covers the commits of the batch (the maintainer, 2026-11-13).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -24,7 +25,7 @@ jobs:
       # not control.
       RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Pinned, because the runner's stable moves on its own. A new release
       # adds lints and deprecations, and -D warnings then fails a commit that
@@ -94,68 +95,66 @@ jobs:
         run: cargo bench --workspace --no-run
 
   smoke-fuzz:
-    name: smoke fuzz ${{ matrix.crate }}/${{ matrix.target }}
+    name: smoke fuzz ${{ matrix.crate }}
     runs-on: [self-hosted, Linux, X64]
-    # `-max_total_time` bounds the search, not a single input. One input that
-    # hangs would otherwise sit there until libFuzzer's own 1200 second limit.
-    timeout-minutes: 20
+    # One job per fuzz workspace: it builds the crate once and runs its
+    # targets side by side. A job per target spent more time on the checkout,
+    # the toolchain and the build than on the fuzzing (the maintainer,
+    # 2026-11-13). `-max_total_time` bounds the search, not a single input,
+    # so `-timeout` below bounds an input that hangs. The time limit covers a
+    # cold cache: the install of cargo-fuzz and a sanitizer build of up to 17
+    # targets.
+    timeout-minutes: 60
     strategy:
-      # One target failing is worth knowing about on its own, so let the rest
+      # One crate failing is worth knowing about on its own, so let the rest
       # finish.
       fail-fast: false
+      # Two crates at a time, so the fuzzers of all jobs on one host stay
+      # within its memory, beside the `check` job.
+      max-parallel: 2
       matrix:
         include:
-          - { crate: dns-proto, target: name_parse }
-          - { crate: dns-proto, target: rdata_parse }
-          - { crate: dns-proto, target: header_parse }
-          - { crate: dns-proto, target: record_parse }
-          - { crate: dns-proto, target: message_parse }
-          - { crate: dns-proto, target: write_within }
-          - { crate: dns-proto, target: client_subnet_parse }
-          - { crate: dns-proto, target: extended_error_parse }
-          - { crate: dns-proto, target: canonical_write }
-          - { crate: dns-proto, target: freshness }
-          - { crate: dns-proto, target: svcb_parse }
-          - { crate: dns-proto, target: rdata_text }
-          - { crate: dns-proto, target: update_parse }
-          - { crate: dns-proto, target: name_offsets }
-          - { crate: dns-proto, target: transfer_pack }
-          - { crate: dns-proto, target: transfer_read }
-          - { crate: dns-proto, target: notify_read }
-          - { crate: pipeline, target: pipeline }
-          - { crate: server, target: doh_request }
-          - { crate: server, target: proxy_header }
-          - { crate: blocklist, target: read_line }
-          - { crate: blocklist, target: artifact_decode }
-          - { crate: blocklist, target: list_compile }
-          - { crate: cache, target: snapshot_decode }
-          - { crate: state, target: bands_decode }
-          - { crate: outbound, target: proxy_head }
-          - { crate: outbound, target: proxy_reply }
-          - { crate: zone, target: zone_read }
-          - { crate: zone, target: zone_update }
-          - { crate: zone, target: journal_read }
-          - { crate: zone, target: zone_rewrite }
-          - { crate: zone, target: stub_learn }
-          - { crate: zone, target: replay_fold }
-          - { crate: zone, target: zone_edit }
-          - { crate: zone, target: edit_line }
-          - { crate: zone, target: zone_expire }
-          - { crate: zone, target: record_expiry }
-          - { crate: zone, target: zone_differences }
-          - { crate: zone, target: record_line }
-          - { crate: zone, target: record_import }
-          - { crate: resolver, target: step_read }
-          - { crate: resolver, target: signature_check }
-          - { crate: resolver, target: plan_denial }
-          - { crate: acme, target: certificate_read }
-          - { crate: acme, target: order_step }
-          - { crate: config, target: setting_write }
-          - { crate: config, target: blocking_read }
-          - { crate: config, target: clients_read }
-          - { crate: api, target: settings_body }
+          - crate: dns-proto
+            targets: >-
+              name_parse rdata_parse header_parse record_parse message_parse write_within
+              client_subnet_parse extended_error_parse canonical_write freshness svcb_parse
+              rdata_text update_parse name_offsets transfer_pack transfer_read notify_read
+          - crate: pipeline
+            targets: >-
+              pipeline
+          - crate: server
+            targets: >-
+              doh_request proxy_header
+          - crate: blocklist
+            targets: >-
+              read_line artifact_decode list_compile
+          - crate: cache
+            targets: >-
+              snapshot_decode
+          - crate: state
+            targets: >-
+              bands_decode
+          - crate: outbound
+            targets: >-
+              proxy_head proxy_reply
+          - crate: zone
+            targets: >-
+              zone_read zone_update journal_read zone_rewrite stub_learn replay_fold zone_edit
+              edit_line zone_expire record_expiry zone_differences record_line record_import
+          - crate: resolver
+            targets: >-
+              step_read signature_check plan_denial
+          - crate: acme
+            targets: >-
+              certificate_read order_step
+          - crate: config
+            targets: >-
+              setting_write blocking_read clients_read
+          - crate: api
+            targets: >-
+              settings_body
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install nightly
         run: rustup toolchain install nightly
@@ -167,37 +166,95 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
-      # Sixty seconds is not a search. It checks that the target still builds,
-      # that the committed seeds and regressions still pass, and that nothing
-      # obvious broke. The search is the nightly run in `nightly-fuzz.yml`.
-      - name: Fuzz for a minute
+      # Every target of the crate, built once. The list of the matrix must name
+      # each target of the crate, so a new target cannot be left out of CI.
+      - name: Build the targets
         working-directory: crates/${{ matrix.crate }}
         env:
-          TARGET: ${{ matrix.target }}
+          TARGETS: ${{ matrix.targets }}
         run: |
           set -euo pipefail
-          # The corpus directory comes first: libFuzzer writes to whichever it
-          # is given first and treats the rest as read-only. It is gitignored,
-          # so a fresh checkout has to create it.
-          mkdir -p "fuzz/corpus/$TARGET"
-          # An array, not a string: a string would rely on word splitting,
-          # which is the kind of thing that works until a path has a space in it.
-          dirs=("fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET")
-          # Not every target has crashed yet, so not every one has regressions.
-          if [ -d "fuzz/regressions/$TARGET" ]; then
-            dirs+=("fuzz/regressions/$TARGET")
+          listed=$(tr ' ' '\n' <<<"$TARGETS" | sort)
+          found=$(cargo +nightly fuzz list | sort)
+          if [ "$listed" != "$found" ]; then
+            echo "::error::the targets in ci.yml do not match the targets of the crate"
+            diff <(echo "$listed") <(echo "$found") || true
+            exit 1
           fi
-          # `-timeout` is per input. Without it a single slow input can run
-          # for libFuzzer's default of 1200 seconds inside a 60 second budget.
-          cargo +nightly fuzz run "$TARGET" "${dirs[@]}" -- \
-            -max_total_time=60 -timeout=25
+          cargo +nightly fuzz build
 
+      # Sixty seconds is not a search. It checks that each target still builds,
+      # that the committed seeds and regressions still pass, and that nothing
+      # obvious broke. The search is the run in `nightly-fuzz.yml`. The targets
+      # run side by side: at most half as many at once as the host has cores,
+      # and at most one for each 2.5 GB of free memory, because libFuzzer lets
+      # each one grow to 2 GB. `FUZZ_JOBS` sets the number by hand.
+      - name: Fuzz each target for a minute
+        working-directory: crates/${{ matrix.crate }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          # Every word of the value, on any line, as the build step reads it.
+          mapfile -t targets < <(tr -s ' \n' '\n\n' <<<"$TARGETS" | grep -v '^$')
+          by_cores=$(( $(nproc) / 2 ))
+          by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
+          limit=${FUZZ_JOBS:-$(( by_cores < by_memory ? by_cores : by_memory ))}
+          (( limit >= 1 )) || limit=1
+          echo "${#targets[@]} targets, $limit at a time"
+          # A log or an exit code of an earlier run must not stand in for this one.
+          rm -rf fuzz/logs
+          mkdir -p fuzz/logs
+          # One target: its own corpus, its seeds and its regressions. It
+          # records its exit code in a file and always returns 0, so a fuzzer
+          # that fails does not stop the others, and the report below reads
+          # every code.
+          run_one() {
+            local target=$1
+            # The corpus directory comes first: libFuzzer writes to whichever
+            # it is given first and treats the rest as read-only. It is
+            # gitignored, so a fresh checkout has to create it.
+            mkdir -p "fuzz/corpus/$target"
+            local dirs=("fuzz/corpus/$target" "fuzz/seeds/$target")
+            # Not every target has crashed yet, so not every one has
+            # regressions.
+            if [ -d "fuzz/regressions/$target" ]; then
+              dirs+=("fuzz/regressions/$target")
+            fi
+            # `-timeout` is per input. Without it a single slow input can run
+            # for libFuzzer's default of 1200 seconds inside a 60 second budget.
+            local code=0
+            cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
+              -max_total_time=60 -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
+            echo "$code" >"fuzz/logs/$target.exit"
+          }
+          export -f run_one
+          # xargs keeps `limit` fuzzers running, and starts the next target
+          # as one ends.
+          printf '%s\n' "${targets[@]}" | xargs -P "$limit" -I '{}' bash -c 'run_one "$1"' _ '{}'
+          failed=0
+          for target in "${targets[@]}"; do
+            code=$(cat "fuzz/logs/$target.exit")
+            if [ "$code" = 0 ]; then
+              echo "ok $target"
+            else
+              echo "::error title=fuzz ${{ matrix.crate }}/$target::exit $code"
+              tail -n 80 "fuzz/logs/$target.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # Also on a cancel, which is what the time limit of the job gives, so its
+      # logs say which target was still running.
       - name: Keep whatever crashed
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: crash-${{ matrix.crate }}-${{ matrix.target }}
-          path: crates/${{ matrix.crate }}/fuzz/artifacts/
+          name: crash-${{ matrix.crate }}
+          path: |
+            crates/${{ matrix.crate }}/fuzz/artifacts/
+            crates/${{ matrix.crate }}/fuzz/logs/
           # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a
           # silent upload of nothing looks the same as a broken path.
           if-no-files-found: warn
