@@ -41,6 +41,7 @@ pub struct Server {
     aggressive_nsec: bool,
     lame_interval: Duration,
     hedge: bool,
+    recursion_parallel: RecursionParallel,
     rate_queries_per_minute: u32,
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
@@ -134,6 +135,32 @@ impl Concurrency {
         match self {
             Self::One => 1,
             Self::Two => 2,
+        }
+    }
+}
+
+/// How many addresses of a zone the walk asks at once at its first exchange with the zone:
+/// `recursion_parallel`, 1 to 3.
+///
+/// The resolver's own type runs the group. This one is the setting, because `config` does not
+/// depend on the resolver. See "Parallel queries of the walk" in
+/// `docs/11-console-parity/05-resolver-and-forwarders.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecursionParallel {
+    /// One address, with the hedge, as before.
+    #[default]
+    One,
+    Two,
+    Three,
+}
+
+impl RecursionParallel {
+    /// The number the file writes.
+    pub fn count(self) -> u32 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Three => 3,
         }
     }
 }
@@ -292,6 +319,13 @@ impl Server {
     /// Whether the recursive mode asks a second name server where the first is slow.
     pub fn hedge(&self) -> bool {
         self.hedge
+    }
+
+    /// How many addresses of a zone the walk asks at once at its first exchange with the zone:
+    /// `recursion_parallel`. Background work, such as a prefetch, walks as with one whatever this
+    /// says.
+    pub fn recursion_parallel(&self) -> RecursionParallel {
+        self.recursion_parallel
     }
 
     /// How much of a name the recursive mode tells each server.
@@ -486,6 +520,8 @@ impl Server {
     const RETRIES: (u32, u32) = (0, 10);
     /// Forwarders asked at once. A third doubles the queries again and seldom wins.
     const CONCURRENCY: (u32, u32) = (1, 2);
+    /// Addresses of a zone asked at once by the walk. Three is the bound of ADR-341 point 3.
+    const PARALLEL: (u32, u32) = (1, 3);
     /// Hundredths. Zero would freeze every average at its first sample.
     const ALPHA: (u32, u32) = (1, 100);
     /// One shard's worth. The cache enforces its own per-shard floor, and the
@@ -700,6 +736,7 @@ impl Server {
             &[Limit::Choices(&["enabled", "disabled", "preferred"])],
         ),
         Rule::of("hedge", &[]),
+        Rule::of("recursion_parallel", &[between(Self::PARALLEL)]),
         Rule::of(
             "qname_minimization",
             &[Limit::Choices(&["relaxed", "strict", "off"])],
@@ -1447,6 +1484,17 @@ impl Server {
                 )?,
             },
             hedge: raw.hedge.unwrap_or(defaults.hedge),
+            recursion_parallel: match raw.recursion_parallel {
+                None => defaults.recursion_parallel,
+                Some(n) => {
+                    match check::in_range(file, "recursion_parallel", n, Self::PARALLEL, "")? {
+                        1 => RecursionParallel::One,
+                        2 => RecursionParallel::Two,
+                        // The range leaves 3 alone.
+                        _ => RecursionParallel::Three,
+                    }
+                }
+            },
             rate_queries_per_minute: match raw.rate_queries_per_minute {
                 None => defaults.rate_queries_per_minute,
                 Some(rate) => check::in_range(
@@ -2165,6 +2213,7 @@ impl Default for Server {
             aggressive_nsec: true,
             lame_interval: Duration::from_secs(30 * 60),
             hedge: true,
+            recursion_parallel: RecursionParallel::One,
             rate_queries_per_minute: tadoru_core::RateLimits::DEFAULT_QUERIES_PER_MINUTE,
             rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
@@ -2348,6 +2397,7 @@ impl From<&Server> for raw::Server {
                 u32::try_from(server.lame_interval.as_secs() / 60).unwrap_or(u32::MAX),
             ),
             hedge: Some(server.hedge),
+            recursion_parallel: Some(server.recursion_parallel.count()),
             rate_queries_per_minute: Some(server.rate_queries_per_minute),
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
@@ -2994,6 +3044,8 @@ mod tests {
             case("forwarder_retries", "0", None, ""),
             case("forwarder_concurrency", "1", Some("0"), ""),
             case("forwarder_concurrency", "2", Some("3"), ""),
+            case("recursion_parallel", "1", Some("0"), ""),
+            case("recursion_parallel", "3", Some("4"), ""),
             case("latency_alpha", "1", Some("0"), ""),
             case("latency_alpha", "100", Some("101"), ""),
             // Zero is the smallest a count can be, so there is nothing below it
@@ -3145,6 +3197,28 @@ mod tests {
         assert_eq!(shape.forwarder_concurrency, Some(2));
         let again = parse(&toml::to_string(&shape).unwrap()).unwrap();
         assert_eq!(again.forwarder_concurrency(), Concurrency::Two);
+    }
+
+    /// `recursion_parallel` reads 1 where the file names none, and 2 and 3 where it says so. The
+    /// shape of the file writes the value back, so a file with the key parses, writes back and
+    /// parses to the same value. 0 and 4 are refused by the test of every range. Break: read 3 as 2.
+    #[test]
+    fn recursion_parallel_is_one_by_default_and_reads_its_value() {
+        let fresh = parse("").unwrap();
+        assert_eq!(fresh.recursion_parallel(), RecursionParallel::One);
+        assert_eq!(raw::Server::from(&fresh).recursion_parallel, Some(1));
+        for (text, parallel) in [
+            ("1", RecursionParallel::One),
+            ("2", RecursionParallel::Two),
+            ("3", RecursionParallel::Three),
+        ] {
+            let read = parse(&format!("recursion_parallel = {text}")).unwrap();
+            assert_eq!(read.recursion_parallel(), parallel, "{text}");
+            let shape = raw::Server::from(&read);
+            assert_eq!(shape.recursion_parallel, Some(parallel.count()));
+            let again = parse(&toml::to_string(&shape).unwrap()).unwrap();
+            assert_eq!(again.recursion_parallel(), parallel, "{text}");
+        }
     }
 
     /// With its keys, a forwarder takes them, and `upstream_timeout_ms` and `max_retries` keep
@@ -4089,6 +4163,7 @@ mod tests {
             forwarder_timeout_ms = 10000
             forwarder_retries = 10
             forwarder_concurrency = 2
+            recursion_parallel = 3
             latency_alpha = 100
             cache_bytes = 32768
             minimum_ttl = 300

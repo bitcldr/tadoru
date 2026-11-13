@@ -602,9 +602,22 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: Whether the recursive mode asks a second name server of a zone where the
 #: first takes three times its own average to reply. The first reply that is
-#: of use wins. Turn it off to send each zone one query at a time.
+#: of use wins. Turn it off, and a walk that asks one server sends no second
+#: query. It acts where recursion_parallel is 1, and for background work. It
+#: leaves the groups of recursion_parallel on.
 
 # hedge = true
+
+#: How many addresses of the name servers of a zone the recursive mode asks
+#: at once at its first exchange with the zone, for a question that a client
+#: waits for. The first reply of use wins. With 2 or 3, the name servers get
+#: up to that many times the queries of a first exchange. A query that
+#: carries part of a client's address goes alone. Background work, such as a
+#: prefetch, walks as with 1: no group, and its hedge where hedge is on.
+#:
+#: 1 to 3.
+
+# recursion_parallel = 1
 
 #: How many queries one client address can send in a minute. Past it, this
 #: server drops the rest until the minute ends, with no answer over UDP and a
@@ -1785,15 +1798,15 @@ mod tests {
         // buffers are not among the 44, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 44);
-        // `root_hints` is not among the 47. Its default is the list built into the server, which
+        // `root_hints` is not among the 48. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 47, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 48, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            47
+            48
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

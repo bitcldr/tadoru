@@ -262,6 +262,32 @@ says. That is a prefetch, and each resolution of `Trigger::Background`. So the e
 race or of a group are spent only on a question that a client waits for. ADR-039 halves the places
 of background resolutions, and this keeps each of them to the queries of today. A test holds it.
 
+As built in task 10, the offer of a question carries it (`resolver::Offer::waited_on`). The offer
+of a question is the state that every exchange of it shares, and it reaches every walk of the
+question. So a walk of work that nobody waits on sends no group in any of these places:
+
+- the walk of its route, from the root or of a stub, in either mode
+- the lookup of the address of a name server inside that walk, through the walk from the root or
+  through another stub, because the lookup runs on the walk state of the question (review
+  RP10-P-002)
+- each chain question of the chase of its reply, on whatever route the chase takes, because the
+  chase passes the offer of the question on (review RP10-P-001)
+
+`Service::fetch` reads the trigger, and `Forwarder::forward_for` builds the offer of the question
+with it. A walk at 1 is the walk of before, so it can still hedge, and it can race the two
+families of a server with no sample.
+
+The work of the server outside `fetch` has its own rule (review RP10-P-004):
+
+- The fetch of the root keys by the anchor task asks `. DNSKEY` with an offer of work that nobody
+  waits on, so its walk sends no group.
+- The probe of a negative trust anchor walks to the name with that offer too, from the root or in
+  a stub, and the chain questions of its judgement take it. It still asks each server of the zone
+  of the name, up to eight, at once, as it did before: that is the coverage that RFC 7646 section
+  4 asks for, and no group.
+- The probe of the signatures of the routes at a reload passes over a route that walks, so the
+  setting does not reach it.
+
 #### The loser (decision 298)
 
 At `Race::settle`, the scheduler drops each exchange that did not win. After that:
@@ -357,6 +383,9 @@ The query log names the upstream of the last `Answer` step of the path that a se
 - The socket budget (`SocketBudget`, 1024) stays the hard bound. Where it has no socket for the
   second exchange, the race runs with one, as one upstream does today. A socket that the budget
   refuses to the validation of a candidate fails that candidate, as it fails a single answer today.
+- The validation of a candidate that sends a chain question to a walk holds what the walk holds:
+  three sockets with `recursion_parallel` 3. So a race with a validation in flight holds four at
+  its worst ("Parallel queries of the walk", "The bounds").
 - Pooled connections of the encrypted forwarders and of `tcp://` hold their sockets of the budget
   outside any resolution, up to the size of their pools, as today.
 - `max_concurrent_resolutions` keeps its range, 1 to 1024. Its row in `manual/configuration.md` says
@@ -437,8 +466,13 @@ Each member is in one state: waiting, replied, failed or dropped.
 
 #### The bounds
 
-One resolution holds at most the larger of `recursion_parallel` and 2 sockets at once. The socket
-budget stays the hard bound, as above. Background work sends no group (decision 305).
+A walk holds at most the larger of `recursion_parallel` and 2 sockets at once. A resolution can hold
+more where a race of forwarders judges a candidate while its other exchange still runs, and the
+chase of that candidate sends a chain question to a walk with a group (review RP10-P-003). Then the
+other exchange holds one socket and the group holds three, so the resolution holds four. A group
+whose budget refuses a member its socket goes on without it, and the refusal is local. The socket
+budget stays the hard bound, as above, and pooled connections stay outside any resolution.
+Background work sends no group (decision 305).
 
 #### One engine for the hedge and the group (task 9b)
 
@@ -1264,12 +1298,22 @@ top. The estimate of each is in brackets.
         grace, and a group counts no hedge
       - property: 256 cases of three servers of four kinds, with `Two` and `Three`, in two orders
         of the replies [about 400]
-- [ ] 10. `config`, `pipeline` and `tadoru`: `recursion_parallel`, its rule, the wiring, background
+- [x] 10. `config`, `pipeline` and `tadoru`: `recursion_parallel`, its rule, the wiring, background
       work at 1, and the rows of `recursion_parallel` and `hedge`. `manual/configuration.md`. Tests:
       - with 2, two queries at the first exchange
-      - with 2 and `ecs_network` set, a query below a top-level domain goes alone
+      - with 2 and `ecs_send` set, a query below a top-level domain carries the option and goes
+        alone, and the same zone in `ecs_exclude` gets a group (decision 547 Q1: the case of
+        `ecs_network` moved to task 18)
       - a prefetch with the setting at 3: one query at the first exchange
-      - control: with 1, the hedge and the race of two families of today [about 200]
+      - control: with 1, the hedge and the race of two families of today
+      - the walk of a stub in both modes, and the lookups of its servers named outside it
+      - the chain questions of a prefetch of a stub and of a `[[forward]]`, the fetch of the root
+        keys and the probe of a negative trust anchor: one server at a time (decision 547 Q3)
+      - a walk keeps its setting across a reload, with a referral held across it (review RP10-002)
+      - a race whose chain question goes to a group holds four sockets, and with a budget of three
+        the group gets two and the answer comes (review RP10-003)
+      - the probe of a negative trust anchor on a cold chain sends no group, and still asks each
+        server (review RP10-004) [about 200]
 - [ ] 11. `core`, `cache`, `resolver`, `api` and `tadoru`: `Denial` and `cached::Kind` hold an
       optional SOA, with no bare denial stored yet. Each reader of the SOA reads the option.
       `manual/api.md`. Tests, each with an SOA as today and with none:
@@ -1345,6 +1389,8 @@ top. The estimate of each is in brackets.
       - a client of a family with no prefix: as today
       - a prefix longer than `ecs_send`, a private prefix, two of one family, and `ecs_network` with
         `ecs_send` off: refused
+      - with `recursion_parallel = 2` and `ecs_network` set, a query below a top-level domain
+        carries the option and goes alone (moved from task 10, decision 547 Q1)
       - a refresh and a hold of a failure read the same asker
       - today's settings give the bytes of today's identity, against a literal
       - a revision that changes the network serves none of the old tailored answers [about 400]

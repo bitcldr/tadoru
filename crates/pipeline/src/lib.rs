@@ -8640,8 +8640,17 @@ impl DnsService {
                     .await
             }
             false => {
+                // A prefetch and the work of the server walk as with `recursion_parallel` 1 too, with
+                // no group, their chases included (decision 305, ADR-341 point 4).
                 let answer = forwarder
-                    .forward(request, &policy, Some((seen, &self.flushes)), spend, traced)
+                    .forward_for(
+                        request,
+                        &policy,
+                        Some((seen, &self.flushes)),
+                        spend,
+                        traced,
+                        trigger.waited_on(),
+                    )
                     .await;
                 let rebound = self.rebound(request, &answer, &policy, forwarder);
                 if let Rebound::Refused(refusal) = &rebound {
@@ -9317,13 +9326,21 @@ impl Forwarder {
     ///
     /// `traced` says whether the query log will store the path of this answer: the log is on and
     /// `store_names` is on. Otherwise the path is off, and records nothing and costs nothing.
-    async fn forward(
+    ///
+    /// `waited` says whether a client waits on the question. The offer of a question that nobody
+    /// waits on, a prefetch or work of the server, says so, and every walk of the question reads
+    /// it: the walk of this route, the lookups inside it, and the chain questions of the chase of
+    /// its reply on any route. Each walks as with `recursion_parallel` 1, whatever the setting
+    /// says, so it sends no group, and it keeps the hedge and the race of two families of a walk
+    /// at 1 (ADR-341 point 4).
+    async fn forward_for(
         &self,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
         traced: bool,
+        waited: bool,
     ) -> Answer<'static> {
         let path = || match traced {
             true => resolver::Path::new(),
@@ -9337,7 +9354,15 @@ impl Forwarder {
             // The path of the walk, and of the chase of a stub's reply, as for a forward.
             let mut path = path();
             let answer = self
-                .recurse(walk, request, policy, seen, (spend, until), &mut path)
+                .recurse(
+                    walk,
+                    request,
+                    policy,
+                    seen,
+                    (spend, until),
+                    waited,
+                    &mut path,
+                )
                 .await;
             // The server whose reply ended the walk, as for a forward: a referral before it, a
             // server silent after it, a lookup and a chain question are never it. Only where the
@@ -9353,7 +9378,7 @@ impl Forwarder {
         // answer is, a failure included (`10-web-console/06-query-log.md`, "The path of an answer").
         let mut path = path();
         let answer = self
-            .forward_traced(request, policy, seen, spend, &mut path)
+            .forward_traced(request, policy, seen, spend, waited, &mut path)
             .await;
         // The upstream whose reply the client got: the last attempt that a server replied to, a
         // failure code included. A later attempt that timed out does not hide it, and a chain
@@ -9367,7 +9392,7 @@ impl Forwarder {
         Answer { upstream, ..answer }.with_path(path)
     }
 
-    /// [`Forwarder::forward`] over the upstreams, recording each exchange in `path`: the
+    /// [`Forwarder::forward_for`] over the upstreams, recording each exchange in `path`: the
     /// resolution, then [`Forwarder::judge`] of its reply or [`Forwarder::unanswered`] of its error,
     /// with the one [`Judging`] of the question.
     async fn forward_traced(
@@ -9376,9 +9401,10 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         spend: Option<&Spend>,
+        waited: bool,
         path: &mut resolver::Path,
     ) -> Answer<'static> {
-        let judging = self.judging(spend);
+        let judging = self.judging(spend, waited);
         let resolved = self
             .resolution
             .resolve_offering(
@@ -9413,7 +9439,8 @@ impl Forwarder {
         spend: Option<&Spend>,
         path: &mut resolver::Path,
     ) -> (Judging, Result<resolver::Race<'a>, resolver::UpstreamError>) {
-        let judging = self.judging(spend);
+        // Only a question that a client waits on races (decision 305).
+        let judging = self.judging(spend, true);
         let race = self
             .resolution
             .race(
@@ -9432,7 +9459,9 @@ impl Forwarder {
     /// each reply: its deadlines, its `until`, its offer, and whether a budget that runs out fails
     /// it alone. A race judges each candidate with the same one, so no candidate gets a fresh
     /// deadline (review RACE-04).
-    fn judging(&self, spend: Option<&Spend>) -> Judging {
+    ///
+    /// `waited` says whether a client waits on the question, which its offer then carries.
+    fn judging(&self, spend: Option<&Spend>, waited: bool) -> Judging {
         // The deadline of the question, where this is a later half of it.
         let until = spend
             .filter(|spend| spend.later())
@@ -9445,7 +9474,7 @@ impl Forwarder {
         // One offer for the resolution and the chase of its reply, so a question whose datagram of
         // more than 1232 bytes was lost asks each chain question at 1232 too (task 9d). Where the
         // question crosses routes, every half shares the offer of its spend (task 9g).
-        let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
+        let offer = offer_of(spend, waited);
         Judging {
             own,
             deadline,
@@ -9664,6 +9693,17 @@ impl Forwarder {
         answer.costly = ours.then_some(Cost::Machine);
         answer.spent = cut;
         answer
+    }
+}
+
+/// The offer of a question: that of `spend` where the question crosses routes, so each half
+/// shares its state of the size, else a fresh one. Where `waited` is false, nobody waits on the
+/// question, and the offer says so to each walk of it (ADR-341 point 4).
+fn offer_of(spend: Option<&Spend>, waited: bool) -> resolver::Offer {
+    let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
+    match waited {
+        true => offer,
+        false => offer.unwaited(),
     }
 }
 
@@ -10160,9 +10200,13 @@ impl Forwarder {
     /// Apart from [`Self::ask_chain`] because the counter belongs to the chain of trust. The probe of
     /// the routes asks the same way and is not a chain question, and counting it would make every
     /// reload look like validation work (`07-dnssec-validation/01-chain-of-trust.md`).
+    ///
+    /// Both callers are work of the server, the probe of a negative trust anchor and the fetch of
+    /// the root keys, so a walk that the question takes walks as with `recursion_parallel` 1, with
+    /// no group (ADR-341 point 4).
     async fn ask_with_dnssec(&self, question: &Question<'static>) -> Option<Message<'static>> {
         let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        let offer = resolver::Offer::default();
+        let offer = resolver::Offer::default().unwaited();
         self.ask_unjudged(question, deadline, &offer, &mut resolver::Path::off())
             .await
             .ok()
@@ -10319,7 +10363,9 @@ impl Forwarder {
                     Some(seen),
                     deadline,
                     None,
-                    &resolver::Offer::default(),
+                    // The probe is work of the server, so its chain questions send no group
+                    // (ADR-341 point 4).
+                    &resolver::Offer::default().unwaited(),
                     &mut resolver::Path::off(),
                 )
                 .await
@@ -10343,11 +10389,13 @@ impl Forwarder {
     /// caching one denies a name that works (RFC 9520 section 3,
     /// `05-recursive-resolver/01-iterative-resolution.md`).
     ///
-    /// `spend` and `until` are those of [`Forwarder::forward`]: the walk ends at `until` at the
+    /// `spend` and `until` are those of [`Forwarder::forward_for`]: the walk ends at `until` at the
     /// latest, and the chase of a stub's reply spends from `spend` (ADR-179).
     ///
     /// Each exchange of the walk, and each chain question of the chase of a stub's reply, is
     /// recorded in `path`.
+    // The parts of one question that its walk and the chase of its reply read.
+    #[allow(clippy::too_many_arguments)]
     async fn recurse(
         &self,
         walk: &RouteWalk,
@@ -10355,27 +10403,30 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         (spend, until): (Option<&Spend>, Option<tokio::time::Instant>),
+        waited: bool,
         path: &mut resolver::Path,
     ) -> Answer<'static> {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
-        // One offer for the walk of a stub and the chase of its reply (task 9d), the offer of the
-        // question where it crosses routes (task 9g).
-        let offer = spend.map_or_else(resolver::Offer::default, |spend| spend.offer().clone());
+        // One offer for the walk and the chase of its reply (task 9d), the offer of the question
+        // where it crosses routes (task 9g), which says whether a client waits on it (task 10).
+        let offer = offer_of(spend, waited);
         let walked = match (walk, spend) {
             // The walk from the root judges its answer itself, so it takes the share of the
             // question for its own chases and gives back the rest (ADR-179). Review found it
             // starting each later half on a fresh budget.
             (RouteWalk::Root(walk), Some(spend)) => {
                 let (walked, left) = walk
-                    .resolve_sharing(request, deadline, spend.take(), spend.offer(), path)
+                    .resolve_sharing(request, deadline, spend.take(), &offer, path)
                     .await;
                 spend.give_share(left);
                 walked
             }
-            (RouteWalk::Root(walk), None) => walk.resolve_traced(request, deadline, path).await,
+            (RouteWalk::Root(walk), None) => {
+                walk.resolve_offering(request, deadline, &offer, path).await
+            }
             (RouteWalk::Stub(walk), _) => {
                 walk.resolve_offering(request, deadline, &offer, path).await
             }
@@ -13826,10 +13877,29 @@ impl<'a> Answer<'a> {
 mod tests {
     mod fallback;
     mod memory;
+    /// The walk of work that nobody waits on (task 10). The routes of the walk need debug
+    /// assertions.
+    #[cfg(debug_assertions)]
+    mod walk_groups;
 
     use super::*;
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    impl Forwarder {
+        /// [`Forwarder::forward_for`] of a question that a client waits on, as most tests ask.
+        async fn forward(
+            &self,
+            request: &Request<'_>,
+            policy: &Arc<Policy>,
+            seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+            spend: Option<&Spend>,
+            traced: bool,
+        ) -> Answer<'static> {
+            self.forward_for(request, policy, seen, spend, traced, true)
+                .await
+        }
+    }
 
     /// A recursion list of the allow entries `nets` alone, which the test holds to be one that
     /// [`tadoru_core::AccessList::new`] reads. An empty `nets` resolves for nobody.
@@ -26127,12 +26197,26 @@ mod tests {
         // Bounds rather than one value, because a second of the clock can pass during a judgement
         // (review 7A-03), and the arrival as given (review 7A-02).
         let at = Instant::now();
-        let now = judge(reply.clone(), at, forwarder.judging(None), false, None).await;
+        let now = judge(
+            reply.clone(),
+            at,
+            forwarder.judging(None, true),
+            false,
+            None,
+        )
+        .await;
         assert_eq!(now.failure, None);
         assert!(ttl(&now) >= 299, "aged {}", ttl(&now));
         assert_eq!(now.answer.arrived, Some(at));
         let earlier = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
-        let waited = judge(reply.clone(), earlier, forwarder.judging(None), false, None).await;
+        let waited = judge(
+            reply.clone(),
+            earlier,
+            forwarder.judging(None, true),
+            false,
+            None,
+        )
+        .await;
         assert_eq!(waited.failure, None);
         assert!((269..=270).contains(&ttl(&waited)), "aged {}", ttl(&waited));
         assert_eq!(waited.answer.arrived, Some(earlier));
@@ -26142,7 +26226,7 @@ mod tests {
         let coded = judge(
             failing,
             Instant::now(),
-            forwarder.judging(None),
+            forwarder.judging(None, true),
             false,
             None,
         )
@@ -26151,7 +26235,7 @@ mod tests {
 
         let late = || Judging {
             deadline: tokio::time::Instant::now(),
-            ..forwarder.judging(None)
+            ..forwarder.judging(None, true)
         };
         let unknown = judge(reply.clone(), Instant::now(), late(), false, None).await;
         assert_eq!(unknown.failure, Some(Failure::Unjudged(Unjudged::Unknown)));
@@ -26169,7 +26253,7 @@ mod tests {
         let budget = judge(
             reply.clone(),
             Instant::now(),
-            forwarder.judging(None),
+            forwarder.judging(None, true),
             false,
             Some(spent_share()),
         )
@@ -26178,7 +26262,7 @@ mod tests {
         let alone = judge(
             reply,
             Instant::now(),
-            forwarder.judging(None),
+            forwarder.judging(None, true),
             true,
             Some(spent_share()),
         )
@@ -26202,7 +26286,7 @@ mod tests {
             .judge(
                 reply,
                 Instant::now(),
-                &forwarder.judging(None),
+                &forwarder.judging(None, true),
                 false,
                 &request,
                 &policy,
@@ -46344,6 +46428,361 @@ mod tests {
                 }
             }
 
+            /// The settings of [`signed_settings`] with the stub `corp` on three servers, whose
+            /// walk asks `parallel` at once and sends no hedge, so a walk at one asks one server
+            /// while a reply is held. `extra` is the `[[forward]]` of the test, where it has one.
+            async fn three_servers(
+                root: &Signed,
+                public: &Served,
+                dcs: &[Served; 3],
+                parallel: resolver::Parallel,
+                extra: Vec<tadoru_core::Forward>,
+            ) -> DnsService {
+                let servers = [&dcs[0], &dcs[1], &dcs[2]];
+                let settings = signed_settings(
+                    root,
+                    public,
+                    &[("corp", &servers)],
+                    Vec::new(),
+                    Arc::default(),
+                )
+                .await;
+                let walk = settings.walk.map(|walk| match walk {
+                    WalkBase::Stubs(base) => {
+                        WalkBase::Stubs(base.with_parallel(parallel).with_hedge(false))
+                    }
+                    WalkBase::Root(base) => {
+                        WalkBase::Root(base.with_parallel(parallel).with_hedge(false))
+                    }
+                });
+                DnsService::new().built_with(Settings {
+                    walk,
+                    forwards: tadoru_core::Forwards::of(extra),
+                    ..settings
+                })
+            }
+
+            /// Run `fetch` while each of `dcs` holds its replies for `owner`. Once `members` of the
+            /// servers rang for it, release them all, and answer how many questions of `qtype` for
+            /// it they heard when the fetch ended. Each wait has a deadline of 10 s.
+            async fn heard_while_held(
+                dcs: &[Served; 3],
+                owner: &str,
+                qtype: RecordType,
+                members: usize,
+                fetch: impl std::future::Future<Output = Answer<'static>> + Send + 'static,
+            ) -> usize {
+                let holds: Vec<_> = dcs.iter().map(|dc| dc.hold(owner)).collect();
+                let fetching = tokio::spawn(fetch);
+                let [first, second, third] = [&holds[0].0, &holds[1].0, &holds[2].0];
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    match members {
+                        3 => {
+                            first.notified().await;
+                            second.notified().await;
+                            third.notified().await;
+                        }
+                        _ => tokio::select! {
+                            () = first.notified() => {}
+                            () = second.notified() => {}
+                            () = third.notified() => {}
+                        },
+                    }
+                })
+                .await
+                .expect("the servers hear the questions within 10 s");
+                for (_, release) in &holds {
+                    release.send(true).unwrap();
+                }
+                let answer = tokio::time::timeout(Duration::from_secs(10), fetching)
+                    .await
+                    .expect("the fetch ends within 10 s")
+                    .unwrap();
+                assert!(!answer.failed, "the route answered");
+                dcs.iter().map(|dc| dc.heard(owner, qtype)).sum()
+            }
+
+            /// The question of a stub that validates, with DO and CD set as the route sets them.
+            fn checked(text: &str) -> resolver::Request<'static> {
+                resolver::Request {
+                    dnssec_ok: true,
+                    checking_disabled: true,
+                    ..resolver::Request::new(Question {
+                        name: name(text),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    })
+                }
+            }
+
+            /// A prefetch and the work of the server send no group, the chain questions of their
+            /// chase included (decision 305, review RP10-P-001). The
+            /// stub `corp` walks with `Three` and no hedge. Its first exchange for the question is
+            /// one query for a prefetch and for work of the server. The keys of `corp`, a chain
+            /// question of the answer of the stub, are asked of one server for those two, and of
+            /// all three at once for a question that a client waits for. Breaks:
+            /// pass `true` for `waited` in `fetch` (the prefetch asks three), or build the offer of
+            /// the judgement without `waited` (the chain question asks three).
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_chain_question_of_background_work_asks_one_server() {
+                let client = std::net::IpAddr::from([192, 0, 2, 9]);
+                for trigger in [
+                    Trigger::Prefetch { client },
+                    Trigger::Background,
+                    Trigger::Query { client },
+                ] {
+                    let root = Signed::around_now(".");
+                    let public = Served::at(60);
+                    let dcs = [Served::at(61), Served::at(62), Served::at(63)];
+                    delegated(&root, &public, "corp", &[&dcs[0], &dcs[1], &dcs[2]]);
+                    let service =
+                        three_servers(&root, &public, &dcs, resolver::Parallel::Three, Vec::new())
+                            .await;
+                    let policy = service.policy.load_full();
+                    let stub = policy.stubs[0].forwarder.clone().expect("a route");
+                    let members = match trigger.waited_on() {
+                        true => 3,
+                        false => 1,
+                    };
+                    let asking = service.clone();
+                    let fetch = async move {
+                        asking
+                            .fetch(&stub, &checked("www.corp"), false, policy, trigger, None)
+                            .await
+                    };
+                    let heard =
+                        heard_while_held(&dcs, "corp", RecordType::DNSKEY, members, fetch).await;
+                    assert_eq!(heard, members, "{trigger:?}");
+                    // The question itself: one query at the first exchange of work that nobody
+                    // waits on. A group of a question that a client waits on is not counted here,
+                    // because a member that has not sent at the read sends nothing.
+                    let asked: usize = dcs
+                        .iter()
+                        .map(|dc| dc.heard("www.corp", RecordType::A))
+                        .sum();
+                    if !trigger.waited_on() {
+                        assert_eq!(asked, 1, "{trigger:?}");
+                    }
+                }
+            }
+
+            /// A prefetch of a `[[forward]]` that validates asks the DS of its zone of the stub
+            /// above it, with `Three`, of one server, and a question that a client waits for asks
+            /// all three (review RP10-P-001). Break: build the offer of the judgement without
+            /// `waited` (the prefetch asks three).
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_chain_question_of_a_forward_prefetch_asks_one_server() {
+                let client = std::net::IpAddr::from([192, 0, 2, 9]);
+                for trigger in [Trigger::Prefetch { client }, Trigger::Query { client }] {
+                    let root = Signed::around_now(".");
+                    let (public, lab) = (Served::at(60), Served::at(64));
+                    let dcs = [Served::at(61), Served::at(62), Served::at(63)];
+                    let corp = delegated(&root, &public, "corp", &[&dcs[0], &dcs[1], &dcs[2]]);
+                    let zone = Signed::around_now("lab.corp");
+                    for dc in &dcs {
+                        dc.put(corp.sign(vec![zone.ds()]));
+                    }
+                    lab.put_zone(&zone);
+                    let at = lab.serve().await;
+                    let forward = tadoru_core::Forward::new(
+                        name("lab.corp"),
+                        tadoru_core::Forwarder::Plain(at),
+                        Vec::new(),
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    );
+                    let service = three_servers(
+                        &root,
+                        &public,
+                        &dcs,
+                        resolver::Parallel::Three,
+                        vec![forward],
+                    )
+                    .await;
+                    let policy = service.policy.load_full();
+                    let forwarder = Arc::clone(&policy.by_suffix[0].1);
+                    let members = match trigger.waited_on() {
+                        true => 3,
+                        false => 1,
+                    };
+                    let asking = service.clone();
+                    let fetch = async move {
+                        asking
+                            .fetch(
+                                &forwarder,
+                                &checked("www.lab.corp"),
+                                false,
+                                policy,
+                                trigger,
+                                None,
+                            )
+                            .await
+                    };
+                    let heard =
+                        heard_while_held(&dcs, "lab.corp", RecordType::DS, members, fetch).await;
+                    assert_eq!(heard, members, "{trigger:?}");
+                }
+            }
+
+            /// How many of `bells` rang, each once at most, while the test waits.
+            fn ringing(bells: &[Arc<tokio::sync::Notify>]) -> Arc<AtomicUsize> {
+                let rung = Arc::new(AtomicUsize::new(0));
+                for bell in bells {
+                    let (bell, rung) = (Arc::clone(bell), Arc::clone(&rung));
+                    tokio::spawn(async move {
+                        bell.notified().await;
+                        rung.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+                rung
+            }
+
+            /// Wait until `rung` reaches `count`, 10 s at most.
+            async fn until_rung(rung: &AtomicUsize, count: usize) {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while rung.load(Ordering::SeqCst) < count {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the servers hear the questions within 10 s");
+            }
+
+            /// A race of forwarders whose candidate's chain question goes to a walk with a group
+            /// holds four sockets at once (review RP10-003, "The bounds"). The `[[forward]]`
+            /// `lab.corp` races its two forwarders. The first answers, and the chase of its
+            /// candidate asks the DS of `lab.corp` of the stub `corp`, whose walk asks its three
+            /// servers at once, while the second forwarder still holds the question. With a shared
+            /// budget of four sockets, the second forwarder and the three servers of the stub all
+            /// hold a query at once. With a budget of three, the group gets the two sockets that
+            /// are left, the refusal of the third member is local, and the answer still comes,
+            /// Secure. Break: let a group take a socket past the budget (the third member is asked).
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn a_race_whose_chain_goes_to_a_group_holds_four_sockets() {
+                for (sockets, members) in [(4, 3), (3, 2)] {
+                    let root = Signed::around_now(".");
+                    let public = Served::at(60);
+                    let dcs = [Served::at(61), Served::at(62), Served::at(63)];
+                    let (first, second) = (Served::at(64), Served::at(65));
+                    let corp = delegated(&root, &public, "corp", &[&dcs[0], &dcs[1], &dcs[2]]);
+                    let zone = Signed::around_now("lab.corp");
+                    for dc in &dcs {
+                        dc.put(corp.sign(vec![zone.ds()]));
+                    }
+                    for forwarder in [&first, &second] {
+                        forwarder.put_zone(&zone);
+                        forwarder.put(zone.sign(vec![host_in("x", &zone.apex)]));
+                    }
+                    let budget = resolver::SocketBudget::new(sockets);
+                    let to = [first.serve().await, second.serve().await];
+                    public.put(root.key_set());
+                    let upstream = public.serve().await;
+                    let mut base = resolver::Iteration::new(
+                        resolver::UpstreamClient::new()
+                            .with_timeout(Duration::from_secs(5))
+                            .with_budget(budget.clone()),
+                        Arc::new(resolver::Delegations::default()),
+                        resolver::Limits::default(),
+                    )
+                    .with_hints(Vec::new())
+                    .with_parallel(resolver::Parallel::Three)
+                    .with_hedge(false);
+                    let mut text = String::new();
+                    for (at, dc) in dcs.iter().enumerate() {
+                        base = base.with_route(std::net::IpAddr::V4(dc.ip()), dc.serve().await);
+                        text.push_str(&format!(
+                            "corp. 300 IN NS ns{at}.corp.\nns{at}.corp. 300 IN A {}\n",
+                            dc.ip()
+                        ));
+                    }
+                    let servers = zone::StubServers::read(&name("corp"), &text).expect("a stub");
+                    let stub = zone::StubZone::new(
+                        zone::ZoneId::new("corp").expect("an id"),
+                        name("corp"),
+                        true,
+                        zone::StubSource::Static(servers),
+                    )
+                    .expect("a stub zone");
+                    let stubs = zone::Stubs::new(vec![stub], &Arc::default()).expect("stubs");
+                    let mut forwarding = Forwarding::to(vec![Upstream::udp([upstream])]);
+                    forwarding.resolution = Resolution::new(
+                        resolver::UpstreamClient::new()
+                            .with_timeout(Duration::from_secs(5))
+                            .with_budget(budget.clone()),
+                        resolver::RetryPolicy::default(),
+                    );
+                    forwarding.concurrency = Concurrency::Two;
+                    let forward = tadoru_core::Forward::new(
+                        name("lab.corp"),
+                        tadoru_core::Forwarder::Plain(to[0]),
+                        vec![tadoru_core::Forwarder::Plain(to[1])],
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    );
+                    let service = DnsService::new().built_with(Settings {
+                        forwarding,
+                        dnssec: Some(validating(root.anchor())),
+                        walk: Some(WalkBase::Stubs(base)),
+                        stubs: Arc::new(stubs),
+                        forwards: tadoru_core::Forwards::of(vec![forward]),
+                        ..settings()
+                    });
+                    // Two questions sample both forwarders, so the third races. A flush then
+                    // empties the chain, so the third chases a cold one.
+                    for host in [b"\x03www", b"\x03ftp"] {
+                        let mut wire = host.to_vec();
+                        wire.extend_from_slice(b"\x03lab\x04corp\x00");
+                        let answer =
+                            answer_from(&service, &query_with_dnssec_ok(&wire, RecordType::A))
+                                .await;
+                        assert_eq!(answer.rcode(), Rcode::NOERROR, "{sockets}: the warm-up");
+                    }
+                    service.flush(&tadoru_core::cached::Flush::All);
+                    let ds_asked = || -> usize {
+                        dcs.iter()
+                            .map(|dc| dc.heard("lab.corp", RecordType::DS))
+                            .sum()
+                    };
+                    let warmed = ds_asked();
+                    let held: Vec<_> = dcs.iter().map(|dc| dc.hold("lab.corp")).collect();
+                    let (pending, release) = second.hold("x.lab.corp");
+                    let rung = ringing(
+                        &held
+                            .iter()
+                            .map(|(bell, _)| Arc::clone(bell))
+                            .collect::<Vec<_>>(),
+                    );
+                    let asking = service.clone();
+                    let answer = tokio::spawn(async move {
+                        answer_from(
+                            &asking,
+                            &query_with_dnssec_ok(b"\x01x\x03lab\x04corp\x00", RecordType::A),
+                        )
+                        .await
+                    });
+                    tokio::time::timeout(Duration::from_secs(10), pending.notified())
+                        .await
+                        .expect("the second forwarder hears the question");
+                    // The second forwarder holds its query, and the group holds `members` more.
+                    until_rung(&rung, members).await;
+                    for (_, release) in &held {
+                        release.send(true).unwrap();
+                    }
+                    release.send(true).unwrap();
+                    let answer = tokio::time::timeout(Duration::from_secs(20), answer)
+                        .await
+                        .expect("the question ends within 20 s")
+                        .unwrap();
+                    assert_eq!(answer.rcode(), Rcode::NOERROR, "{sockets}");
+                    assert!(answer.flags.authentic_data(), "{sockets}: Secure");
+                    assert_eq!(
+                        ds_asked() - warmed,
+                        members,
+                        "{sockets}: the members that got a socket"
+                    );
+                }
+            }
+
             /// The steps of `answer`'s path as zone, name and purpose, in order.
             fn path_steps(answer: &Answer<'_>) -> Vec<(String, String, resolver::path::Purpose)> {
                 answer
@@ -46864,7 +47303,7 @@ mod tests {
                         .judge(
                             reply.clone(),
                             Instant::now(),
-                            &forwarder.judging(None),
+                            &forwarder.judging(None, true),
                             alone,
                             &request,
                             &policy,
