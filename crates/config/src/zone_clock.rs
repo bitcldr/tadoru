@@ -32,7 +32,7 @@ pub use file::{
     ClockFile, ClockUnread, DAMAGED, FILE, Failed, Hold, HoldEnd, NEW, Stored, Unwritten, read,
     write,
 };
-pub use shared::{ClockGone, SharedClock, resume_stopped};
+pub use shared::{ClockGone, ClockSnapshot, SharedClock, resume_stopped};
 
 /// One reading of the wall clock and the boot-time clock, taken together.
 ///
@@ -143,6 +143,9 @@ pub struct ZoneClock {
     written_at: Duration,
     /// The last write failed, so the next tick writes again.
     unwritten: bool,
+    /// Where the last write that this clock meant failed, until a later write takes: the write
+    /// that `failed` makes at once to keep the hold does not clear it (task 22, review ES22-P-007).
+    last_failed: Option<Failed>,
     /// The state of the last good write. Only the tests read it, to hold the disk to it.
     #[cfg_attr(not(test), allow(dead_code))]
     published: Option<Stored>,
@@ -345,6 +348,7 @@ impl ZoneClock {
             quiet_from: at.boot,
             written_at: at.boot,
             unwritten: false,
+            last_failed: None,
             published: stored,
             file_time,
             // The outage of the stopped server: from the time of the file to the start.
@@ -513,6 +517,11 @@ impl ZoneClock {
         self.file_time
     }
 
+    /// Where the last write that this clock meant failed, until a later write takes (task 22).
+    pub fn last_failed(&self) -> Option<Failed> {
+        self.last_failed
+    }
+
     /// The start of the open outage of the stopped server, `None` where none is open.
     pub fn outage(&self) -> Option<SystemTime> {
         self.outage
@@ -571,6 +580,7 @@ impl ZoneClock {
         self.published = Some(stored);
         self.written_at = at.boot;
         self.unwritten = false;
+        self.last_failed = None;
         Ok(())
     }
 
@@ -588,6 +598,7 @@ impl ZoneClock {
         self.hold = Some(hold);
         self.unwritten = true;
         let _ = self.publish(at, Stored::new(self.time_to_write(at), true, self.hold));
+        self.last_failed = Some(error.failed());
         error
     }
 
