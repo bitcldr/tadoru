@@ -1787,8 +1787,9 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - [x] 26a. `zone change` gains the five options. The options of one record make one note,
             and two options that set one field of one record are refused before any request. A
             time is seconds since 1970 or RFC 3339 in UTC, such as `2099-01-01T00:00:00Z`.
-      - [ ] 26b. `zone import --merge` and `--merge --replace-sets`, through the merge route of
-            task 24.
+      - [x] 26b. `zone import --merge` and `--merge --replace-sets`, through the merge route of
+            task 24. A merge needs the server running, and is refused before the read of the file
+            where it is stopped.
       - [ ] `tadoru zone import --name` gains `--serial <scheme>`, which writes `serial` into the
             `zone.toml` of the new zone, as the query `serial` of the import route does (task 2,
             decision 220). Tests: each scheme writes its key, and `--serial` without `--name` is

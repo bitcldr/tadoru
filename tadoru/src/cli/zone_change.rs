@@ -383,6 +383,35 @@ pub(super) fn run(
     waits: Waits,
     report: &mut dyn FnMut(&str),
 ) -> Result<Vec<String>, String> {
+    let route = format!("/api/zones/{id}/records");
+    let (answer, lost) = sent(
+        server,
+        id,
+        &route,
+        &edits.body(),
+        "zone-change",
+        waits,
+        report,
+    )?;
+    if !answer.ok() {
+        return Err(change_refused(&answer, id, lost));
+    }
+    changed(&answer, edits, id)
+}
+
+/// The steps that a change and a merge share: the read of the version of the records, then
+/// `body` sent to `route` with `POST`, that version as `If-Match` and a key of this run made from
+/// `prefix`. The answer comes back with whether a try lost its answer, so the change can have
+/// landed whatever the answer says.
+pub(super) fn sent(
+    server: &Running,
+    id: &zone::ZoneId,
+    route: &str,
+    body: &str,
+    prefix: &str,
+    waits: Waits,
+    report: &mut dyn FnMut(&str),
+) -> Result<(Answer, bool), String> {
     let read_route = format!("/api/zones/{id}/records?limit=1");
     let (read, _) = tries(
         waits,
@@ -406,21 +435,15 @@ pub(super) fn run(
              cannot send the change against it"
         ));
     };
-    let key = random_key("zone-change")?;
-    let route = format!("/api/zones/{id}/records");
-    let body = edits.body();
-    let (answer, lost) = tries(
+    let key = random_key(prefix)?;
+    tries(
         waits,
         report,
         "Sending it again with the same key, which answers what a try that landed got",
-        || asking(server.change_keyed("POST", &route, &body, Some(&version), &key)),
+        || asking(server.change_keyed("POST", route, body, Some(&version), &key)),
         true,
     )
-    .map_err(|gave| gave.words(id, "the change"))?;
-    if !answer.ok() {
-        return Err(change_refused(&answer, id, lost));
-    }
-    changed(&answer, edits, id)
+    .map_err(|gave| gave.words(id, "the change"))
 }
 
 /// Why a run stopped sending.
@@ -590,6 +613,17 @@ fn noted_record(excerpt: &str) -> &str {
 /// What a refusal of the route says, in the words of the server with the line that caused it, and
 /// what to do next. `lost` says that an earlier try of this run lost its answer.
 pub(super) fn change_refused(answer: &Answer, id: &zone::ZoneId, lost: bool) -> String {
+    refused(answer, id, lost, None)
+}
+
+/// [`change_refused`] for a change or a merge. `file` names the file of a merge, so a refusal at
+/// a line of it, of the list `file`, names that line.
+pub(super) fn refused(
+    answer: &Answer,
+    id: &zone::ZoneId,
+    lost: bool,
+    file: Option<&str>,
+) -> String {
     let mut said = format!(
         "the running server answers {}: {}",
         answer.status,
@@ -598,11 +632,17 @@ pub(super) fn change_refused(answer: &Answer, id: &zone::ZoneId, lost: bool) -> 
     let document: Option<serde_json::Value> = serde_json::from_str(&answer.body).ok();
     let field = |name: &str| document.as_ref()?.get(name);
     let excerpt = field("excerpt").and_then(serde_json::Value::as_str);
-    let place = field("list")
-        .and_then(serde_json::Value::as_str)
-        .zip(field("index").and_then(serde_json::Value::as_u64));
-    if let Some((list, index)) = place {
-        said.push_str(&format!(". It is {}", item_place(list, index, excerpt)));
+    let number = |name: &str| field(name).and_then(serde_json::Value::as_u64);
+    let place = match (field("list").and_then(serde_json::Value::as_str), file) {
+        (Some("file"), Some(file)) => number("line").map(|line| match excerpt {
+            Some(excerpt) => format!("line {line} of {file}: {excerpt}"),
+            None => format!("line {line} of {file}"),
+        }),
+        (Some(list), _) => number("index").map(|index| item_place(list, index, excerpt)),
+        _ => None,
+    };
+    if let Some(place) = &place {
+        said.push_str(&format!(". It is {place}"));
     }
     if let Some(rule) = field("rule").and_then(serde_json::Value::as_str) {
         said.push_str(&format!(" (rule {rule})"));
