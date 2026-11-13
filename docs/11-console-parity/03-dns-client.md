@@ -421,8 +421,9 @@ not.
 
 ### The query
 
-`resolver::dns_client::ask(query: &ClientQuery, gate: Gate<'_>, transports: &Transports, deadline)
--> ClientReply` sends the question and reads the reply (decision 6). It reuses the parts of the
+`resolver::dns_client::ask(query: &ClientQuery, gate: Gate<'_>, transports: &Transports, lingering:
+&Lingering, deadline) -> ClientReply` sends the question and reads the reply (decision 6). `lingering`
+is the register of decision 518, which the attempt over DoQ needs. It reuses the parts of the
 forwarder code that send and receive, and none of its pools or its retries.
 
 **The gate (review DC-A-004).** `ask` checks `gate` before each socket opens, the retry over TCP
@@ -685,6 +686,12 @@ A rule of HTTP/2 that h2 finds broken, such as a `Content-Length` that does not 
 after the handshake too: h2 keeps only the kind and the text of an error of the socket, so the attempt
 notes the first error of its TLS stream itself. A reset of the stream, a GOAWAY and a close by the
 server are `unreachable`.
+
+**As built in task 10b.** `dns_client::ask` is the one entry of the DNS client, and the only one
+that is public. A plain server goes to `ask_plain`, which keeps its rule of the retry over TCP. A
+server over DoT, DoH or DoQ gets one attempt, which ends at the smaller of its `attempt_time` and the
+deadline of the query. `ask_plain`, `over_dot`, `over_doh` and `over_doq` are crate-private, so task
+12 and task 14 call `ask` alone.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1160,7 +1167,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             query (`Lingering`, decision 518), the DoQ client of `Transports` with resumption off,
             `Broken::Stopped` and `Unsent::NotQuic` (decision 523)
       - [x] 9b. `resolver`: `over_doq` on the parts of 9a, and its tests (decision 523)
-- [ ] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
+- [x] 10. `resolver`: the attempt over DoH, from the parts of `Doh`: `POST`, the pinned address, no
       redirect, the bound of the body, and `age` apart from the TTLs. With it comes `ask`, the one
       entry for every transport, which calls `ask_plain` for a plain server and the attempt of DoT,
       DoQ or DoH for the others, and the attempts `over_*` become crate-private (review DD-A-007).
@@ -1172,7 +1179,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a body with the DNS type that does not read: `malformed`, and no octet in the reply
       - [x] 10a. `resolver`: `over_doh`, with the DoH client of `Transports`, `Unsent::NotHttps` and
             `Broken::Http`, on HTTP/2 that the attempt drives itself
-      - [ ] 10b. `resolver`: `ask`, the one entry for every transport, with `ask_plain` and the
+      - [x] 10b. `resolver`: `ask`, the one entry for every transport, with `ask_plain` and the
             `over_*` crate-private
 - [ ] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
       shared with the record change, with the types that a zone file cannot hold as data. Tests: a

@@ -1,0 +1,47 @@
+//! The one entry of the DNS client: the query to any server, over the transport of its target
+//! (`11-console-parity/03-dns-client.md`, "The query", task 10b).
+
+use tadoru_core::Encryption;
+use tokio::time::Instant;
+
+use super::doh::over_doh;
+use super::doq::over_doq;
+use super::dot::over_dot;
+use super::plain::ask_plain;
+use super::{ClientProtocol, ClientQuery, ClientReply, Gate, Lingering, Transports};
+
+/// Ask the server of `query` its question, over the transport of its target, and end by
+/// `deadline`.
+///
+/// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the deadline
+/// of the query less the second that it keeps for the conversion (review DT-A-008).
+///
+/// - A plain server goes to [`ask_plain`]: one attempt over UDP, with its retry over TCP after TC,
+///   or one attempt over TCP.
+/// - A server over DoT, DoH or DoQ gets one attempt, which ends at the smaller of its
+///   `attempt_time` and `deadline`.
+///
+/// `lingering` is the register of the sockets of the query (decision 518). The attempt over DoQ adds
+/// its socket to it, because that socket can stay open past the answer. The owner of the query keeps
+/// the permit of the route until [`Lingering::closed`] ends.
+pub async fn ask(
+    query: &ClientQuery,
+    gate: Gate<'_>,
+    transports: &Transports,
+    lingering: &Lingering,
+    deadline: Instant,
+) -> ClientReply {
+    let ClientProtocol::Encrypted { protocol, .. } = query.server.protocol() else {
+        return ask_plain(query, gate, transports, deadline).await;
+    };
+    let until = (Instant::now() + query.attempt_time.value()).min(deadline);
+    ClientReply::single(match protocol {
+        Encryption::Tls => over_dot(query, gate, transports, until).await,
+        Encryption::Https { .. } => over_doh(query, gate, transports, until).await,
+        Encryption::Quic => over_doq(query, gate, transports, lingering, until).await,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

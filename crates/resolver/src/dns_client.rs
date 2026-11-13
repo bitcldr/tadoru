@@ -3,10 +3,9 @@
 //!
 //! This holds the query and its server ([`ClientQuery`]), the rule that each attempt meets before
 //! its socket opens ([`Gate`]), the rules of a reply on its octets ([`Sent::judge`]), and what the
-//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. The attempts over UDP, TCP and
-//! DoT ([`over_dot`]) open a socket, with what [`Transports`] holds, and [`ask_plain`] asks a plain
-//! server over UDP and TCP. The attempts of DoH and DoQ come with tasks 9 and 10 of the feature, and
-//! with task 10 the one entry `ask`, for every transport.
+//! attempts gave ([`Attempt`], [`ClientReply`]). These parts are pure. [`ask`] is the one entry: it
+//! asks a plain server over UDP and TCP, and a server over DoT, DoH or DoQ with one attempt, each of
+//! which opens its sockets with what [`Transports`] holds.
 //!
 //! Nothing here is the forwarder's. The query carries the bits that the person asks for, and the
 //! name in the case that they wrote. No case is chosen at random and none is written back, no OPT
@@ -24,6 +23,7 @@ use tadoru_core::{
 use crate::client::transaction_id;
 use crate::request::Recursion;
 
+mod ask;
 mod attempt;
 mod doh;
 mod doq;
@@ -39,13 +39,11 @@ mod tests;
 mod transports;
 mod udp;
 
+pub use ask::ask;
 pub use attempt::{
     Attempt, AttemptOutcome, ClientReply, Lingering, Local, NoRetry, NotRetried, Timeout,
 };
-pub use doq::over_doq;
-pub use dot::over_dot;
 pub use gate::Gate;
-pub use plain::ask_plain;
 pub use reply::{Answer, Broken};
 pub use transports::Transports;
 

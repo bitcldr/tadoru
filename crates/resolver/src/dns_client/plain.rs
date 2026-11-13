@@ -18,9 +18,8 @@ const RETRY_FLOOR: Duration = Duration::from_millis(100);
 
 /// Ask a server of plain DNS the question of `query`, and end by `deadline`.
 ///
-/// The contract is limited to plain servers: a server over DoT, DoH or DoQ gets one attempt with
-/// [`Unsent::NotPlain`], and nothing is sent. `ask`, which asks every server, comes with the
-/// attempts of those transports.
+/// [`super::ask`] calls it for a plain server. A server over DoT, DoH or DoQ gets one attempt with
+/// [`Unsent::NotPlain`], and nothing is sent.
 ///
 /// `deadline` is the absolute end of the network part of the query. Task 14 passes it: the binary
 /// is to work it out once, as the deadline of the query less the second that it keeps for the
@@ -36,7 +35,7 @@ const RETRY_FLOOR: Duration = Duration::from_millis(100);
 ///
 /// Where the retry fails, the message of the reply is the UDP reply with TC, and the outcome of
 /// the query is `answered`.
-pub async fn ask_plain(
+pub(crate) async fn ask_plain(
     query: &ClientQuery,
     gate: Gate<'_>,
     transports: &Transports,

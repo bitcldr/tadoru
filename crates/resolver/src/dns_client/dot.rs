@@ -49,9 +49,8 @@ const NO_TRUST_STORE: &str = "this machine has no trust store that the server re
 /// no task of its own, so nothing outlives it, and the stream closes before its place of the budget
 /// goes back, at every exit and at a cancel.
 ///
-/// `pub` until `ask` calls it in task 10, which also makes it crate-private, so a crate without the
-/// caller still builds with no warning.
-pub async fn over_dot(
+/// [`super::ask`] calls it for a server over DoT.
+pub(crate) async fn over_dot(
     query: &ClientQuery,
     gate: Gate<'_>,
     transports: &Transports,
