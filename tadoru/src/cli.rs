@@ -8912,6 +8912,7 @@ mod tests {
                 zone(api::routes::ZoneHealthState::Unsettled),
                 zone(api::routes::ZoneHealthState::Frozen),
             ],
+            expiry: None,
         })
         .unwrap();
         assert_eq!(
@@ -8945,6 +8946,7 @@ mod tests {
                 certificates: Vec::new(),
                 discovery: None,
                 zones: Vec::new(),
+                expiry: None,
                 query_log: state,
             })
             .unwrap();

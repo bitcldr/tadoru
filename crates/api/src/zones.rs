@@ -110,6 +110,12 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub record_expiry: Option<bool>,
+    /// What blocks the removal of the records of the zone at their expiry times: the next due
+    /// time, and why a group past its time is still there. Present for a primary zone with
+    /// `record_expiry` on `GET /api/zones/{id}` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub expiry: Option<crate::expiry::ZoneExpiryRow>,
 }
 
 /// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
@@ -432,6 +438,17 @@ pub async fn one(
                         .ns_lifetime(zone.overrides()),
                 });
                 row.record_expiry = zone.map(zone::Zone::record_expiry);
+                // From the zone that the route serves, and the report of the scheduler where it
+                // read the zone at the same version (review ES22-P-003).
+                let report = state.expiry.as_ref().map(crate::Published::load);
+                row.expiry = zone.filter(|zone| zone.record_expiry()).map(|zone| {
+                    crate::expiry::row_of(
+                        zone,
+                        view.records_version(&id).as_deref(),
+                        report.as_deref().map(std::convert::AsRef::as_ref),
+                        now_seconds(),
+                    )
+                });
                 // The row of the apex, from the copy that the witness stores at each change of
                 // its rows, so the read takes no lock that a writer holds through its sync.
                 if let Some((first, served)) =
@@ -518,6 +535,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         first_serial: None,
         ns_ttl: None,
         record_expiry: None,
+        expiry: None,
     }
 }
 
@@ -730,6 +748,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         first_serial: None,
         ns_ttl: None,
         record_expiry: None,
+        expiry: None,
     }
 }
 

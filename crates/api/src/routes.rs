@@ -286,6 +286,12 @@ pub struct Health {
     /// update. Absent where every zone takes updates.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
+    /// What blocks the removal of records at their expiry times: the zone clock and the clock
+    /// gate once, and each zone whose last sweep a check refused or that failed. Absent where
+    /// nothing blocks, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub expiry: Option<crate::expiry::ExpiryHealth>,
     /// The state of the query log: `opening` while the database opens, `ready` once it is open,
     /// and `off` when it did not open or this build has no query log
     /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
@@ -887,6 +893,20 @@ async fn health(
             .as_ref()
             .and_then(|report| discovery_health(&report.load())),
         zones,
+        expiry: crate::expiry::health_of(
+            state
+                .expiry
+                .as_ref()
+                .map(crate::Published::load)
+                .as_deref()
+                .map(std::convert::AsRef::as_ref),
+            state
+                .zone_clock
+                .as_ref()
+                .map(|clock| clock.snapshot())
+                .as_deref(),
+            crate::expiry::timed_zones(snapshot.zones.iter()),
+        ),
         blocking_disabled: blocking_disabled_of(
             **state.switch.load(),
             snapshot.blocking.enabled(),
@@ -7827,6 +7847,16 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::CacheFlushed,
         crate::cache::FlushCounts,
         crate::zones::ZoneRow,
+        crate::expiry::ZoneExpiryRow,
+        crate::expiry::BlockedReason,
+        crate::expiry::PassedState,
+        crate::expiry::ExpiryHealth,
+        crate::expiry::GateWord,
+        crate::expiry::ZoneClockHealth,
+        crate::expiry::ZoneClockState,
+        crate::expiry::HoldEndWord,
+        crate::expiry::UnwrittenStep,
+        crate::expiry::ExpiryZoneHealth,
         crate::zone_changes::NewZone,
         crate::zone_freeze::Frozen,
         crate::zone_clock_resume::ZoneClockResumed,
