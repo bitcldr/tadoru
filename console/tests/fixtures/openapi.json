@@ -9470,6 +9470,234 @@
         }
       }
     },
+    "/api/zones/{id}/records/import": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Merge a zone file into the records of a zone that exists.",
+        "description": "The body is the text of a zone file, read as UTF-8 whatever its `Content-Type` says, with the\napex of the zone as its origin. Each record of the file is an add, with the lifetime that the\nfile gives it: its own, that of `$TTL`, or the last one stated. A record with no lifetime, no\n`$TTL` before it and no earlier record that states one is refused. The SOA records of the file and its records turned off are skipped\nand counted, because the zone keeps its own SOA. The file holds 10,000 records at most, and the\nchange that the merge makes stays within one transaction of the journal. An `$INCLUDE` line is\nrefused, because the file that it names is on the machine that the file came from.\n\nA record that the zone does not serve takes the comment and the expiry time that the file gives\nit. Without `replace`, a record that the zone serves keeps its own. With `replace`, each set that\nthe file names ends as the file states it: its records that the file does not hold leave, and\neach record takes the notes of the file, an absent one cleared.\n\nThe merge goes into the journal of the zone as one transaction, as a change of records does,\nwith its key and its stored answer. Every request needs an `Idempotency-Key`, and the same key\nwith the same file and the same `replace` gets the first answer for 24 hours after it settled.\nAnother file under the key, or a key that a change of records used, is `422` `key-reused`.\n`If-Match` takes the version of the records, as for a change of records.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "merge",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "replace",
+            "in": "query",
+            "description": "Whether each set that the file names takes the records of the file, so the records that\nthe zone serves in it and the file does not name leave it: `true` or `false`. Left out, it\nis `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this merge: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "merge-home-1"
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of `GET /api/zones/{id}/records`, or a list of such tags. The merge goes on only where one of them is the version of the records now",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The text of the zone file, up to 1 MiB, with the apex of the zone as its origin. It is read as UTF-8 text, whatever the `Content-Type` says",
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              },
+              "example": "$TTL 300\nwww IN A 192.0.2.10 ; the web server\nmail IN MX 10 mx.example.com.\n"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The merge landed, or every record of the file was in effect already. The ETag is the version of the records after it",
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The version of the records after the merge, as `GET /api/zones/{id}/records` gives it"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsImported"
+                },
+                "example": {
+                  "added": 2,
+                  "command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0",
+                  "in_effect": 5,
+                  "removed": 0,
+                  "result": "applied",
+                  "serial": 2026102002,
+                  "skipped": 1,
+                  "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, the key, `If-Match` or the query does not read, or `replace` is not `true` or `false` (`bad-request`). Or the body is not UTF-8 (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This server holds no zone with this id (`not-held`), kept under the key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file passes 10,000 records, the skipped ones counted (`too-many-records`), at the line of the record past it. A body past 1 MiB is refused before it is read. Or: The body passes the limit of this route, 1 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The file is no zone file that a merge takes (`invalid-import`): an `$INCLUDE` line, a line that does not read, a record with no lifetime, or no record at all. Or a rule refuses the merge, which `rule` names, with `list` `file` and the `line` of the record where one caused it: of the file alone (`aname`, `named-twice`, `two-lifetimes`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names another request (`key-reused`), with the first answer in `first`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordRefusal"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The seconds until the quota has room"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The merge cannot go in now, and nothing is kept, as for a change of records. The zone also came, or its apex moved, while the file was read (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "The seconds to wait, where the server knows them"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/zones/{id}/thaw": {
       "post": {
         "tags": ["zones"],
@@ -14078,8 +14306,8 @@
       },
       "RecordList": {
         "type": "string",
-        "description": "The list of a change of records that holds a line, by the name of its member in the body.",
-        "enum": ["add", "remove", "turn_off", "turn_on", "set_ttl", "replace", "notes"]
+        "description": "The list of a change of records that holds a line, by the name of its member in the body, or\n`file` for a line of the zone file of a merge, which `line` names.",
+        "enum": ["add", "remove", "turn_off", "turn_on", "set_ttl", "replace", "notes", "file"]
       },
       "RecordOutcomes": {
         "type": "object",
@@ -14151,12 +14379,17 @@
           },
           "index": {
             "type": ["integer", "null"],
-            "description": "The index of that line in its list, in the order sent.",
+            "description": "The index of that line in its list, in the order sent. Absent for `file`.",
+            "minimum": 0
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "description": "For `file`: the line of the file, from 1, where the record that caused the problem starts.",
             "minimum": 0
           },
           "list": {
             "$ref": "#/components/schemas/RecordList",
-            "description": "The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,\n`set_ttl`, `replace` or `notes`."
+            "description": "The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,\n`set_ttl`, `replace` or `notes`, or `file` for a line of the zone file of a merge."
           },
           "rule": {
             "type": ["string", "null"],
@@ -14218,12 +14451,17 @@
           },
           "index": {
             "type": ["integer", "null"],
-            "description": "The index of that line in its list, in the order sent.",
+            "description": "The index of that line in its list, in the order sent. Absent for `file`.",
+            "minimum": 0
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "description": "For `file`: the line of the file, from 1, where the record that caused the refusal starts.",
             "minimum": 0
           },
           "list": {
             "$ref": "#/components/schemas/RecordList",
-            "description": "The list of the line that caused the refusal."
+            "description": "The list of the line that caused the refusal, or `file` for a line of the zone file of a\nmerge."
           },
           "rule": {
             "type": ["string", "null"],
@@ -14271,6 +14509,55 @@
           "version": {
             "type": ["string", "null"],
             "description": "The version of the records after the change, which the `ETag` carries. Absent only where\nthe server settled the change at a start and could not read the configuration it ran."
+          }
+        }
+      },
+      "RecordsImported": {
+        "type": "object",
+        "description": "What a merge answers where it lands, or where every record of the file was in effect already:\nthe octets that the row of its key keeps, which a repeat of the key gets again.",
+        "required": ["command", "result", "serial", "added", "removed", "in_effect", "skipped"],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The records of the file that the zone did not serve, which the merge added.",
+            "minimum": 0
+          },
+          "command": {
+            "type": "string",
+            "description": "The command of the merge: `records:`, the hex of the key and the hex of a draw."
+          },
+          "in_effect": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The records of the file that the zone served already.",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The records that the zone served in a set that `replace` names, and that the file does not\nhold, which the merge took away.",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/ChangeResult",
+            "description": "`applied` where the merge changed the zone, and `unchanged` where it was in effect."
+          },
+          "serial": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The serial of the SOA of the zone after the merge.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The records of the file that the merge skips: each SOA, because the zone keeps its own,\nand each record turned off.",
+            "minimum": 0
+          },
+          "version": {
+            "type": ["string", "null"],
+            "description": "The version of the records after the merge, which the `ETag` carries. Absent only where\nthe server settled the merge at a start and could not read the configuration it ran."
           }
         }
       },
@@ -14417,7 +14704,7 @@
           },
           "origin": {
             "$ref": "#/components/schemas/RevisionOrigin",
-            "description": "Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`."
+            "description": "Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or\n`expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`."
           },
           "problem": {
             "type": ["string", "null"],
@@ -14454,7 +14741,7 @@
       "RevisionOrigin": {
         "type": "string",
         "description": "Where a change of the configuration came from.",
-        "enum": ["api", "filesystem", "cluster", "dynamic-update", "acme", "witness"]
+        "enum": ["api", "filesystem", "cluster", "dynamic-update", "acme", "witness", "expiry"]
       },
       "RevisionState": {
         "type": "string",

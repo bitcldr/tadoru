@@ -1,12 +1,11 @@
-import { useId } from "react"
+import { useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { formatHourOfDate } from "@/lib/format"
 import { textOf } from "@/lib/phrase"
-import type { NoteErrors, NoteFields, Notes } from "@/features/zones/notes"
+import { expiryFromText, expiryValue, type NoteErrors, type NoteFields, type Notes } from "@/features/zones/notes"
 
 type NotesFieldsProps = {
   // The notes of the record in the read. A new record has none.
@@ -18,22 +17,32 @@ type NotesFieldsProps = {
   full: boolean
   // The clock of the browser, in seconds since 1970.
   now: number
-  // "Edit comment" of a row that is off: the comment alone, until the field of
-  // an expiry time comes with task 7 (ADR-074 point 6).
-  commentOnly?: boolean
+  // The zone takes expiry times (`record_expiry`), so the dialog offers the
+  // field. Elsewhere the read gives no time, and there is nothing to show.
+  expiry: boolean
 }
 
-// The comment of a record, and its expiry time where it has one, in the
-// record dialog (docs/06-serve/05-replace-and-notes.md, "The comment and the
-// expiry time in the dialogs"). The comment is the words of a person, so it
-// uses the interface face. Until the field of an expiry time comes with the
-// sweep, the time of the record shows as text, with "Clear the expiry time".
-// An edit of data carries the time to the new record, and a time in the past
-// stops "Add to changes" until the user clears it.
-export function NotesFields({ read, fields, onChange, errors, full, now, commentOnly = false }: NotesFieldsProps) {
+// The comment of a record and, in a zone with `record_expiry`, its expiry
+// time, in the record dialog (docs/06-serve/05-replace-and-notes.md, "The
+// comment and the expiry time in the dialogs"). The comment is the words of a
+// person, so it uses the interface face. The expiry time is a native input of
+// the type datetime-local, in the local time of the browser, to the minute.
+// "Clear the expiry time" empties it. An edit of data carries the time to the
+// new record, and a time in the past stops "Add to changes" until the user
+// picks a later one or clears it.
+export function NotesFields({ read, fields, onChange, errors, full, now, expiry }: NotesFieldsProps) {
   const { t } = useTranslation()
   const id = useId()
-  const cleared = fields.expiry.kind === "clear"
+  const value = expiryValue(read, fields.expiry)
+  const input = useRef<HTMLInputElement>(null)
+  // A half-typed field holds a value of "" for the browser. Its clear empties
+  // the input, and the focus stays on the field, because the button goes
+  // (review RN7-A-006).
+  const clear = () => {
+    if (input.current) input.current.value = ""
+    onChange({ ...fields, expiry: expiryFromText(read, "") })
+    input.current?.focus()
+  }
   const past = full && fields.expiry.kind === "keep" && read.expiresAt !== null && read.expiresAt <= now
   const expiryError = errors.expiry ? textOf(errors.expiry, t) : past ? t("zones.notes.carryPast") : null
   return (
@@ -54,28 +63,39 @@ export function NotesFields({ read, fields, onChange, errors, full, now, comment
         <FieldDescription id={`${id}-comment-help`}>{t("zones.notes.commentHelp")}</FieldDescription>
         {errors.comment ? <FieldError id={`${id}-comment-error`}>{textOf(errors.comment, t)}</FieldError> : null}
       </Field>
-      {read.expiresAt === null || commentOnly ? null : (
-        <div className="flex flex-col items-start gap-1 text-sm" data-record-field="expiry" tabIndex={-1}>
-          <p className="text-muted-foreground">{t("zones.notes.expiry")}</p>
-          <p className={cleared ? "text-muted-foreground" : "font-mono tabular-nums"}>
-            {cleared ? t("zones.notes.noExpiry") : formatHourOfDate(read.expiresAt * 1000)}
-          </p>
-          {cleared ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onChange({ ...fields, expiry: { kind: "clear" } })}
-            >
-              {t("zones.notes.clearExpiry")}
-            </Button>
-          )}
+      {expiry ? (
+        <Field data-invalid={expiryError ? true : undefined}>
+          <FieldLabel htmlFor={`${id}-expiry`}>{t("zones.notes.expiry")}</FieldLabel>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              ref={input}
+              id={`${id}-expiry`}
+              type="datetime-local"
+              data-record-field="expiry"
+              value={value}
+              onChange={(event) =>
+                onChange({
+                  ...fields,
+                  expiry: expiryFromText(read, event.target.value, event.target.validity.badInput),
+                })
+              }
+              className="w-auto font-mono tabular-nums"
+              aria-invalid={expiryError ? true : undefined}
+              aria-describedby={`${id}-expiry-help ${id}-expiry-error`}
+            />
+            {value === "" && fields.expiry.kind !== "set" ? null : (
+              <Button type="button" variant="outline" size="sm" onClick={clear}>
+                {t("zones.notes.clearExpiry")}
+              </Button>
+            )}
+          </div>
+          <FieldDescription id={`${id}-expiry-help`}>{t("zones.notes.expiryHelp")}</FieldDescription>
           {/* The status stays mounted, so a screen reader reads the line when it comes. */}
-          <p role="status" className="text-crimson empty:sr-only">
+          <p id={`${id}-expiry-error`} role="status" className="text-crimson text-sm empty:sr-only">
             {expiryError}
           </p>
-        </div>
-      )}
+        </Field>
+      ) : null}
     </>
   )
 }

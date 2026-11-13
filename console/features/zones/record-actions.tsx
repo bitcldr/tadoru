@@ -15,6 +15,9 @@ type RecordActionsProps = {
   menu: RecordMenuItem[]
   // The mark of the row (rowMark), or null for a row with no change.
   mark: RowMark | null
+  // The zone takes expiry times: the item of an off row is "Edit comment and
+  // expiry time".
+  recordExpiry: boolean
   onAction: (line: RecordLine, item: RecordMenuItem) => void
   onUndo: (line: RecordLine) => void
   // "Undo" of a row that leaves: the replace of its set goes.
@@ -32,7 +35,17 @@ const ITEMS: Record<RecordMenuItem, string> = {
 // The last cell of a record: the change that the draft holds for it, in gray
 // words because the server has not taken it yet, "Undo", and the menu. A
 // record that the route cannot change has an empty cell.
-export function RecordActions({ line, owner, type, menu, mark, onAction, onUndo, onUndoReplace }: RecordActionsProps) {
+export function RecordActions({
+  line,
+  owner,
+  type,
+  menu,
+  mark,
+  recordExpiry,
+  onAction,
+  onUndo,
+  onUndoReplace,
+}: RecordActionsProps) {
   const { t } = useTranslation()
   if (menu.length === 0) return null
   const what = `${owner} ${type}`
@@ -75,7 +88,7 @@ export function RecordActions({ line, owner, type, menu, mark, onAction, onUndo,
               variant={item === "remove" ? "destructive" : "default"}
               onClick={() => onAction(line, item)}
             >
-              {t(ITEMS[item])}
+              {t(item === "comment" && recordExpiry ? "zones.notes.editBoth" : ITEMS[item])}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>

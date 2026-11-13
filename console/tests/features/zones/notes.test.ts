@@ -6,7 +6,9 @@ import { test } from "node:test"
 import {
   commentError,
   expiryFieldText,
+  expiryFromText,
   expirySeconds,
+  expiryValue,
   MAX_EXPIRY,
   type NoteFields,
   noteChange,
@@ -419,4 +421,45 @@ test("noteLines strikes the notes of a row that leaves, and gives nothing new fo
   assert.ok(lines.every((line) => line.struck === true))
   assert.ok(!lines.some((line) => (line.kind === "comment" ? line.text === null : line.at === null)))
   assert.equal(editOnto(onto, [ROW]), false)
+})
+
+test("the expiry field shows the time of the read, and a new text gives the change", () => {
+  const read = notesOfLine(ROW)
+  assert.equal(expiryValue(read, keep), expiryFieldText(LATER))
+  assert.equal(expiryValue(read, { kind: "clear" }), "")
+  assert.equal(expiryValue(notesOfLine(BARE), keep), "")
+  assert.equal(expiryValue(read, { kind: "set", text: "2027-01-01T00:00" }), "2027-01-01T00:00")
+  assert.deepEqual(expiryFromText(read, ""), { kind: "clear" })
+  assert.deepEqual(expiryFromText(notesOfLine(BARE), ""), keep)
+  assert.deepEqual(expiryFromText(read, expiryFieldText(LATER)), keep)
+  assert.deepEqual(expiryFromText(read, "2027-01-01T00:00"), { kind: "set", text: "2027-01-01T00:00" })
+  // A new time of the field goes in the change, and an emptied field clears.
+  const set = noteChange(read, { comment: "the web server", expiry: expiryFromText(read, "2027-01-01T00:00") }, false)
+  assert.deepEqual(set, { expires_at: expirySeconds("2027-01-01T00:00") })
+  const cleared = noteChange(read, { comment: "the web server", expiry: expiryFromText(read, "") }, false)
+  assert.deepEqual(cleared, { expires_at: null })
+})
+
+test("a time that does not read is an error and never a clear", () => {
+  const read = notesOfLine(ROW)
+  const odd: NoteFields = { comment: "", expiry: { kind: "set", text: "2026-02-30T00:00" } }
+  assert.equal(noteErrors(read, odd, true, NOW).expiry?.key, "zones.notes.expiryUnread")
+  assert.notEqual(noteChange(read, odd, false)?.expires_at, null)
+  assert.notEqual(noteChange(read, odd, true)?.expires_at, null)
+  assert.equal(noteErrors(notesOfLine(BARE), odd, true, NOW).expiry?.key, "zones.notes.expiryUnread")
+})
+
+test("a half-typed time is an error and never a clear", () => {
+  const read = notesOfLine(ROW)
+  const half = expiryFromText(read, "", true)
+  assert.deepEqual(half, { kind: "set", text: "" })
+  const fields: NoteFields = { comment: "the web server", expiry: half }
+  assert.equal(noteErrors(read, fields, false, NOW).expiry?.key, "zones.notes.expiryIncomplete")
+  assert.equal(noteChange(read, fields, false), undefined)
+  assert.equal(
+    noteErrors(notesOfLine(BARE), { comment: "", expiry: half }, true, NOW).expiry?.key,
+    "zones.notes.expiryIncomplete",
+  )
+  // An emptied field that the browser holds whole is a clear.
+  assert.deepEqual(expiryFromText(read, "", false), { kind: "clear" })
 })

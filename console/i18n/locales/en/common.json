@@ -2907,7 +2907,7 @@
       "commentHelp": "Words for people, such as why the record exists or who asked for it. The comment goes into no answer and no copy of the zone on another server, and it does not move the serial.",
       "expiry": "Expiry time",
       "clearExpiry": "Clear the expiry time",
-      "carryPast": "This time is in the past, so the edited record cannot keep it. Click \"Clear the expiry time\" to save the edit without it.",
+      "carryPast": "This time is in the past, so the edited record cannot keep it. Pick a later time, or click \"Clear the expiry time\".",
       "noExpiry": "No expiry time",
       "noComment": "No comment",
       "reviewComment": "Change the comment of",
@@ -2923,7 +2923,12 @@
       "expiryFar": "This time is after the year 9999. Pick an earlier time.",
       "past": "Past its expiry time",
       "editComment": "Edit comment",
-      "editTitle": "Edit the comment of a record"
+      "editTitle": "Edit the comment of a record",
+      "expiryHelp": "The time at which the server removes the record from the zone, in the time zone of this computer. The server can remove it later, while it holds removals, such as for a frozen zone. Use it for a record that you need for a short time, such as a test or a guest. Give such a record a short TTL, because other servers can keep a copy until its TTL ends.",
+      "editBoth": "Edit comment and expiry time",
+      "editBothTitle": "Edit the comment and expiry time of a record",
+      "expiryUnread": "This time does not exist on the clock of this computer, such as an hour that a clock change skips. Pick another time.",
+      "expiryIncomplete": "Give the whole date and time, or clear the field."
     }
   },
   "settingsTableMembers": {

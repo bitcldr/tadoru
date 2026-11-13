@@ -463,8 +463,10 @@ The table has one row for each record, in the order of the zone:
 
   Under the data, a record with an expiry time shows "Expiry time", in the time of your computer,
   such as `2026-12-01 00:00`. Tap, click or press Enter on the time to see it in UTC, as the zone
-  file writes it, such as `2026-12-01T00:00:00Z`. A time that has come shows "Past its expiry
-  time" after it: the record is still in the zone. A record with a comment shows "Comment" and its
+  file writes it, such as `2026-12-01T00:00:00Z`. The server removes the record at that time, or
+  later while it holds removals, such as for a zone that is frozen or off. A time that has come
+  shows "Past its expiry time" after it while the record is still in the zone. [When a record
+  leaves](../../manual/zones.md#when-a-record-leaves) says when the server holds removals. A record with a comment shows "Comment" and its
   words, such as `the NAS in the hall`. A record with neither shows nothing more.
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
@@ -519,7 +521,14 @@ To add a record:
    comment is for people: it goes into no answer, and it does not move the serial. It holds at
    most 1024 bytes, and no tab or line end. A word of it cannot start with `;refreshed=` or
    `;expires=`, because the zone file reads such a word as a time.
-8. Click "Add to changes". The record shows under "New records", above the table, with the same
+8. In a zone that takes expiry times, pick the time at which the record leaves the zone in
+   "Expiry time", in the time of your computer, if you like. The server can remove it later,
+   while it holds removals. Use it for a record that you need for
+   a short time, such as a test or a guest, and give such a record a short TTL: other servers can
+   keep a copy until its TTL ends. The time must be still to come, before the year 10000, and whole: a field with a part
+   missing, or a time that a clock change skips, shows its problem under the field.
+   Leave it empty for a record that stays.
+9. Click "Add to changes". The record shows under "New records", above the table, with the same
    labels.
 
 "Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
@@ -707,11 +716,12 @@ actions for www A". The menu has these items:
   Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
   one. A record that is off has no "Edit". Turn it on first.
 
-  "Comment" shows the comment of the record. Change it, or empty it to take the comment away. A
-  record with an expiry time shows it under "Expiry time", in the time of your computer, with
-  "Clear the expiry time". A record with new data keeps its comment and its expiry time, because
-  the panel sends them with the new data. If the expiry time is in the past, the panel says so,
-  and you clear it before you add the change. A comment that the zone file holds and that the
+  "Comment" shows the comment of the record. Change it, or empty it to take the comment away. In
+  a zone that takes expiry times, "Expiry time" shows the time of the record in the time of your
+  computer, to the minute. Pick another time, or click "Clear the expiry time" so that the record
+  stays. A record with new data keeps its comment and its expiry time, because the panel sends
+  them with the new data. If the expiry time is in the past, the panel says so, and you pick a
+  later time or clear it before you add the change. A comment that the zone file holds and that the
   panel cannot send, such as one with a tab, shows its problem under "Comment" too. A record that
   leaves with a replace of its name and type takes no comment, and the panel says so.
 
@@ -719,7 +729,9 @@ actions for www A". The menu has these items:
   again.
 - "Edit comment", for a record that is off, opens the panel "Edit the comment of a record". It
   shows the record, which you cannot change there, and "Comment". A record that is off keeps its
-  comment, such as `before the move`.
+  comment, such as `before the move`. In a zone that takes expiry times, the item is "Edit comment
+  and expiry time", and the panel "Edit the comment and expiry time of a record" shows "Expiry
+  time" too. A record that is off leaves at its expiry time as well.
 - "Remove" deletes the record.
 
 A record that you changed shows a word at the end of its row: "Removed", "Changed", "Turning off"
