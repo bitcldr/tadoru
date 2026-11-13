@@ -1794,6 +1794,76 @@ fn zone_change_lands_while_the_server_runs() {
     assert!(said.contains("line 1 of --off"), "{said}");
 }
 
+/// `zone change --replace` takes the record of a set that no line of the run names, and
+/// `--comment` with `--expires` of one record land as one note, which the page of the records
+/// shows. The same note again is in effect already, and `--no-comment` with `--no-expires` clears
+/// both (11.01 task 26a). Break: the options make no item, or two notes of one record.
+#[test]
+fn zone_change_replaces_a_set_and_notes_a_record() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    std::fs::write(
+        config.join("zones/example-test/zone.toml"),
+        "name = \"example.test\"\nkind = \"primary\"\nrecord_expiry = true\n",
+    )
+    .expect("zone.toml can be written");
+    let _server = start(dir.path(), &runtime);
+    let change = |words: &[&str]| {
+        let arguments = [&["zone", "change", "example-test"][..], words].concat();
+        run(dir.path(), &runtime, &arguments)
+    };
+    let two = "www.example.test. IN A 127.0.0.2";
+    let three = "www.example.test. IN A 127.0.0.3";
+    let (ok, said) = change(&["--add", two, "--add", three]);
+    assert!(ok, "{said}");
+    let (ok, said) = change(&["--replace", "www.example.test.", "A", "--add", three]);
+    assert!(ok, "the replace was refused: {said}");
+    assert!(said.contains("1 line acted, 1 in effect already"), "{said}");
+    let (ok, records) = run(dir.path(), &runtime, &["zone", "records", "example-test"]);
+    assert!(ok, "{records}");
+    assert!(!records.contains("127.0.0.2"), "{records}");
+    assert!(records.contains("127.0.0.3"), "{records}");
+
+    let note = [
+        "--comment",
+        three,
+        "the web",
+        "--expires",
+        three,
+        "2099-01-01T00:00:00Z",
+    ];
+    let (ok, said) = change(&note);
+    assert!(ok, "the note was refused: {said}");
+    assert!(said.contains("1 line acted"), "one note: {said}");
+    let line_of_www = || {
+        let (status, _, body) = over_the_socket(&runtime, "/api/zones/example-test/records");
+        assert_eq!(status, 200, "{body}");
+        let page: serde_json::Value = serde_json::from_str(&body).expect("a page");
+        page["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .find(|line| {
+                line["record"]
+                    .as_str()
+                    .is_some_and(|record| record.starts_with("www.example.test."))
+            })
+            .cloned()
+            .expect("the record of www")
+    };
+    let www = line_of_www();
+    assert_eq!(www["comment"], "the web", "{www}");
+    assert_eq!(www["expires_at"], 4_070_908_800_u64, "{www}");
+    let (ok, said) = change(&note);
+    assert!(ok, "{said}");
+    assert!(said.contains("every line is in effect already"), "{said}");
+    let (ok, said) = change(&["--no-comment", three, "--no-expires", three]);
+    assert!(ok, "the clear was refused: {said}");
+    let www = line_of_www();
+    assert!(www.get("comment").is_none(), "{www}");
+    assert!(www.get("expires_at").is_none(), "{www}");
+}
+
 /// Run one `tadoru` command with `editor` as `$EDITOR`.
 fn run_editing(dir: &Path, runtime: &Path, editor: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(BINARY)

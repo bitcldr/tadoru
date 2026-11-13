@@ -332,9 +332,10 @@ pub enum ZoneCommand {
     },
     /// Change the records of a zone of the running server in one step.
     ///
-    /// You can add, remove, turn off and turn on records, and set the lifetime of a set. Give each
-    /// option as often as you need. A record is a master file line with every name absolute, such
-    /// as `"www.lab.test. 300 IN A 192.0.2.9"`.
+    /// You can add, remove, turn off and turn on records, set the lifetime of a set, replace a
+    /// set, and set or clear the comment and the expiry time of a record. Give each option as often
+    /// as you need. A record is a master file line with every name absolute, such as
+    /// `"www.lab.test. 300 IN A 192.0.2.9"`.
     ///
     /// The command reads the version of the records first, and sends the change against it. If
     /// the zone changed in between, the server refuses the change. A line that the zone follows
@@ -359,6 +360,23 @@ pub enum ZoneCommand {
         /// Set the lifetime of a whole set, such as `--ttl www.lab.test. A 600`.
         #[arg(long, num_args = 3, value_names = ["OWNER", "TYPE", "SECONDS"])]
         ttl: Vec<String>,
+        /// Replace a whole set, such as `--replace www.lab.test. A`: each record of the set that no
+        /// `--add`, `--remove`, `--off` or `--on` of this run names leaves the zone.
+        #[arg(long, num_args = 2, value_names = ["OWNER", "TYPE"])]
+        replace: Vec<String>,
+        /// Set the comment of a record, such as `--comment "www.lab.test. A 192.0.2.9" "the web"`.
+        #[arg(long, num_args = 2, value_names = ["RECORD", "TEXT"])]
+        comment: Vec<String>,
+        /// Clear the comment of a record.
+        #[arg(long, value_name = "RECORD")]
+        no_comment: Vec<String>,
+        /// Set the time a record expires: seconds since 1970, or a time in UTC such as
+        /// `2099-01-01T00:00:00Z`.
+        #[arg(long, num_args = 2, value_names = ["RECORD", "TIME"])]
+        expires: Vec<String>,
+        /// Clear the expiry time of a record, so it stays.
+        #[arg(long, value_name = "RECORD")]
+        no_expires: Vec<String>,
     },
     /// Make a primary zone in the running server, with a `records.zone` of the defaults: the SOA
     /// record, and the NS record of one name server with its addresses where it is inside the zone.
@@ -635,10 +653,26 @@ pub fn zone(
             off,
             on,
             ttl,
+            replace,
+            comment,
+            no_comment,
+            expires,
+            no_expires,
         } => (
             "change",
             roots().and_then(|roots| {
-                let edits = zone_change::Edits::from_options(add, remove, off, on, &ttl)?;
+                let edits = zone_change::Edits::from_options(zone_change::Options {
+                    add,
+                    remove,
+                    turn_off: off,
+                    turn_on: on,
+                    ttl,
+                    replace,
+                    comment,
+                    no_comment,
+                    expires,
+                    no_expires,
+                })?;
                 zone_change::zone_change(&roots, &zone, &edits)
             }),
         ),
@@ -10353,6 +10387,8 @@ mod tests {
     use super::*;
     use config::{Decided, Source};
 
+    /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).
+    mod change_notes;
     mod change_run;
     /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
     mod config_files;

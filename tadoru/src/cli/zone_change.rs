@@ -1,4 +1,5 @@
-//! `tadoru zone change`: the record route over the socket (ADR-095 Decision 11).
+//! `tadoru zone change`: the record route over the socket (ADR-095 Decision 11), with the sets to
+//! replace and the notes of records (ADR-334 point 8).
 //!
 //! The command reads the version of the records, sends the change with that version as `If-Match`
 //! and a random key of its own as `Idempotency-Key`, and says what each line did. Every try of one
@@ -28,7 +29,7 @@ impl Waits {
     };
 }
 
-/// The five lists of the body of the record route.
+/// The seven lists of the body of the record route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum List {
     Add,
@@ -36,16 +37,20 @@ enum List {
     SetTtl,
     TurnOff,
     TurnOn,
+    Replace,
+    Notes,
 }
 
 impl List {
     /// In the order that the report lists them.
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Add,
         Self::Remove,
         Self::SetTtl,
         Self::TurnOff,
         Self::TurnOn,
+        Self::Replace,
+        Self::Notes,
     ];
 
     /// The name of the list in the body and in the answer.
@@ -56,10 +61,13 @@ impl List {
             Self::SetTtl => "set_ttl",
             Self::TurnOff => "turn_off",
             Self::TurnOn => "turn_on",
+            Self::Replace => "replace",
+            Self::Notes => "notes",
         }
     }
 
-    /// The option that gives the lines of the list.
+    /// The option that gives the lines of the list. A note has no option of its own, because up to
+    /// four options make it, so the words of a note name its record instead (`item_place`).
     const fn option(self) -> &'static str {
         match self {
             Self::Add => "--add",
@@ -67,6 +75,8 @@ impl List {
             Self::SetTtl => "--ttl",
             Self::TurnOff => "--off",
             Self::TurnOn => "--on",
+            Self::Replace => "--replace",
+            Self::Notes => "the notes",
         }
     }
 
@@ -75,7 +85,153 @@ impl List {
     }
 }
 
-/// What a run changes: the five lists of the body, each in the order given.
+/// What a note does to one field of its record: the route leaves out a field that it keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Field<T> {
+    Keep,
+    Clear,
+    Set(T),
+}
+
+impl<T: Clone + Into<serde_json::Value>> Field<T> {
+    /// The member of the field in the body, where the note gives one.
+    fn member(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::Keep => None,
+            Self::Clear => Some(serde_json::Value::Null),
+            Self::Set(value) => Some(value.clone().into()),
+        }
+    }
+}
+
+/// The note of one record: its comment and its expiry time, from the options that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Note {
+    record: String,
+    comment: Field<String>,
+    expires_at: Field<u64>,
+}
+
+/// The options of a run, as the command line gives them, each in the order given.
+#[derive(Debug, Default)]
+pub(super) struct Options {
+    pub(super) add: Vec<String>,
+    pub(super) remove: Vec<String>,
+    pub(super) turn_off: Vec<String>,
+    pub(super) turn_on: Vec<String>,
+    /// Three words for each `--ttl`: owner, type, seconds.
+    pub(super) ttl: Vec<String>,
+    /// Two words for each `--replace`: owner, type.
+    pub(super) replace: Vec<String>,
+    /// Two words for each `--comment`: record, text.
+    pub(super) comment: Vec<String>,
+    pub(super) no_comment: Vec<String>,
+    /// Two words for each `--expires`: record, time.
+    pub(super) expires: Vec<String>,
+    pub(super) no_expires: Vec<String>,
+}
+
+/// An expiry time as the command line takes it: seconds since 1970, or a time of RFC 3339 in UTC
+/// with whole seconds, such as `2099-01-01T00:00:00Z`.
+pub(super) fn expiry_time(text: &str) -> Option<u64> {
+    if text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return text.parse().ok();
+    }
+    let bytes = text.as_bytes();
+    let shaped = bytes.len() == 20
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[19] == b'Z';
+    if !shaped {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> Option<i64> {
+        let part = text.get(from..to)?;
+        part.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let days = tadoru_core::retry::days_from_civil(number(0, 4)?, number(5, 7)?, number(8, 10)?)?;
+    let seconds = days.checked_mul(86_400)? + hour * 3600 + minute * 60 + second;
+    u64::try_from(seconds).ok()
+}
+
+/// What one note option gives to one field of the note of its record.
+enum Given {
+    Comment(Field<String>),
+    ExpiresAt(Field<u64>),
+}
+
+/// The notes of the options, one for each record text. The notes come in the order of the option
+/// that first names each record, taking every `--comment`, then every `--no-comment`, `--expires`
+/// and `--no-expires`, each in the order given. Two options that set one field of one note are
+/// refused, with both named.
+fn notes_of(options: &Options) -> Result<Vec<Note>, String> {
+    // Each note, with the options that set its comment and its expiry time so far.
+    let mut notes: Vec<(Note, Option<&str>, Option<&str>)> = Vec::new();
+    let mut give = |record: &str, option: &'static str, given: Given| -> Result<(), String> {
+        let at = match notes.iter().position(|(note, ..)| note.record == record) {
+            Some(at) => at,
+            None => {
+                let note = Note {
+                    record: record.to_owned(),
+                    comment: Field::Keep,
+                    expires_at: Field::Keep,
+                };
+                notes.push((note, None, None));
+                notes.len() - 1
+            }
+        };
+        let (note, comment_by, expires_by) = &mut notes[at];
+        let (by, what) = match given {
+            Given::Comment(_) => (comment_by, "comment"),
+            Given::ExpiresAt(_) => (expires_by, "expiry time"),
+        };
+        if let Some(first) = by {
+            return Err(format!(
+                "{first} and {option} both say what the {what} of {record} becomes. Give one"
+            ));
+        }
+        *by = Some(option);
+        match given {
+            Given::Comment(field) => note.comment = field,
+            Given::ExpiresAt(field) => note.expires_at = field,
+        }
+        Ok(())
+    };
+    for [record, text] in options.comment.as_chunks::<2>().0 {
+        give(
+            record,
+            "--comment",
+            Given::Comment(Field::Set(text.clone())),
+        )?;
+    }
+    for record in &options.no_comment {
+        give(record, "--no-comment", Given::Comment(Field::Clear))?;
+    }
+    for [record, time] in options.expires.as_chunks::<2>().0 {
+        let seconds = expiry_time(time).ok_or_else(|| {
+            format!(
+                "--expires {record} {time}: the time is seconds since 1970, or a time in UTC \
+                 such as 2099-01-01T00:00:00Z"
+            )
+        })?;
+        give(record, "--expires", Given::ExpiresAt(Field::Set(seconds)))?;
+    }
+    for record in &options.no_expires {
+        give(record, "--no-expires", Given::ExpiresAt(Field::Clear))?;
+    }
+    Ok(notes.into_iter().map(|(note, ..)| note).collect())
+}
+
+/// What a run changes: the seven lists of the body, each in the order given.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Edits {
     add: Vec<String>,
@@ -83,19 +239,17 @@ pub(super) struct Edits {
     turn_off: Vec<String>,
     turn_on: Vec<String>,
     set_ttl: Vec<(String, String, u32)>,
+    replace: Vec<(String, String)>,
+    notes: Vec<Note>,
 }
 
 impl Edits {
-    /// The edits of the options. `ttl` holds three words for each `--ttl`: owner, type, seconds.
-    /// This refuses a run with no edit, and a lifetime that is no number in range.
-    pub(super) fn from_options(
-        add: Vec<String>,
-        remove: Vec<String>,
-        turn_off: Vec<String>,
-        turn_on: Vec<String>,
-        ttl: &[String],
-    ) -> Result<Self, String> {
-        let set_ttl = ttl
+    /// The edits of the options. This refuses a run with no edit, a lifetime that is no number in
+    /// range, an expiry time that does not read, and two options that say two things of one field
+    /// of one record. The options of one record make one note, as the route takes it.
+    pub(super) fn from_options(options: Options) -> Result<Self, String> {
+        let set_ttl = options
+            .ttl
             .as_chunks::<3>()
             .0
             .iter()
@@ -114,27 +268,34 @@ impl Edits {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if add.is_empty()
-            && remove.is_empty()
-            && turn_off.is_empty()
-            && turn_on.is_empty()
-            && set_ttl.is_empty()
-        {
+        let replace = options
+            .replace
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[owner, kind]| (owner.clone(), kind.clone()))
+            .collect();
+        let notes = notes_of(&options)?;
+        let edits = Self {
+            add: options.add,
+            remove: options.remove,
+            turn_off: options.turn_off,
+            turn_on: options.turn_on,
+            set_ttl,
+            replace,
+            notes,
+        };
+        if List::ALL.iter().all(|list| edits.lines(*list).is_empty()) {
             return Err(String::from(
-                "nothing to change. Give --add, --remove, --off, --on or --ttl, as often as you \
-                 need",
+                "nothing to change. Give --add, --remove, --off, --on, --ttl, --replace, \
+                 --comment, --no-comment, --expires or --no-expires, as often as you need",
             ));
         }
-        Ok(Self {
-            add,
-            remove,
-            turn_off,
-            turn_on,
-            set_ttl,
-        })
+        Ok(edits)
     }
 
-    /// The lines of one list as the operator gave them.
+    /// The lines of one list as the operator gave them. A note is its record, with no comment
+    /// quoted.
     fn lines(&self, list: List) -> Vec<String> {
         match list {
             List::Add => self.add.clone(),
@@ -146,6 +307,12 @@ impl Edits {
                 .iter()
                 .map(|(owner, kind, ttl)| format!("{owner} {kind} {ttl}"))
                 .collect(),
+            List::Replace => self
+                .replace
+                .iter()
+                .map(|(owner, kind)| format!("{owner} {kind}"))
+                .collect(),
+            List::Notes => self.notes.iter().map(|note| note.record.clone()).collect(),
         }
     }
 
@@ -159,6 +326,28 @@ impl Edits {
                         .iter()
                         .map(|(owner, kind, ttl)| {
                             serde_json::json!({"owner": owner, "type": kind, "ttl": ttl})
+                        })
+                        .collect::<Vec<_>>()
+                ),
+                List::Replace => serde_json::json!(
+                    self.replace
+                        .iter()
+                        .map(|(owner, kind)| serde_json::json!({"owner": owner, "type": kind}))
+                        .collect::<Vec<_>>()
+                ),
+                List::Notes => serde_json::json!(
+                    self.notes
+                        .iter()
+                        .map(|note| {
+                            let mut item = serde_json::Map::new();
+                            item.insert("record".into(), note.record.clone().into());
+                            if let Some(comment) = note.comment.member() {
+                                item.insert("comment".into(), comment);
+                            }
+                            if let Some(time) = note.expires_at.member() {
+                                item.insert("expires_at".into(), time);
+                            }
+                            serde_json::Value::Object(item)
                         })
                         .collect::<Vec<_>>()
                 ),
@@ -361,6 +550,43 @@ fn tries(
     })
 }
 
+/// Where a refused item of the body is, in the words of the command line: `line 2 of --off`, with
+/// the excerpt of the server. A note has no line of its own, because up to four options make it,
+/// so its place is `the note of <record>`, from the excerpt.
+fn item_place(list: &str, index: u64, excerpt: Option<&str>) -> String {
+    match (List::from_name(list), excerpt) {
+        (Some(List::Notes), Some(excerpt)) => format!("the note of {}", noted_record(excerpt)),
+        (Some(List::Notes), None) => String::from("a note"),
+        (known, excerpt) => {
+            let option =
+                known.map_or_else(|| format!("{list} list"), |list| list.option().to_owned());
+            match excerpt {
+                Some(excerpt) => format!("line {} of {option}: {excerpt}", index + 1),
+                None => format!("line {} of {option}", index + 1),
+            }
+        }
+    }
+}
+
+/// The record of the excerpt of a note. The server writes a note that reads as
+/// `<record> comment=<keep|clear|set> expires_at=<keep|clear|seconds>`, and a note that does not
+/// read as its record alone.
+fn noted_record(excerpt: &str) -> &str {
+    let Some((record, fields)) = excerpt.rsplit_once(" comment=") else {
+        return excerpt;
+    };
+    let read = fields
+        .split_once(" expires_at=")
+        .is_some_and(|(comment, time)| {
+            matches!(comment, "keep" | "clear" | "set")
+                && (matches!(time, "keep" | "clear") || time.parse::<u64>().is_ok())
+        });
+    match read {
+        true => record,
+        false => excerpt,
+    }
+}
+
 /// What a refusal of the route says, in the words of the server with the line that caused it, and
 /// what to do next. `lost` says that an earlier try of this run lost its answer.
 pub(super) fn change_refused(answer: &Answer, id: &zone::ZoneId, lost: bool) -> String {
@@ -371,16 +597,12 @@ pub(super) fn change_refused(answer: &Answer, id: &zone::ZoneId, lost: bool) -> 
     );
     let document: Option<serde_json::Value> = serde_json::from_str(&answer.body).ok();
     let field = |name: &str| document.as_ref()?.get(name);
+    let excerpt = field("excerpt").and_then(serde_json::Value::as_str);
     let place = field("list")
         .and_then(serde_json::Value::as_str)
         .zip(field("index").and_then(serde_json::Value::as_u64));
     if let Some((list, index)) = place {
-        let option = List::from_name(list)
-            .map_or_else(|| format!("{list} list"), |list| list.option().to_owned());
-        said.push_str(&format!(". It is line {} of {option}", index + 1));
-        if let Some(excerpt) = field("excerpt").and_then(serde_json::Value::as_str) {
-            said.push_str(&format!(": {excerpt}"));
-        }
+        said.push_str(&format!(". It is {}", item_place(list, index, excerpt)));
     }
     if let Some(rule) = field("rule").and_then(serde_json::Value::as_str) {
         said.push_str(&format!(" (rule {rule})"));
@@ -459,7 +681,10 @@ pub(super) fn changed(
         for (line, outcome) in lines.iter().zip(outcomes) {
             match outcome.as_str() {
                 Some("applied") => acted += 1,
-                Some("in_effect") => in_effect.push(format!("{} {line}", list.option())),
+                Some("in_effect") => in_effect.push(match list {
+                    List::Notes => format!("the note of {line}"),
+                    _ => format!("{} {line}", list.option()),
+                }),
                 _ => return Err(unread()),
             }
         }

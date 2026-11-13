@@ -57,13 +57,11 @@ fn refusal(status: &str, rule: &str, extra: serde_json::Value, headers: &str) ->
 }
 
 fn edits() -> change::Edits {
-    change::Edits::from_options(
-        words(&["a.lab.test. IN A 192.0.2.1", "b.lab.test. IN A 192.0.2.2"]),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        &words(&["www.lab.test.", "A", "600"]),
-    )
+    change::Edits::from_options(change::Options {
+        add: words(&["a.lab.test. IN A 192.0.2.1", "b.lab.test. IN A 192.0.2.2"]),
+        ttl: words(&["www.lab.test.", "A", "600"]),
+        ..change::Options::default()
+    })
     .unwrap()
 }
 
@@ -129,6 +127,14 @@ fn go_with(
     }
 }
 
+/// The options of a run that only sets lifetimes.
+fn lifetimes(ttl: Vec<String>) -> change::Options {
+    change::Options {
+        ttl,
+        ..change::Options::default()
+    }
+}
+
 fn body_of(request: &str) -> &str {
     request.split_once("\r\n\r\n").map_or("", |(_, body)| body)
 }
@@ -137,13 +143,14 @@ fn body_of(request: &str) -> &str {
 /// left out. `--ttl` takes three words each time.
 #[test]
 fn the_options_make_the_body_of_the_route() {
-    let edits = change::Edits::from_options(
-        words(&["a. IN A 192.0.2.1", "b. IN A 192.0.2.2"]),
-        words(&["c. 300 IN A 192.0.2.3"]),
-        words(&["d. IN A 192.0.2.4"]),
-        words(&["e. IN A 192.0.2.5"]),
-        &words(&["f.", "A", "60", "g.", "TYPE65280", "0"]),
-    )
+    let edits = change::Edits::from_options(change::Options {
+        add: words(&["a. IN A 192.0.2.1", "b. IN A 192.0.2.2"]),
+        remove: words(&["c. 300 IN A 192.0.2.3"]),
+        turn_off: words(&["d. IN A 192.0.2.4"]),
+        turn_on: words(&["e. IN A 192.0.2.5"]),
+        ttl: words(&["f.", "A", "60", "g.", "TYPE65280", "0"]),
+        ..change::Options::default()
+    })
     .unwrap();
     let body: serde_json::Value = serde_json::from_str(&edits.body()).unwrap();
     assert_eq!(
@@ -159,13 +166,10 @@ fn the_options_make_the_body_of_the_route() {
             ]
         })
     );
-    let only = change::Edits::from_options(
-        Vec::new(),
-        Vec::new(),
-        words(&["d. IN A 192.0.2.4"]),
-        Vec::new(),
-        &[],
-    )
+    let only = change::Edits::from_options(change::Options {
+        turn_off: words(&["d. IN A 192.0.2.4"]),
+        ..change::Options::default()
+    })
     .unwrap();
     assert_eq!(only.body(), r#"{"turn_off":["d. IN A 192.0.2.4"]}"#);
 }
@@ -174,15 +178,15 @@ fn the_options_make_the_body_of_the_route() {
 /// largest lifetime passes.
 #[test]
 fn a_run_with_no_edit_or_a_bad_lifetime_is_refused() {
-    let none = change::Edits::from_options(vec![], vec![], vec![], vec![], &[]);
+    let none = change::Edits::from_options(change::Options::default());
     assert!(none.unwrap_err().contains("nothing to change"));
     for bad in ["2147483648", "-1", "ten", ""] {
         let ttl = words(&["a.", "A", bad]);
-        let said = change::Edits::from_options(vec![], vec![], vec![], vec![], &ttl);
+        let said = change::Edits::from_options(lifetimes(ttl));
         assert!(said.unwrap_err().contains("from 0 to 2147483647"), "{bad}");
     }
     let ttl = words(&["a.", "A", "2147483647"]);
-    let top = change::Edits::from_options(vec![], vec![], vec![], vec![], &ttl).unwrap();
+    let top = change::Edits::from_options(lifetimes(ttl)).unwrap();
     assert!(top.body().contains("2147483647"));
 }
 
