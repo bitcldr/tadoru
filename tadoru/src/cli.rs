@@ -25,6 +25,7 @@ mod restore_witness;
 mod rewrite;
 mod witness;
 mod zone_change;
+mod zone_merge;
 
 /// What `tadoru config` can do.
 #[derive(Debug, Clone, Subcommand)]
@@ -251,20 +252,33 @@ pub enum ZoneCommand {
         #[arg(value_name = "ZONE")]
         zone: String,
     },
-    /// Make a zone from a master file, or replace the records of a zone.
+    /// Make a zone from a master file, replace the records of a zone, or merge a file into them.
     ///
-    /// The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. A running
-    /// server imports it over the socket. With no server, it takes the lock of the state root.
+    /// For `--name` and `--replace`, the file must hold all the records of the zone, so an
+    /// `$INCLUDE` in it is refused. A running server imports it over the socket. With no server, it
+    /// takes the lock of the state root. `--merge` needs the server running.
     Import {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
         /// The name a new zone answers for, such as `home.arpa`.
-        #[arg(long, value_name = "NAME", required_unless_present = "replace")]
+        #[arg(long, value_name = "NAME", required_unless_present_any = ["replace", "merge", "replace_sets"])]
         name: Option<String>,
         /// Replace the records of a zone that exists, rather than make a new one.
         #[arg(long, conflicts_with = "name")]
         replace: bool,
+        /// Add the records of the file to a zone that exists, and keep its other records. It needs
+        /// the server running.
+        #[arg(long, conflicts_with_all = ["name", "replace"])]
+        merge: bool,
+        /// With `--merge`: each set that the file names ends as the file states it, so its other
+        /// records leave the zone.
+        // clap lets a needed argument be missing where it conflicts with one given, so
+        // `requires = "merge"` alone lets `--replace --replace-sets` through, and the conflicts
+        // refuse it. `--name` does not need to be given beside it, so the refusal of
+        // `--replace-sets` alone names `--merge`.
+        #[arg(long, requires = "merge", conflicts_with_all = ["name", "replace"])]
+        replace_sets: bool,
         /// The master file, or `-` for standard input.
         #[arg(value_name = "FILE")]
         file: String,
@@ -611,10 +625,15 @@ pub fn zone(
             zone,
             name,
             replace: _,
+            merge,
+            replace_sets,
             file,
         } => (
             "import",
-            roots().and_then(|roots| import_zone(&roots, &zone, name.as_deref(), &file)),
+            roots().and_then(|roots| match merge {
+                true => zone_merge::zone_merge(&roots, &zone, replace_sets, &file),
+                false => import_zone(&roots, &zone, name.as_deref(), &file),
+            }),
         ),
         ZoneCommand::Checkpoint { zone } => (
             "checkpoint",
@@ -10392,6 +10411,8 @@ mod tests {
     mod change_run;
     /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
     mod config_files;
+    /// `zone import --merge` (11.01 task 26b).
+    mod merge_run;
     /// A restore against the commands that can run beside it (ADR-176).
     mod restore_accounts;
     /// What a restore leaves of the sessions of its archive (ADR-328).

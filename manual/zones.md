@@ -1520,8 +1520,16 @@ an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <z
 the zone as one file first. While the server runs, the import goes to it over the socket, and with
 the server stopped the command writes the revision itself. A zone that takes updates takes no
 import: freeze it, copy the file to its `records.zone` in the configuration root, and thaw it.
-To add the records of a file to a zone without replacing the rest, merge it through the API, as
-"Merging a file into a zone" says. [The command line](cli.md) has both commands and their options.
+To add the records of a file to a zone without replacing the rest, run `tadoru zone import <zone>
+--merge <file>` while the server runs. With `--replace-sets`, each set that the file names ends as
+the file states it. The merge goes through the route of "Merging a file into a zone".
+
+```bash
+tadoru zone import home-arpa --merge more.zone
+tadoru zone import home-arpa --merge --replace-sets more.zone
+```
+
+[The command line](cli.md#tadoru-zone) has the commands and their options.
 
 ## What is refused
 

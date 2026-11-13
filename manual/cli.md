@@ -60,7 +60,7 @@ one command's own.
 | `zone disable`      | Needs it. The server turns the zone off                         |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone checkpoint`   | Works. The server makes the checkpoint at once                  |
-| `zone import`       | Works. The server imports the master file                       |
+| `zone import`       | Works. The server imports the master file. `--merge` needs the server running |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone clock resume` | Works. The server resumes its zone clock                        |
@@ -575,7 +575,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
-| `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`                                                 |
+| `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`, `--merge`, `--replace-sets`                    |
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
@@ -680,6 +680,41 @@ tadoru zone import lab --name lab.example.org lab.zone
 
 The export can be larger than the files of the zone, because it writes every name in full. An
 export of more than 16 MiB, which is what one master file holds, does not import.
+
+`--merge` adds the records of a file to a zone that exists, and keeps the other records of the
+zone. It goes into the journal of the zone as one change of records, as `zone change` does, and
+moves the serial at most once. The names of the file are relative to the name of the zone. Each record of
+the file is an add, with the lifetime that the file gives it. The file is up to 1 MiB, with 10,000
+records at most, and an `$INCLUDE` line is refused. The SOA records of the file and its `;off`
+lines are skipped and counted, because the zone keeps its own SOA. A record that the zone does not
+serve takes the comment and the expiry time that the file gives it, and a record that the zone
+serves keeps its own.
+
+`--merge --replace-sets` also replaces each set that the file names. The records of such a set
+that the file does not hold leave the zone, and each record of the set takes the notes of the file,
+so a note that the file does not give is cleared. The sets that the file does not name stay as
+they are.
+
+```bash
+tadoru zone import lab --merge more.zone
+tadoru zone import lab --merge --replace-sets more.zone
+```
+
+```
+$ tadoru zone import lab --merge more.zone
+zone lab: 2 added, 0 removed, 3 in effect already, 1 skipped. The serial is 9
+$ tadoru zone import lab --merge more.zone
+zone lab: every record of more.zone is in effect already, 1 skipped. The serial stays 9
+```
+
+A merge needs the server running, as the user of the server or as root, because only the running
+server writes the journal of the zone. With the server stopped, the command refuses before it reads
+the file, and names `--replace` for a file that holds every record of the zone. The command reads
+the version of the records first, and sends the merge against it with a key of its own, with the
+tries of `zone change`. So a merge whose answer was lost is never applied twice. If the records
+moved in between, the server refuses the merge with `409`, and nothing of the run landed. A
+refusal at a record of the file names the line of the file where the record starts, such as `line
+3 of more.zone`, with the text of the line.
 
 `zone list` prints one line for each zone of the running server: its id, its name, its kind, its
 state, its serial and its count of records, with how many of them `;off` lines turn off. The kind is

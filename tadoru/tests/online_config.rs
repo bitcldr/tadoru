@@ -1864,6 +1864,78 @@ fn zone_change_replaces_a_set_and_notes_a_record() {
     assert!(www.get("expires_at").is_none(), "{www}");
 }
 
+/// `zone import --merge` beside a running server adds the records of a file and keeps the other
+/// records of the zone, the same file again is in effect already, and `--replace-sets` takes the
+/// record of a set that the file does not hold. A refusal at a record of the file names its line
+/// (11.01 task 26b). Break: the merge goes to the route without `replace`, or reads no counts.
+#[test]
+fn zone_import_merges_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let file = dir.path().join("more.zone");
+    std::fs::write(&file, "$TTL 300\nwww IN A 127.0.0.2\nmail IN A 127.0.0.4\n")
+        .expect("the file can be written");
+    let path = file.to_string_lossy().into_owned();
+    let merge = |words: &[&str]| {
+        let arguments = [
+            &["zone", "import", "example-test", "--merge"][..],
+            words,
+            &[&path],
+        ]
+        .concat();
+        run(dir.path(), &runtime, &arguments)
+    };
+    let (ok, said) = merge(&[]);
+    assert!(ok, "the merge was refused: {said}");
+    assert!(
+        said.contains("2 added, 0 removed, 0 in effect already, 0 skipped"),
+        "{said}"
+    );
+    let (ok, said) = merge(&[]);
+    assert!(ok, "{said}");
+    assert!(said.contains("is in effect already"), "{said}");
+
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "zone",
+            "change",
+            "example-test",
+            "--add",
+            "www.example.test. IN A 127.0.0.3",
+        ],
+    );
+    assert!(ok, "{said}");
+    let (ok, said) = merge(&["--replace-sets"]);
+    assert!(ok, "the merge of the sets was refused: {said}");
+    assert!(
+        said.contains("0 added, 1 removed, 2 in effect already"),
+        "{said}"
+    );
+    let (ok, records) = run(dir.path(), &runtime, &["zone", "records", "example-test"]);
+    assert!(ok, "{records}");
+    assert!(!records.contains("127.0.0.3"), "{records}");
+    assert!(
+        records.contains("www.example.test. 300 IN A 127.0.0.2"),
+        "{records}"
+    );
+    assert!(
+        records.contains("ns.example.test."),
+        "the zone keeps its other records: {records}"
+    );
+
+    std::fs::write(
+        &file,
+        "$TTL 300\nmail IN A 127.0.0.4\nwww IN CNAME web.example.net.\n",
+    )
+    .expect("the file can be written");
+    let (ok, said) = merge(&[]);
+    assert!(!ok, "{said}");
+    assert!(said.contains(&format!("line 3 of {path}")), "{said}");
+}
+
 /// Run one `tadoru` command with `editor` as `$EDITOR`.
 fn run_editing(dir: &Path, runtime: &Path, editor: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(BINARY)
