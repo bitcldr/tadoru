@@ -329,6 +329,45 @@ pub enum Failed {
     AsideSync,
 }
 
+impl Failed {
+    /// What failed, in the words of this server and with no text of the system, for the answer of
+    /// a route, the health report and a log line (task 22, review ES22-P-002).
+    pub fn detail(self) -> &'static str {
+        match self {
+            Failed::BeforeRename => {
+                "aging.clock could not be written, and the file before it stays"
+            }
+            Failed::DirectorySync => {
+                "aging.clock is written, and the directory of the state root could not be synced, \
+                 so a power loss can bring back the file before it. Some mounts refuse the sync of \
+                 a directory, and then every write of the file fails"
+            }
+            Failed::AsideRename => {
+                "aging.clock could not be moved to aging.clock.damaged, and it stays where it is"
+            }
+            Failed::AsideSync => {
+                "aging.clock is moved to aging.clock.damaged, and the directory of the state root \
+                 could not be synced, so a power loss can bring back the file that did not read. \
+                 Some mounts refuse the sync of a directory"
+            }
+        }
+    }
+
+    /// What to change before `tadoru zone clock resume`, for the way out of a failed write: a
+    /// resume on a mount that refuses the sync of a directory fails again (review ES22-005).
+    pub fn fix(self) -> &'static str {
+        match self {
+            Failed::DirectorySync | Failed::AsideSync => {
+                "put the state root on a file system that syncs a directory, such as ext4, XFS or \
+                 Btrfs on a local disk"
+            }
+            Failed::BeforeRename | Failed::AsideRename => {
+                "make sure that the state root has room and takes writes"
+            }
+        }
+    }
+}
+
 impl Unwritten {
     fn new(failed: Failed, error: ConfigError) -> Self {
         Self { failed, error }
@@ -370,24 +409,7 @@ impl Unwritten {
     /// What failed, in the words of this server and with no text of the system, for the answer of
     /// a route and a log line.
     pub fn detail(&self) -> &'static str {
-        match self.failed {
-            Failed::BeforeRename => {
-                "aging.clock could not be written, and the file before it stays"
-            }
-            Failed::DirectorySync => {
-                "aging.clock is written, and the directory of the state root could not be synced, \
-                 so a power loss can bring back the file before it. Some mounts refuse the sync of \
-                 a directory, and then every write of the file fails"
-            }
-            Failed::AsideRename => {
-                "aging.clock could not be moved to aging.clock.damaged, and it stays where it is"
-            }
-            Failed::AsideSync => {
-                "aging.clock is moved to aging.clock.damaged, and the directory of the state root \
-                 could not be synced, so a power loss can bring back the file that did not read. \
-                 Some mounts refuse the sync of a directory"
-            }
-        }
+        self.failed.detail()
     }
 }
 

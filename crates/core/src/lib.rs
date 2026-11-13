@@ -17,6 +17,7 @@ pub mod clock;
 pub mod command;
 pub mod destination;
 pub mod discovery;
+pub mod expiry;
 pub mod forward;
 pub mod forwarder;
 pub mod identity;
@@ -57,6 +58,7 @@ pub use client_target::{
 pub use clock::{Clock, ClockGate, ClockReport};
 pub use command::{Again, ChangeOrigin, CommandId, CommandState};
 pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
+pub use expiry::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, ZoneExpiry};
 pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
     Addresses, EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName,

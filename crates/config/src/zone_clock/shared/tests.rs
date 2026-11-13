@@ -667,3 +667,128 @@ fn the_count_moves_after_the_lock_goes() {
             .unwrap()
     );
 }
+
+/// The snapshot says what the clock said after the last call that held its lock, with no lock
+/// (task 22, review ES22-P-007). A failed write of the start shows, a tick that writes nothing keeps
+/// it, a resume that the gate refuses keeps it, a resume that writes clears it, a stop whose write
+/// fails says so with the stop, and a panic under the lock shows as broken.
+#[test]
+fn the_snapshot_follows_the_writes_of_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    super::super::fail_next_write_for_tests(dir.path());
+    let (clock, started) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    assert!(started.unwritten.is_some());
+    let sampler = host.clone();
+    let clock = SharedClock::new(clock, move || Sample::Coherent(sampler.reading()), judge);
+    let snapshot = clock.snapshot();
+    assert_eq!(snapshot.failed, Some(Failed::BeforeRename), "{snapshot:?}");
+    assert_eq!(snapshot.held, Some(HoldEnd::Resume));
+    host.pass(MINUTE);
+    clock.tick().unwrap();
+    assert_eq!(
+        clock.snapshot().failed,
+        Some(Failed::BeforeRename),
+        "a tick with no write"
+    );
+    let now = host.reading();
+    host.set(Reading::new(at(FLOOR - 1), now.boot()));
+    assert!(matches!(clock.resume(), Err(ResumeRefused::Wrong)));
+    assert_eq!(
+        clock.snapshot().failed,
+        Some(Failed::BeforeRename),
+        "a refused resume"
+    );
+    host.set(now);
+    clock.resume().unwrap();
+    let snapshot = clock.snapshot();
+    assert_eq!(
+        (snapshot.failed, snapshot.held),
+        (None, None),
+        "{snapshot:?}"
+    );
+    super::super::fail_next_write_for_tests(dir.path());
+    assert!(clock.stop().unwrap().is_err());
+    let snapshot = clock.snapshot();
+    assert!(snapshot.stopped, "{snapshot:?}");
+    assert_eq!(snapshot.failed, Some(Failed::BeforeRename));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (started, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    let sampler = host.clone();
+    let panics = std::sync::atomic::AtomicBool::new(true);
+    let broken = Arc::new(SharedClock::new(
+        started,
+        move || {
+            assert!(
+                !panics.swap(false, std::sync::atomic::Ordering::SeqCst),
+                "a panic in the sampler of a test"
+            );
+            Sample::Coherent(sampler.reading())
+        },
+        judge,
+    ));
+    assert!(!broken.snapshot().broken);
+    let ticking = {
+        let broken = Arc::clone(&broken);
+        std::thread::spawn(move || broken.tick().map(|_| ()))
+    };
+    assert!(ticking.join().is_err());
+    assert!(broken.snapshot().broken);
+
+    // A stop whose write takes ends an earlier failure (review ES22-A-008).
+    let dir = tempfile::tempdir().unwrap();
+    super::super::fail_next_write_for_tests(dir.path());
+    let (clock, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    let sampler = host.clone();
+    let clock = SharedClock::new(clock, move || Sample::Coherent(sampler.reading()), judge);
+    assert_eq!(clock.snapshot().failed, Some(Failed::BeforeRename));
+    assert!(clock.stop().unwrap().is_ok());
+    let snapshot = clock.snapshot();
+    assert_eq!(
+        (snapshot.stopped, snapshot.failed),
+        (true, None),
+        "{snapshot:?}"
+    );
+}
+
+/// A panic of the sampler under the lock of a read of the limit poisons the clock: the snapshot
+/// says broken and the count moves, so the scheduler wakes and the health report says it (review
+/// ES22-A-002). A panic of the closure lets the lock go first: the clock stays whole, and the
+/// snapshot and the count do not move. Break: no guard, and the first read leaves no broken mark.
+#[test]
+fn a_panic_under_the_lock_of_a_read_of_the_limit_marks_the_clock_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let (started, _) = ZoneClock::start(dir.path(), host.reading(), Reliance::Nothing);
+    let sampler = host.clone();
+    let panics = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let panicking = Arc::clone(&panics);
+    let clock = Arc::new(SharedClock::new(
+        started,
+        move || {
+            assert!(
+                !panicking.swap(false, std::sync::atomic::Ordering::SeqCst),
+                "a panic in the sampler of a test"
+            );
+            Sample::Coherent(sampler.reading())
+        },
+        judge,
+    ));
+    let changes = clock.changes();
+    let reading = Arc::clone(&clock);
+    let closure = std::thread::spawn(move || {
+        reading.with_limit_and_wall(|_, _| panic!("a panic in the closure of a test"))
+    });
+    assert!(closure.join().is_err());
+    assert!(!clock.snapshot().broken, "a panic of the closure");
+    assert_eq!(*changes.borrow(), 0);
+    assert!(clock.with_limit(|limit| limit.is_ok()).unwrap());
+    panics.store(true, std::sync::atomic::Ordering::SeqCst);
+    let reading = Arc::clone(&clock);
+    let sampled = std::thread::spawn(move || reading.with_limit_and_wall(|_, _| ()).map(|_| ()));
+    assert!(sampled.join().is_err());
+    assert!(clock.snapshot().broken);
+    assert_eq!(*changes.borrow(), 1);
+    assert_eq!(clock.with_limit(|_| ()), Err(ClockGone::Poisoned));
+}

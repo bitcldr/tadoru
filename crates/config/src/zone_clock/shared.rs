@@ -7,12 +7,15 @@
 //! waited writes after it (review ZC3-P-001).
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use tadoru_core::Clock;
 
-use super::{Blocked, Limit, Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten, ZoneClock};
+use super::{
+    Blocked, Failed, HoldEnd, Limit, Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten,
+    ZoneClock,
+};
 
 /// How a call reads the two host clocks.
 type Sampler = Box<dyn Fn() -> Sample + Send + Sync>;
@@ -28,6 +31,9 @@ pub struct SharedClock {
     /// A count that goes up after each tick, each resume and the stop, for the scheduler of the
     /// sweep (task 21).
     changes: tokio::sync::watch::Sender<u64>,
+    /// What the clock says after the last call that held its lock, which a reader takes with no
+    /// lock (task 22).
+    snapshot: arc_swap::ArcSwap<ClockSnapshot>,
     /// A test waits here, right before the lock of a resume (review ZC3-002).
     #[cfg(test)]
     before_lock: Option<Box<dyn Fn() + Send + Sync>>,
@@ -59,11 +65,13 @@ impl SharedClock {
         sample: impl Fn() -> Sample + Send + Sync + 'static,
         judge: impl Fn(SystemTime) -> Clock + Send + Sync + 'static,
     ) -> Self {
+        let snapshot = arc_swap::ArcSwap::from_pointee(ClockSnapshot::of(&clock));
         Self {
             clock: Mutex::new(Some(clock)),
             sample: Box::new(sample),
             judge: Box::new(judge),
             changes: tokio::sync::watch::Sender::new(0),
+            snapshot,
             #[cfg(test)]
             before_lock: None,
         }
@@ -94,13 +102,21 @@ impl SharedClock {
         self.changes.subscribe()
     }
 
+    /// What the clock said after the last call that held its lock, with no lock (task 22): a
+    /// health report never waits for a sweep that holds the clock.
+    pub fn snapshot(&self) -> Arc<ClockSnapshot> {
+        self.snapshot.load_full()
+    }
+
     /// One tick, sampled and judged under the lock.
     pub fn tick(&self) -> Result<Tick, ClockGone> {
-        let _changed = Changed(&self.changes);
+        let _changed = Changed(&self.changes, &self.snapshot);
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let clock = clock.as_mut().ok_or(ClockGone::Stopped)?;
         let sample = (self.sample)();
-        Ok(clock.tick(sample, (self.judge)(sample.reading().wall())))
+        let tick = clock.tick(sample, (self.judge)(sample.reading().wall()));
+        self.snapshot.store(Arc::new(ClockSnapshot::of(clock)));
+        Ok(tick)
     }
 
     /// The resume, sampled and judged under the lock, after any call that came first.
@@ -109,11 +125,13 @@ impl SharedClock {
         if let Some(before_lock) = &self.before_lock {
             before_lock();
         }
-        let _changed = Changed(&self.changes);
+        let _changed = Changed(&self.changes, &self.snapshot);
         let mut clock = self.clock.lock().map_err(|_| ResumeRefused::Poisoned)?;
         let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
         let sample = (self.sample)();
-        clock.resume(sample, (self.judge)(sample.reading().wall()))
+        let resumed = clock.resume(sample, (self.judge)(sample.reading().wall()));
+        self.snapshot.store(Arc::new(ClockSnapshot::of(clock)));
+        resumed
     }
 
     /// Run `f` with the limit of a sweep, sampled and judged under the lock of the clock, and with
@@ -128,12 +146,31 @@ impl SharedClock {
         &self,
         f: impl FnOnce(Result<Limit, Blocked>) -> T,
     ) -> Result<T, ClockGone> {
+        self.with_limit_and_wall(|limit, _| f(limit))
+    }
+
+    /// [`SharedClock::with_limit`], with the wall time of the host in the sample too, for the
+    /// times of the report of the scheduler where the clock blocks and gives no limit (task 22).
+    pub fn with_limit_and_wall<T>(
+        &self,
+        f: impl FnOnce(Result<Limit, Blocked>, SystemTime) -> T,
+    ) -> Result<T, ClockGone> {
+        // A panic of the sampler, the gate or the limit poisons the lock: the guard marks the
+        // snapshot broken on that unwind and wakes the scheduler, so the health report says it
+        // (review ES22-A-002). A panic of `f` lets the lock go first, and the guard is off by then.
+        let mut poisoning = Poisoning {
+            changes: &self.changes,
+            snapshot: &self.snapshot,
+            armed: true,
+        };
         let clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let held = clock.as_ref().ok_or(ClockGone::Stopped)?;
         let sample = (self.sample)();
-        let limit = held.limit(sample, (self.judge)(sample.reading().wall()));
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(limit)));
+        let wall = sample.reading().wall();
+        let limit = held.limit(sample, (self.judge)(wall));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(limit, wall)));
         drop(clock);
+        poisoning.armed = false;
         match done {
             Ok(done) => Ok(done),
             Err(panic) => std::panic::resume_unwind(panic),
@@ -148,20 +185,90 @@ impl SharedClock {
 
     /// The clean stop: the clock leaves the lock, and its file clears the running mark.
     pub fn stop(&self) -> Result<Result<(), Unwritten>, ClockGone> {
-        let _changed = Changed(&self.changes);
+        let _changed = Changed(&self.changes, &self.snapshot);
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let stopped = clock.take().ok_or(ClockGone::Stopped)?;
-        Ok(stopped.stop((self.sample)()))
+        let held = ClockSnapshot::of(&stopped);
+        let written = stopped.stop((self.sample)());
+        self.snapshot.store(Arc::new(ClockSnapshot {
+            stopped: true,
+            // The failure of this write alone: a stop whose write took ends an earlier failure
+            // (review ES22-A-008).
+            failed: written.as_ref().err().map(Unwritten::failed),
+            ..held
+        }));
+        Ok(written)
+    }
+}
+
+/// What the zone clock said after a call, for a reader that takes no lock (task 22, review
+/// ES22-P-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClockSnapshot {
+    /// The hold, with how it ends, where the clock holds.
+    pub held: Option<HoldEnd>,
+    /// The start of an open outage of the stopped server.
+    pub outage: Option<SystemTime>,
+    /// Where the last write that the clock meant failed, until a later write takes.
+    pub failed: Option<Failed>,
+    /// A panic under the lock broke the clock for the rest of the run.
+    pub broken: bool,
+    /// The stop took the clock.
+    pub stopped: bool,
+}
+
+impl ClockSnapshot {
+    fn of(clock: &ZoneClock) -> Self {
+        Self {
+            held: clock.hold().map(|hold| hold.ends()),
+            outage: clock.outage(),
+            failed: clock.last_failed(),
+            broken: false,
+            stopped: false,
+        }
     }
 }
 
 /// Moves the count of [`SharedClock::changes`] on its drop, after the lock of its call goes,
-/// on an unwind too.
-struct Changed<'a>(&'a tokio::sync::watch::Sender<u64>);
+/// on an unwind too. On an unwind it marks the snapshot broken first, with no lock.
+struct Changed<'a>(
+    &'a tokio::sync::watch::Sender<u64>,
+    &'a arc_swap::ArcSwap<ClockSnapshot>,
+);
 
 impl Drop for Changed<'_> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let broken = ClockSnapshot {
+                broken: true,
+                ..**self.1.load()
+            };
+            self.1.store(Arc::new(broken));
+        }
         self.0.send_modify(|count| *count = count.wrapping_add(1));
+    }
+}
+
+/// Marks the snapshot broken and moves the count of [`SharedClock::changes`] where a call that
+/// reads the limit unwinds with its lock held, which poisons it. A read that returns moves
+/// nothing, so the scheduler does not wake on its own reads.
+struct Poisoning<'a> {
+    changes: &'a tokio::sync::watch::Sender<u64>,
+    snapshot: &'a arc_swap::ArcSwap<ClockSnapshot>,
+    armed: bool,
+}
+
+impl Drop for Poisoning<'_> {
+    fn drop(&mut self) {
+        if self.armed && std::thread::panicking() {
+            let broken = ClockSnapshot {
+                broken: true,
+                ..**self.snapshot.load()
+            };
+            self.snapshot.store(Arc::new(broken));
+            self.changes
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
     }
 }
 
