@@ -1936,6 +1936,57 @@ fn zone_import_merges_while_the_server_runs() {
     assert!(said.contains(&format!("line 3 of {path}")), "{said}");
 }
 
+/// `zone import --name --serial` beside a running server makes the zone with `serial` in its
+/// `zone.toml`, and `--serial` without `--name` is refused before any request (11.01 task 26,
+/// decision 220). Break: the query leaves out `serial`.
+#[test]
+fn zone_import_writes_the_serial_scheme_while_the_server_runs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (config, runtime) = roots(dir.path());
+    let _server = start(dir.path(), &runtime);
+    let file = dir.path().join("other.zone");
+    std::fs::write(
+        &file,
+        "$TTL 300\n@ IN SOA ns.other.test. admin.other.test. ( 1 3600 600 604800 300 )\n\
+         @ IN NS ns.other.test.\nns IN A 127.0.0.1\n",
+    )
+    .expect("the file can be written");
+    let file = file.to_str().expect("a path of text");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "zone",
+            "import",
+            "other-test",
+            "--name",
+            "other.test",
+            "--serial",
+            "date",
+            file,
+        ],
+    );
+    assert!(ok, "the import was refused: {said}");
+    let meta = std::fs::read_to_string(config.join("zones/other-test/zone.toml"))
+        .expect("the zone.toml of the new zone");
+    assert!(meta.contains("serial = \"date\""), "{meta}");
+    let (ok, said) = run(
+        dir.path(),
+        &runtime,
+        &[
+            "zone",
+            "import",
+            "example-test",
+            "--replace",
+            "--serial",
+            "date",
+            file,
+        ],
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains("--serial"), "{said}");
+}
+
 /// Run one `tadoru` command with `editor` as `$EDITOR`.
 fn run_editing(dir: &Path, runtime: &Path, editor: &Path, arguments: &[&str]) -> (bool, String) {
     let output = Command::new(BINARY)

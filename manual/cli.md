@@ -575,7 +575,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
-| `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--replace`, `--merge`, `--replace-sets`                    |
+| `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--serial`, `--replace`, `--merge`, `--replace-sets`        |
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
@@ -647,6 +647,10 @@ a state root that a restore did not finish.
 
 `zone import` makes a zone from a master file, or replaces the records of a zone, in one revision.
 `--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.
+`--serial SCHEME` goes with `--name`, and writes `serial = "SCHEME"` into the `zone.toml` of the new
+zone. The scheme is `increment`, `unixtime` or `date`, the values of `serial` in a `zone.toml`.
+Without it, the zone takes `zones.serial` of `server.toml`. The SOA of the file keeps its serial,
+and the scheme moves it at the next change.
 `--replace` replaces the records of a zone that exists, and takes out the other master files of
 that zone. The file must hold all the records of the zone, so an `$INCLUDE` in it is refused. The
 command keeps the text of the file as it is, with its comments. The file is up to 16 MiB, the bound
@@ -676,6 +680,7 @@ server, which settles the two, and import again.
 tadoru zone export home-arpa > home.arpa.zone
 tadoru zone import home-arpa --replace home.arpa.zone
 tadoru zone import lab --name lab.example.org lab.zone
+tadoru zone import lab --name lab.example.org --serial date lab.zone
 ```
 
 The export can be larger than the files of the zone, because it writes every name in full. An
