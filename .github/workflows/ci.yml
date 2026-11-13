@@ -119,6 +119,7 @@ jobs:
               name_parse rdata_parse header_parse record_parse message_parse write_within
               client_subnet_parse extended_error_parse canonical_write freshness svcb_parse
               rdata_text update_parse name_offsets transfer_pack transfer_read notify_read
+              message_parse_keeping
           - crate: pipeline
             targets: >-
               pipeline

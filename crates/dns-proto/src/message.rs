@@ -230,6 +230,36 @@ impl<'a> Message<'a> {
     /// Every byte must be accounted for: a tail after the last section is an
     /// error, not something to ignore.
     pub fn parse(message: &'a [u8]) -> Result<Self, ProtoError> {
+        Self::parse_with(message, Record::parse)
+    }
+
+    /// Read a whole message as [`Message::parse`] does, but for the payload of a record of a class
+    /// other than IN, which is kept opaque ([`RData::Unknown`]) and not read by its type. The DNS
+    /// client reads a reply with it (decisions 495 and 501).
+    ///
+    /// - A record of class IN is read by its type, as [`Message::parse`] reads it.
+    /// - A record of any other class keeps its payload opaque, because RFC 1035 section 4.1.3 makes
+    ///   the form of the payload depend on the class. So a CH A that holds a name and 16 bits reads,
+    ///   and a CH A of 4 bytes is not an IPv4 address.
+    /// - The exceptions are the names: in the eleven types of RFC 1035 whose payload holds names
+    ///   (NS, MD, MF, CNAME, SOA, MB, MG, MR, PTR, MINFO and MX), in every type of RFC 3597 section
+    ///   4 (AFSDB, RT, SIG, PX, NXT, KX, SRV, RP and NAPTR), and in RRSIG, each name is read and
+    ///   written out in full, so a pointer in it cannot aim into another message. Such a payload
+    ///   must match its layout exactly, or the message is refused. The case and every other byte
+    ///   stay as they came. A DNAME that is one name is written out in full too, and one with a
+    ///   pointer that is not one name is refused, as the typed reader of DNAME refuses it.
+    ///
+    /// Everything else is [`Message::parse`]: the header, the counts, the questions, the one OPT
+    /// record of the additional section, the trailing bytes, in the same order and with the same
+    /// errors and offsets. A record of a question type or an OPT record outside the additional
+    /// section is refused in every class.
+    pub fn parse_keeping_classes(message: &'a [u8]) -> Result<Self, ProtoError> {
+        Self::parse_with(message, Record::parse_keeping_classes)
+    }
+
+    /// The steps of [`Message::parse`], where `record` reads each record of the three sections of
+    /// records. The two readers of a message differ in it alone (decision 501).
+    fn parse_with(message: &'a [u8], record: ParseOne<'a, Record<'a>>) -> Result<Self, ProtoError> {
         let header = Header::parse(message)?;
         let mut pos = Header::LEN;
 
@@ -248,12 +278,12 @@ impl<'a> Message<'a> {
         }
 
         let questions = parse_section(message, &mut pos, header.qdcount(), Question::parse)?;
-        let answers = parse_section(message, &mut pos, header.ancount(), Record::parse)?;
-        let authorities = parse_section(message, &mut pos, header.nscount(), Record::parse)?;
+        let answers = parse_section(message, &mut pos, header.ancount(), record)?;
+        let authorities = parse_section(message, &mut pos, header.nscount(), record)?;
         // Only the additional section can hold an OPT record. Elsewhere
         // `Record::parse` refuses it, so the other sections need no check here.
         let (additionals, edns, extended_rcode, opt_position) =
-            parse_additional(message, &mut pos, header.arcount())?;
+            parse_additional_with(message, &mut pos, header.arcount(), record)?;
 
         if pos != message.len() {
             return Err(ProtoError::TrailingBytes {
@@ -1067,6 +1097,16 @@ pub(crate) fn parse_additional<'a>(
     pos: &mut usize,
     count: u16,
 ) -> Result<ParsedAdditional<'a>, ProtoError> {
+    parse_additional_with(message, pos, count, Record::parse)
+}
+
+/// [`parse_additional`], where `record` reads each ordinary record.
+fn parse_additional_with<'a>(
+    message: &'a [u8],
+    pos: &mut usize,
+    count: u16,
+    record: ParseOne<'a, Record<'a>>,
+) -> Result<ParsedAdditional<'a>, ProtoError> {
     let mut records = Vec::new();
     let mut edns = None;
     let mut extended_rcode = 0;
@@ -1086,8 +1126,8 @@ pub(crate) fn parse_additional<'a>(
             opt_position = Some(records.len());
             *pos = next;
         } else {
-            let (record, next) = Record::parse(message, start)?;
-            records.push(record);
+            let (parsed, next) = record(message, start)?;
+            records.push(parsed);
             *pos = next;
         }
     }
@@ -1142,6 +1182,9 @@ fn parse_section<'a, T>(
 fn section_len(section: Section, len: usize) -> Result<u16, ProtoError> {
     u16::try_from(len).map_err(|_| ProtoError::SectionTooLong { section, len })
 }
+
+#[cfg(any(test, fuzzing))]
+pub(crate) mod keeping;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

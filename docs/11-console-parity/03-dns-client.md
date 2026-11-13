@@ -557,7 +557,7 @@ the errors of `Message::parse` and leaves the data of the other classes unread. 
 walk to `Message::parse` where every class is read by its type. A record of a question type, such as
 ANY, is refused in every class. Over DoQ the walk also sees the option of TCP keepalive, and
 `Broken::Keepalive` refuses it. `Broken::Framing` is the rule of the length field of a stream, for
-task 9. Task 11b moves the walk into `dns-proto`. `AttemptOutcome` holds the eight words of the
+task 9. Task 11b replaced the walk with a reader of `dns-proto`. `AttemptOutcome` holds the eight words of the
 table, and `ClientReply` gives `message` and the outcome of the query from its attempts, so they
 cannot disagree. `ClientReply::single` holds one attempt, and `ClientReply::retried` two, only where
 the first went over UDP and answered with TC and the retry went over TCP. A timeout after dropped
@@ -697,6 +697,25 @@ deadline of the query. `ask_plain`, `over_dot`, `over_doh` and `over_doq` are cr
 clock still reads before the deadline after the judge, as over DoH and DoQ. Over TCP and DoT, a late
 verdict gives `Partial` with the octets that came, length field included. Over UDP, a late answer is
 the timeout of the attempt, and a late datagram that breaks a rule is counted first.
+
+**As built in task 11b.** `Message::parse_keeping_classes` of `dns-proto` is the reader of rule 11,
+in place of the walk of task 5b. It reads a record of class IN as `Message::parse` does. It keeps
+the data of a record of any other class as `RData::Unknown` of its type, so a CH A of a name and 16
+bits reads, and a CH A of four octets is no address. The data of the eleven types of RFC 1035 that
+hold names (NS, MD, MF, CNAME, SOA, MB, MG, MR, PTR, MINFO, MX), of every type of RFC 3597 section 4
+(SRV, RP and NAPTR among them) and of RRSIG has each name written out in full. Each name is bounded
+by the length of the data, with the case and every other octet as the server wrote them, so a
+pointer such as `c0 0c` in a CH NS of `version.bind` does not point into another message. A DNAME
+keeps the rule of its typed reader: one name, a pointer included, is written out in full, data with
+a pointer that is not one name is refused, and other data stays as it came. NSEC and SVCB keep their
+data as it came, because a sender must not compress their names. The canonical form lowercases the
+names, as the typed writers do. The
+order of the rules, the errors and their offsets are those of `Message::parse`, which both readers
+share, and `Message::parse` itself does not change (decision 501). The judge finds the option of TCP
+keepalive in the EDNS of the message that it read. A new fuzz target, `message_parse_keeping`, holds
+the reader to `Message::parse` where every record is of class IN. It also holds each payload to the
+typed reader of that payload alone, written out, where that reader reads it, and to the octets of
+the input otherwise. A message that reads must give a write that reads again.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1189,12 +1208,12 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - [x] 10c. `resolver`: the clock after the judge over UDP, TCP and DoT too, as over DoH and
             DoQ (`step::judged`, review DH10-003). Tests: a verdict at the deadline for each, on a
             clock that the test gives
-- [ ] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
+- [x] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
       shared with the record change, with the types that a zone file cannot hold as data. Tests: a
       line of each type of `HELD`, of MINFO and of an unknown type, each read by `zone::read_line`
       to the same record. An escaped name, empty data, and each reason of `addable`, `not-data` with
-      type 200 included.
-- [ ] 11b. `dns-proto`: an additive reader for the DNS client that keeps the record data of a class
+      type 200 included. It landed as 867891071.
+- [x] 11b. `dns-proto`: an additive reader for the DNS client that keeps the record data of a class
       other than IN as octets, with the walk of 11.03 task 5b moved into it. A name inside the data
       of a type of RFC 1035, such as NS, CNAME, SOA, PTR or MX, of any class, is written out in full
       before the data is kept raw, so a pointer such as `c0 0c` in a CH NS of `version.bind` does

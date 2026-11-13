@@ -31,7 +31,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [3123](https://datatracker.ietf.org/doc/html/rfc3123)                                              | APL record                                             | 09         | done    |
 | [3225](https://datatracker.ietf.org/doc/html/rfc3225)                                              | Indicating Resolver Support of DNSSEC (DO bit)         | 05, 07     | done    |
 | [3596](https://datatracker.ietf.org/doc/html/rfc3596)                                              | DNS Extensions to Support IPv6 (AAAA)                  | 01         | partial |
-| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04, 06 | partial |
+| [3597](https://datatracker.ietf.org/doc/html/rfc3597)                                              | Handling of Unknown RR Types                           | 01, 04, 06, 11 | partial |
 | [4033](https://datatracker.ietf.org/doc/html/rfc4033)                                              | DNSSEC Introduction and Requirements                   | 07, 13     | partial |
 | [4034](https://datatracker.ietf.org/doc/html/rfc4034)                                              | Resource Records for DNSSEC                            | 06, 07, 13 | partial |
 | [4035](https://datatracker.ietf.org/doc/html/rfc4035)                                              | Protocol Modifications for DNSSEC                      | 05, 07, 13 | partial |
