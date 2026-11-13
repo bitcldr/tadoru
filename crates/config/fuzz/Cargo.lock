@@ -196,6 +196,7 @@ dependencies = [
  "blake3",
  "blocklist",
  "dns-proto",
+ "metrics",
  "notify",
  "rand",
  "rustix",
