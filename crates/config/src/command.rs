@@ -2406,7 +2406,7 @@ impl ConfigManager {
             (&self.roots.state.path, "the state root"),
             (&self.roots.runtime.path, "the runtime root"),
         ] {
-            words = unrooted(&words, &plain_root(root), name);
+            words = unrooted(&words, root, name);
         }
         words
     }
@@ -3612,20 +3612,50 @@ fn held_to_record(
     Ok(contents)
 }
 
-/// `words` with each whole path `root` taken out (reviews LD-G-001, LD-H-002 and LD-H-003).
+/// `words` with each whole path `root` taken out (reviews LD-G-001, LD-H-002, LD-H-003, LD-I-001,
+/// LD-I-002, LD-J-001 and LD-J-002).
 ///
-/// `root` is spelled with no `/` at its end and no `//` in it ([`plain_root`]). A path token starts
-/// at the start of the words, after white space, or after an opening quote or bracket. It ends at
-/// the end of the words, at white space, or at a closing mark (`, ; : . ) ] > " '`) that the end or
-/// white space follows. Where such a token is the root and a `/` and more, `<root>/` goes and the
-/// rest stays, as `x` of `<root>/x`. Where the token is the root alone, with a `/` at its end or
-/// none, the name of the root takes its place, such as "the state root". Any other token that holds
-/// the root stays whole, a sibling such as `<root>+old`, `<root>@backup` or `<root>.old` among
-/// them.
-fn unrooted(words: &str, root: &str, name: &str) -> String {
-    if root.is_empty() || root == "/" {
-        return String::from(words);
+/// The root is compared by its components, as [`std::path::Path::components`] reads them, so
+/// `/srv//state`, `/srv/./state` and `/srv/state/` are the root `/srv/state`. The words are read
+/// the same way: a `/` and any run of `/` and `./` after it is one step, so `/srv//state/cert.pem`
+/// and `/srv/./state/cert.pem` hold the root too, and the rest of the words keeps its own spelling.
+/// A `..` is a component in the root and in the words. A relative root, such as `./data` of a
+/// flag, starts with its first component and no `/`.
+///
+/// A path token starts at the start of the words, after white space, or after an opening mark
+/// (`" ' ( [ < \``), as the original words say: a match ends no earlier token, so a root that
+/// repeats inside a longer path, as in `/x/srv/state/srv/state/cert.pem`, stays. A token ends at the
+/// end, at white space, or at a run of closing marks (`, ; : . ) ] > " ' \``) that the end or white
+/// space follows. Where a token is the root and a `/` and more, the root and its
+/// `/` go and the rest stays, as `x` of `<root>/x`. Where the token is the root alone, with a `/`
+/// at its end or none, the name of the root takes its place, such as "the state root". Any other
+/// token that holds the root stays whole, a sibling such as `<root>+old`, `<root>@backup` or
+/// `<root>.old` among them.
+///
+/// The root is read only where a token starts, so the scan stays linear in the length of the words,
+/// even for a long run of `/` (review LD-J-002).
+fn unrooted(words: &str, root: &std::path::Path, name: &str) -> String {
+    unrooted_counting(words, root, name).0
+}
+
+/// [`unrooted`], and how many steps its scan took, so a test can hold the scan to linear growth
+/// (review LD-J-002).
+fn unrooted_counting(words: &str, root: &std::path::Path, name: &str) -> (String, usize) {
+    use std::path::Component;
+    let work = std::cell::Cell::new(0_usize);
+    let parts: Vec<String> = root
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            Component::CurDir => Some(String::from(".")),
+            Component::ParentDir => Some(String::from("..")),
+            Component::RootDir | Component::Prefix(_) => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return (String::from(words), 0);
     }
+    let rooted = root.has_root();
     let opens = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | '`');
     let closes = |c: char| {
         matches!(
@@ -3633,47 +3663,76 @@ fn unrooted(words: &str, root: &str, name: &str) -> String {
             ',' | ';' | ':' | '.' | ')' | ']' | '>' | '"' | '\'' | '`'
         )
     };
-    // Whether the token ends where `rest` starts.
+    // Whether a token ends where `rest` starts: at the end, at white space, or at a run of closing
+    // marks that the end or white space follows, so the `..` of `../c.pem` is no end.
     let ends = |rest: &str| {
-        let mut chars = rest.chars();
-        match chars.next() {
-            None => true,
-            Some(c) if c.is_whitespace() => true,
-            Some(c) if closes(c) => chars.next().is_none_or(|c| c.is_whitespace() || closes(c)),
-            Some(_) => false,
+        let after = rest.trim_start_matches(closes);
+        work.set(work.get() + rest.len() - after.len());
+        after.chars().next().is_none_or(char::is_whitespace)
+    };
+    // How many bytes of `rest` one step between two components takes: a `/`, then any run of `/`
+    // and `./`, as `Path::components` reads a path. A `..` is not a step but a component.
+    let step = |rest: &str| {
+        let bytes = rest.as_bytes();
+        let mut at = 0;
+        if bytes.first() == Some(&b'/') {
+            at = 1;
+            loop {
+                match (bytes.get(at), bytes.get(at + 1)) {
+                    (Some(b'/'), _) => at += 1,
+                    (Some(b'.'), Some(b'/')) => at += 2,
+                    _ => break,
+                }
+            }
         }
+        work.set(work.get() + at + 1);
+        at
+    };
+    // How many bytes of `rest` the root takes: each component after a step, and the first one of a
+    // relative root after none.
+    let root_of = |rest: &str| {
+        let mut at = 0;
+        for (index, part) in parts.iter().enumerate() {
+            let run = step(&rest[at..]);
+            let steps = match index == 0 && !rooted {
+                true => run == 0,
+                false => run > 0,
+            };
+            work.set(work.get() + part.len());
+            if !steps || !rest[at + run..].starts_with(part.as_str()) {
+                return None;
+            }
+            at += run + part.len();
+        }
+        Some(at)
     };
     let mut out = String::with_capacity(words.len());
-    let mut rest = words;
-    while let Some(at) = rest.find(root) {
-        let starts = rest[..at].chars().next_back().is_none_or(opens);
-        let after = &rest[at + root.len()..];
-        if starts && ends(after) {
-            out.push_str(&rest[..at]);
-            out.push_str(name);
-            rest = after;
-        } else if starts && after.starts_with('/') && ends(&after[1..]) {
-            out.push_str(&rest[..at]);
-            out.push_str(name);
-            rest = &after[1..];
-        } else if starts && after.starts_with('/') {
-            out.push_str(&rest[..at]);
-            rest = &after[1..];
-        } else {
-            let step = at + root.len();
-            out.push_str(&rest[..step]);
-            rest = &rest[step..];
+    let mut at = 0;
+    while at < words.len() {
+        work.set(work.get() + 1);
+        let rest = &words[at..];
+        // The start first: the root is read only where a token starts (review LD-J-002).
+        let starts = words[..at].chars().next_back().is_none_or(opens);
+        if let Some(taken) = starts.then(|| root_of(rest)).flatten() {
+            let after = &rest[taken..];
+            let run = step(after);
+            if ends(after) || (run > 0 && ends(&after[run..])) {
+                out.push_str(name);
+                at += taken + run;
+                continue;
+            }
+            if run > 0 {
+                at += taken + run;
+                continue;
+            }
         }
+        let Some(c) = rest.chars().next() else {
+            break;
+        };
+        out.push(c);
+        at += c.len_utf8();
     }
-    out.push_str(rest);
-    out
-}
-
-/// `root` as words spell a path under it: with its `/` steps as one, and none at its end, so a root
-/// given as `/srv/state/` also goes from `/srv/state/cert.pem` (review LD-H-003).
-fn plain_root(root: &std::path::Path) -> String {
-    let plain: PathBuf = root.components().collect();
-    plain.display().to_string()
+    (out, work.get())
 }
 
 /// Which side of the cluster boundary a file is on.
@@ -7798,19 +7857,202 @@ mod tests {
             // The root with a `/` at its end, alone (review LD-H-003).
             ("names /srv/state/, which", "names the state root, which"),
             ("names /srv/state/.", "names the state root."),
+            // Doubled slashes in the words, and the rest kept as it is spelled (review LD-I-001).
+            ("/srv//state/cert.pem", "cert.pem"),
+            ("/srv/state//a//b.pem", "a//b.pem"),
+            ("names //srv/state//, which", "names the state root, which"),
+            // A root that repeats inside a longer path (review LD-I-002).
+            (
+                "/x/srv/state/srv/state/cert.pem",
+                "/x/srv/state/srv/state/cert.pem",
+            ),
+            (
+                "/srv/state+old/srv/state/cert.pem",
+                "/srv/state+old/srv/state/cert.pem",
+            ),
+            // A `./` in the words is a step, as `Path::components` reads it, and a `..` or a name
+            // that starts with `.` is a component (review LD-J-001).
+            ("/srv/./state/cert.pem", "cert.pem"),
+            ("/./srv/state/./a/./b.pem", "a/./b.pem"),
+            ("/srv/state/.hidden", ".hidden"),
+            ("/srv/../srv/state/c.pem", "/srv/../srv/state/c.pem"),
+            ("/srv/.state/c.pem", "/srv/.state/c.pem"),
+            ("/srv/state/../c.pem", "../c.pem"),
         ] {
-            assert_eq!(unrooted(words, root, "the state root"), kept, "{words}");
+            assert_eq!(
+                unrooted(words, std::path::Path::new(root), "the state root"),
+                kept,
+                "{words}"
+            );
         }
-        // A root that is spelled with a `/` at its end, or with one twice, matches as one.
+        // A root that is spelled with a `/` at its end, with one twice, or with a `.`, is the same
+        // root (reviews LD-H-003, LD-I-001 and LD-J-001).
+        for spelled in [
+            "/srv/state/",
+            "/srv//state",
+            "//srv/state//",
+            "/srv/./state/.",
+        ] {
+            assert_eq!(
+                unrooted(
+                    "/srv//state/cert.pem and /srv/state",
+                    std::path::Path::new(spelled),
+                    "the state root"
+                ),
+                "cert.pem and the state root",
+                "{spelled}"
+            );
+        }
         assert_eq!(
-            plain_root(std::path::Path::new("/srv/state/")),
-            "/srv/state"
+            unrooted("/srv/x", std::path::Path::new("/"), "the root"),
+            "/srv/x"
         );
+        // A `..` of the root is a component, so the root `/srv/../state` is not `/srv/state`.
         assert_eq!(
-            plain_root(std::path::Path::new("/srv//state")),
-            "/srv/state"
+            unrooted(
+                "/srv/state/a.pem and /srv/../state/b.pem",
+                std::path::Path::new("/srv/../state"),
+                "the state root"
+            ),
+            "/srv/state/a.pem and b.pem"
         );
-        assert_eq!(unrooted("/srv/x", "/", "the root"), "/srv/x");
+        // A relative root, as a flag can give it, starts with no `/`, and an absolute path or a
+        // longer name that holds it stays.
+        for (spelled, words, kept) in [
+            (
+                "./data",
+                "./data/cert.pem, /x/./data/a, ./data",
+                "cert.pem, /x/./data/a, the state root",
+            ),
+            (
+                "data",
+                "data/cert.pem /data/b metadata/c",
+                "cert.pem /data/b metadata/c",
+            ),
+            ("./data", "././data/./cert.pem", "cert.pem"),
+        ] {
+            assert_eq!(
+                unrooted(words, std::path::Path::new(spelled), "the state root"),
+                kept,
+                "{spelled}"
+            );
+        }
+    }
+
+    /// A root that the roots spell with doubled slashes comes out of the stored words of a
+    /// refusal that names a file under it with doubled slashes too (review LD-I-001). Break:
+    /// compare the root as it is spelled.
+    #[test]
+    fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let doubled = |name: &str| Decided {
+            path: PathBuf::from(format!("{}//{name}", dir.path().display())),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: doubled("config"),
+            state: doubled("state"),
+            runtime: doubled("run"),
+        };
+        crate::prepare(&roots).unwrap();
+        let certificate = format!("{}/cert.pem", roots.state.path.display());
+        assert!(certificate.contains("//state/cert.pem"), "{certificate}");
+        let words = format!("the certificate file {certificate} does not read");
+        let manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_preflight(Box::new(move |snapshot| {
+                match snapshot.server.max_retries() == 7 {
+                    true => Err(words.clone()),
+                    false => Ok(()),
+                }
+            }));
+        manager.adopt(100).unwrap();
+        manager
+            .submit(
+                command("doubled", replace("server.toml", "max_retries = 7\n")),
+                200,
+            )
+            .expect_err("the check refuses it");
+        let Some(CommandError::AlreadyFailed { problem, .. }) =
+            manager.repeat_of(&id("doubled")).unwrap()
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            problem,
+            "configuration, setting configuration: the certificate file cert.pem does not read"
+        );
+    }
+
+    /// The scan of the words grows with their length and no faster, so a refusal that names a path
+    /// with a long run of `/` does not stall the submission that records it (review LD-J-002).
+    /// Break: read the root at each byte before the start of a token is checked.
+    #[test]
+    fn the_scan_of_the_words_grows_linearly_with_a_run_of_slashes() {
+        let root = std::path::Path::new("/srv/state");
+        // A run of `/` that no root follows stays, and a run of `/./` before the root is one step.
+        let shapes = [("/", "", ""), ("/./", "srv/state/", "names cert.pem")];
+        for (run, then, stored) in shapes {
+            let mut before: Option<usize> = None;
+            for length in [1_000, 10_000, 100_000] {
+                let words = format!("names {}{then}cert.pem", run.repeat(length));
+                let (kept, work) = unrooted_counting(&words, root, "the state root");
+                assert!(work <= 4 * words.len(), "{length}: {work} steps");
+                if let Some(before) = before {
+                    assert!(work <= 11 * before, "{length}: {work} after {before}");
+                }
+                before = Some(work);
+                match stored.is_empty() {
+                    true => assert_eq!(kept, words, "{length}"),
+                    false => assert_eq!(kept, stored, "{length}"),
+                }
+            }
+        }
+    }
+
+    /// A root that the roots spell with a `.` in it comes out of the stored words of a refusal that
+    /// names a file under it with the same `.` (review LD-J-001). Break: read a `./` of the words
+    /// as a component.
+    #[test]
+    fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotted = |name: &str| Decided {
+            path: PathBuf::from(format!("{}/./{name}", dir.path().display())),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: dotted("config"),
+            state: dotted("state"),
+            runtime: dotted("run"),
+        };
+        crate::prepare(&roots).unwrap();
+        let certificate = format!("{}/cert.pem", roots.state.path.display());
+        assert!(certificate.contains("/./state/cert.pem"), "{certificate}");
+        let words = format!("the certificate file {certificate} does not read");
+        let manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_preflight(Box::new(move |snapshot| {
+                match snapshot.server.max_retries() == 7 {
+                    true => Err(words.clone()),
+                    false => Ok(()),
+                }
+            }));
+        manager.adopt(100).unwrap();
+        manager
+            .submit(
+                command("dotted", replace("server.toml", "max_retries = 7\n")),
+                200,
+            )
+            .expect_err("the check refuses it");
+        let Some(CommandError::AlreadyFailed { problem, .. }) =
+            manager.repeat_of(&id("dotted")).unwrap()
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            problem,
+            "configuration, setting configuration: the certificate file cert.pem does not read"
+        );
     }
 
     /// A root that the roots spell with a `/` at its end comes out of the stored words of a
