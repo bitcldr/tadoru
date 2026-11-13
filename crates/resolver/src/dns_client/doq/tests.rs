@@ -1384,3 +1384,37 @@ fn a_ready_stop_comes_before_a_ready_read() {
         assert!(matches!(step, Step::Read(Ok(None))), "{step:?}");
     });
 }
+
+/// The verdict of a whole stream counts only where the clock is still before the deadline after the
+/// judge. A clock at the deadline drops it, and the connection closes with the code 0, for a reply
+/// that answers and for one that breaks a rule (review DH10-003).
+#[test]
+fn a_verdict_at_the_deadline_does_not_count() {
+    let heard = Heard::default();
+    let query = doq_query(NAME, "127.0.0.1:853".parse().unwrap());
+    let sent = query.first().unwrap();
+    let good = framed(&answer(&sent.octets, [192, 0, 2, 1]));
+    let bad = framed(&other_id(&answer(&sent.octets, [192, 0, 2, 1])));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let before = || deadline - Duration::from_millis(1);
+    let (outcome, code) = verdict(&sent, &good, deadline, &heard, before);
+    assert!(
+        matches!(outcome, AttemptOutcome::Answered(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(code.into_inner(), 0);
+    let (outcome, code) = verdict(&sent, &bad, deadline, &heard, before);
+    assert!(
+        matches!(outcome, AttemptOutcome::Malformed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(code.into_inner(), 2);
+    for octets in [&good, &bad] {
+        let (outcome, code) = verdict(&sent, octets, deadline, &heard, || deadline);
+        assert_eq!(
+            outcome,
+            AttemptOutcome::Timeout(Timeout::Partial { got: octets.len() })
+        );
+        assert_eq!(code.into_inner(), 0);
+    }
+}

@@ -2003,6 +2003,7 @@ dependencies = [
  "cache",
  "criterion",
  "dns-proto",
+ "h2",
  "http",
  "http-body-util",
  "hyper",

@@ -27,6 +27,9 @@ tokio-rustls.workspace = true
 # body types come from `http`, `bytes` and `http-body-util`, and `hyper-util` runs it on tokio.
 hyper = { workspace = true, features = ["client", "http2"] }
 hyper-util.workspace = true
+# The errors of HTTP/2 under hyper, which the DNS client reads for the error of TLS or of the
+# socket inside them (11.03 task 10a).
+h2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true

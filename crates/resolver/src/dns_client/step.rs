@@ -36,6 +36,24 @@ pub(super) async fn within<T>(deadline: Instant, step: impl Future<Output = T>) 
     }
 }
 
+/// The verdict of the judge of a whole reply of `got` octets, which the clock read `now` after the
+/// judge. A verdict at the deadline or after it is late and does not count: the attempt ends as a
+/// timeout with the octets that came, as a step that is ready at the deadline does (decision 515,
+/// review DH10-003).
+pub(super) fn judged(
+    verdict: AttemptOutcome,
+    got: usize,
+    deadline: Instant,
+    now: Instant,
+    heard: &Heard,
+) -> AttemptOutcome {
+    match now < deadline {
+        true => verdict,
+        false if got > 0 => AttemptOutcome::Timeout(Timeout::Partial { got }),
+        false => heard.timeout(),
+    }
+}
+
 /// Where the send ends the attempt, or `None` where the query went out in time. A send that the
 /// deadline cut, or that returned at the deadline or after it, is the timeout of the attempt, with
 /// what it dropped so far (reviews DU-A-002 and DT-A-001, decision 515). [`Timeout::NoTimeLeft`] is

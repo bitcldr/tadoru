@@ -104,6 +104,9 @@ pub enum Broken {
         /// The code of the stop.
         code: u64,
     },
+    /// The stream of a reply over DoH broke a rule of HTTP/2 that h2 found, such as a
+    /// `Content-Length` that does not match the body. The text is that of h2.
+    Http(String),
     /// The stream ended before a whole reply: before the length field, inside it, or inside the
     /// message that it names.
     Closed {
@@ -159,6 +162,7 @@ impl fmt::Display for Broken {
                 "the server stopped the stream of the query with the code {code}, which RFC 9250 \
                  forbids"
             ),
+            Self::Http(reason) => write!(f, "the reply broke a rule of HTTP/2: {reason}"),
             Self::Closed { got } => write!(
                 f,
                 "the server closed the stream after {got} octets, before a whole reply"

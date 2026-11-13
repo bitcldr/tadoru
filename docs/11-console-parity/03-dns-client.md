@@ -658,6 +658,34 @@ application data padded to the MTU, 1200 octets at least, with `pad_to_mtu` of q
 not pad a loss probe. RFC 9000 pads the datagrams that carry an Initial packet, and a datagram of
 Handshake packets alone can go unpadded. So no query is refused for padding.
 
+**As built in task 10a.** `dns_client::over_doh` asks once over DNS over HTTPS. It is crate-private,
+and `ask` of 10b calls it. One absolute deadline covers the connect, the TLS handshake, the handshake
+of HTTP/2, the head and each frame of the body, and a step that is ready at it is late. The attempt
+connects to the pinned address, makes the handshake with a copy of the client of DoH of the
+forwarders with resumption off (decision 516), and needs the server to choose `h2`. It sends one
+`POST` of the query, with the ID 0, as `application/dns-message`, to the path of the target. Only
+`200` with that type answers, its first part in any case. Any other reply is `http` with its status
+and its type, and its body is never polled. The attempt follows no redirect, so nothing connects to a
+`Location`. The `Age` header, digits alone, goes in `age`, and the TTLs stay. The body is counted
+frame by frame up to 65535 octets, and the windows of HTTP/2 hold the body and one frame more, so a
+server cannot send far past the bound.
+
+The attempt speaks HTTP/2 with the client of h2, which the resolver now takes directly, and drives
+the connection itself, with no task of its own. The connection owns the TLS stream, and the stream
+holds the place of the budget, so the socket closes and the place goes back when the attempt ends,
+at every exit and at a cancel. The end of the connection future does not end the attempt, so a reply
+that came after a GOAWAY still answers. The body ends only at its end of stream: a reset before it,
+a reset with no error included, is `unreachable`, so a reset never reads as a whole reply. The
+verdict of the judge counts only where the clock is still before the deadline after the judge, and
+the attempt over DoQ now follows the same rule. A late verdict is `Partial` with the octets that
+came, and over DoQ the connection then closes with the code 0.
+
+A rule of HTTP/2 that h2 finds broken, such as a `Content-Length` that does not match the body, is
+`malformed` with the new `Broken::Http`, whatever the socket does after it. An error of TLS is `tls`,
+after the handshake too: h2 keeps only the kind and the text of an error of the socket, so the attempt
+notes the first error of its TLS stream itself. A reset of the stream, a GOAWAY and a close by the
+server are `unreachable`.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1142,6 +1170,10 @@ route, so the route lands with its whole behavior (review DC-P-014).
         type, no body, and no connection to the `Location`
       - a body of a valid message and junk past 65535 octets: `malformed`
       - a body with the DNS type that does not read: `malformed`, and no octet in the reply
+      - [x] 10a. `resolver`: `over_doh`, with the DoH client of `Transports`, `Unsent::NotHttps` and
+            `Broken::Http`, on HTTP/2 that the attempt drives itself
+      - [ ] 10b. `resolver`: `ask`, the one entry for every transport, with `ask_plain` and the
+            `over_*` crate-private
 - [ ] 11. `zone`: `zone::record_line`, the writer of the export made public, and `zone::addable`,
       shared with the record change, with the types that a zone file cannot hold as data. Tests: a
       line of each type of `HELD`, of MINFO and of an unknown type, each read by `zone::read_line`

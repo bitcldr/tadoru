@@ -56,3 +56,36 @@ fn a_connect_that_cannot_bind_is_a_failed_bind() {
         AttemptOutcome::Local(Local::Socket(ErrorKind::PermissionDenied))
     );
 }
+
+/// A verdict that the clock reads at the deadline or after it is late: it gives the octets that
+/// came, or the silence where none came, and one before the deadline stands (review DH10-003).
+#[test]
+fn a_verdict_at_the_deadline_is_late() {
+    let heard = Heard::default();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let verdict = || AttemptOutcome::Malformed(Broken::Keepalive);
+    assert_eq!(
+        judged(
+            verdict(),
+            12,
+            deadline,
+            deadline - Duration::from_millis(1),
+            &heard
+        ),
+        verdict()
+    );
+    assert_eq!(
+        judged(verdict(), 12, deadline, deadline, &heard),
+        AttemptOutcome::Timeout(Timeout::Partial { got: 12 })
+    );
+    assert_eq!(
+        judged(
+            verdict(),
+            0,
+            deadline,
+            deadline + Duration::from_secs(1),
+            &heard
+        ),
+        AttemptOutcome::Timeout(Timeout::Silent)
+    );
+}

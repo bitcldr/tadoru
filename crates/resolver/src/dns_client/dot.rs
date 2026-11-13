@@ -138,7 +138,7 @@ async fn exchange(
 /// The name that the handshake checks: a host name, sent as the server name, or an address, which
 /// sends none. A name that rustls takes no form of is a refusal of TLS, which a checked target never
 /// reaches, because [`tadoru_core::HostName`] holds the rules of rustls.
-fn server_name(name: &PeerName) -> Result<ServerName<'static>, String> {
+pub(super) fn server_name(name: &PeerName) -> Result<ServerName<'static>, String> {
     match name {
         PeerName::Host(host) => ServerName::try_from(host.as_str().to_owned())
             .map_err(|_| "the name of the certificate is not one that TLS takes".to_owned()),
@@ -151,7 +151,7 @@ fn server_name(name: &PeerName) -> Result<ServerName<'static>, String> {
 /// that ends the stream in the handshake, by a close with no TLS octet, a reset, an abort or a
 /// broken pipe, is `tls` too, because TCP connected and TLS failed. Any other kind reads as for any
 /// socket, such as a refusal of this machine, which is `local`.
-fn handshake_failure(error: &io::Error, heard: &Heard) -> AttemptOutcome {
+pub(super) fn handshake_failure(error: &io::Error, heard: &Heard) -> AttemptOutcome {
     if let Some(reason) = tls_refusal(error) {
         return AttemptOutcome::Tls(reason);
     }
