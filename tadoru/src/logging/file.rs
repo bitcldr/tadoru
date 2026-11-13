@@ -1,6 +1,7 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
 //! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
-//! "The log file", task 9, ADR-339).
+//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap and the days
+//! to keep (task 10).
 //!
 //! Nothing turns the sink on yet: task 11 adds the settings, the wiring to each revision, the
 //! budget of the queue and the public reasons of the metric. So the items of this module have no
@@ -26,12 +27,13 @@ use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::pipe::Out;
+pub(super) use room::Limits;
 
 /// The days since 1970-01-01 of 9999-12-31, the last day whose name has four digits of year.
 const LAST_DAY: i64 = 2_932_896;
 
 /// A day in UTC, as the days since 1970-01-01.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Day(i64);
 
 impl Day {
@@ -54,23 +56,47 @@ impl Day {
     }
 }
 
-/// Where the worker reads the day: the clock of the system, or a count that a test moves. An enum,
-/// and no trait, because only a test has a second source (ADR-006).
+/// Where the worker reads the day and the time that passed: the clocks of the system, or the counts
+/// of a test. The day follows the wall clock, for the names of the files. The time that passed
+/// follows a monotonic clock, for the days that this run keeps, the pauses and the warnings, so a step of the wall clock does not
+/// move them (review LC10-P-004). An enum, and no trait, because only a test has a second source
+/// (ADR-006).
 pub(super) enum Today {
-    System,
+    System(std::time::Instant),
     #[cfg(test)]
-    Test(Arc<std::sync::atomic::AtomicI64>),
+    Test(Arc<TestClock>),
+}
+
+/// The clocks of a test: the day, and the milliseconds of the monotonic clock.
+#[cfg(test)]
+pub(super) struct TestClock {
+    pub(super) days: std::sync::atomic::AtomicI64,
+    pub(super) ms: AtomicU64,
 }
 
 impl Today {
+    /// The clocks of the system, with the time that passed counted from now.
+    pub(super) fn system() -> Self {
+        Self::System(std::time::Instant::now())
+    }
+
+    /// The time that passed since the worker started, by the monotonic clock.
+    fn since(&self) -> std::time::Duration {
+        match self {
+            Self::System(start) => start.elapsed(),
+            #[cfg(test)]
+            Self::Test(clock) => std::time::Duration::from_millis(clock.ms.load(Ordering::SeqCst)),
+        }
+    }
+
     /// The day of the moment at which the worker takes a line: the time of the write, and not of
     /// the event, so a line of an event just before midnight can land in the next day's file
     /// (review LF9-P-008).
     fn day(&self) -> Day {
         match self {
-            Self::System => Day::of(SystemTime::now()),
+            Self::System(_) => Day::of(SystemTime::now()),
             #[cfg(test)]
-            Self::Test(days) => Day(days.load(Ordering::SeqCst)),
+            Self::Test(clock) => Day(clock.days.load(Ordering::SeqCst)),
         }
     }
 }
@@ -379,6 +405,8 @@ pub(super) enum FileItem {
     Line(Arc<Vec<u8>>),
     /// Answer whether every line since the last barrier was written.
     Barrier(Sender<bool>),
+    /// New limits of the files, which apply at once (task 10).
+    Limits(Limits),
 }
 
 /// What the worker did with each line, each line once. Task 11 turns them into reasons of the
@@ -392,6 +420,10 @@ pub(super) struct Counts {
     pub(super) failed: AtomicU64,
     /// A warning that a day's file was refused.
     pub(super) warnings: AtomicU64,
+    /// A line that the cap or unknown sizes kept out (task 10).
+    pub(super) full: AtomicU64,
+    /// A file that the cap or the prune by days deleted.
+    pub(super) deleted: AtomicU64,
 }
 
 /// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a
@@ -411,11 +443,13 @@ pub(super) fn spawn_file(
     state_root: PathBuf,
     receiver: Receiver<FileItem>,
     today: Today,
+    limits: Limits,
 ) -> io::Result<FileWorker> {
     spawn(
         state_root,
         receiver,
         today,
+        limits,
         #[cfg(test)]
         Arc::default(),
     )
@@ -425,6 +459,7 @@ fn spawn(
     state_root: PathBuf,
     receiver: Receiver<FileItem>,
     today: Today,
+    limits: Limits,
     #[cfg(test)] hooks: Arc<tests::Hooks>,
 ) -> io::Result<FileWorker> {
     let counts = Arc::new(Counts::default());
@@ -437,6 +472,7 @@ fn spawn(
         held: None,
         refused: None,
         failed_since: false,
+        room: room::Room::new(limits),
         counts: Arc::clone(&counts),
         #[cfg(test)]
         hooks,
@@ -477,6 +513,8 @@ struct Worker {
     /// A line since the last barrier was refused or failed. Apart from any `Out`, so a new day
     /// keeps it (review LF9-P-002).
     failed_since: bool,
+    /// The cap and the prune (task 10).
+    room: room::Room,
     counts: Arc<Counts>,
     #[cfg(test)]
     hooks: Arc<tests::Hooks>,
@@ -489,12 +527,16 @@ impl Worker {
         while let Ok(item) = receiver.recv() {
             match item {
                 FileItem::Line(line) => self.write(&line),
+                FileItem::Limits(limits) => self.set_limits(limits),
                 FileItem::Barrier(answer) => {
                     let failed = std::mem::take(&mut self.failed_since)
                         | self
                             .held
                             .as_mut()
                             .is_some_and(|(_, out)| std::mem::take(&mut out.failed));
+                    #[cfg(test)]
+                    self.hooks
+                        .total(self.room.files.as_ref().map(room::Files::total));
                     let _ = answer.send(!failed);
                 }
             }
@@ -504,20 +546,28 @@ impl Worker {
     fn write(&mut self, line: &[u8]) {
         let day = self.today.day();
         self.turn_to(day);
-        match self.held.as_mut() {
-            Some((_, out)) => match out.write(line) {
-                Ok(()) => {
-                    self.counts.written.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => {
-                    self.counts.failed.fetch_add(1, Ordering::Relaxed);
-                }
-            },
-            None => {
-                self.counts.refused.fetch_add(1, Ordering::Relaxed);
-                self.failed_since = true;
-            }
+        let Some(cut) = self.held.as_ref().map(|(_, out)| out.cut) else {
+            self.counts.refused.fetch_add(1, Ordering::Relaxed);
+            self.failed_since = true;
+            return;
+        };
+        // The octets of the write: a pending line end, then the line with its own.
+        let needed = u64::try_from(line.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::from(cut));
+        if !self.admit(day, needed) {
+            self.failed_since = true;
+            return;
         }
+        let Some((_, out)) = self.held.as_mut() else {
+            return;
+        };
+        let written = out.write(line).is_ok();
+        match written {
+            true => self.counts.written.fetch_add(1, Ordering::Relaxed),
+            false => self.counts.failed.fetch_add(1, Ordering::Relaxed),
+        };
+        self.account(day, written);
     }
 
     /// Hold the file of `day`: keep the one that is open where it is that day, or close it, keep
@@ -537,7 +587,13 @@ impl Worker {
                 #[cfg(test)]
                 &self.hooks,
             ) {
-                Ok(dir) => self.dir = Some(dir),
+                Ok(dir) => {
+                    self.dir = Some(dir);
+                    // The inventory and the prune of a start come before the file of the day
+                    // opens, so they count from the newest file of an earlier run (review
+                    // LC10-P-008).
+                    self.reckon(day, true);
+                }
                 Err(refused) => {
                     self.refused = Some(day);
                     self.counts.warnings.fetch_add(1, Ordering::Relaxed);
@@ -572,6 +628,11 @@ impl Worker {
                         failed: false,
                     },
                 ));
+                // A new day reads the inventory, with its own file, and prunes. The file of the
+                // day of the start joins the inventory alone, since its prune ran at the open of
+                // the directory.
+                let due = self.room.last_prune != Some(day);
+                self.reckon(day, due);
             }
             Err(refused) => {
                 self.refused = Some(day);
@@ -587,6 +648,8 @@ impl Worker {
         }
     }
 }
+
+mod room;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
