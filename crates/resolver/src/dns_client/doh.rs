@@ -86,7 +86,6 @@ type Stream = Noted<TlsStream<TcpStream>>;
 /// task. The connection owns the TLS stream, and the stream holds the place of the budget, so the
 /// socket closes and the place goes back when the attempt ends, at every exit and at a cancel
 /// (reviews DH10-P-001 and DH10-A-003). A query never goes on in plain DNS after a failure of TLS.
-#[cfg_attr(not(test), allow(dead_code, reason = "ask of task 10b calls it"))]
 pub(crate) async fn over_doh(
     query: &ClientQuery,
     gate: Gate<'_>,

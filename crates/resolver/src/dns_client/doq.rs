@@ -88,9 +88,8 @@ const CANCEL_STEP: Duration = Duration::from_millis(1);
 /// and an alert of TLS is `tls`. quinn reads no ICMP, so a closed port is a timeout. A query never
 /// goes on in plain DNS after a failure of QUIC.
 ///
-/// `pub` until `ask` calls it in task 10, which also makes it crate-private, so a crate without
-/// the caller still builds with no warning.
-pub async fn over_doq(
+/// [`super::ask`] calls it for a server over DoQ.
+pub(crate) async fn over_doq(
     query: &ClientQuery,
     gate: Gate<'_>,
     transports: &Transports,

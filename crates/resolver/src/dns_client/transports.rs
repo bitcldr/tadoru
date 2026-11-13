@@ -114,7 +114,6 @@ impl Transports {
     }
 
     /// The client of DoH of the DNS client, with resumption off, where the binary gave TLS clients.
-    #[cfg_attr(not(test), allow(dead_code, reason = "ask of task 10b calls over_doh"))]
     pub(crate) fn doh(&self) -> Option<&Arc<ClientConfig>> {
         self.doh.as_ref()
     }
