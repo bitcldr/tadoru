@@ -26,6 +26,7 @@ use serde::Serialize;
 use tadoru_core::Role;
 
 use crate::guard::TheGuardAnswers;
+use crate::list_upload::read::ListFileIsBinary;
 use crate::list_upload::route::RefusalsAreEither;
 use crate::problem::Problem;
 use crate::setting_rules::SettingRules;
@@ -111,9 +112,11 @@ pub fn router() -> Router<ApiState> {
         // One list file, which no other route of the blocking takes (ADR-337 point 9).
         .route(
             "/blocking/sources/{id}/list",
-            put(crate::list_upload::route::upload).layer(axum::extract::DefaultBodyLimit::max(
-                crate::list_upload::route::UPLOAD_BODY,
-            )),
+            put(crate::list_upload::route::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::list_upload::route::UPLOAD_BODY,
+                ))
+                .get(crate::list_upload::read::read_list_file),
         )
         .route(
             "/blocking/refresh",
@@ -7673,6 +7676,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::blocking_refresh::refresh_all,
         accept_blocklist_source,
         crate::list_upload::route::upload,
+        crate::list_upload::read::read_list_file,
         blocking_state,
         set_blocking_state,
         openapi,
@@ -7887,6 +7891,7 @@ pub(crate) fn now_seconds() -> i64 {
         &TheGuardAnswers,
         &HealthIsEither,
         &RefusalsAreEither,
+        &ListFileIsBinary,
         &SettingRules
     ),
     security(("bearer" = []), ("session" = [])),

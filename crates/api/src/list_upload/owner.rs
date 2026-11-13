@@ -103,7 +103,7 @@ impl Unowned {
 /// The scheme and the host of `url`, such as `https://lists.example`, with no port, path, query or
 /// fragment. A URL of a source is checked as `https` with no user or password, so nothing before
 /// the host is secret.
-fn scheme_and_host(url: &str) -> String {
+pub(crate) fn scheme_and_host(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("https", url));
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = match authority.strip_prefix('[') {

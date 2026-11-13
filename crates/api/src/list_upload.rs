@@ -17,6 +17,7 @@ pub mod identity;
 pub mod landing;
 pub mod owner;
 pub mod problem;
+pub mod read;
 pub mod route;
 pub mod write;
 

@@ -807,6 +807,32 @@ the file of the running revision through `ConfigManager::file_of` at `list_path(
 - An id with neither a source nor a file is `404 not-found`.
 - It answers `200` with `Applied`. A keyed repeat gets its first answer first, as the upload does.
 
+As built in task 20a, the read, after the Codex plan pass (LD-P-001 to LD-P-008):
+
+- A read of a file larger than 1 MiB takes the one place of the large bodies
+  (`guard::Budgets::large_answer`), 1 second at most, or `503 busy` (decision 520). A smaller file
+  takes none, so it reads beside an upload. The size comes from the metadata of the file in the
+  generation, and a size that does not read takes the place too.
+- The charge moves into the blocking task of the read, and from there into the bytes that the watch
+  of the connection holds (`logs::Watch` of task 8b1, with `register_by`). Its body gives the door
+  chunks of 16 KiB, each a copy, so no buffer of the door holds the whole file. The place and the
+  file go when the last chunk is out, when the body is dropped, or at the delivery deadline, 120
+  seconds after the body is ready, in place of the 30 seconds of a page of the log. At the deadline
+  the watch drops the bytes and the connection closes gracefully. A request with no watch, as from a
+  router that a test calls, gets a watch of its own that a task empties at the deadline. A body that
+  the watch holds counts as activity of its connection, so the idle close does not cut a slow
+  download. Past the deadline the body ends with an error, so the client sees a cut answer and not
+  a short file. 16 MiB in 120 seconds is about 140 KiB a second, which the manual states (reviews
+  LD-A-001 to LD-A-003).
+- One large body or large answer is in flight at a time. A read holds at most twice the 16 MiB
+  bound while `read_to_end` grows its buffer, and the length of the file after it.
+- One task reads the file and the identity of the record of its revision, by one deadline of 10
+  seconds. A revision that stopped running and whose files went before the read is `409
+  stale-revision`. A file of the running revision that does not read as its record says is `500
+  storage`. A record that does not read where the revision runs leaves the answer untagged, as
+  every tagged read does (ADR-099). No answer names a root of the server or holds the words of a
+  `ConfigError`.
+
 A source that `PATCH /api/blocking` removes leaves its list file in the generation. The file blocks
 nothing, and `GET /api/blocking/sources` no longer names it. A later upload of the same id replaces
 it, where no other source reads it, and a delete of the id removes it. `manual/blocking.md` says to

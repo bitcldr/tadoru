@@ -645,10 +645,11 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
   the request, the answer is `202` with `pass_running: true`. The pass ends after the answer, and
   `GET /api/blocking/sources` says whether it published.
 - Where another pass holds the lists until the request runs out of time, or where nothing keeps
-  the lists current, no pass starts for the accept, and the answer says `accepted: false`. Then the pass that the revision wakes refuses
-  the list as smaller once more, and the row has its checksum in `last_attempt.refused`. A list
-  that served before keeps serving until then, and after a restart the source serves nothing.
-  Take it with `POST /api/blocking/sources/{id}/accept` and that checksum, as below.
+  the lists current, no pass starts for the accept, and the answer says `accepted: false`. Then
+  the pass that the revision wakes refuses the list as smaller once more, and the row has its
+  checksum in `last_attempt.refused`. A list that served before keeps serving until then, and
+  after a restart the source serves nothing. Take it with `POST /api/blocking/sources/{id}/accept`
+  and that checksum, as below.
 
 The answer `200` gives `revision`, `command`, `source`, `created`, and `counts`, what the reader
 made of the list. A `200` confirms the revision, not that the list serves. The pass that the
@@ -661,6 +662,29 @@ and `source` of the first try, with `repeat: true`. A refusal with a key is kept
 same key again answers `409 already-refused`. Send it again with a new key, or with none, to read
 its numbers again. The same text and the same source as they run, sent with no key, change nothing,
 and the answer says `unchanged: true` with the revision that runs.
+
+## Reading an uploaded list
+
+The list file of a source with a `path` reads back as the running revision holds it, byte for
+byte. Any role can read it:
+
+```bash
+curl -s -D headers.txt -H "Authorization: Bearer $TOKEN" -o ours.txt \
+  "$API/api/blocking/sources/ours/list"
+```
+
+- A file that is UTF-8 comes as `text/plain; charset=utf-8`, and any other file as
+  `application/octet-stream`. Nothing in it is changed, so a file written by hand reads as it is.
+- The `ETag` of the answer names the revision that the bytes are from.
+- A source that reads a URL has no list file, and gets `409 no-list-file`. An id that no source
+  has, and a path that the revision does not hold, get `404 not-found`, with the reason.
+- A read of a file larger than 1 MiB takes the one place of the large bodies until its bytes are
+  sent, as an upload does, and one of them during another answers `503 busy`. A smaller file reads
+  at any time.
+- The answer has 120 seconds to arrive, from the moment the server has read the file. A file of
+  16 MiB needs a link of about 140 KiB a second. A slower download ends with an error rather than
+  with part of the file. Read it again over a faster link, or, on the machine, read
+  `blocklists/<id>.txt` in the config root.
 
 ## Reading a list now, and taking one this server refused
 
