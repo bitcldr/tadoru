@@ -264,6 +264,18 @@ pub enum ZoneCommand {
         /// The name a new zone answers for, such as `home.arpa`.
         #[arg(long, value_name = "NAME", required_unless_present_any = ["replace", "merge", "replace_sets"])]
         name: Option<String>,
+        /// With `--name`: how the server moves the serial of the new zone, written as `serial`
+        /// of its `zone.toml`. Left out, `zones.serial` of `server.toml`.
+        // clap lets a needed argument be missing where it conflicts with one given, so `requires`
+        // alone lets `--replace --serial` through. The conflicts refuse it.
+        #[arg(
+            long,
+            value_name = "SCHEME",
+            requires = "name",
+            conflicts_with_all = ["replace", "merge"],
+            value_parser = clap::builder::PossibleValuesParser::new(config::zone_defaults::SERIAL_WORDS)
+        )]
+        serial: Option<String>,
         /// Replace the records of a zone that exists, rather than make a new one.
         #[arg(long, conflicts_with = "name")]
         replace: bool,
@@ -624,6 +636,7 @@ pub fn zone(
         ZoneCommand::Import {
             zone,
             name,
+            serial,
             replace: _,
             merge,
             replace_sets,
@@ -632,7 +645,10 @@ pub fn zone(
             "import",
             roots().and_then(|roots| match merge {
                 true => zone_merge::zone_merge(&roots, &zone, replace_sets, &file),
-                false => import_zone(&roots, &zone, name.as_deref(), &file),
+                false => {
+                    let serial = serial.as_deref().map(serial_scheme).transpose()?;
+                    import_zone(&roots, &zone, name.as_deref(), serial, &file)
+                }
             }),
         ),
         ZoneCommand::Checkpoint { zone } => (
@@ -1011,10 +1027,24 @@ const ZONE_IMPORT_WAY_OUT: &str = "Nothing answers on the socket, so another com
 ///
 /// `name` is the apex of a new zone. Without it, the zone exists and its records are replaced,
 /// and every other master file of the zone goes, because the file holds all the records.
-fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Result<(), String> {
+///
+/// `serial` names the serial scheme of a new zone, which its `zone.toml` then holds as `serial`. A
+/// scheme goes with `name` alone, because a replace keeps the `zone.toml` of the zone.
+fn import_zone(
+    roots: &Roots,
+    zone: &str,
+    name: Option<&str>,
+    serial: Option<zone::SerialScheme>,
+    from: &str,
+) -> Result<(), String> {
     let id = zone_id(zone)?;
+    if serial.is_some() && name.is_none() {
+        return Err(String::from(
+            "--serial goes with --name: a replace keeps the zone.toml of the zone",
+        ));
+    }
     if let Some(server) = answering(roots)? {
-        return import_online(&server, &id, name, from);
+        return import_online(&server, &id, name, serial, from);
     }
     // A file is read before the lock is taken, and standard input after it, for the reasons
     // `import` of a blocklist gives.
@@ -1083,9 +1113,9 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
                 .ok_or_else(|| format!("{name} is not a domain name"))?;
             let import = config::zone_import::Import::Make {
                 name: name.to_owned(),
-                serial: None,
+                serial,
             };
-            config::check_file(&meta_path, &config::zone_import::meta_text(name, None))
+            config::check_file(&meta_path, &config::zone_import::meta_text(name, serial))
                 .map_err(|error| error.to_string())?;
             imported(&id, apex, &text, from)?;
             let digest = config::zone_import::digest(text.as_bytes());
@@ -1133,6 +1163,23 @@ fn import_zone(roots: &Roots, zone: &str, name: Option<&str>, from: &str) -> Res
     Ok(())
 }
 
+/// The serial scheme that `word` names, one of `config::zone_defaults::SERIAL_WORDS`.
+fn serial_scheme(word: &str) -> Result<zone::SerialScheme, String> {
+    [
+        zone::SerialScheme::Increment,
+        zone::SerialScheme::UnixTime,
+        zone::SerialScheme::Date,
+    ]
+    .into_iter()
+    .find(|scheme| config::zone_defaults::serial_word(*scheme) == word)
+    .ok_or_else(|| {
+        format!(
+            "{word} is no serial scheme. Give one of {}",
+            config::zone_defaults::SERIAL_WORDS.join(", ")
+        )
+    })
+}
+
 /// Read `text` as the records of zone `id` at `apex`, and say what is wrong where it does not
 /// read, after `from`. An `$INCLUDE` gets its own refusal: the file it names is on the machine the
 /// zone came from, and an imported file holds all its records (`config::zone_import::checked`).
@@ -1167,6 +1214,7 @@ fn import_online(
     server: &crate::socket::Running,
     id: &zone::ZoneId,
     name: Option<&str>,
+    serial: Option<zone::SerialScheme>,
     from: &str,
 ) -> Result<(), String> {
     let limit = config::zone_import::MAX_IMPORT_BYTES;
@@ -1185,7 +1233,10 @@ fn import_online(
         Some(name) => {
             dns_proto::Name::from_text(name)
                 .ok_or_else(|| format!("{name} is not a domain name"))?;
-            (format!("{route}?name={}", query_text(name)), None)
+            let scheme = serial.map_or_else(String::new, |scheme| {
+                format!("&serial={}", config::zone_defaults::serial_word(scheme))
+            });
+            (format!("{route}?name={}{scheme}", query_text(name)), None)
         }
         None => {
             let read = asking(server.read(&format!("/api/zones/{id}")))?;
@@ -9606,7 +9657,7 @@ mod tests {
             problem("409 Conflict", "zone-exists", "zone lab exists")
         });
         let from = file.to_str().unwrap();
-        let said = super::import_zone(&fake_roots(dir.path()), "lab", Some("lab.test"), from)
+        let said = import_zone(&fake_roots(dir.path()), "lab", Some("lab.test"), from)
             .expect_err("a zone that exists");
         assert!(
             said.contains("No try of this run made it")
@@ -9652,7 +9703,7 @@ mod tests {
             ),
         });
         let from = file.to_str().unwrap();
-        let said = super::import_zone(&fake_roots(dir.path()), "lab", None, from)
+        let said = import_zone(&fake_roots(dir.path()), "lab", None, from)
             .expect_err("a text that is no zone");
         assert!(said.starts_with(&format!("{from}, line 1:")), "{said}");
         let requests = seen.lock().unwrap().clone();
@@ -9707,7 +9758,7 @@ mod tests {
             }
         });
         let from = file.to_str().unwrap();
-        super::import_zone(&fake_roots(dir.path()), "lab", None, from).expect("the third try");
+        import_zone(&fake_roots(dir.path()), "lab", None, from).expect("the third try");
         let requests = seen.lock().unwrap().clone();
         let gets = requests.iter().filter(|r| r.starts_with("GET")).count();
         assert_eq!(gets, 1, "the zone is read once: {requests:?}");
@@ -10406,11 +10457,23 @@ mod tests {
     use super::*;
     use config::{Decided, Source};
 
+    /// `zone import` with no serial scheme, as every test of the import before `--serial` runs it.
+    fn import_zone(
+        roots: &Roots,
+        zone: &str,
+        name: Option<&str>,
+        from: &str,
+    ) -> Result<(), String> {
+        super::import_zone(roots, zone, name, None, from)
+    }
+
     /// The options of `zone change` that replace a set and set the notes of a record (11.01 task 26a).
     mod change_notes;
     mod change_run;
     /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
     mod config_files;
+    /// `zone import --name --serial` (11.01 task 26, decision 220).
+    mod import_serial;
     /// `zone import --merge` (11.01 task 26b).
     mod merge_run;
     /// A restore against the commands that can run beside it (ADR-176).

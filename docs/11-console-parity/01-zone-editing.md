@@ -1779,7 +1779,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
         line, not held, failed and unknown, reads. The way back is the same fresh state root. The
         test of the release makes the rows through the merge route of this build where it can, and
         a pending, a failed and an unknown row at the next place of the journal of the zone.
-- [ ] 26. `tadoru`: `tadoru zone change` gains `--replace <owner> <type>`, `--comment <record> <text>`,
+- [x] 26. `tadoru`: `tadoru zone change` gains `--replace <owner> <type>`, `--comment <record> <text>`,
       `--no-comment <record>`, `--expires <record> <time>` and `--no-expires <record>`.
       `tadoru zone import` gains `--merge` and `--merge --replace-sets`, through the socket.
       `manual/cli.md`. Tests: each flag builds its item, and a merge against a running server.
@@ -1790,7 +1790,7 @@ commit of about 400 changed lines of code and docs, with its tests on top.
       - [x] 26b. `zone import --merge` and `--merge --replace-sets`, through the merge route of
             task 24. A merge needs the server running, and is refused before the read of the file
             where it is stopped.
-      - [ ] `tadoru zone import --name` gains `--serial <scheme>`, which writes `serial` into the
+      - [x] `tadoru zone import --name` gains `--serial <scheme>`, which writes `serial` into the
             `zone.toml` of the new zone, as the query `serial` of the import route does (task 2,
             decision 220). Tests: each scheme writes its key, and `--serial` without `--name` is
             refused.
