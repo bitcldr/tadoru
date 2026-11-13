@@ -25,6 +25,9 @@ pub struct SharedClock {
     clock: Mutex<Option<ZoneClock>>,
     sample: Sampler,
     judge: Judge,
+    /// A count that goes up after each tick, each resume and the stop, for the scheduler of the
+    /// sweep (task 21).
+    changes: tokio::sync::watch::Sender<u64>,
     /// A test waits here, right before the lock of a resume (review ZC3-002).
     #[cfg(test)]
     before_lock: Option<Box<dyn Fn() + Send + Sync>>,
@@ -60,6 +63,7 @@ impl SharedClock {
             clock: Mutex::new(Some(clock)),
             sample: Box::new(sample),
             judge: Box::new(judge),
+            changes: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
             before_lock: None,
         }
@@ -82,8 +86,17 @@ impl SharedClock {
         )
     }
 
+    /// The count of the calls that can change the clock: each tick, each resume, refused or not,
+    /// and the stop. It goes up once the call lets the lock go, a call that panicked included, so
+    /// a reader that waits on it reads the clock after the change, or finds it broken (task 21,
+    /// review SC21-P-011). A read of the limit does not move it.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
     /// One tick, sampled and judged under the lock.
     pub fn tick(&self) -> Result<Tick, ClockGone> {
+        let _changed = Changed(&self.changes);
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let clock = clock.as_mut().ok_or(ClockGone::Stopped)?;
         let sample = (self.sample)();
@@ -96,6 +109,7 @@ impl SharedClock {
         if let Some(before_lock) = &self.before_lock {
             before_lock();
         }
+        let _changed = Changed(&self.changes);
         let mut clock = self.clock.lock().map_err(|_| ResumeRefused::Poisoned)?;
         let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
         let sample = (self.sample)();
@@ -107,7 +121,9 @@ impl SharedClock {
     /// and what `f` writes with it (task 20, review SW-P-001). The caller holds the lock of the
     /// applier: the locks go in that order, and nothing here takes a lock of `config`. A panic of
     /// `f` lets the lock go before it goes on, so it leaves the clock whole rather than poisoned
-    /// (review SW-A-001): `f` changes nothing of the clock.
+    /// (review SW-A-001): `f` changes nothing of the clock. The scheduler of the sweep reads the
+    /// limit with a closure that copies it, with no lock of the applier, for its wakes alone; the
+    /// writer reads it again under both locks (task 21, review SC21-P-004).
     pub fn with_limit<T>(
         &self,
         f: impl FnOnce(Result<Limit, Blocked>) -> T,
@@ -132,9 +148,20 @@ impl SharedClock {
 
     /// The clean stop: the clock leaves the lock, and its file clears the running mark.
     pub fn stop(&self) -> Result<Result<(), Unwritten>, ClockGone> {
+        let _changed = Changed(&self.changes);
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let stopped = clock.take().ok_or(ClockGone::Stopped)?;
         Ok(stopped.stop((self.sample)()))
+    }
+}
+
+/// Moves the count of [`SharedClock::changes`] on its drop, after the lock of its call goes,
+/// on an unwind too.
+struct Changed<'a>(&'a tokio::sync::watch::Sender<u64>);
+
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.wrapping_add(1));
     }
 }
 
