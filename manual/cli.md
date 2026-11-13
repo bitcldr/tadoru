@@ -569,7 +569,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone tlsa`   | A PEM certificate file                           | `--usage`, `--selector`, `--matching`, `--port`, `--protocol`, `--name` |
 | `zone list`   | none                                             | `--json`                                                                 |
 | `zone records` | A zone, by its directory under `zones/`         | `--json`                                                                 |
-| `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`                            |
+| `zone change` | A zone, by its directory under `zones/`          | `--add`, `--remove`, `--off`, `--on`, `--ttl`, `--replace`, `--comment`, `--no-comment`, `--expires`, `--no-expires` |
 | `zone create` | The id of the new zone, its directory under `zones/` | `--name`, `--name-server`, `--address`                               |
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
@@ -736,10 +736,34 @@ back on. Each takes one record as a master file line with every name absolute, i
 SECONDS` sets the lifetime of a whole set, from 0 to 2147483647. You can give each option more than
 once, and you must give at least one.
 
+`--replace OWNER TYPE` replaces a whole set. Each record of the set that no `--add`, `--remove`,
+`--off` or `--on` of the run names leaves the zone. So `--replace` with the `--add` lines of the new
+set leaves the set with those records alone. A record of the set that is turned off stays off.
+
+Four options change the notes of a record. Each one takes the record as a master file line:
+- `--comment RECORD TEXT` sets the comment of the record. A comment that starts with `-` cannot be
+  set from the command line, because the command reads it as an option. Set it in the console or
+  through the API.
+- `--no-comment RECORD` clears the comment.
+- `--expires RECORD TIME` sets the time that the record expires. The time is seconds since 1970,
+  such as `4070908800`, or a time in UTC with whole seconds, such as `2099-01-01T00:00:00Z`. Only a
+  zone with `record_expiry = true` takes an expiry time.
+- `--no-expires RECORD` clears the expiry time, so the record stays.
+
+The options of one record go to the server as one note, so a comment and an expiry time of one record
+are one line of the report. Two options that set one field of one record, such as `--comment` and
+`--no-comment`, are refused before the command sends anything. The command matches a record by its
+text. Two spellings of one record, such as with and without the lifetime, make two notes, and the
+server refuses them as `named-twice`. A note changes no record, so a change of notes alone keeps the
+serial.
+
 ```bash
 tadoru zone change lab --add "www.lab.test. IN A 192.0.2.9" --remove "old.lab.test. IN A 192.0.2.8"
 tadoru zone change lab --off "www.lab.test. IN A 192.0.2.9"
 tadoru zone change lab --ttl www.lab.test. A 600
+tadoru zone change lab --replace www.lab.test. A --add "www.lab.test. IN A 192.0.2.10"
+tadoru zone change lab --comment "www.lab.test. IN A 192.0.2.10" "the web" --expires "www.lab.test. IN A 192.0.2.10" 2099-01-01T00:00:00Z
+tadoru zone change lab --no-comment "www.lab.test. IN A 192.0.2.10" --no-expires "www.lab.test. IN A 192.0.2.10"
 ```
 
 ```
@@ -775,7 +799,8 @@ answer. Run the command again then. It is safe, because a line acts only where t
 A new run makes a new key, so a refusal that the server kept for an earlier run never blocks it.
 
 A refusal of a rule names the rule, the option and the number of the line, such as `line 2 of
---off`. The command needs the server running, as the user of the server or as root. The server
+--off`. A refusal at a note names the record of the note, such as `the note of www.lab.test. IN A
+192.0.2.10`. The command needs the server running, as the user of the server or as root. The server
 refuses a frozen zone, a zone that is turned off, a stub zone, and a zone that is not a primary in
 one file (`kind`).
 
