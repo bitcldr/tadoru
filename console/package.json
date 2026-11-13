@@ -2,6 +2,11 @@
   "name": "tadoru-console",
   "version": "0.1.0-alpha.3",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bitcldr/tadoru.git",
+    "directory": "console"
+  },
   "type": "module",
   "description": "The web console of Tadoru, a DNS and DHCP server. A single-page app that the server embeds and serves.",
   "license": "Apache-2.0",

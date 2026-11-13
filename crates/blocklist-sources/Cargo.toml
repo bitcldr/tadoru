@@ -3,6 +3,7 @@ name = "blocklist-sources"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Gets the body of a blocklist source and keeps the compiled sets current: the HTTPS client, the file reader and the refresh timer. The impure half of blocking, kept out of the crates the query path depends on."
 
 # Rule: this crate touches the world, and `blocklist` does not. `pipeline` depends on

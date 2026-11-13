@@ -3,6 +3,7 @@ name = "tadoru"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "The Tadoru DNS and DHCP server. Reads the configuration, wires the crates together, and runs."
 
 # The clock floor of `07-dnssec-validation/05-clock-sanity-gate.md`, which a signature time is

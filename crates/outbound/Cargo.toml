@@ -3,6 +3,7 @@ name = "outbound"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Opens the connections of the requests that the server makes for itself, direct or through an HTTP or SOCKS5 proxy, over a socket that the caller opens. It looks up no name and reads no file."
 
 # Rule: of the workspace, `tadoru-core` alone, where the pure types of a route live

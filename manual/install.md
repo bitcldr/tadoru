@@ -19,7 +19,7 @@ Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of
 binary is static apart from the system C library, and SQLite is built in.
 
 ```bash
-git clone https://github.com/TadoruDNS/tadoru.git
+git clone https://github.com/bitcldr/tadoru.git
 cd tadoru
 cargo build --release
 ```

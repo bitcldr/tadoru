@@ -3,6 +3,7 @@ name = "state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, the query log, the serial witness of the zones of this node, and the time that each record of a zone last changed here. The DHCP leases join it in phase 15."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain

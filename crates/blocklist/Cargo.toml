@@ -3,6 +3,7 @@ name = "blocklist"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Compiles what blocks a name into what the query path tests it against: a list somebody published, an operator's own entries, and a pattern rule. Pure: no HTTP, no filesystem, no timer, and no async."
 
 [dependencies]

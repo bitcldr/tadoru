@@ -6,6 +6,7 @@ members = ["crates/*", "tadoru"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+repository = "https://github.com/bitcldr/tadoru"
 
 [workspace.dependencies]
 # Foundation (ADR-001). Protocol logic is always hand-rolled; these are the

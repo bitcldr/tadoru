@@ -20,7 +20,7 @@ the `console/` directory of the same repository. It has its own tools and its ow
 ## Build
 
 ```bash
-git clone https://github.com/TadoruDNS/tadoru.git
+git clone https://github.com/bitcldr/tadoru.git
 cd tadoru
 cargo build --release
 ```
