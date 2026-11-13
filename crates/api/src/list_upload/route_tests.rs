@@ -487,7 +487,14 @@ async fn the_ledger_of_a_manager_opened_again_answers_the_key() {
     let reopened = std::sync::Arc::new(config::ConfigManager::open(&roots).unwrap());
     let id = config::CommandId::new(first["command"].as_str().unwrap()).unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    match crate::list_upload::landing::repeat(&reopened, Some(id), deadline).await {
+    match crate::list_upload::landing::repeat(
+        &reopened,
+        Some(id),
+        deadline,
+        crate::list_upload::landing::Act::Upload,
+    )
+    .await
+    {
         Some(Ok(crate::list_upload::landing::Landed::Repeat(repeated))) => {
             assert_eq!(
                 serde_json::json!(repeated.first().revision),

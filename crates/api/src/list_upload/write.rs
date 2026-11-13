@@ -52,7 +52,11 @@ pub async fn read_text(
     match tokio::time::timeout_at(deadline, reading).await {
         Err(_) => Err(crate::routes::out_of_time()),
         Ok(Ok(read)) => read,
-        Ok(Err(error)) => Err(landing::unjoined(&error, "the read of the list")),
+        Ok(Err(error)) => Err(landing::unjoined(
+            &error,
+            "the read of the list",
+            landing::Act::Upload,
+        )),
     }
 }
 
@@ -101,7 +105,11 @@ pub async fn stale(
                 // The applier reads the record again under its lock, and decides.
                 Ok(Ok(Err(_))) => None,
                 Ok(Err(error)) => {
-                    return Err(landing::unjoined(&error, "the read of the record"));
+                    return Err(landing::unjoined(
+                        &error,
+                        "the read of the record",
+                        landing::Act::Upload,
+                    ));
                 }
             }
         }
@@ -121,11 +129,13 @@ pub async fn stale(
 
 /// The files of revision `base`, from its record, by `deadline`. A record that does not read where
 /// `base` no longer runs is the `409` of a moved base, and the route does not read again (review
-/// UP-P-002). Where `base` still runs, it is a `500`, and nothing is submitted.
+/// UP-P-002). Where `base` still runs, it is a `500`, and nothing is submitted. The words of the
+/// error name the state root, so they go to the log and not into the answer (review LD-P-004).
 pub async fn held_at(
     config: &Arc<ConfigManager>,
     base: u64,
     deadline: Instant,
+    act: landing::Act,
 ) -> Result<config::generation::Digests, Problem> {
     if Instant::now() >= deadline {
         return Err(crate::routes::out_of_time());
@@ -141,14 +151,24 @@ pub async fn held_at(
     match tokio::time::timeout_at(deadline, listing).await {
         Err(_) => Err(crate::routes::out_of_time()),
         Ok(Ok(Ok(held))) => Ok(held),
-        Ok(Ok(Err(None))) => Err(landing::moved(base)),
-        Ok(Ok(Err(Some(why)))) => Err(Problem::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage",
-            "The files of the revision could not be listed",
-            format!("the record of the running revision does not say which files it holds: {why}"),
-        )),
-        Ok(Err(error)) => Err(landing::unjoined(&error, "the list of the files")),
+        Ok(Ok(Err(None))) => Err(landing::moved(base, act)),
+        Ok(Ok(Err(Some(why)))) => {
+            tracing::warn!(
+                revision = base,
+                reason = %why,
+                "the record of the running revision does not say which files it holds"
+            );
+            Err(Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage",
+                "The files of the revision could not be listed",
+                format!(
+                    "the record of revision {base}, which runs, does not say which files it holds. \
+                     The log of the server says why"
+                ),
+            ))
+        }
+        Ok(Err(error)) => Err(landing::unjoined(&error, "the list of the files", act)),
     }
 }
 
@@ -172,7 +192,11 @@ pub async fn built(
     match tokio::time::timeout_at(deadline, building).await {
         Err(_) => Err(crate::routes::out_of_time()),
         Ok(Ok(built)) => Ok(built),
-        Ok(Err(error)) => Err(landing::unjoined(&error, "the build of the batch")),
+        Ok(Err(error)) => Err(landing::unjoined(
+            &error,
+            "the build of the batch",
+            landing::Act::Upload,
+        )),
     }
 }
 
@@ -186,6 +210,8 @@ pub struct Request<'a> {
     /// The revision that the route read.
     pub base: u64,
     pub deadline: Instant,
+    /// Which route it is, for the words of its answers.
+    pub act: landing::Act,
 }
 
 /// Submit `batch` against the base of `request`, and say how its command stands. With a key it is
@@ -204,6 +230,7 @@ pub async fn submit(
         caller,
         base,
         deadline,
+        act,
     } = *request;
     if Instant::now() >= deadline {
         return Err(crate::routes::out_of_time());
@@ -247,8 +274,13 @@ pub async fn submit(
     });
     match tokio::time::timeout_at(deadline, writing).await {
         Err(_) => Err(crate::routes::still_writing(&name)),
-        Ok(Ok(result)) => landing::applied(sent, result, base),
-        Ok(Err(error)) => Err(landing::unsettled(&error, "the write of the upload", &name)),
+        Ok(Ok(result)) => landing::applied(sent, result, base, act),
+        Ok(Err(error)) => Err(landing::unsettled(
+            &error,
+            &format!("the write of the {}", act.noun()),
+            &name,
+            act,
+        )),
     }
 }
 
@@ -269,6 +301,7 @@ pub async fn refuse<R>(
         caller,
         base,
         deadline,
+        act,
     } = *request;
     let against = crate::entity_tag::against(headers).map_err(Refusal::Problem)?;
     let keyed = crate::routes::keyed_id(headers, identity, caller)
@@ -304,10 +337,10 @@ pub async fn refuse<R>(
             Some(name) => crate::routes::still_writing(&name),
             None => crate::routes::out_of_time(),
         })),
-        Ok(Ok(result)) => landing::refused(result, refusal, base),
+        Ok(Ok(result)) => landing::refused(result, refusal, base, act),
         Ok(Err(error)) => Err(Refusal::Problem(match &named {
-            Some(name) => landing::unsettled(&error, "the record of the refusal", name),
-            None => landing::unjoined(&error, "the record of the refusal"),
+            Some(name) => landing::unsettled(&error, "the record of the refusal", name, act),
+            None => landing::unjoined(&error, "the record of the refusal", act),
         })),
     }
 }

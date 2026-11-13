@@ -2059,7 +2059,7 @@ impl ConfigManager {
                 let written = self.control.set_state(
                     &command.id,
                     CommandState::Failed,
-                    Some(&error.to_string()),
+                    Some(&self.recorded_words(&error)),
                     now,
                 );
                 // A row left at `staged` reads as a change that a crash interrupted, which the
@@ -2366,6 +2366,49 @@ impl ConfigManager {
             Some(check) => check(&judged.snapshot).map_err(|problem| self.hook_refusal(problem)),
             None => Ok(()),
         }
+    }
+
+    /// The words that the ledger keeps of a refusal, `error`, with no root of the server in them
+    /// (decisions 534 and 539, review LD-F-003). A route answers a keyed repeat with them, also after
+    /// the data directory moved to another place, and the history of the revisions shows them. So a
+    /// file under the config root is named by its path inside it, and a refusal of the check of the
+    /// binary ([`ConfigManager::hook_refusal`]), whose file is the config root itself, is named
+    /// `configuration`. Every other path under a root loses the root. The words of the check stay,
+    /// so the history keeps the reason, and nothing is logged: a log line never quotes them (task
+    /// 8s). A route that must not show them, such as the delete of a list file, puts its own words
+    /// in its answer.
+    fn recorded_words(&self, error: &CommandError) -> String {
+        let mut words = match error {
+            CommandError::Invalid(invalid) => {
+                let file = match invalid.file.strip_prefix(&self.roots.config.path) {
+                    Ok(inside) if inside.as_os_str().is_empty() => {
+                        Some(PathBuf::from("configuration"))
+                    }
+                    Ok(inside) => Some(inside.to_path_buf()),
+                    Err(_) => None,
+                };
+                match file {
+                    Some(file) => crate::error::ConfigError {
+                        file,
+                        setting: invalid.setting.clone(),
+                        line: invalid.line,
+                        problem: invalid.problem.clone(),
+                        rule: invalid.rule,
+                    }
+                    .to_string(),
+                    None => error.to_string(),
+                }
+            }
+            _ => error.to_string(),
+        };
+        for (root, name) in [
+            (&self.roots.config.path, "the config root"),
+            (&self.roots.state.path, "the state root"),
+            (&self.roots.runtime.path, "the runtime root"),
+        ] {
+            words = unrooted(&words, &plain_root(root), name);
+        }
+        words
     }
 
     /// The refusal of a change by the problem that a hook of the binary gave, the preflight or the
@@ -3567,6 +3610,70 @@ fn held_to_record(
         ));
     }
     Ok(contents)
+}
+
+/// `words` with each whole path `root` taken out (reviews LD-G-001, LD-H-002 and LD-H-003).
+///
+/// `root` is spelled with no `/` at its end and no `//` in it ([`plain_root`]). A path token starts
+/// at the start of the words, after white space, or after an opening quote or bracket. It ends at
+/// the end of the words, at white space, or at a closing mark (`, ; : . ) ] > " '`) that the end or
+/// white space follows. Where such a token is the root and a `/` and more, `<root>/` goes and the
+/// rest stays, as `x` of `<root>/x`. Where the token is the root alone, with a `/` at its end or
+/// none, the name of the root takes its place, such as "the state root". Any other token that holds
+/// the root stays whole, a sibling such as `<root>+old`, `<root>@backup` or `<root>.old` among
+/// them.
+fn unrooted(words: &str, root: &str, name: &str) -> String {
+    if root.is_empty() || root == "/" {
+        return String::from(words);
+    }
+    let opens = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '<' | '`');
+    let closes = |c: char| {
+        matches!(
+            c,
+            ',' | ';' | ':' | '.' | ')' | ']' | '>' | '"' | '\'' | '`'
+        )
+    };
+    // Whether the token ends where `rest` starts.
+    let ends = |rest: &str| {
+        let mut chars = rest.chars();
+        match chars.next() {
+            None => true,
+            Some(c) if c.is_whitespace() => true,
+            Some(c) if closes(c) => chars.next().is_none_or(|c| c.is_whitespace() || closes(c)),
+            Some(_) => false,
+        }
+    };
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find(root) {
+        let starts = rest[..at].chars().next_back().is_none_or(opens);
+        let after = &rest[at + root.len()..];
+        if starts && ends(after) {
+            out.push_str(&rest[..at]);
+            out.push_str(name);
+            rest = after;
+        } else if starts && after.starts_with('/') && ends(&after[1..]) {
+            out.push_str(&rest[..at]);
+            out.push_str(name);
+            rest = &after[1..];
+        } else if starts && after.starts_with('/') {
+            out.push_str(&rest[..at]);
+            rest = &after[1..];
+        } else {
+            let step = at + root.len();
+            out.push_str(&rest[..step]);
+            rest = &rest[step..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `root` as words spell a path under it: with its `/` steps as one, and none at its end, so a root
+/// given as `/srv/state/` also goes from `/srv/state/cert.pem` (review LD-H-003).
+fn plain_root(root: &std::path::Path) -> String {
+    let plain: PathBuf = root.components().collect();
+    plain.display().to_string()
 }
 
 /// Which side of the cluster boundary a file is on.
@@ -7657,6 +7764,205 @@ mod tests {
                 .any(|row| row.problem.as_deref().is_some_and(|p| p.contains("held"))),
             "the refusal is not in the audit log: {audit:?}"
         );
+    }
+
+    /// A root comes out of words only where it is a whole path: at their start or after a character
+    /// that is not of a path, and before a `/`, their end, or such a character (review LD-G-001).
+    #[test]
+    fn a_root_comes_out_of_words_only_as_a_whole_path() {
+        let root = "/srv/state";
+        for (words, kept) in [
+            (
+                "/srv/state/blocklists/x.bin, refused",
+                "blocklists/x.bin, refused",
+            ),
+            (
+                "names /srv/state, which is not",
+                "names the state root, which is not",
+            ),
+            ("names \"/srv/state\".", "names \"the state root\"."),
+            ("ends at /srv/state", "ends at the state root"),
+            (
+                "/srv/state-old/cert.pem and /srv/states",
+                "/srv/state-old/cert.pem and /srv/states",
+            ),
+            ("/x/srv/state/cert.pem", "/x/srv/state/cert.pem"),
+            ("/srv/state/a and /srv/state", "a and the state root"),
+            // Siblings whose names hold characters that a file name can hold (review LD-H-002).
+            ("/srv/state+old/cert.pem", "/srv/state+old/cert.pem"),
+            (
+                "/srv/state@backup and /srv/state.old",
+                "/srv/state@backup and /srv/state.old",
+            ),
+            ("(/srv/state:x)", "(/srv/state:x)"),
+            // The root with a `/` at its end, alone (review LD-H-003).
+            ("names /srv/state/, which", "names the state root, which"),
+            ("names /srv/state/.", "names the state root."),
+        ] {
+            assert_eq!(unrooted(words, root, "the state root"), kept, "{words}");
+        }
+        // A root that is spelled with a `/` at its end, or with one twice, matches as one.
+        assert_eq!(
+            plain_root(std::path::Path::new("/srv/state/")),
+            "/srv/state"
+        );
+        assert_eq!(
+            plain_root(std::path::Path::new("/srv//state")),
+            "/srv/state"
+        );
+        assert_eq!(unrooted("/srv/x", "/", "the root"), "/srv/x");
+    }
+
+    /// A root that the roots spell with a `/` at its end comes out of the stored words of a
+    /// refusal of a file under it as well (review LD-H-003). Break: match the root as it is spelled.
+    #[test]
+    fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let spelled = |name: &str| Decided {
+            path: PathBuf::from(format!("{}/", dir.path().join(name).display())),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: spelled("config"),
+            state: spelled("state"),
+            runtime: spelled("run"),
+        };
+        crate::prepare(&roots).unwrap();
+        let certificate = format!("{}cert.pem", roots.state.path.display());
+        let words = format!("the certificate file {certificate} does not read");
+        let manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_preflight(Box::new(move |snapshot| {
+                match snapshot.server.max_retries() == 7 {
+                    true => Err(words.clone()),
+                    false => Ok(()),
+                }
+            }));
+        manager.adopt(100).unwrap();
+        manager
+            .submit(
+                command("slashed", replace("server.toml", "max_retries = 7\n")),
+                200,
+            )
+            .expect_err("the check refuses it");
+        let Some(CommandError::AlreadyFailed { problem, .. }) =
+            manager.repeat_of(&id("slashed")).unwrap()
+        else {
+            panic!("a refusal");
+        };
+        assert_eq!(
+            problem,
+            "configuration, setting configuration: the certificate file cert.pem does not read"
+        );
+        assert!(
+            !problem.contains(&dir.path().display().to_string()),
+            "{problem}"
+        );
+    }
+
+    /// The words that the ledger keeps of a refused change name no root of the server, so a keyed
+    /// repeat after the data directory moved names no old path (decisions 534 and 539, review
+    /// LD-F-003). A refusal of the check keeps its own words under the file `configuration`, so the
+    /// history keeps the reason, and each root that those words name alone becomes its name, while
+    /// a sibling of a root stays (review LD-G-001). A refusal of a file names it inside the config
+    /// root. Breaks: record `error.to_string()`; take out `<root>/` alone.
+    #[test]
+    fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = dir.path().join("before");
+        std::fs::create_dir_all(&before).unwrap();
+        let roots = roots_of_path(&before);
+        crate::prepare(&roots).unwrap();
+        // The words of the check of the binary for certificate settings that name each root
+        // itself, and a sibling of a root, as `tadoru/src/certificates.rs` words them.
+        let named = [
+            roots.config.path.display().to_string(),
+            roots.state.path.display().to_string(),
+            roots.runtime.path.display().to_string(),
+        ];
+        let sibling = format!("{}+old/cert.pem and {}@backup", named[1], named[2]);
+        let rooted = format!(
+            "node.toml: tls_certificate_file names {}, which is not a regular file; \
+             tls_private_key_file names {}, which is not a regular file; acme names {}; \
+             tls_ca_file names {sibling}",
+            named[0], named[1], named[2]
+        );
+        {
+            let words = rooted.clone();
+            let manager = ConfigManager::open(&roots)
+                .unwrap()
+                .with_preflight(Box::new(move |snapshot| {
+                    match snapshot.server.max_retries() {
+                        7 => Err(String::from(
+                            "the certificate file /etc/tadoru/cert.pem does not read",
+                        )),
+                        8 => Err(words.clone()),
+                        _ => Ok(()),
+                    }
+                }));
+            manager.adopt(100).unwrap();
+            manager
+                .submit(
+                    command("checked", replace("server.toml", "max_retries = 7\n")),
+                    200,
+                )
+                .expect_err("the check refuses it");
+            manager
+                .submit(
+                    command("rooted", replace("server.toml", "max_retries = 8\n")),
+                    250,
+                )
+                .expect_err("the check refuses it");
+            manager
+                .submit(
+                    command(
+                        "grouped",
+                        replace(
+                            crate::clients::FILE,
+                            "[[group]]\nname = \"kids\"\nsources = [\"nothing\"]\n",
+                        ),
+                    ),
+                    300,
+                )
+                .expect_err("no source is called nothing");
+        }
+        let after = dir.path().join("after");
+        std::fs::rename(&before, &after).unwrap();
+        let manager = ConfigManager::open(&roots_of_path(&after)).unwrap();
+        let stored = |name: &str| match manager.repeat_of(&id(name)).unwrap() {
+            Some(CommandError::AlreadyFailed { problem, .. }) => problem,
+            other => panic!("a refusal, and not {other:?}"),
+        };
+        let checked = stored("checked");
+        assert_eq!(
+            checked,
+            "configuration, setting configuration: the certificate file /etc/tadoru/cert.pem does \
+             not read"
+        );
+        let grouped = stored("grouped");
+        assert!(
+            grouped.starts_with("clients.toml, setting group.kids.sources:"),
+            "{grouped}"
+        );
+        // Each root that the words name alone becomes its name, and the sibling of a root stays
+        // whole (review LD-G-001).
+        let kept = stored("rooted");
+        assert_eq!(
+            kept,
+            format!(
+                "configuration, setting configuration: node.toml: tls_certificate_file names the \
+                 config root, which is not a regular file; tls_private_key_file names the state \
+                 root, which is not a regular file; acme names the runtime root; tls_ca_file names \
+                 {sibling}"
+            )
+        );
+        for words in [&checked, &grouped] {
+            assert!(!words.contains(&before.display().to_string()), "{words}");
+            assert!(
+                !words.contains(&dir.path().display().to_string()),
+                "{words}"
+            );
+        }
     }
 
     /// A command that writes an `until` more than a week ahead is refused before anything moves.

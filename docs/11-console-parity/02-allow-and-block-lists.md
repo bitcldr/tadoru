@@ -807,7 +807,8 @@ the file of the running revision through `ConfigManager::file_of` at `list_path(
 - An id with neither a source nor a file is `404 not-found`.
 - It answers `200` with `Applied`. A keyed repeat gets its first answer first, as the upload does.
 
-As built in task 20a, the read, after the Codex plan pass (LD-P-001 to LD-P-008):
+As built in task 20, the read in 20a and the delete in 20b, after the Codex plan pass (LD-P-001
+to LD-P-008):
 
 - A read of a file larger than 1 MiB takes the one place of the large bodies
   (`guard::Budgets::large_answer`), 1 second at most, or `503 busy` (decision 520). A smaller file
@@ -832,6 +833,32 @@ As built in task 20a, the read, after the Codex plan pass (LD-P-001 to LD-P-008)
   storage`. A record that does not read where the revision runs leaves the answer untagged, as
   every tagged read does (ADR-099). No answer names a root of the server or holds the words of a
   `ConfigError`.
+- The delete builds its change from the snapshot and touches no file. The applier checks the
+  configuration that it makes, the groups among it. Every refusal of the route goes through the
+  keyed refusal of the write path. A source that reads its place, where the revision holds no file
+  there, goes alone. The last source out is an `Unset` of `source`, so the file keeps no empty
+  array.
+- A revision that moves between the read of the delete and its write is `409 stale-revision`, with
+  the words of the delete, and the route does not read again, as the upload does not.
+- No answer of the delete names a path of the machine, also where the data directory moved
+  (decisions 534, 539 and 543, reviews LD-F-003 and LD-G-001 to LD-G-003). The ledger keeps the
+  words of a refused change with no root: its file inside the config root, `configuration` for a
+  refusal of the check of the binary, whose own words stay so the history keeps the reason, and a
+  root that the words name alone by its name, such as "the state root". A root goes only where it
+  is a whole path token, so a sibling such as `<root>+old` stays, and a root that the roots spell
+  with a `/` at its end goes too (reviews LD-H-002 and LD-H-003). No log line quotes them
+  (task 8s). This is `ConfigManager::recorded_words`, at the record of a failed `stage_and_flip`.
+  The delete quotes none of them: a `422` of the applier or of the check gets fixed words with its
+  `setting`, and a keyed repeat answers only words that the delete built itself, such as a list
+  that another source reads, matched whole with each field checked (review LD-H-001), and
+  otherwise fixed words that it was refused before.
+- The write helpers of the upload give the delete its words through `landing::Act`, and the words
+  of the upload are as they were. A task that panics is named by its id, and a failed write names
+  its command and says that its outcome is not known.
+- A projection of the delete that fails, or that stops after `blocking.toml` and before the list
+  file, leaves the old list file in the checkout with its entry in the record of the projection. The
+  watcher reads it as the server's own unfinished work, not as an added file, so it makes no
+  command, and the reconcile takes the file out of the checkout. Two tests hold this.
 
 A source that `PATCH /api/blocking` removes leaves its list file in the generation. The file blocks
 nothing, and `GET /api/blocking/sources` no longer names it. A later upload of the same id replaces
@@ -1549,15 +1576,27 @@ AB-A-021).
         revision supersedes after the `202`: it publishes nothing
       - a guard that another pass holds past the deadline: `200` with `accepted: false`
       - a keyed repeat with `accept` asks for no pass, by a count taken as each pass is asked
-- [ ] 20. `api`: `GET` and `DELETE /api/blocking/sources/{id}/list`. `manual/api.md` and
-      `manual/blocking.md`. Tests:
+- [x] 20. `api`: `GET` and `DELETE /api/blocking/sources/{id}/list`. `manual/api.md`,
+      `manual/blocking.md` and `manual/troubleshooting.md`. Tests:
       - the read of an uploaded list, and of a hand-written file that is not UTF-8, byte for byte
       - the read of a source with a URL, of a path that the revision does not hold, and of a path
         with `./`
       - a delete that takes the file and the source in one revision, and its keyed repeat
       - a delete of an orphan file that a `PATCH` left
       - a delete of a file that another source reads, and of a source that a group names: refused
-      - a rollback after a delete brings both back
+      - a rollback after a delete brings both back, and the names serve before, stop, and serve
+        again
+      - the place of the large bodies held by the bytes of a read, a stale or a damaged revision,
+        a revision between the file and the tag, a projection of a delete that failed or stopped
+- [ ] 20c. `config`: a root that the roots spell with doubled slashes, such as `/srv//state`, comes
+      out of the stored words of a refusal too (review LD-I-001). Compare the normalized
+      components of the path with those of the root, and keep the original spelling of the rest of
+      the path. Test: root `/srv//state` and a certificate at `/srv//state/cert.pem`, which is
+      stored as `cert.pem`.
+- [ ] 20d. `config`: a root that repeats inside a longer path is not taken out of it (review
+      LD-I-002). Decide the boundaries of a path token from the original words, not from the
+      words after an earlier match. Test: `/x/srv/state/srv/state/cert.pem`, with root `/srv/state`,
+      stays as it is.
 - [ ] 21. `config` and `tadoru`: the import of names and the export move into `config::list_import`:
       `names_in` with the typed `Refused`, `with_names`, `exported(&Blocking, Which)`, `parsed`,
       `normalized` and the counts. The command line prints what it prints today. Tests: every test
