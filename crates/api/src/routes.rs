@@ -116,7 +116,8 @@ pub fn router() -> Router<ApiState> {
                 .layer(axum::extract::DefaultBodyLimit::max(
                     crate::list_upload::route::UPLOAD_BODY,
                 ))
-                .get(crate::list_upload::read::read_list_file),
+                .get(crate::list_upload::read::read_list_file)
+                .delete(crate::list_upload::delete::delete_list_file),
         )
         .route(
             "/blocking/refresh",
@@ -7677,6 +7678,7 @@ pub(crate) fn now_seconds() -> i64 {
         accept_blocklist_source,
         crate::list_upload::route::upload,
         crate::list_upload::read::read_list_file,
+        crate::list_upload::delete::delete_list_file,
         blocking_state,
         set_blocking_state,
         openapi,

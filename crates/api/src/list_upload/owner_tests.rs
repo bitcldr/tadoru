@@ -77,7 +77,7 @@ fn a_source_with_a_url_or_another_path_is_not_uploaded() {
     let problem = Unowned::NotUploaded {
         origin: Origin::Url(String::from("https://lists.example/a.txt")),
     }
-    .problem(&id("a"));
+    .problem(&id("a"), crate::list_upload::landing::Act::Upload);
     assert_eq!(
         serde_json::to_value(&problem).unwrap(),
         serde_json::json!({
@@ -117,7 +117,11 @@ fn a_file_that_another_source_reads_is_shared() {
     let cased = parsed(&source("b", "path = \"Blocklists/a.txt\""));
     assert_eq!(owner_of(&cased, &id("a")), Ok(Owner::New));
     assert_eq!(
-        serde_json::to_value(Unowned::Shared { by: id("b") }.problem(&id("a"))).unwrap(),
+        serde_json::to_value(
+            Unowned::Shared { by: id("b") }
+                .problem(&id("a"), crate::list_upload::landing::Act::Upload)
+        )
+        .unwrap(),
         serde_json::json!({
             "type": "/problems/list-shared",
             "title": "Another source reads this list",

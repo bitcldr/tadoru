@@ -1491,6 +1491,24 @@ pub async fn keep_current(
         // of every source read them first, then swept a list from minutes before: it fetched a
         // source the revision had dropped, and narrowed the records to a list without the source
         // the revision had added. Found by review.
+        // A test of the running binary holds the sweep here while a file it names exists, so a
+        // set that a revision no longer names stays in memory for as long as the test looks at the
+        // query path (`tadoru/tests/list_delete.rs`, reviews LD-F-002 and LD-G-004). The sweep
+        // says that it waits by a second file beside it, `<file>.held`, so the test knows that no
+        // run of the sweep is in progress. A build with debug assertions alone reads the variable.
+        #[cfg(debug_assertions)]
+        if let Some(held) = std::env::var_os("TADORU_TEST_HOLD_SWEEP") {
+            let held = std::path::PathBuf::from(held);
+            let mut said = held.clone().into_os_string();
+            said.push(".held");
+            if held.exists() {
+                let _ = std::fs::write(&said, b"");
+            }
+            while held.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let _ = std::fs::remove_file(&said);
+        }
         let Some(sweeping) = passing.hold().await else {
             tracing::warn!("nothing will pass over the blocklist sources again");
             return;

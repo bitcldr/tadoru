@@ -3149,6 +3149,18 @@ The ledger refuses the delete of a pending row. For such a row, restore an archi
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
 
+The words of a refused change name no root of the server. The record of the change keeps them,
+`GET /api/revisions` shows them, and a retry with its key answers them in `already-refused`.
+They name a file of the configuration by its path inside the config root, such as
+`clients.toml`, and a root itself by its name, such as `the state root`. Where the check of the
+server refused the change, such as for a certificate file that does not read, the file is
+`configuration` and the words are those of the check.
+
+The delete of a list file quotes none of those words. Where the check refused it, the answer says
+so and names the `setting`, and `GET /api/revisions` shows why. A retry with its key answers the
+words that the delete built itself, such as a list that another source reads, and otherwise says
+only that it was refused before.
+
 The blocking routes have sixteen of their own. The `type` in the document says which:
 
 | `type`                 | Means                                                            | Do                                                                            |
@@ -3163,8 +3175,8 @@ The blocking routes have sixteen of their own. The `type` in the document says w
 | `no-client`            | The running configuration holds no client of that name           | Apply the change, or read `GET /api/clients` for the names                    |
 | `search-busy`          | A search is running, and one runs at a time                      | Ask again after a second                                                      |
 | `search-unavailable`   | The search got no answer. The `detail` says why                  | Read the log. Where the task stopped, a restart of the server starts it again |
-| `source-not-uploaded`  | An upload named a source that reads a URL or another path        | Upload under another id, or change the source with `PATCH /api/blocking`      |
-| `list-shared`          | Another source reads `blocklists/<id>.txt`, which the upload writes | Upload under another id, or change `path` of the source that `detail` names first |
+| `source-not-uploaded`  | An upload or a delete named a source that reads a URL or another path | Upload under another id, or change or remove the source with `PATCH /api/blocking` |
+| `list-shared`          | Another source reads `blocklists/<id>.txt`, which the upload writes or the delete removes | Upload under another id, or change `path` of the source that `detail` names first |
 | `no-list-file`         | A read of the list file named a source that reads a URL           | Read the list at its URL. Only a source with a `path` has a list file         |
 | `list-unusable`        | A gate refused the uploaded list: `gate` and its numbers say which | Fix the list, or the setting of the source that the gate reads             |
 | `list-shrinks`         | The uploaded list holds less of the list before than its source asks for | Read the numbers. The same upload with `?accept=<checksum>` lands it and runs the pass that takes it. Where the answer says `accepted: false`, `POST .../accept` with the checksum of `last_attempt.refused` takes it after the pass refuses it |
@@ -3179,6 +3191,12 @@ key, or with none, to read the numbers of a `list-unusable` or of a `list-shrink
 than 1 MiB, `GET /api/blocking/sources/{id}/list`, take the one place of the large bodies, so one
 of them during another answers `503 busy`. [Blocking](blocking.md#uploading-a-list-file) says what an
 upload does.
+
+A delete of a list file, `DELETE /api/blocking/sources/{id}/list`, answers `409 stale-revision`
+where another change landed between its read and its write, and nothing was deleted: read the
+sources again, and send it again. A group that names the source in `sources` refuses it with
+`422`, and the `setting` names the group: take the source out of the group first.
+[Blocking](blocking.md#reading-and-deleting-an-uploaded-list) says what a delete does.
 
 `202` from a refresh, a refresh of every list or an accept means the pass is taking longer than
 the request waits. Your request started it, and it carries on. `GET /api/blocking/sources` says

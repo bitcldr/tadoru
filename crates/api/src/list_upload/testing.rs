@@ -28,7 +28,30 @@ pub(crate) fn server(text: &str, files: &[(&str, &str)]) -> Server {
 
 /// The same, with a caller of `role` behind [`TOKEN`](crate::testing::TOKEN).
 pub(crate) fn server_as(role: tadoru_core::Role, text: &str, files: &[(&str, &str)]) -> Server {
-    let (dir, mut state, manager, _token) = crate::testing::served_as(role);
+    let (dir, state, manager, _token) = crate::testing::served_as(role);
+    served(dir, state, manager, text, files)
+}
+
+/// The same as [`server`], with a write path whose preflight `hold` can refuse or hold.
+pub(crate) fn server_holding(
+    hold: Arc<crate::testing::Hold>,
+    text: &str,
+    files: &[(&str, &str)],
+) -> Server {
+    let (dir, state, manager, _token, writer) =
+        crate::testing::served_holding(tadoru_core::Role::Admin, hold);
+    drop(writer);
+    served(dir, state, manager, text, files)
+}
+
+/// The server of a test over `state` and `manager`, with `text` and `files` in one revision.
+fn served(
+    dir: tempfile::TempDir,
+    mut state: crate::ApiState,
+    manager: Arc<config::ConfigManager>,
+    text: &str,
+    files: &[(&str, &str)],
+) -> Server {
     revise(&manager, "test:start", text, files);
     let held = Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty()));
     let records = Arc::new(arc_swap::ArcSwap::from_pointee(

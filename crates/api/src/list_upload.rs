@@ -13,6 +13,7 @@
 
 pub mod batch;
 pub mod check;
+pub mod delete;
 pub mod identity;
 pub mod landing;
 pub mod owner;

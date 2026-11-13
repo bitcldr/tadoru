@@ -241,7 +241,9 @@ pub async fn upload(
         Ok(keyed) => keyed,
         Err(problem) => return problem.into_response(),
     };
-    if let Some(first) = super::landing::repeat(&state.config, keyed, deadline).await {
+    if let Some(first) =
+        super::landing::repeat(&state.config, keyed, deadline, super::landing::Act::Upload).await
+    {
         return match first {
             Ok(landed) => answer(landed, &asked.source, None, None),
             Err(problem) => problem.into_response(),
@@ -258,6 +260,7 @@ pub async fn upload(
         caller: &caller,
         base,
         deadline,
+        act: super::landing::Act::Upload,
     };
     match write::stale(&state.config, against.as_ref(), base, deadline).await {
         Ok(None) => {}
@@ -265,7 +268,12 @@ pub async fn upload(
         Err(problem) => return problem.into_response(),
     }
     if let Err(unowned) = owner_of(&snapshot.blocking, &asked.source) {
-        return refused(&request, &asked.source, unowned.problem(&asked.source)).await;
+        return refused(
+            &request,
+            &asked.source,
+            unowned.problem(&asked.source, super::landing::Act::Upload),
+        )
+        .await;
     }
     let root = state.config.roots().config.path.clone();
     let planned = match plan(Arc::clone(&snapshot), asked.clone(), root, deadline).await {
@@ -306,10 +314,11 @@ pub async fn upload(
         }
         Err(problem) => return problem.into_response(),
     };
-    let held = match write::held_at(&state.config, base, deadline).await {
-        Ok(held) => held,
-        Err(problem) => return problem.into_response(),
-    };
+    let held =
+        match write::held_at(&state.config, base, deadline, super::landing::Act::Upload).await {
+            Ok(held) => held,
+            Err(problem) => return problem.into_response(),
+        };
     let built = match write::built(planned, text, held, charge.clone(), deadline).await {
         Ok(built) => built,
         Err(problem) => return problem.into_response(),
@@ -488,7 +497,11 @@ async fn plan(
         Ok(Ok(Ok(Err(problem)))) if problem.status == 500 => Err(problem),
         Ok(Ok(Ok(Err(invalid)))) => Ok(Err(invalid)),
         Ok(Ok(Err(defect))) => Err(defect),
-        Ok(Err(error)) => Err(super::landing::unjoined(&error, "the plan of the upload")),
+        Ok(Err(error)) => Err(super::landing::unjoined(
+            &error,
+            "the plan of the upload",
+            super::landing::Act::Upload,
+        )),
     }
 }
 
@@ -692,7 +705,7 @@ pub(crate) mod hooks {
         }
     }
 
-    pub(super) async fn after_snapshot(id: &str) {
+    pub(crate) async fn after_snapshot(id: &str) {
         if let Some(pause) = taken(&SNAPSHOTS, id) {
             pause.reached.notify_one();
             pause.resume.notified().await;

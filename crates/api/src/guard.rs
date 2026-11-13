@@ -448,6 +448,14 @@ pub const ROUTES: &[Route] = &[
         false,
         crate::list_upload::route::UPLOAD_BODY,
     ),
+    // No socket: no command of the command line deletes a list (ADR-093 point 2).
+    change(
+        Method::DELETE,
+        crate::list_upload::route::PATH,
+        Needs::Operator,
+        false,
+        SMALL_BODY,
+    ),
     change(
         Method::POST,
         "/api/cache/flush",

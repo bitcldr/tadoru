@@ -89,7 +89,11 @@ fn problem_of(answer: Result<Landed, Problem>) -> Problem {
 async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let id = keyed(&identity("a.example\n"));
-    assert!(repeat(&manager, Some(id.clone()), later()).await.is_none());
+    assert!(
+        repeat(&manager, Some(id.clone()), later(), Act::Upload)
+            .await
+            .is_none()
+    );
     let base = current(&manager);
     let first = manager
         .submit_on(
@@ -103,11 +107,17 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     other_change(&manager, "later");
     assert_eq!(current(&manager), base + 2);
 
-    let found = repeat(&manager, Some(id), later()).await.unwrap();
+    let found = repeat(&manager, Some(id), later(), Act::Upload)
+        .await
+        .unwrap();
     assert_eq!(landed_of(found), Landed::Repeat(Repeated { first }));
-    assert!(repeat(&manager, None, later()).await.is_none());
+    assert!(repeat(&manager, None, later(), Act::Upload).await.is_none());
     let other = keyed(&identity("b.example\n"));
-    assert!(repeat(&manager, Some(other), later()).await.is_none());
+    assert!(
+        repeat(&manager, Some(other), later(), Act::Upload)
+            .await
+            .is_none()
+    );
 }
 
 /// A refusal recorded under the key answers `409 already-refused` with its words.
@@ -127,7 +137,11 @@ async fn a_refused_upload_under_its_key_answers_already_refused() {
             200,
         )
         .unwrap();
-    let problem = problem_of(repeat(&manager, Some(id), later()).await.unwrap());
+    let problem = problem_of(
+        repeat(&manager, Some(id), later(), Act::Upload)
+            .await
+            .unwrap(),
+    );
     assert_eq!(problem.status, 409);
     assert_eq!(problem.kind, "/problems/already-refused");
     assert_eq!(problem.detail, "the list holds no rule");
@@ -149,10 +163,16 @@ async fn a_deadline_that_passed_answers_ledger_unread() {
         )
         .unwrap();
     let past = tokio::time::Instant::now();
-    let problem = problem_of(repeat(&manager, Some(id.clone()), past).await.unwrap());
+    let problem = problem_of(
+        repeat(&manager, Some(id.clone()), past, Act::Upload)
+            .await
+            .unwrap(),
+    );
     assert_eq!(problem.status, 503);
     assert_eq!(problem.kind, "/problems/ledger-unread");
-    let found = repeat(&manager, Some(id), later()).await.unwrap();
+    let found = repeat(&manager, Some(id), later(), Act::Upload)
+        .await
+        .unwrap();
     assert!(matches!(landed_of(found), Landed::Repeat(_)));
 }
 
@@ -163,7 +183,11 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let id = keyed(&identity("a.example\n"));
     let base = current(&manager);
-    assert!(repeat(&manager, Some(id.clone()), later()).await.is_none());
+    assert!(
+        repeat(&manager, Some(id.clone()), later(), Act::Upload)
+            .await
+            .is_none()
+    );
     let batch = list(&manager, "a.example\n");
     // The first try lands while this one checks its list.
     let first = manager
@@ -171,13 +195,13 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
         .unwrap();
     let this = manager.submit_on(command(id, batch), base, false, 200);
     assert_eq!(
-        landed_of(applied(Sent::Keyed, this, base)),
+        landed_of(applied(Sent::Keyed, this, base, Act::Upload)),
         Landed::Repeat(Repeated {
             first: first.clone()
         })
     );
     assert_eq!(
-        landed_of(applied(Sent::Keyed, Ok(first.clone()), base)),
+        landed_of(applied(Sent::Keyed, Ok(first.clone()), base, Act::Upload)),
         Landed::Applied(first)
     );
 }
@@ -200,12 +224,12 @@ async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
     let refusal = command(id, identity("a.example\n"));
     let recorded = manager.refuse_on(Some(&refusal), None, None, "refused", base, 200);
     let unusable = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    match refused(recorded, unusable.clone(), base) {
+    match refused(recorded, unusable.clone(), base, Act::Upload) {
         Ok(landed) => assert_eq!(landed, Landed::Repeat(Repeated { first })),
         Err(other) => panic!("a repeat, and not {other:?}"),
     }
     // The control: a refusal that stands is the answer.
-    match refused(Ok(()), unusable, base) {
+    match refused(Ok(()), unusable, base, Act::Upload) {
         Err(Refusal::Stands(answer)) => assert_eq!(answer.kind, "/problems/list-unusable"),
         other => panic!("the refusal, and not {other:?}"),
     }
@@ -222,7 +246,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     let id = config::command_id("api", &identity("a.example\n"), base);
     let sent =
         manager.submit_without_key(command(id, list(&manager, "a.example\n")), Some(base), 200);
-    let problem = problem_of(applied(Sent::Unkeyed, sent, base));
+    let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
     assert_eq!(problem.status, 409);
     assert_eq!(problem.kind, "/problems/stale-revision");
     assert_eq!(
@@ -237,7 +261,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
     let keyed_refusal = command(keyed(&identity("a.example\n")), identity("a.example\n"));
     let recorded = manager.refuse_on(Some(&keyed_refusal), None, None, "refused", base, 200);
     let refusal = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    match refused(recorded, refusal, base) {
+    match refused(recorded, refusal, base, Act::Upload) {
         Err(Refusal::Problem(problem)) => assert_eq!(problem.status, 409),
         other => panic!("the 409 of a moved base, and not {other:?}"),
     }
@@ -261,7 +285,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
         200,
     );
     assert_eq!(
-        landed_of(applied(Sent::Keyed, again, landed_base)),
+        landed_of(applied(Sent::Keyed, again, landed_base, Act::Upload)),
         Landed::Repeat(Repeated { first })
     );
 }
@@ -281,7 +305,7 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
     let id = config::command_id("api", &identity("other.example\n"), base);
     let sent = manager.submit_without_key(command(id, same), Some(base), 200);
     assert_eq!(
-        landed_of(applied(Sent::Unkeyed, sent, base)),
+        landed_of(applied(Sent::Unkeyed, sent, base, Act::Upload)),
         Landed::Unchanged(NoChange { revision: base })
     );
     assert_eq!(current(&manager), base);
@@ -292,7 +316,7 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
     };
     let id = config::command_id("api", &identity("new.example\n"), base);
     let sent = manager.submit_without_key(command(id, changed), Some(base), 200);
-    match applied(Sent::Unkeyed, sent, base) {
+    match applied(Sent::Unkeyed, sent, base, Act::Upload) {
         Ok(Landed::Applied(applied)) => assert_eq!(applied.revision, base + 1),
         other => panic!("a new revision, and not {other:?}"),
     }
@@ -317,7 +341,7 @@ async fn a_replacement_after_the_snapshot_is_a_conflict_and_not_unchanged() {
     };
     let id = config::command_id("api", &identity("other.example\n"), base);
     let sent = manager.submit_without_key(command(id, same), Some(base), 200);
-    let problem = problem_of(applied(Sent::Unkeyed, sent, base));
+    let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
 }
 
@@ -341,7 +365,7 @@ async fn a_damaged_generation_is_never_unchanged() {
     };
     let id = config::command_id("api", &identity("other.example\n"), base);
     let sent = manager.submit_without_key(command(id, same), Some(base), 200);
-    let answer = applied(Sent::Unkeyed, sent, base);
+    let answer = applied(Sent::Unkeyed, sent, base, Act::Upload);
     assert!(!matches!(answer, Ok(Landed::Unchanged(_))), "{answer:?}");
     assert_eq!(current(&manager), base);
 }
@@ -353,7 +377,7 @@ fn another_error_is_the_problem_of_the_write_path() {
         id: CommandId::new("api:x").unwrap(),
         problem: String::from("no"),
     };
-    let problem = problem_of(applied(Sent::Keyed, Err(error), 4));
+    let problem = problem_of(applied(Sent::Keyed, Err(error), 4, Act::Upload));
     assert_eq!(problem.kind, "/problems/already-refused");
     assert_eq!(problem.detail, "no");
 }
@@ -366,7 +390,7 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
         .await
         .unwrap_err();
     let task = panicked.id();
-    let problem = unjoined(&panicked, "the read of the ledger");
+    let problem = unjoined(&panicked, "the read of the ledger", Act::Upload);
     assert_eq!(problem.status, 500);
     assert_eq!(
         problem.detail,
@@ -377,7 +401,7 @@ async fn a_panic_of_the_read_never_carries_its_payload() {
     let cancelled = pending.await.unwrap_err();
     let task = cancelled.id();
     assert_eq!(
-        unjoined(&cancelled, "the read of the ledger").detail,
+        unjoined(&cancelled, "the read of the ledger", Act::Upload).detail,
         format!("the read of the ledger did not end: task {task} was cancelled")
     );
 }
@@ -399,13 +423,13 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
     // The duplicate with no change in between: the ledger answers the first, which is not the
     // base, so the client reads again.
     let duplicate = manager.submit_without_key(command(id.clone(), batch.clone()), Some(base), 200);
-    let problem = problem_of(applied(Sent::Unkeyed, duplicate, base));
+    let problem = problem_of(applied(Sent::Unkeyed, duplicate, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
 
     // Another change after the first: the same answer, and nothing lands.
     other_change(&manager, "after");
     let again = manager.submit_without_key(command(id, batch), Some(base), 200);
-    let problem = problem_of(applied(Sent::Unkeyed, again, base));
+    let problem = problem_of(applied(Sent::Unkeyed, again, base, Act::Upload));
     assert_eq!(problem.kind, "/problems/stale-revision");
     assert_eq!(current(&manager), base + 2);
 
@@ -414,7 +438,7 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
     let id = config::command_id("api", &identity("a.example\n"), now);
     let same =
         manager.submit_without_key(command(id, list(&manager, "a.example\n")), Some(now), 200);
-    let landed = landed_of(applied(Sent::Unkeyed, same, now));
+    let landed = landed_of(applied(Sent::Unkeyed, same, now, Act::Upload));
     let Landed::Unchanged(unchanged) = landed else {
         panic!("unchanged, and not {landed:?}");
     };
@@ -440,7 +464,11 @@ async fn an_unsettled_command_of_the_key_is_no_repeat_for_the_look() {
         manager.repeat_of(&id).unwrap(),
         Some(config::CommandError::Unfinished { .. })
     ));
-    assert!(repeat(&manager, Some(id), later()).await.is_none());
+    assert!(
+        repeat(&manager, Some(id), later(), Act::Upload)
+            .await
+            .is_none()
+    );
 }
 
 /// The getters give what the ledger answered.
@@ -457,7 +485,11 @@ async fn a_repeat_gives_the_revision_and_the_command_of_the_first_try() {
             200,
         )
         .unwrap();
-    let found = landed_of(repeat(&manager, Some(id.clone()), later()).await.unwrap());
+    let found = landed_of(
+        repeat(&manager, Some(id.clone()), later(), Act::Upload)
+            .await
+            .unwrap(),
+    );
     let Landed::Repeat(repeated) = found else {
         panic!("a repeat, and not {found:?}");
     };

@@ -663,7 +663,7 @@ same key again answers `409 already-refused`. Send it again with a new key, or w
 its numbers again. The same text and the same source as they run, sent with no key, change nothing,
 and the answer says `unchanged: true` with the revision that runs.
 
-## Reading an uploaded list
+## Reading and deleting an uploaded list
 
 The list file of a source with a `path` reads back as the running revision holds it, byte for
 byte. Any role can read it:
@@ -675,7 +675,7 @@ curl -s -D headers.txt -H "Authorization: Bearer $TOKEN" -o ours.txt \
 
 - A file that is UTF-8 comes as `text/plain; charset=utf-8`, and any other file as
   `application/octet-stream`. Nothing in it is changed, so a file written by hand reads as it is.
-- The `ETag` of the answer names the revision that the bytes are from.
+- The `ETag` of the answer names the revision, so a delete can send it as `If-Match`.
 - A source that reads a URL has no list file, and gets `409 no-list-file`. An id that no source
   has, and a path that the revision does not hold, get `404 not-found`, with the reason.
 - A read of a file larger than 1 MiB takes the one place of the large bodies until its bytes are
@@ -685,6 +685,28 @@ curl -s -D headers.txt -H "Authorization: Bearer $TOKEN" -o ours.txt \
   16 MiB needs a link of about 140 KiB a second. A slower download ends with an error rather than
   with part of the file. Read it again over a faster link, or, on the machine, read
   `blocklists/<id>.txt` in the config root.
+
+To remove an uploaded list, delete it. One revision removes `blocklists/<id>.txt` and the
+`[[source]]` that reads it. `$TOKEN` is a token of `operator` or `admin`:
+
+```bash
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
+  -H "Idempotency-Key: $(uuidgen)" "$API/api/blocking/sources/ours/list"
+```
+
+- The source must read `blocklists/<id>.txt`. A source that reads a URL or another path gets
+  `409 source-not-uploaded`: remove it with `PATCH /api/blocking`. A file that another source
+  reads too gets `409 list-shared`, which names that source.
+- A group of `clients.toml` that names the source in `sources` refuses the delete with `422`, and
+  the `setting` names the group. Take the source out of the group first.
+- A `PATCH` that removes a source leaves its list file in the configuration. The file blocks
+  nothing, and `GET /api/blocking/sources` no longer names it. A delete of the id removes that file
+  alone. A source whose file the revision does not hold goes alone too.
+- The answer `200` gives `revision` and `command`. The names of the list stop blocking or allowing
+  with that revision. The same `Idempotency-Key` again gets the first answer, and deletes nothing
+  more, even after a new upload of the same id.
+- A rollback to the revision before the delete brings the file and the source back together, and
+  the first pass compiles the list again with no request to the network.
 
 ## Reading a list now, and taking one this server refused
 

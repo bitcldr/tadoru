@@ -3458,6 +3458,54 @@ curl -s -X POST --unix-socket $S -H "$A" \
   http://localhost/api/blocking/sources/{id}/accept
 ```
 
+### DELETE /api/blocking/sources/{id}/list
+
+Delete the list file of source `id`, and the source where it reads it, in one revision.
+
+The source must read `blocklists/<id>.txt`, the place of an upload, and no other source may read
+it. A file at that place that no source reads, which a `PATCH` that removed its source left, goes
+alone. A source whose file the revision does not hold goes alone. A group of `clients.toml` that
+names the source refuses the delete with the words of the check of the configuration. The
+command is named by the id alone, so a repeat of its key gets the first answer, whatever the
+revision holds by then. A revision that moved between the read of the route and the write is
+`409`, and nothing is deleted.
+
+Role: `operator` or `admin`. No socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the source: lower case letters, digits and hyphens, 40 bytes at most |
+| header | `if-match` | string | no | The ETag of a read of the configuration or of the list, as the read gave it, or a list of such tags. It names the revision and its record. A delete written against a tag that does not run is refused with 409 |
+| header | `idempotency-key` | string | no | Names this delete, so sending it again answers with the first outcome rather than deleting twice |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | An `If-Match` or an `Idempotency-Key` that this cannot read. Nothing is recorded. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not an id a source can have, or the revision names no source with it and holds no file at `blocklists/<id>.txt` (`not-found`) |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`). A request with a key keeps its first refusal, so it goes again with a new key, or with none |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command, its outcome is not known: send it again with the same key |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The delete did not settle inside the write timeout (`still-writing`), with its command, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/sources/{id}/list
+```
+
+```json
+{
+  "command": "api:6c2f80d1a94e37b5f0e2c8a1",
+  "revision": 14
+}
+```
+
 ### GET /api/blocking/sources/{id}/list
 
 Give the list file of source `id`, as the running revision holds it.

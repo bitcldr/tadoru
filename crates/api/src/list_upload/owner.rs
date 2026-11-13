@@ -10,6 +10,7 @@ use blocklist::SourceId;
 use config::blocking::{Blocking, Origin, Source};
 
 use super::identity::place_of;
+use super::landing::Act;
 use crate::problem::Problem;
 
 /// Who reads the place of the list, in the revision that the route read.
@@ -58,8 +59,9 @@ pub fn owner_of<'a>(blocking: &'a Blocking, id: &SourceId) -> Result<Owner<'a>, 
 }
 
 impl Unowned {
-    /// The `409` of this refusal of an upload of source `id`, with `file` the place of its list.
-    pub fn problem(&self, id: &SourceId) -> Problem {
+    /// The `409` of this refusal of `act` on source `id`, with `file` the place of its list. The
+    /// words of the upload are as they were before the delete came (task 20).
+    pub fn problem(&self, id: &SourceId, act: Act) -> Problem {
         let place = place_of(id);
         let problem = match self {
             Self::NotUploaded { origin } => {
@@ -70,27 +72,43 @@ impl Unowned {
                     Origin::Url(url) => format!("a list at {}", scheme_and_host(url)),
                     Origin::Path(path) => path.display().to_string(),
                 };
-                Problem::new(
-                    StatusCode::CONFLICT,
-                    "source-not-uploaded",
-                    "The source reads its list from somewhere else",
-                    format!(
+                let detail = match act {
+                    Act::Upload => format!(
                         "source {id} reads {reads}, and an upload writes only the list of a \
                          source that reads {}. Upload it under another id, or change the source \
                          with PATCH /api/blocking",
                         place.display()
                     ),
+                    Act::Delete => format!(
+                        "source {id} reads {reads}, and a delete removes only the list of a \
+                         source that reads {}. Remove the source with PATCH /api/blocking",
+                        place.display()
+                    ),
+                };
+                Problem::new(
+                    StatusCode::CONFLICT,
+                    "source-not-uploaded",
+                    "The source reads its list from somewhere else",
+                    detail,
                 )
             }
             Self::Shared { by } => Problem::new(
                 StatusCode::CONFLICT,
                 "list-shared",
                 "Another source reads this list",
-                format!(
-                    "source {by} reads {} too, and an upload never changes the list of another \
-                     source. Upload it under another id, or change path of source {by} first",
-                    place.display()
-                ),
+                match act {
+                    Act::Upload => format!(
+                        "source {by} reads {} too, and an upload never changes the list of \
+                         another source. Upload it under another id, or change path of source \
+                         {by} first",
+                        place.display()
+                    ),
+                    Act::Delete => format!(
+                        "source {by} reads {} too, and a delete never removes the list of another \
+                         source. Change path of source {by} first",
+                        place.display()
+                    ),
+                },
             ),
         };
         Problem {

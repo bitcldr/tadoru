@@ -15,6 +15,34 @@ use config::{Applied, CommandError, CommandId, ConfigManager};
 
 use crate::problem::Problem;
 
+/// Which route a command of a list file is: the upload, or the delete of task 20. It picks the words
+/// of an answer, so a delete never says "upload". The upload's words are as they were.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// `PUT /api/blocking/sources/{id}/list`.
+    Upload,
+    /// `DELETE /api/blocking/sources/{id}/list`.
+    Delete,
+}
+
+impl Act {
+    /// What the words call the request.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Delete => "delete",
+        }
+    }
+
+    /// The title of a task of the request that did not end.
+    fn unfinished(self) -> &'static str {
+        match self {
+            Self::Upload => "The upload did not finish",
+            Self::Delete => "The delete did not finish",
+        }
+    }
+}
+
 /// How the command of an upload stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Landed {
@@ -80,6 +108,7 @@ pub async fn repeat(
     config: &Arc<ConfigManager>,
     keyed: Option<CommandId>,
     deadline: tokio::time::Instant,
+    act: Act,
 ) -> Option<Result<Landed, Problem>> {
     let id = keyed?;
     if tokio::time::Instant::now() >= deadline {
@@ -97,7 +126,7 @@ pub async fn repeat(
             Some(Ok(Landed::Repeat(Repeated { first })))
         }
         Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => Some(Err(Problem::from(&error))),
-        Ok(Err(error)) => Some(Err(unjoined(&error, "the read of the ledger"))),
+        Ok(Err(error)) => Some(Err(unjoined(&error, "the read of the ledger", act))),
     }
 }
 
@@ -105,7 +134,7 @@ pub async fn repeat(
 /// names its work: the task id and what became of it, and never the `JoinError` itself, whose text
 /// holds the payload of a panic, which can carry any text, a secret included, into an answer or a
 /// log (decision 469). Nothing was submitted, so the request is safe to send again.
-pub fn unjoined(error: &tokio::task::JoinError, what: &str) -> Problem {
+pub fn unjoined(error: &tokio::task::JoinError, what: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
         false => "panicked",
@@ -113,7 +142,7 @@ pub fn unjoined(error: &tokio::task::JoinError, what: &str) -> Problem {
     Problem::new(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "The upload did not finish",
+        act.unfinished(),
         format!("{what} did not end: task {} {became}", error.id()),
     )
 }
@@ -122,7 +151,7 @@ pub fn unjoined(error: &tokio::task::JoinError, what: &str) -> Problem {
 /// not end. The write path can have recorded or applied it before the thread ended, so the answer
 /// names the command and says that its outcome is not known, as `still-writing` does (review
 /// UR-A-002). The `JoinError` itself is never formatted (decision 469).
-pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str) -> Problem {
+pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str, act: Act) -> Problem {
     let became = match error.is_cancelled() {
         true => "was cancelled",
         false => "panicked",
@@ -130,7 +159,7 @@ pub fn unsettled(error: &tokio::task::JoinError, what: &str, name: &str) -> Prob
     Problem::new(
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "The upload did not finish",
+        act.unfinished(),
         format!(
             "{what} did not end: task {} {became}. It is command {name}, and its outcome is not \
              known. Send it again with the same Idempotency-Key to get its outcome, or read \
@@ -145,6 +174,7 @@ pub fn applied(
     sent: Sent,
     result: Result<Applied, CommandError>,
     base: u64,
+    act: Act,
 ) -> Result<Landed, Problem> {
     match (sent, result) {
         (_, Ok(applied)) => Ok(Landed::Applied(applied)),
@@ -158,8 +188,8 @@ pub fn applied(
         (Sent::Unkeyed, Err(CommandError::AlreadyApplied(running))) if running.revision == base => {
             Ok(Landed::Unchanged(NoChange { revision: base }))
         }
-        (Sent::Unkeyed, Err(CommandError::AlreadyApplied(_))) => Err(moved(base)),
-        (_, Err(CommandError::Moved { .. })) => Err(moved(base)),
+        (Sent::Unkeyed, Err(CommandError::AlreadyApplied(_))) => Err(moved(base, act)),
+        (_, Err(CommandError::Moved { .. })) => Err(moved(base, act)),
         (_, Err(error)) => Err(Problem::from(&error)),
     }
 }
@@ -183,11 +213,12 @@ pub fn refused<R>(
     result: Result<(), CommandError>,
     refusal: R,
     base: u64,
+    act: Act,
 ) -> Result<Landed, Refusal<R>> {
     match result {
         Ok(()) => Err(Refusal::Stands(refusal)),
         Err(CommandError::AlreadyApplied(first)) => Ok(Landed::Repeat(Repeated { first })),
-        Err(CommandError::Moved { .. }) => Err(Refusal::Problem(moved(base))),
+        Err(CommandError::Moved { .. }) => Err(Refusal::Problem(moved(base, act))),
         Err(error) => Err(Refusal::Problem(Problem::from(&error))),
     }
 }
@@ -195,15 +226,20 @@ pub fn refused<R>(
 /// The `409` of an upload whose revision moved while the list was checked: the upload names the
 /// revision that the route read as its expected one, so it never writes over a change that landed
 /// after that read.
-pub fn moved(base: u64) -> Problem {
-    Problem::conflict(
-        None,
-        format!(
+pub fn moved(base: u64, act: Act) -> Problem {
+    let detail = match act {
+        Act::Upload => format!(
             "revision {base}, which the upload read, no longer runs: the configuration changed \
              while the list was checked, and nothing of this upload was written. Read the sources \
              again, and send the upload again"
         ),
-    )
+        Act::Delete => format!(
+            "revision {base}, which the delete read, no longer runs: the configuration changed \
+             before the delete was written, and nothing was deleted. Read the sources again, and \
+             send the delete again"
+        ),
+    };
+    Problem::conflict(None, detail)
 }
 
 #[cfg(test)]

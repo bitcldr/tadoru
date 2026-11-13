@@ -203,9 +203,11 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
 async fn the_files_of_a_revision_that_runs_and_one_that_does_not() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let base = current(&manager);
-    let held = held_at(&manager, base, later()).await.unwrap();
+    let held = held_at(&manager, base, later(), landing::Act::Upload)
+        .await
+        .unwrap();
     assert!(held.contains_key(&PathBuf::from("server.toml")), "{held:?}");
-    let refused = problem(held_at(&manager, base + 50, later()).await);
+    let refused = problem(held_at(&manager, base + 50, later(), landing::Act::Upload).await);
     assert_eq!(refused.status, 409);
     assert_eq!(refused.kind, "/problems/stale-revision");
 }
@@ -254,6 +256,7 @@ async fn the_submit_keeps_each_outcome_apart() {
         caller: &ana,
         base,
         deadline: later(),
+        act: landing::Act::Upload,
     };
     let first = submit(&request, list(&manager, "a.example\n"), None)
         .await
@@ -316,6 +319,7 @@ async fn a_write_past_the_deadline_keeps_its_charge_until_it_lands() {
         caller: &ana,
         base,
         deadline: Instant::now() + Duration::from_millis(300),
+        act: landing::Act::Upload,
     };
     let refused = problem(submit(&request, list(&manager, "late.example\n"), Some(charge)).await);
     assert_eq!(refused.kind, "/problems/still-writing");
@@ -353,6 +357,7 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
         caller: &ana,
         base,
         deadline: later(),
+        act: landing::Act::Upload,
     };
     let stands = refuse(&unkeyed, "no", "the list holds no rule").await;
     assert!(matches!(stands, Err(Refusal::Stands("no"))), "{stands:?}");
@@ -365,7 +370,9 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
     let stands = refuse(&with_key, "no", "the list holds no rule").await;
     assert!(matches!(stands, Err(Refusal::Stands("no"))), "{stands:?}");
     let id = crate::routes::keyed_id(&keyed, &identity, &ana).unwrap();
-    let looked = landing::repeat(&manager, id, later()).await.unwrap();
+    let looked = landing::repeat(&manager, id, later(), landing::Act::Upload)
+        .await
+        .unwrap();
     let refused = problem(looked);
     assert_eq!(refused.kind, "/problems/already-refused");
     assert_eq!(refused.detail, "the list holds no rule");
