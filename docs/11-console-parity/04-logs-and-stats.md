@@ -541,6 +541,8 @@ last prune, plus each byte it appended since.
 - Where only the file of the day is left, or a deletion fails, it takes no line for the rest of the
   day, counted as `file_full`, with one warning.
 - A file of the day that is already past a lowered cap takes no line for the rest of the day.
+- Where the file of the day alone, with the line, is past the cap, no older file is deleted,
+  because no deletion can make room. The history stays, and the day stops (decision 540).
 - The free room of the file system of the state root has a floor (review LG-A-019): 5% of the file
   system or 256 MiB, whichever is smaller. Before each write, the room that `fstatvfs` of the held
   directory gives must hold the floor plus the write (review LG-C-004). The write has up to four
@@ -551,10 +553,14 @@ last prune, plus each byte it appended since.
 - The prune by days deletes the files older than `log_file_days`, at each new day, at a revision,
   and at a start. It never deletes the file of the day, and never touches a name that does not match
   `tadoru-YYYY-MM-DD.log`.
-- The days count from the newest managed file, not from the clock alone (review LG-A-022). A file
-  that this run wrote is never pruned by days during the run. A board with no clock of its own can
-  start at an old date and write `tadoru-1970-01-01.log`. It keeps that file after the time client
-  steps the clock.
+- The days count back from the newest managed file or from today, whichever is earlier, not from
+  the clock alone (review LG-A-022, decision 542). So a file named in the future, after a clock that
+  ran ahead, does not prune the real history. A file that this run wrote is pruned by days only
+  once its day is before the kept days and `log_file_days` times 24 hours of monotonic time passed
+  since its last write (decision 542). A board with no clock of its own can start at an old date
+  and write `tadoru-1970-01-01.log`. It keeps that file after the time client steps the clock, for
+  `log_file_days` days of the run.
+- The cap deletes the oldest files by name, a file named in the future last.
 
 **Its warnings (review LG-P-003).** The thread `log-file` writes its warnings as events of the log,
 through the pipe, at most one a minute. So they reach standard output through `log-out`, and the
@@ -589,6 +595,39 @@ yet:
   the file for the day, with nothing appended. A repair of the tail is the line end that the next
   write starts with, so it is written once, also after a failure.
 - A refused or failed line fails the next barrier, also where the day changes in between.
+
+As built in task 10a (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with no setting yet:
+
+- The limits are a byte cap and a count of days of at least one. They come with the start of the
+  worker, and a control item of its queue changes them. New limits apply at once, before any line:
+  an inventory, the prune by days, and the cap.
+- A managed file has a name that reads back as a day, and is a regular file of the server's uid
+  with one link. An entry with the name of a day that is not such a file is left as it is, out of
+  the total, with one warning (Q1).
+- Each inventory reads the directory from its first entry, through a new descriptor of `.`. It
+  counts only after a whole scan. A scan or an `fstat` that fails, or a sum that does not fit, makes
+  the sizes unknown. Then each line counts as `file_full`, until an inventory reads them. The
+  inventory is tried again at each line.
+- A deletion checks the entry again just before `unlinkat`: its type, its owner, one link, the
+  same inode and the same size. An entry that changed stays, and the inventory runs again. No check
+  stands against a writer of the directory between the check and the deletion. Root and the
+  server's uid are trusted, as in task 9.
+- The write has at most two parts in the code: the line with its line end, and one pending line
+  end. A cut line and a tail repair set the same flag, so they cannot both wait. After a write that
+  fails, the size of the file comes from `fstat`, so a cut write counts the octets that went in.
+- Where the file of the day alone is past the cap, the day stops, and the older files stay,
+  because no deletion brings the total under the cap (decision 540).
+- The prune by days counts back from the newest managed file or from the day of the clock,
+  whichever is earlier (decision 542). At a start it runs before the file of the day opens, so the
+  files of an earlier run keep their days. At each new day, it runs after the new file opens, also
+  where the file of the day before was refused. It never deletes the file of the day or the held
+  file. A file to which this run appended an octet stays until `days` times 24 hours of the
+  monotonic clock passed since its last write. A failed write whose size cannot be read counts as
+  one that appended. The cap can delete the earlier days of this run, but never the held file or
+  the file of the clock's day.
+- The worker counts, for task 11, each line that a stop kept out as `full`, and each deleted
+  file. Task 11 gives such a line the public reason `file_full`.
+- The floor of free room and the warnings of the cap come with task 10b.
 
 ### Local time (decision 4, Zeus decision 284)
 

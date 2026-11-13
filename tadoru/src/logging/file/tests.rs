@@ -2,6 +2,7 @@
 //! sits between two barriers, so the worker took every line of the day before (task 9).
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64};
@@ -9,6 +10,8 @@ use std::sync::{Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use super::*;
+
+mod cap;
 
 /// The longest that a test waits on the worker.
 const BOUND: Duration = Duration::from_secs(10);
@@ -50,6 +53,17 @@ pub(super) struct Hooks {
     refusals: Mutex<Vec<Refused>>,
     /// Sent when the worker ends, also in a panic.
     ended: Mutex<Option<mpsc::Sender<()>>>,
+    unlink_fails: Mutex<Option<Errno>>,
+    unlink_tries: AtomicU64,
+    #[allow(clippy::type_complexity)]
+    before_delete: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
+    /// For each scan of the directory in turn: fail after this many entries, or read it all.
+    scans: Mutex<VecDeque<Option<usize>>>,
+    /// The total of the sizes at each barrier, `None` where it is not known.
+    totals: Mutex<Vec<Option<u64>>>,
+    fstat_fails: AtomicBool,
+    /// Each entry that an inventory left out, in order.
+    excluded: Mutex<Vec<String>>,
 }
 
 /// Sends its signal when it drops, at the end of the worker.
@@ -126,6 +140,34 @@ impl Hooks {
         Ended(self.ended.lock().unwrap().take())
     }
 
+    pub(super) fn unlink_fails(&self) -> Option<Errno> {
+        self.unlink_tries.fetch_add(1, Ordering::SeqCst);
+        *self.unlink_fails.lock().unwrap()
+    }
+
+    pub(super) fn before_delete(&self, name: &str) {
+        let before = self.before_delete.lock().unwrap().take();
+        if let Some(before) = before {
+            before(name);
+        }
+    }
+
+    pub(super) fn scan_fails_after(&self) -> Option<usize> {
+        self.scans.lock().unwrap().pop_front().flatten()
+    }
+
+    pub(super) fn total(&self, total: Option<u64>) {
+        self.totals.lock().unwrap().push(total);
+    }
+
+    pub(super) fn fstat_fails(&self) -> bool {
+        self.fstat_fails.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn excluded(&self, name: &str) {
+        self.excluded.lock().unwrap().push(name.to_owned());
+    }
+
     fn script(&self, steps: impl IntoIterator<Item = Step>) {
         self.steps.lock().unwrap().extend(steps);
     }
@@ -136,21 +178,36 @@ struct Sink {
     root: tempfile::TempDir,
     sender: Sender<FileItem>,
     worker: FileWorker,
-    days: Arc<AtomicI64>,
+    clock: Arc<TestClock>,
     hooks: Arc<Hooks>,
 }
 
+/// Limits that no test of task 9 meets.
+const WIDE: Limits = Limits {
+    bytes: 1 << 40,
+    days: NonZeroU32::MAX,
+};
+
 /// A state root of the test, prepared by `prepare` before the worker starts.
 fn sink_with(prepare: impl FnOnce(&Path), hooks: Hooks) -> Sink {
+    sink_at(prepare, hooks, 19_000, WIDE)
+}
+
+/// A worker whose clock starts at `days`, with `limits`.
+fn sink_at(prepare: impl FnOnce(&Path), hooks: Hooks, days: i64, limits: Limits) -> Sink {
     let root = tempfile::tempdir().unwrap();
     prepare(root.path());
-    let days = Arc::new(AtomicI64::new(19_000));
+    let clock = Arc::new(TestClock {
+        days: AtomicI64::new(days),
+        ms: AtomicU64::new(0),
+    });
     let hooks = Arc::new(hooks);
     let (sender, receiver) = mpsc::channel();
     let worker = spawn(
         root.path().to_path_buf(),
         receiver,
-        Today::Test(Arc::clone(&days)),
+        Today::Test(Arc::clone(&clock)),
+        limits,
         Arc::clone(&hooks),
     )
     .unwrap();
@@ -158,7 +215,7 @@ fn sink_with(prepare: impl FnOnce(&Path), hooks: Hooks) -> Sink {
         root,
         sender,
         worker,
-        days,
+        clock,
         hooks,
     }
 }
@@ -191,7 +248,7 @@ impl Sink {
     }
 
     fn day(&self, days: i64) {
-        self.days.store(days, Ordering::SeqCst);
+        self.clock.days.store(days, Ordering::SeqCst);
     }
 
     fn read(&self, days: i64) -> String {
@@ -797,7 +854,13 @@ fn a_failed_spawn_returns_its_error() {
     hooks.spawn_fails.store(true, Ordering::SeqCst);
     let (sender, receiver) = mpsc::channel();
     let root = tempfile::tempdir().unwrap();
-    let spawned = spawn(root.path().to_path_buf(), receiver, Today::System, hooks);
+    let spawned = spawn(
+        root.path().to_path_buf(),
+        receiver,
+        Today::system(),
+        WIDE,
+        hooks,
+    );
     assert!(spawned.is_err());
     assert!(
         sender.send(FileItem::Line(Arc::default())).is_err(),
@@ -812,7 +875,7 @@ fn a_failed_spawn_returns_its_error() {
 fn the_spawn_of_production_writes_to_the_file_of_today() {
     let root = tempfile::tempdir().unwrap();
     let (sender, receiver) = mpsc::channel();
-    let worker = spawn_file(root.path().to_path_buf(), receiver, Today::System).unwrap();
+    let worker = spawn_file(root.path().to_path_buf(), receiver, Today::system(), WIDE).unwrap();
     sender
         .send(FileItem::Line(Arc::new(b"today\n".to_vec())))
         .unwrap();
