@@ -108,6 +108,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "message_parse_keeping"
+path = "fuzz_targets/message_parse_keeping.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "name_offsets"
 path = "fuzz_targets/name_offsets.rs"
 test = false

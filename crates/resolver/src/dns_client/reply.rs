@@ -4,22 +4,13 @@
 use std::fmt;
 
 use dns_proto::{
-    Class, Header, MAX_MESSAGE_LEN, MessageKind, Name, Opcode, ProtoError, Question, RData,
-    RecordType,
+    Class, Header, MAX_MESSAGE_LEN, Message, MessageKind, Opcode, ProtoError, Question, RecordType,
 };
 use tadoru_core::Transport;
 
 use super::Sent;
 use crate::client::MAX_DATAGRAM;
 
-/// The least octets of a question: the root name, the type and the class.
-const LEAST_QUESTION: usize = 1 + 4;
-/// The least octets of a record: the root name, the type, the class, the TTL and the length.
-const LEAST_RECORD: usize = 1 + 10;
-/// The type, the class, the TTL and the length of a record.
-const FIXED: usize = 10;
-/// The code and the length of an EDNS option.
-const OPTION_HEADER: usize = 4;
 /// The code of the option of TCP keepalive (RFC 7828), which DoQ forbids (RFC 9250 section 5.5.2).
 const TCP_KEEPALIVE: u16 = 11;
 
@@ -235,8 +226,15 @@ impl Sent {
             0 if !self.transport.is_datagram() => {}
             count => return Err(Broken::Questions(count)),
         }
-        let read = reads(octets).map_err(Broken::Unreadable)?;
-        if self.transport == Transport::Quic && read.tcp_keepalive {
+        // RFC 1035 section 4.1.3 makes the form of the data depend on the class, so the data of a
+        // record outside class IN is kept as octets, with each name of a type of RFC 1035 written
+        // out in full (decision 495, 11.03 task 11b).
+        let message = Message::parse_keeping_classes(octets).map_err(Broken::Unreadable)?;
+        let keepalive = message
+            .edns
+            .as_ref()
+            .is_some_and(|edns| edns.options().any(|(code, _)| code == TCP_KEEPALIVE));
+        if self.transport == Transport::Quic && keepalive {
             return Err(Broken::Keepalive);
         }
         Ok(Answer {
@@ -244,139 +242,4 @@ impl Sent {
             truncated: header.flags.truncated(),
         })
     }
-}
-
-/// Whether `octets` read as one whole message, as [`dns_proto::Message::parse`] reads it, but for
-/// the data of a record of a class other than IN, which is not read by its type (decision 495).
-///
-/// `dns-proto` reads the data of a record by its type alone, so it refuses a CH A of a name and 16
-/// bits, and reads a compressed one as an IPv4 address. RFC 1035 section 4.1.3 makes the form of
-/// the data depend on the class too. So the data of such a record is octets here, and only its
-/// length is checked. The rest is the order and the errors of `Message::parse`: the counts that the
-/// octets can hold, each question, each record with its owner, an OPT record only in the additional
-/// section and once, with the root as one octet and options that fill its data, and no octet after
-/// the last section. A test holds the two readers together where every class is read by its type.
-/// A record of a type that only a question has, such as ANY, is refused in every class.
-pub(crate) fn reads(octets: &[u8]) -> Result<Read, ProtoError> {
-    walk(octets, |class| class == Class::IN)
-}
-
-/// [`reads`], where `typed` says which classes have their data read by its type. A test reads every
-/// class by its type, and holds the walk to `Message::parse` for any octets.
-pub(crate) fn walk(octets: &[u8], typed: fn(Class) -> bool) -> Result<Read, ProtoError> {
-    let header = Header::parse(octets)?;
-    let needed = LEAST_QUESTION * usize::from(header.qdcount())
-        + LEAST_RECORD
-            * (usize::from(header.ancount())
-                + usize::from(header.nscount())
-                + usize::from(header.arcount()));
-    let available = octets.len() - Header::LEN;
-    if needed > available {
-        return Err(ProtoError::ImpossibleCounts { needed, available });
-    }
-    let mut at = Header::LEN;
-    for _ in 0..header.qdcount() {
-        at = Question::parse(octets, at)?.1;
-    }
-    for _ in 0..usize::from(header.ancount()) + usize::from(header.nscount()) {
-        at = record(octets, at, typed)?;
-    }
-    let mut read = Read::default();
-    for _ in 0..header.arcount() {
-        at = additional(octets, at, &mut read, typed)?;
-    }
-    match at == octets.len() {
-        true => Ok(read),
-        false => Err(ProtoError::TrailingBytes {
-            offset: at,
-            len: octets.len() - at,
-        }),
-    }
-}
-
-/// Read the record of the answer or the authority section at `start`, as `Record::parse` does, and
-/// give the offset past it.
-fn record(octets: &[u8], start: usize, typed: fn(Class) -> bool) -> Result<usize, ProtoError> {
-    let (_, after_name) = Name::parse(octets, start)?;
-    let fields = within(octets, after_name, FIXED)?;
-    let rtype = RecordType::new(u16::from_be_bytes([fields[0], fields[1]]));
-    if rtype.is_pseudo() {
-        return Err(ProtoError::MisplacedOptRecord { offset: start });
-    }
-    let class = Class::new(u16::from_be_bytes([fields[2], fields[3]]));
-    let length = usize::from(u16::from_be_bytes([fields[8], fields[9]]));
-    let data = after_name + FIXED;
-    within(octets, data, length)?;
-    // A question type is no type of a record in any class (RFC 1035 section 3.2.3). `RData::parse`
-    // refuses it the same way where the class is typed.
-    if rtype.is_query_only() {
-        return Err(ProtoError::QuestionOnlyRecordType {
-            offset: data,
-            rtype,
-        });
-    }
-    if typed(class) {
-        RData::parse(octets, rtype, data..data + length)?;
-    }
-    Ok(data + length)
-}
-
-/// Read the record of the additional section at `start`, as `Message::parse` does: an OPT record by
-/// the rules of RFC 6891, at most once, and any other record as [`record`] reads it.
-fn additional(
-    octets: &[u8],
-    start: usize,
-    read: &mut Read,
-    typed: fn(Class) -> bool,
-) -> Result<usize, ProtoError> {
-    let (_, after_name) = Name::parse(octets, start)?;
-    let kind = within(octets, after_name, 2)?;
-    if RecordType::new(u16::from_be_bytes([kind[0], kind[1]])) != RecordType::OPT {
-        return record(octets, start, typed);
-    }
-    if read.opt {
-        return Err(ProtoError::MultipleOptRecords { offset: start });
-    }
-    read.opt = true;
-    // RFC 6891 section 6.1.2: the owner is the root, as the one octet 0.
-    if octets.get(start) != Some(&0) {
-        return Err(ProtoError::OptOwnerNameNotRoot { offset: start });
-    }
-    let fields = within(octets, start + 1, FIXED)?;
-    let length = usize::from(u16::from_be_bytes([fields[8], fields[9]]));
-    let data = start + 1 + FIXED;
-    let options = within(octets, data, length)?;
-    let mut at = 0;
-    while at < options.len() {
-        let head = options
-            .get(at..at + OPTION_HEADER)
-            .ok_or(ProtoError::MalformedEdnsOption { offset: data + at })?;
-        let option = usize::from(u16::from_be_bytes([head[2], head[3]]));
-        if at + OPTION_HEADER + option > options.len() {
-            return Err(ProtoError::MalformedEdnsOption { offset: data + at });
-        }
-        read.tcp_keepalive |= u16::from_be_bytes([head[0], head[1]]) == TCP_KEEPALIVE;
-        at += OPTION_HEADER + option;
-    }
-    Ok(data + length)
-}
-
-/// What the walk saw beside the verdict.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Read {
-    /// The message has an OPT record.
-    opt: bool,
-    /// The OPT record carries the option of TCP keepalive.
-    pub(crate) tcp_keepalive: bool,
-}
-
-/// The `needed` octets of `octets` at `offset`, or the error of a message that ends before them.
-fn within(octets: &[u8], offset: usize, needed: usize) -> Result<&[u8], ProtoError> {
-    octets
-        .get(offset..offset + needed)
-        .ok_or(ProtoError::UnexpectedEnd {
-            offset,
-            needed,
-            available: octets.len().saturating_sub(offset),
-        })
 }

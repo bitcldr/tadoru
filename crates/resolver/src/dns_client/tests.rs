@@ -14,7 +14,6 @@ use tadoru_core::{
 };
 use tokio::sync::watch;
 
-use super::reply::{reads, walk};
 use super::*;
 
 const ALL: [Transport; 5] = [
@@ -937,6 +936,105 @@ fn a_doq_reply_with_tcp_keepalive_breaks_a_rule() {
     assert_eq!(verdict.unwrap().octets(), &octets[..]);
 }
 
+/// A reply over `transport` to CH A of `foo` whose one answer is a CH NS of `data`, with
+/// `additionals` in the additional section. The data of the NS starts at 33.
+fn chaos_ns(transport: Transport, data: &[u8], additionals: Vec<Vec<u8>>) -> (Sent, Wire) {
+    let question =
+        ClientQuestion::new(Name::from_text("foo").unwrap(), RecordType::A, Class::CH).unwrap();
+    let query = ClientQuery {
+        question,
+        ..query()
+    };
+    let sent = sent_over(&query, transport);
+    let reply = Wire {
+        id: sent.id(),
+        flags: REPLY_FLAGS,
+        questions: vec![question_octets(&wire("foo"), 1, 3)],
+        answers: vec![record_octets(&[0xc0, 0x0c], 2, 3, data)],
+        authorities: Vec::new(),
+        additionals,
+    };
+    (sent, reply)
+}
+
+/// A CH NS whose name is a pointer to the question answers over every transport, and the octets of
+/// the answer stay as the server wrote them, the pointer included. Its name is read in class CH too:
+/// a label or half a pointer that runs past the data of the record, and a pointer that points
+/// forward, are `Unreadable` with the error of `dns-proto` (11.03 task 11b, review MP11-P-006).
+#[test]
+fn a_chaos_ns_answers_where_its_name_reads() {
+    for transport in ALL {
+        let (sent, reply) = chaos_ns(transport, &[0xc0, 0x0c], Vec::new());
+        let octets = reply.octets();
+        assert_eq!(
+            sent.judge(&octets).unwrap().octets(),
+            &octets[..],
+            "{transport:?}"
+        );
+    }
+    for (data, error) in [
+        (
+            &[3, b'a', b'b'][..],
+            ProtoError::UnexpectedEnd {
+                offset: 33,
+                needed: 4,
+                available: 3,
+            },
+        ),
+        (
+            &[1, b'a', 0xc0][..],
+            ProtoError::UnexpectedEnd {
+                offset: 35,
+                needed: 2,
+                available: 1,
+            },
+        ),
+        (
+            &[0xc0, 0xff][..],
+            ProtoError::ForwardPointer {
+                offset: 33,
+                target: 255,
+            },
+        ),
+    ] {
+        let (sent, reply) = chaos_ns(Transport::Udp, data, Vec::new());
+        assert_eq!(
+            sent.judge(&reply.octets()),
+            Err(Broken::Unreadable(error)),
+            "{data:02x?}"
+        );
+    }
+}
+
+/// The rules keep their order with a CH NS that does not read: a wrong ID comes first, and over DoQ
+/// a message that does not read comes before the option of TCP keepalive. Over DoQ, a CH NS that
+/// reads, with that option, breaks the rule of keepalive.
+#[test]
+fn the_rules_keep_their_order_with_a_chaos_ns() {
+    let forward = [0xc0, 0xff];
+    let (sent, mut reply) = chaos_ns(Transport::Udp, &forward, Vec::new());
+    let got = sent.id().wrapping_add(1);
+    reply.id = got;
+    assert_eq!(
+        sent.judge(&reply.octets()),
+        Err(Broken::Id {
+            sent: sent.id(),
+            got
+        })
+    );
+    let keepalive = opt_octets(1232, &[0, 11, 0, 2, 0, 1]);
+    let (sent, reply) = chaos_ns(Transport::Quic, &forward, vec![keepalive.clone()]);
+    assert_eq!(
+        sent.judge(&reply.octets()),
+        Err(Broken::Unreadable(ProtoError::ForwardPointer {
+            offset: 33,
+            target: 255
+        }))
+    );
+    let (sent, reply) = chaos_ns(Transport::Quic, &[0xc0, 0x0c], vec![keepalive]);
+    assert_eq!(sent.judge(&reply.octets()), Err(Broken::Keepalive));
+}
+
 /// The rule of a length field names both lengths, for the attempt over DoQ (task 9).
 #[test]
 fn the_framing_rule_names_both_lengths() {
@@ -1255,8 +1353,9 @@ fn judge_agrees_with_an_oracle_of_the_rules() {
 }
 
 /// A drawn message: records of a few types, right and wrong, OPT records in any
-/// section, counts that promise one more, cuts and an extra octet.
-fn drawn_message(draws: &mut Draws) -> Vec<u8> {
+/// section, counts that promise one more, cuts and an extra octet. Each record that is not an OPT
+/// record is of class IN, and of class CH at times where `chaos`.
+fn drawn_message(draws: &mut Draws, chaos: bool) -> Vec<u8> {
     let mut out = vec![draws.octet(), draws.octet(), 0x81, 0x80];
     let counts: Vec<u16> = (0..4).map(|_| draws.below(3) as u16).collect();
     for count in &counts {
@@ -1269,8 +1368,8 @@ fn drawn_message(draws: &mut Draws) -> Vec<u8> {
     for count in &counts[1..] {
         for _ in 0..*count {
             let owner: &[u8] = if draws.chance(2) { &[0xc0, 0x0c] } else { &[0] };
-            // IN mostly, and CH at times, whose data the walk of `reads` does not read.
-            let class = if draws.chance(4) { 3 } else { 1 };
+            // IN mostly, and CH at times where `chaos`, whose data the judge keeps as octets.
+            let class = if chaos && draws.chance(4) { 3 } else { 1 };
             let record = match draws.below(11) {
                 0 => record_octets(owner, 1, class, &[192, 0, 2, 1]),
                 1 => record_octets(owner, 1, class, &[1, 2, 3]),
@@ -1302,20 +1401,37 @@ fn drawn_message(draws: &mut Draws) -> Vec<u8> {
     out
 }
 
-/// Where every class is read by its type, the walk and `Message::parse` give the same verdict and the
-/// same error, for drawn messages of every shape, so the walk keeps every rule of the reader that it
-/// stands for. Only the class of the data differs in [`reads`], which the CH tests hold.
+/// Where every record is of class IN, the judge reads the message as `Message::parse` reads it: the
+/// verdict of rule 11 and its error are those of `Message::parse`, for drawn messages of every shape.
+/// The question of `query` and the drawn one differ only in case, so a drawn message with one
+/// question, or none over a stream, comes to rule 11. It replaces the test of the walk of task 5b,
+/// which task 11b moved into `dns-proto` (review MP11-P-006).
 #[test]
-fn the_walk_agrees_with_message_parse_where_every_class_is_typed() {
+fn the_judge_reads_as_message_parse_where_every_record_is_in() {
     let mut draws = Draws(0x2545_f491_4f6c_dd1d);
-    let mut taken = 0;
+    let sent = sent_over(&query(), Transport::Tcp);
+    let (mut compared, mut taken) = (0, 0);
     for _ in 0..20_000 {
-        let octets = drawn_message(&mut draws);
+        let mut octets = drawn_message(&mut draws, false);
+        if octets.len() >= 2 {
+            octets[..2].copy_from_slice(&sent.id().to_be_bytes());
+        }
+        let verdict = sent.judge(&octets).map(|_| ());
+        // A record read as a question, where a count promises one more, gives another verdict,
+        // so every record that rule 11 reads is where it was drawn, of class IN.
+        if !matches!(verdict, Ok(()) | Err(Broken::Unreadable(_))) {
+            continue;
+        }
         let parsed = Message::parse(&octets).map(|_| ());
+        compared += 1;
         taken += usize::from(parsed.is_ok());
-        assert_eq!(walk(&octets, |_| true).map(|_| ()), parsed, "{octets:02x?}");
+        assert_eq!(verdict, parsed.map_err(Broken::Unreadable), "{octets:02x?}");
     }
-    assert!(taken > 100 && taken < 19_000, "{taken} taken");
+    assert!(compared > 5000, "{compared} compared");
+    assert!(
+        taken > 100 && taken < compared - 100,
+        "{taken} of {compared} taken"
+    );
 }
 
 /// Whether `error` is a rule of the structure of a message, which holds in every class, rather than
@@ -1333,33 +1449,37 @@ fn structural(error: &ProtoError) -> bool {
     )
 }
 
-/// `reads` leaves the data of a record outside class IN unread, and nothing else. Where the walk that
-/// reads every class by its type refuses a message that `reads` takes, the refusal is about the data
-/// of a record, never a rule of the structure, such as a record of a question type in class CH
-/// (review DC-001). Where `reads` refuses, the typed walk refuses too, and some messages are taken
-/// by `reads` alone.
+/// The reader of the judge keeps the data of a record outside class IN as octets, and nothing else.
+/// Where `Message::parse`, which reads every class by its type, refuses a message that the judge
+/// reads, the refusal is about the data of a record, never a rule of the structure, such as a record
+/// of a question type in class CH (review DC-001). Where the judge refuses, `Message::parse`
+/// refuses too, and some messages are read by the judge alone. It replaces the test of the walk of
+/// task 5b (review MP11-P-006).
 #[test]
-fn reads_keeps_every_rule_of_the_structure_in_every_class() {
+fn the_judge_keeps_every_rule_of_the_structure_in_every_class() {
     let mut draws = Draws(0x51f1_5eed_0bad_cafe);
-    let mut reads_alone = 0;
+    let mut kept_alone = 0;
     for _ in 0..20_000 {
-        let octets = drawn_message(&mut draws);
-        match (reads(&octets), walk(&octets, |_| true)) {
+        let octets = drawn_message(&mut draws, true);
+        match (
+            Message::parse_keeping_classes(&octets),
+            Message::parse(&octets),
+        ) {
             (Ok(_), Err(error)) => {
                 assert!(!structural(&error), "{error:?} {octets:02x?}");
-                reads_alone += 1;
+                kept_alone += 1;
             }
             (Err(error), Ok(_)) => panic!("{error:?} {octets:02x?}"),
             _ => {}
         }
     }
-    assert!(reads_alone > 100, "{reads_alone} taken by reads alone");
+    assert!(kept_alone > 100, "{kept_alone} read by the judge alone");
 }
 
 /// Any octets: random ones, with the header of a reply at times, and valid replies with octets
-/// flipped, cut or added, at lengths around 4096 and 65535 at times. Nothing panics, the walk with
-/// every class typed gives what `Message::parse` gives, and where `Message::parse` reads the octets,
-/// [`reads`] reads them too: it is never stricter.
+/// flipped, cut or added, at lengths around 4096 and 65535 at times. Nothing panics, and where
+/// `Message::parse` reads the octets, the reader of the judge reads them too: it is never stricter.
+/// A verdict of rule 11 holds the error of that reader.
 #[test]
 fn judge_never_panics_on_any_octets() {
     let mut draws = Draws(0xdead_beef_cafe_f00d);
@@ -1381,7 +1501,7 @@ fn judge_never_panics_on_any_octets() {
                 }
                 octets
             }
-            1 => drawn_message(&mut draws),
+            1 => drawn_message(&mut draws, true),
             _ => {
                 let mut octets = reply_to(&sent).octets();
                 for _ in 0..=draws.below(3) {
@@ -1395,11 +1515,12 @@ fn judge_never_panics_on_any_octets() {
             let cut = draws.below(octets.len() as u64 + 1) as usize;
             octets.truncate(cut);
         }
-        let _ = sent.judge(&octets);
-        let parsed = Message::parse(&octets).map(|_| ());
-        assert_eq!(walk(&octets, |_| true).map(|_| ()), parsed, "{octets:02x?}");
-        if parsed.is_ok() {
-            assert_eq!(reads(&octets).map(|_| ()), Ok(()), "{octets:02x?}");
+        let kept = Message::parse_keeping_classes(&octets).map(|_| ());
+        if let Err(Broken::Unreadable(error)) = sent.judge(&octets) {
+            assert_eq!(kept, Err(error), "{octets:02x?}");
+        }
+        if Message::parse(&octets).is_ok() {
+            assert_eq!(kept, Ok(()), "{octets:02x?}");
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Resource records (RFC 1035 section 4.1.3).
 
+use core::ops::Range;
+
 use crate::compress::NameOffsets;
 use crate::{Class, Name, ProtoError, RData, RecordType, Ttl};
 
@@ -38,6 +40,11 @@ impl core::fmt::Display for Record<'_> {
     }
 }
 
+/// A reader of the payload of a record: the message, the class, the type and the range of the
+/// payload in the message.
+type ReadPayload<'a> =
+    fn(&'a [u8], Class, RecordType, Range<usize>) -> Result<RData<'a>, ProtoError>;
+
 impl<'a> Record<'a> {
     /// Bytes between the name and the payload: TYPE, CLASS, TTL, RDLENGTH.
     const FIXED_LEN: usize = 10;
@@ -46,6 +53,33 @@ impl<'a> Record<'a> {
     ///
     /// Returns the record and the offset just past it.
     pub fn parse(message: &'a [u8], start: usize) -> Result<(Self, usize), ProtoError> {
+        Self::parse_with(message, start, |message, _, rtype, rdata| {
+            RData::parse(message, rtype, rdata)
+        })
+    }
+
+    /// Read a record as [`Record::parse`] does, but for the payload of a class other than IN, which
+    /// is kept opaque and not read by its type. See [`crate::Message::parse_keeping_classes`].
+    pub fn parse_keeping_classes(
+        message: &'a [u8],
+        start: usize,
+    ) -> Result<(Self, usize), ProtoError> {
+        Self::parse_with(message, start, |message, class, rtype, rdata| {
+            match class == Class::IN {
+                true => RData::parse(message, rtype, rdata),
+                false => RData::parse_kept(message, rtype, rdata),
+            }
+        })
+    }
+
+    /// The steps of [`Record::parse`], where `payload` reads the payload of the class and the type
+    /// in its range. The two readers of a record differ in `payload` alone, so the order and the
+    /// errors of every other step are the same in both (decision 501).
+    fn parse_with(
+        message: &'a [u8],
+        start: usize,
+        payload: ReadPayload<'a>,
+    ) -> Result<(Self, usize), ProtoError> {
         let (name, after_name) = Name::parse(message, start)?;
 
         let fields = message
@@ -89,7 +123,7 @@ impl<'a> Record<'a> {
             });
         }
 
-        let rdata = RData::parse(message, rtype, rdata_start..rdata_end)?;
+        let rdata = payload(message, class, rtype, rdata_start..rdata_end)?;
 
         Ok((
             Self {

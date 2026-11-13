@@ -133,6 +133,13 @@ pub enum RData<'a> {
 /// pointer in it, stays as it arrived, and the query path gives it no target. A
 /// payload of HINFO, APL, CAA, TLSA or SSHFP that does not read as its type stays
 /// as it arrived too, as it did before the type had a variant.
+///
+/// [`Message::parse_keeping_classes`] keeps the payload of every record outside
+/// class IN opaque, of a typed type too, such as a CH A that holds a name and 16
+/// bits. Its names, in the types that [`legacy_layout`] lists and in DNAME, are
+/// written out in full.
+///
+/// [`Message::parse_keeping_classes`]: crate::Message::parse_keeping_classes
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnknownRdata<'a> {
     rtype: RecordType,
@@ -574,6 +581,61 @@ impl<'a> RData<'a> {
             },
             parsed => parsed,
         }
+    }
+
+    /// The payload of a record outside class IN, for [`Message::parse_keeping_classes`]: opaque, and
+    /// not read by its type, because RFC 1035 section 4.1.3 makes its form depend on the class.
+    ///
+    /// A type with a layout of [`legacy_layout`] has its names read, bounded to the payload in the
+    /// stream, and written out in full, and the layout must account for the payload exactly.
+    ///
+    /// DNAME keeps the rule of its typed reader, whose target RFC 6672 section 2.5 forbids to
+    /// compress but which reads a pointer all the same: a payload that is one name, a pointer
+    /// included, is that name written out in full, a payload with a pointer that is not one name
+    /// is refused, and any other payload stays as it came. So a pointer never stays in the kept
+    /// octets of a DNAME, in any class.
+    ///
+    /// Any other type keeps its octets as they came. Those include NSEC and SVCB, whose names a
+    /// sender must not compress (RFC 4034 section 4.1.1, RFC 9460 section 2.2), so their typed
+    /// readers take no pointer either. A question type and OPT are refused, as
+    /// [`RData::parse_as_type`] refuses them.
+    ///
+    /// [`Message::parse_keeping_classes`]: crate::Message::parse_keeping_classes
+    pub(crate) fn parse_kept(
+        message: &'a [u8],
+        rtype: RecordType,
+        rdata: Range<usize>,
+    ) -> Result<Self, ProtoError> {
+        if rtype.is_query_only() {
+            return Err(ProtoError::QuestionOnlyRecordType {
+                offset: rdata.start,
+                rtype,
+            });
+        }
+        if rtype.is_pseudo() {
+            return Err(ProtoError::MisplacedOptRecord {
+                offset: rdata.start,
+            });
+        }
+        if rtype == RecordType::DNAME {
+            return Ok(Self::Unknown(match Self::parse(message, rtype, rdata)? {
+                Self::Unknown(unknown) => unknown,
+                target => {
+                    let mut data = Vec::with_capacity(target.wire_len());
+                    target.write(&mut data);
+                    UnknownRdata {
+                        rtype,
+                        data: Cow::Owned(data),
+                    }
+                }
+            }));
+        }
+        let mut reader = Reader::new(message, rdata.clone())?;
+        let data = match decompress_legacy(rtype, message, &rdata)? {
+            Some(rebuilt) => Cow::Owned(rebuilt),
+            None => Cow::Borrowed(reader.rest()),
+        };
+        Ok(Self::Unknown(UnknownRdata { rtype, data }))
     }
 
     /// [`RData::parse`] with no way back to opaque data: a payload that does not read as its type
@@ -1210,18 +1272,50 @@ impl<'a> RData<'a> {
 pub(crate) enum Legacy {
     /// `prefix` fixed bytes, then `names` names, then nothing.
     Fixed { prefix: usize, names: usize },
-    /// SIG: eighteen fixed bytes, the signer's name, then the signature.
+    /// SOA (RFC 1035 section 3.3.13): two names, then the five numbers of 20 bytes, then nothing.
+    Soa,
+    /// SIG and RRSIG: eighteen fixed bytes, the signer's name, then the signature.
     Sig,
     /// NXT: the next name, then a type bitmap.
     Nxt,
+    /// NAPTR (RFC 3403 section 4.1): the order and the preference of 4 bytes, three character
+    /// strings, then the replacement name, then nothing.
+    Naptr,
 }
 
 /// The layout of a legacy type, or `None` for a type we leave alone.
 ///
-/// The list is exactly the one RFC 3597 section 4 gives, less SRV, RP and NAPTR,
-/// which this crate parses into typed variants.
+/// Two lists. The first is the one RFC 3597 section 4 gives less SRV, RP and NAPTR: AFSDB, RT,
+/// SIG, PX, NXT and KX, which have no typed variant, so they are opaque in every class. The second
+/// is the types with a typed variant whose names the typed reader reads with a pointer: the eleven
+/// types of RFC 1035 whose payload holds names (NS, MD, MF, CNAME, SOA, MB, MG, MR, PTR, MINFO and
+/// MX), SRV, RP and NAPTR of RFC 3597 section 4, and RRSIG, whose signer the typed reader reads as
+/// it reads the target of an NS. They are typed in class IN, and
+/// [`Message::parse_keeping_classes`] keeps them opaque in any other class, so their names are
+/// written out in full there, and the canonical form lowercases them (RFC 4034 section 6.2), as the
+/// typed writers do. An opaque value of these types comes from that reader alone, because
+/// [`UnknownRdata::new`] refuses a typed type. DNAME has no layout: that reader keeps it by the
+/// rule of its typed reader.
+///
+/// [`Message::parse_keeping_classes`]: crate::Message::parse_keeping_classes
 pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
     match rtype.value() {
+        // NS, MD, MF, CNAME, MB, MG, MR, PTR: one name.
+        2..=5 | 7..=9 | 12 => Some(Legacy::Fixed {
+            prefix: 0,
+            names: 1,
+        }),
+        6 => Some(Legacy::Soa),
+        // MINFO: two names.
+        14 => Some(Legacy::Fixed {
+            prefix: 0,
+            names: 2,
+        }),
+        // MX: a preference, then a host.
+        15 => Some(Legacy::Fixed {
+            prefix: 2,
+            names: 1,
+        }),
         18 | 21 | 36 => Some(Legacy::Fixed {
             prefix: 2,
             names: 1,
@@ -1230,8 +1324,19 @@ pub(crate) fn legacy_layout(rtype: RecordType) -> Option<Legacy> {
             prefix: 2,
             names: 2,
         }), // PX: preference, then two names
-        24 => Some(Legacy::Sig),
+        // RP: a mailbox, then the name of its TXT record.
+        17 => Some(Legacy::Fixed {
+            prefix: 0,
+            names: 2,
+        }),
+        // SRV: a priority, a weight and a port, then the target.
+        33 => Some(Legacy::Fixed {
+            prefix: 6,
+            names: 1,
+        }),
+        24 | 46 => Some(Legacy::Sig),
         30 => Some(Legacy::Nxt),
+        35 => Some(Legacy::Naptr),
         _ => None,
     }
 }
@@ -1293,6 +1398,11 @@ pub(crate) fn walk_legacy<'a>(
                 name(reader, out)?;
             }
         }
+        Legacy::Soa => {
+            name(reader, out)?;
+            name(reader, out)?;
+            out.extend_from_slice(reader.take(20)?);
+        }
         Legacy::Sig => {
             out.extend_from_slice(reader.take(18)?);
             name(reader, out)?;
@@ -1301,6 +1411,17 @@ pub(crate) fn walk_legacy<'a>(
         Legacy::Nxt => {
             name(reader, out)?;
             out.extend_from_slice(reader.rest());
+        }
+        Legacy::Naptr => {
+            out.extend_from_slice(reader.take(4)?);
+            // Each character string as `Reader::character_string` reads it: a length byte, then
+            // that many bytes.
+            for _ in 0..3 {
+                let length = reader.take(1)?;
+                out.extend_from_slice(length);
+                out.extend_from_slice(reader.take(usize::from(length[0]))?);
+            }
+            name(reader, out)?;
         }
     }
     Ok(())

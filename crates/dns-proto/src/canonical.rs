@@ -139,8 +139,10 @@ impl RData<'_> {
     }
 }
 
-/// The opaque types whose names fold, besides the legacy types. A DNAME is opaque only where its
-/// payload is not one name, so it never has a canonical form.
+/// The opaque types whose names fold, besides the types of `legacy_layout`. `RData::parse` keeps a
+/// DNAME opaque only where its payload is not one name, which then has no canonical form.
+/// `Message::parse_keeping_classes` keeps a DNAME of a class other than IN opaque with its target
+/// written out in full, which folds as the target of the typed DNAME does.
 const DNAME: RecordType = RecordType::DNAME;
 const A6: RecordType = RecordType::new(38);
 

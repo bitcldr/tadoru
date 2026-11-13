@@ -58,6 +58,8 @@ pub use freshness::freshness;
 pub use header::Header;
 pub use heap::heap_block;
 pub use ip_net::IpNet;
+#[cfg(fuzzing)]
+pub use message::keeping::message_parse_keeping_for_fuzzing;
 pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Refusal, Written};
 pub use name::{Labels, Name, Rewrite};
 #[cfg(fuzzing)]
