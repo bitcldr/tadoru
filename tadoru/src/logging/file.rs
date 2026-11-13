@@ -1,7 +1,7 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
 //! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
-//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap and the days
-//! to keep (task 10).
+//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days to
+//! keep and the floor of free room (task 10).
 //!
 //! Nothing turns the sink on yet: task 11 adds the settings, the wiring to each revision, the
 //! budget of the queue and the public reasons of the metric. So the items of this module have no
@@ -20,7 +20,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{FileType, Mode, OFlags};
@@ -58,9 +58,9 @@ impl Day {
 
 /// Where the worker reads the day and the time that passed: the clocks of the system, or the counts
 /// of a test. The day follows the wall clock, for the names of the files. The time that passed
-/// follows a monotonic clock, for the days that this run keeps, the pauses and the warnings, so a step of the wall clock does not
-/// move them (review LC10-P-004). An enum, and no trait, because only a test has a second source
-/// (ADR-006).
+/// follows a monotonic clock, for the days that this run keeps, the pauses and the warnings, so a
+/// step of the wall clock does not move them (review LC10-P-004). An enum, and no trait, because
+/// only a test has a second source (ADR-006).
 pub(super) enum Today {
     System(std::time::Instant),
     #[cfg(test)]
@@ -420,10 +420,14 @@ pub(super) struct Counts {
     pub(super) failed: AtomicU64,
     /// A warning that a day's file was refused.
     pub(super) warnings: AtomicU64,
-    /// A line that the cap or unknown sizes kept out (task 10).
+    /// A line that the cap, the floor of free room or unknown sizes kept out (task 10).
     pub(super) full: AtomicU64,
+    /// A line too large for the room above the floor, counted apart from `full` (decision 540).
+    pub(super) too_large: AtomicU64,
     /// A file that the cap or the prune by days deleted.
     pub(super) deleted: AtomicU64,
+    /// A warning of the cap, the floor or the sizes, at one a minute.
+    pub(super) notices: AtomicU64,
 }
 
 /// The worker of the file sink. In production nobody joins it, so a shutdown never waits on a
@@ -513,7 +517,7 @@ struct Worker {
     /// A line since the last barrier was refused or failed. Apart from any `Out`, so a new day
     /// keeps it (review LF9-P-002).
     failed_since: bool,
-    /// The cap and the prune (task 10).
+    /// The cap, the prune and the floor of free room (task 10).
     room: room::Room,
     counts: Arc<Counts>,
     #[cfg(test)]
@@ -524,7 +528,28 @@ impl Worker {
     fn run(mut self, receiver: &Receiver<FileItem>) {
         #[cfg(test)]
         let _ended = self.hooks.ended();
-        while let Ok(item) = receiver.recv() {
+        #[cfg(test)]
+        let _trace = self.hooks.capture();
+        loop {
+            #[cfg(test)]
+            self.hooks.idle();
+            // A warning that waits for its minute goes out when the minute passes, also in a
+            // quiet log (review LC10-P-011).
+            let item = match self.notice_due() {
+                Some(wait) => match receiver.recv_timeout(wait) {
+                    Ok(item) => item,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.flush_notice();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match receiver.recv() {
+                    Ok(item) => item,
+                    Err(_) => break,
+                },
+            };
+            self.flush_notice();
             match item {
                 FileItem::Line(line) => self.write(&line),
                 FileItem::Limits(limits) => self.set_limits(limits),
@@ -540,6 +565,9 @@ impl Worker {
                     let _ = answer.send(!failed);
                 }
             }
+            self.flush_notice();
+            #[cfg(test)]
+            self.hooks.took();
         }
     }
 

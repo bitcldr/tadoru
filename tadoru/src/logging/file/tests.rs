@@ -53,6 +53,9 @@ pub(super) struct Hooks {
     refusals: Mutex<Vec<Refused>>,
     /// Sent when the worker ends, also in a panic.
     ended: Mutex<Option<mpsc::Sender<()>>>,
+    /// The free room that each query reads, plenty where none is set (task 10).
+    space: Mutex<Option<rustix::io::Result<room::Space>>>,
+    space_queries: AtomicU64,
     unlink_fails: Mutex<Option<Errno>>,
     unlink_tries: AtomicU64,
     #[allow(clippy::type_complexity)]
@@ -62,8 +65,37 @@ pub(super) struct Hooks {
     /// The total of the sizes at each barrier, `None` where it is not known.
     totals: Mutex<Vec<Option<u64>>>,
     fstat_fails: AtomicBool,
+    /// Each warning of the room, in order.
+    noticed: Mutex<Vec<room::Notice>>,
     /// Each entry that an inventory left out, in order.
     excluded: Mutex<Vec<String>>,
+    /// The events of the log that the worker wrote, as text.
+    trace: Arc<Mutex<Vec<u8>>>,
+    /// The items that the worker took and finished, with the flush after each.
+    took: AtomicU64,
+    /// Told the count of `took` each time the worker is about to wait for an item.
+    idle: Mutex<Option<mpsc::Sender<u64>>>,
+}
+
+/// Free room of a file system with octets as its blocks: 1 TiB, and as free.
+const PLENTY: room::Space = room::Space {
+    avail: 1 << 40,
+    frsize: 1,
+    blocks: 1 << 40,
+};
+
+/// A writer of the events of a test.
+struct Trace(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Trace {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Sends its signal when it drops, at the end of the worker.
@@ -136,8 +168,34 @@ impl Hooks {
         self.refusals.lock().unwrap().push(refused);
     }
 
+    /// Write the events of the worker's thread to `trace`, while the guard lives.
+    pub(super) fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let trace = Arc::clone(&self.trace);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || Trace(Arc::clone(&trace)))
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    pub(super) fn took(&self) {
+        self.took.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn idle(&self) {
+        if let Some(idle) = self.idle.lock().unwrap().as_ref() {
+            let _ = idle.send(self.took.load(Ordering::SeqCst));
+        }
+    }
+
     pub(super) fn ended(&self) -> Ended {
         Ended(self.ended.lock().unwrap().take())
+    }
+
+    pub(super) fn space(&self) -> Option<rustix::io::Result<room::Space>> {
+        self.space_queries.fetch_add(1, Ordering::SeqCst);
+        Some(self.space.lock().unwrap().unwrap_or(Ok(PLENTY)))
     }
 
     pub(super) fn unlink_fails(&self) -> Option<Errno> {
@@ -164,8 +222,16 @@ impl Hooks {
         self.fstat_fails.load(Ordering::SeqCst)
     }
 
+    pub(super) fn noticed(&self, notice: room::Notice) {
+        self.noticed.lock().unwrap().push(notice);
+    }
+
     pub(super) fn excluded(&self, name: &str) {
         self.excluded.lock().unwrap().push(name.to_owned());
+    }
+
+    fn set_space(&self, space: rustix::io::Result<room::Space>) {
+        *self.space.lock().unwrap() = Some(space);
     }
 
     fn script(&self, steps: impl IntoIterator<Item = Step>) {
