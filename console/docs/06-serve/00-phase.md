@@ -13,7 +13,7 @@ that order, so the zone editor does not wait for DHCP.
 ## Exit criteria
 
 - [x] The user lists, creates and removes zones, and edits their records.
-- [ ] A record carries a comment and an expiry time. "Replace the records" replaces the records of
+- [x] A record carries a comment and an expiry time. "Replace the records" replaces the records of
       the same name and type.
 - [x] A zone file makes a new zone, and imports into a zone that exists.
 - [ ] "Add record" and "Edit" give fields for the data of each record type, and the data as text
@@ -38,8 +38,7 @@ that order, so the zone editor does not wait for DHCP.
    zone. Its first tasks use routes on `main`, and the rest wait for routes of server phase 12.
 5. `05-replace-and-notes.md`: "Replace the records" in "Add record", and the comment and the
    expiry time of a record, in the records table and in the record dialog. The replace uses the
-   route on `main`. The comment and the expiry time wait for their read, task 15 of server feature
-   11.01. The field that sets an expiry time also waits for the sweep, tasks 20 and 21.
+   routes on `main`, and so do the comment and the expiry time, from server feature 11.01.
 
 When their server routes land, the other features get their files. Feature 4 got its file first,
 because the server design of phase 12 names its routes.

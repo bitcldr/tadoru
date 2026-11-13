@@ -93,6 +93,9 @@ type RecordDialogProps = {
   ttlOf: (name: string, type: string, row: string | null, ttl: string) => number | undefined
   // True where the draft replaces the records of the name and the type.
   replaces: (name: string, type: string) => boolean
+  // The zone takes expiry times (`record_expiry`), so the dialog offers the
+  // field of an expiry time.
+  recordExpiry: boolean
 }
 
 // "Add record" and "Edit": one column of fields, in the form drawer beside
@@ -108,8 +111,8 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const next = nextShown(shown, mode)
   if (next !== shown) setShown(next)
   const kind = shown?.item.kind
-  const title =
-    kind === "comment" ? "zones.notes.editTitle" : kind === "edit" ? "zones.form.editTitle" : "zones.form.addTitle"
+  const commentTitle = rest.recordExpiry ? "zones.notes.editBothTitle" : "zones.notes.editTitle"
+  const title = kind === "comment" ? commentTitle : kind === "edit" ? "zones.form.editTitle" : "zones.form.addTitle"
   return (
     <FormDrawer
       open={mode !== null}
@@ -125,12 +128,21 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
           apex={rest.apex}
           onClose={rest.onClose}
           onRowNotes={rest.onRowNotes}
+          recordExpiry={rest.recordExpiry}
         />
       ) : (
         <DialogForm key={shown.opens} mode={shown.item} open={mode !== null} {...rest} />
       )}
     </FormDrawer>
   )
+}
+
+// The fields with a half-typed expiry time where the browser holds one: the
+// input gives no text for it, and the user must finish or clear it (review
+// RN7-A-002).
+function halfTyped(notes: NoteFields): NoteFields {
+  const input = document.querySelector<HTMLInputElement>('[data-record-field="expiry"]')
+  return input?.validity.badInput === true ? { ...notes, expiry: { kind: "set", text: "" } } : notes
 }
 
 // "Edit comment" of a row that is off: the record as text that the user
@@ -142,12 +154,14 @@ function CommentForm({
   apex,
   onClose,
   onRowNotes,
+  recordExpiry,
 }: {
   mode: Extract<RecordDialogMode, { kind: "comment" }>
   open: boolean
   apex: string
   onClose: () => void
   onRowNotes: RecordDialogProps["onRowNotes"]
+  recordExpiry: boolean
 }) {
   const { t } = useTranslation()
   const read = notesOfLine(mode.line)
@@ -157,10 +171,10 @@ function CommentForm({
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!open) return
-    const found = noteErrors(read, notes, false, Math.floor(Date.now() / 1000))
+    const found = noteErrors(read, halfTyped(notes), false, Math.floor(Date.now() / 1000))
     if (Object.values(found).some(Boolean)) {
       setErrors(found)
-      document.querySelector<HTMLElement>('[data-record-field="comment"]')?.focus()
+      document.querySelector<HTMLElement>(`[data-record-field="${found.comment ? "comment" : "expiry"}"]`)?.focus()
       return
     }
     onRowNotes(mode.line, notes)
@@ -180,7 +194,7 @@ function CommentForm({
           errors={errors}
           full={false}
           now={openedAt}
-          commentOnly
+          expiry={recordExpiry}
         />
       </FormDrawerBody>
       <FormDrawerFooter edited={!sameValue(mode.notes, notes)}>
@@ -200,6 +214,7 @@ function DialogForm({
   onRowEdit,
   ttlOf,
   replaces,
+  recordExpiry,
 }: Omit<RecordDialogProps, "mode"> & {
   mode: Exclude<RecordDialogMode, { kind: "comment" }>
   // False while the drawer slides out: the form then adds nothing.
@@ -307,7 +322,7 @@ function DialogForm({
     const row = mode.kind === "edit" ? mode.line.record : null
     const found = recordFieldErrors({ ...fields, data }, !editing, ttlOf(fields.name, fields.type, row, fields.ttl))
     // Each value that the change sends is judged, also a carried one.
-    const foundInNotes = withNotes ? noteErrors(read, notes, full, Math.floor(Date.now() / 1000)) : {}
+    const foundInNotes = withNotes ? noteErrors(read, halfTyped(notes), full, Math.floor(Date.now() / 1000)) : {}
     // In the fields, the form checks the data, and a name of the data goes
     // under the zone.
     if (entry.kind === "fields") found.data = undefined
@@ -376,6 +391,7 @@ function DialogForm({
       errors={noteErrorsFound}
       full={full}
       now={openedAt}
+      expiry={recordExpiry}
     />
   )
   // The line that the draft gets, with a label on each part. An edit keeps

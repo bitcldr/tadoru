@@ -75,6 +75,31 @@ export function expiryFieldText(seconds: number): string {
   return format(seconds * 1000, "yyyy-MM-dd'T'HH:mm")
 }
 
+// The text that the field of an expiry time shows: the time of the read
+// where the dialog keeps it, the text that the user typed, or empty for none.
+export function expiryValue(read: Notes, field: ExpiryField): string {
+  switch (field.kind) {
+    case "keep":
+      return read.expiresAt === null ? "" : expiryFieldText(read.expiresAt)
+    case "clear":
+      return ""
+    case "set":
+      return field.text
+  }
+}
+
+// The expiry time of the dialog after the user changes the text of the field.
+// An empty field is no time: a clear where the read has one. A field that the
+// browser holds as half typed (`badInput`) gives an empty text too, so it is
+// a set of the text "", which noteErrors refuses. The text of the time of the
+// read keeps it, to the second (expiryOf).
+export function expiryFromText(read: Notes, text: string, badInput = false): ExpiryField {
+  if (badInput) return { kind: "set", text: "" }
+  if (text === "") return read.expiresAt === null ? { kind: "keep" } : { kind: "clear" }
+  if (read.expiresAt !== null && text === expiryFieldText(read.expiresAt)) return { kind: "keep" }
+  return { kind: "set", text }
+}
+
 // The seconds of the text of the field, in the local time of the browser, or
 // null for a text that does not read.
 export function expirySeconds(text: string): number | null {
@@ -103,7 +128,9 @@ function expiryOf(read: Notes, field: ExpiryField): number | null {
       return null
     case "set":
       if (read.expiresAt !== null && field.text === expiryFieldText(read.expiresAt)) return read.expiresAt
-      return expirySeconds(field.text)
+      // A text that does not read is never a clear: it keeps the time of the
+      // read, and noteErrors refuses it (review RN7-A-001).
+      return expirySeconds(field.text) ?? read.expiresAt
   }
 }
 
@@ -139,13 +166,23 @@ export function noteErrors(read: Notes, fields: NoteFields, full: boolean, now: 
     const phrase = commentError(change.comment)
     if (phrase !== null) errors.comment = phrase
   }
-  if (typeof change?.expires_at === "number") {
+  const field = fields.expiry
+  if (field.kind === "set" && expirySeconds(field.text) === null && !keepsRead(read, field.text)) {
+    // A half-typed field gives no text, and a time that the clock of this
+    // computer does not hold gives no seconds (reviews RN7-A-001, RN7-A-002).
+    errors.expiry = phraseOf(field.text === "" ? "zones.notes.expiryIncomplete" : "zones.notes.expiryUnread")
+  } else if (typeof change?.expires_at === "number") {
     if (change.expires_at > MAX_EXPIRY) errors.expiry = phraseOf("zones.notes.expiryFar")
     else if (change.expires_at <= now) {
       errors.expiry = phraseOf(fields.expiry.kind === "keep" ? "zones.notes.carryPast" : "zones.notes.expiryPast")
     }
   }
   return errors
+}
+
+// True where the text of the field is the text of the time of the read.
+function keepsRead(read: Notes, text: string): boolean {
+  return read.expiresAt !== null && text === expiryFieldText(read.expiresAt)
 }
 
 // The rule of the server for the text of a comment (`comment-form`), on the

@@ -43,6 +43,9 @@ export type RecordsEditing = {
   replaced: ReadonlySet<string>
   // The lines with a change, for "Changes on pages" (changedLines).
   changed: ReadonlySet<string>
+  // The zone takes expiry times, so "Edit comment" is "Edit comment and
+  // expiry time".
+  recordExpiry: boolean
   onAction: (line: RecordLine, item: RecordMenuItem) => void
   onUndo: (line: RecordLine) => void
   onUndoReplace: (line: RecordLine) => void
@@ -288,6 +291,7 @@ function Rows({
                 type={line.type}
                 menu={editing.menu(line.source)}
                 mark={mark}
+                recordExpiry={editing.recordExpiry}
                 onAction={editing.onAction}
                 onUndo={editing.onUndo}
                 onUndoReplace={editing.onUndoReplace}

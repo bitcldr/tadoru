@@ -164,6 +164,7 @@ function ZoneBody({ id }: { id: string }) {
         edits,
         setTtls: ttls,
         replaced,
+        recordExpiry: zone.data.record_expiry === true,
         changed: changedLines(draft, save.read),
         onAction: (line: RecordLine, item: RecordMenuItem) => {
           if (item === "comment") {
@@ -347,6 +348,7 @@ function ZoneBody({ id }: { id: string }) {
           onChange={setDraft}
           onRowEdit={save.rowEdit}
           onRowNotes={save.rowNotes}
+          recordExpiry={zone.data.record_expiry === true}
           ttlOf={(name, type, row, ttl) => ttlCheck(draft, absoluteName(name, apex), type, row, ttl)}
           replaces={(name, type) => replacesSet(draft, absoluteName(name, apex), type)}
         />

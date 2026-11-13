@@ -3901,9 +3901,10 @@ export type RecordLine = {
 };
 
 /**
- * The list of a change of records that holds a line, by the name of its member in the body.
+ * The list of a change of records that holds a line, by the name of its member in the body, or
+ * `file` for a line of the zone file of a merge, which `line` names.
  */
-export type RecordList = 'add' | 'remove' | 'turn_off' | 'turn_on' | 'set_ttl' | 'replace' | 'notes';
+export type RecordList = 'add' | 'remove' | 'turn_off' | 'turn_on' | 'set_ttl' | 'replace' | 'notes' | 'file';
 
 /**
  * The outcome of each line of each list, in the order sent.
@@ -3945,12 +3946,16 @@ export type RecordProblem = {
      */
     excerpt?: string | null;
     /**
-     * The index of that line in its list, in the order sent.
+     * The index of that line in its list, in the order sent. Absent for `file`.
      */
     index?: number | null;
     /**
+     * For `file`: the line of the file, from 1, where the record that caused the problem starts.
+     */
+    line?: number | null;
+    /**
      * The list of the line that caused the problem: `add`, `remove`, `turn_off`, `turn_on`,
-     * `set_ttl`, `replace` or `notes`.
+     * `set_ttl`, `replace` or `notes`, or `file` for a line of the zone file of a merge.
      */
     list?: RecordList;
     /**
@@ -3999,11 +4004,16 @@ export type RecordRefusal = {
         status: number;
     } | 'pending';
     /**
-     * The index of that line in its list, in the order sent.
+     * The index of that line in its list, in the order sent. Absent for `file`.
      */
     index?: number | null;
     /**
-     * The list of the line that caused the refusal.
+     * For `file`: the line of the file, from 1, where the record that caused the refusal starts.
+     */
+    line?: number | null;
+    /**
+     * The list of the line that caused the refusal, or `file` for a line of the zone file of a
+     * merge.
      */
     list?: RecordList;
     /**
@@ -4049,6 +4059,48 @@ export type RecordsChanged = {
     /**
      * The version of the records after the change, which the `ETag` carries. Absent only where
      * the server settled the change at a start and could not read the configuration it ran.
+     */
+    version?: string | null;
+};
+
+/**
+ * What a merge answers where it lands, or where every record of the file was in effect already:
+ * the octets that the row of its key keeps, which a repeat of the key gets again.
+ */
+export type RecordsImported = {
+    /**
+     * The records of the file that the zone did not serve, which the merge added.
+     */
+    added: number;
+    /**
+     * The command of the merge: `records:`, the hex of the key and the hex of a draw.
+     */
+    command: string;
+    /**
+     * The records of the file that the zone served already.
+     */
+    in_effect: number;
+    /**
+     * The records that the zone served in a set that `replace` names, and that the file does not
+     * hold, which the merge took away.
+     */
+    removed: number;
+    /**
+     * `applied` where the merge changed the zone, and `unchanged` where it was in effect.
+     */
+    result: ChangeResult;
+    /**
+     * The serial of the SOA of the zone after the merge.
+     */
+    serial: number;
+    /**
+     * The records of the file that the merge skips: each SOA, because the zone keeps its own,
+     * and each record turned off.
+     */
+    skipped: number;
+    /**
+     * The version of the records after the merge, which the `ETag` carries. Absent only where
+     * the server settled the merge at a start and could not read the configuration it ran.
      */
     version?: string | null;
 };
@@ -4191,7 +4243,8 @@ export type Revision = {
      */
     command: string;
     /**
-     * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme` or `witness`.
+     * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness` or
+     * `expiry`. An expiry sweep makes no revision, so no row of the history has `expiry`.
      */
     origin: RevisionOrigin;
     /**
@@ -4236,7 +4289,7 @@ export type Revision = {
 /**
  * Where a change of the configuration came from.
  */
-export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness';
+export type RevisionOrigin = 'api' | 'filesystem' | 'cluster' | 'dynamic-update' | 'acme' | 'witness' | 'expiry';
 
 /**
  * Where a change of the configuration got to.
@@ -10327,6 +10380,100 @@ export type ChangeResponses = {
 };
 
 export type ChangeResponse = ChangeResponses[keyof ChangeResponses];
+
+export type MergeData = {
+    /**
+     * The text of the zone file, up to 1 MiB, with the apex of the zone as its origin. It is read as UTF-8 text, whatever the `Content-Type` says
+     */
+    body: string;
+    headers: {
+        /**
+         * Names this merge: 1 to 255 octets of visible ASCII, sent the same way each time. A request again with it gets the first answer
+         */
+        'idempotency-key': string;
+        /**
+         * The ETag of `GET /api/zones/{id}/records`, or a list of such tags. The merge goes on only where one of them is the version of the records now
+         */
+        'if-match'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: {
+        /**
+         * Whether each set that the file names takes the records of the file, so the records that
+         * the zone serves in it and the file does not name leave it: `true` or `false`. Left out, it
+         * is `false`.
+         */
+        replace?: boolean;
+    };
+    url: '/api/zones/{id}/records/import';
+};
+
+export type MergeErrors = {
+    /**
+     * The id is not the id of a zone, the key, `If-Match` or the query does not read, or `replace` is not `true` or `false` (`bad-request`). Or the body is not UTF-8 (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: RecordProblem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * This server holds no zone with this id (`not-held`), kept under the key
+     */
+    404: RecordProblem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key
+     */
+    409: RecordProblem;
+    /**
+     * The file passes 10,000 records, the skipped ones counted (`too-many-records`), at the line of the record past it. A body past 1 MiB is refused before it is read. Or: The body passes the limit of this route, 1 MiB (`body-too-large`).
+     */
+    413: RecordProblem;
+    /**
+     * The file is no zone file that a merge takes (`invalid-import`): an `$INCLUDE` line, a line that does not read, a record with no lifetime, or no record at all. Or a rule refuses the merge, which `rule` names, with `list` `file` and the `line` of the record where one caused it: of the file alone (`aname`, `named-twice`, `two-lifetimes`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names another request (`key-reused`), with the first answer in `first`
+     */
+    422: RecordRefusal;
+    /**
+     * A quota of changes in 24 hours is full (`over-quota`). `Retry-After` says when its oldest change leaves the window. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: RecordProblem;
+    /**
+     * The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`
+     */
+    500: RecordProblem;
+    /**
+     * The merge cannot go in now, and nothing is kept, as for a change of records. The zone also came, or its apex moved, while the file was read (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: RecordProblem;
+};
+
+export type MergeError = MergeErrors[keyof MergeErrors];
+
+export type MergeResponses = {
+    /**
+     * The merge landed, or every record of the file was in effect already. The ETag is the version of the records after it
+     */
+    200: RecordsImported;
+};
+
+export type MergeResponse = MergeResponses[keyof MergeResponses];
 
 export type ThawData = {
     /**

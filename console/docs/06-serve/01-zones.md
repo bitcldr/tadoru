@@ -83,9 +83,7 @@ These functions have no route yet. Each stays out of the pages until its route l
 A new stub zone, a new zone from a zone file and the import of a zone file into a zone have their
 routes now. `02-zone-files-and-stubs.md` designs them. The replace of the records of a name and
 type has its route too, and so do the comment and the expiry time of a record.
-`05-replace-and-notes.md` designs them. The field that sets an expiry time has its route, and it
-waits for the sweep of server feature `11.01`, because the server removes no record at its time
-before then.
+`05-replace-and-notes.md` designs them, with the field that sets an expiry time.
 
 ## Design
 
