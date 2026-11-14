@@ -5,18 +5,20 @@
 // docs/07-parity/03-blocklists.md, under "What the list does". The component calls `t`, so this file
 // gives keys of common.json and no English. The server gives each time in
 // seconds since the Unix epoch.
+import type { WriteFact } from "../../components/forms/write-review.tsx"
 import type { PassAnswer, SourceReport } from "../../lib/api/blocklists.ts"
 import { hasField, hasRoute } from "../../lib/api/capabilities.ts"
 import type { Result } from "../../lib/api/client.ts"
 import type { OpenApiDocument } from "../../lib/api/openapi.ts"
 import type { Problem } from "../../lib/api/problem.ts"
-import type { BlockingSettings } from "../../lib/api/settings.ts"
+import type { Applied, BlockingSettings } from "../../lib/api/settings.ts"
 import { formatDayClock } from "../../lib/format.ts"
 import { hoursOrMinutes, SECOND_MS } from "../../lib/hours.ts"
 import type { Entry } from "../../lib/drafts/list-changes.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import { canWrite, type Role } from "../../lib/session/store.ts"
-import { isUploaded } from "./sources.ts"
+import { actionOf, actionWords, isUploaded } from "./sources.ts"
 
 type Serving = NonNullable<SourceReport["serving"]>
 type LastAttempt = NonNullable<SourceReport["last_attempt"]>
@@ -100,7 +102,7 @@ export function rowLabels(entry: Entry): Phrase[] {
 }
 
 // An item of the menu of a row, in the order of the menu.
-export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" | "remove"
+export type RowItem = "edit" | "moveUp" | "moveDown" | "download" | "uploadNew" | "remove" | "delete"
 
 // The path of the routes of the list file of a source.
 const LIST_FILE = "/api/blocking/sources/{id}/list"
@@ -116,9 +118,10 @@ const LIST_FILE = "/api/blocking/sources/{id}/list"
 // - "Download the file" reads the file of the running revision, so it needs
 //   a path in the read, and the route GET. Every role reads it, so a viewer
 //   sees a menu with this item alone (ADR-007).
-// - An uploaded list of the read takes "Upload a new version" where the
-//   document has the route PUT, and never "Remove" (ADR-069.6): a removal
-//   through the draft leaves its file in the configuration folder.
+// - An uploaded list of the read takes "Upload a new version" and "Delete"
+//   where the document has the routes PUT and DELETE, and never "Remove"
+//   (ADR-069.6): a removal through the draft leaves its file in the
+//   configuration folder.
 // The design is in docs/07-parity/03-blocklists.md, "The row of an uploaded
 // list".
 export function rowMenu(
@@ -137,7 +140,91 @@ export function rowMenu(
   if (download) items.push("download")
   if (uploaded && has("put")) items.push("uploadNew")
   if (!uploaded) items.push("remove")
+  else if (has("delete")) items.push("delete")
   return items
+}
+
+// The pending key of a delete after a read of blocking.toml. The server names
+// the command of a delete by the id alone, so a repeat of the key replays its
+// first answer (ADR-069.3). The key matters only while the read has not
+// moved, so a read whose tag is not the tag of the key drops it. A read that
+// holds no uploaded list of that id drops it too: the delete landed, or
+// another change removed the list, so the outcome is known. So a later delete
+// of a new list of the same name, also one that another session uploaded
+// before this page read again, takes a new key and the new tag, and never
+// gets the old 200. `read` is null before the first read, and a read with no
+// tag yet, while the page reads again, changes nothing.
+export function deleteKept<Pending extends { request: { id: string }; etag: string }>(
+  pending: Pending | null,
+  read: { entries: readonly Entry[]; etag: string | undefined } | null,
+): Pending | null {
+  if (pending === null || read === null) return pending
+  if (read.etag !== undefined && read.etag !== pending.etag) return null
+  const { id } = pending.request
+  return read.entries.some((entry) => entry.id === id && isUploaded(entry)) ? pending : null
+}
+
+export type DeleteReview = { line: Phrase; facts: WriteFact[]; notes: Phrase[] }
+
+// The review of "Delete" of the uploaded list `entry`: the line "Delete ours
+// and its file", the list, what it does and where its file is, then what the
+// delete stops, and the groups that name the list, because the server then
+// refuses the delete (ADR-069.2).
+export function deleteReview(entry: Entry, groups: readonly string[]): DeleteReview {
+  const id = String(entry.id ?? "")
+  const action = actionOf(entry.action)
+  const facts: WriteFact[] = [
+    { label: { key: "blocklists.review.list", values: {} }, value: id, mono: true },
+    {
+      label: { key: "blocklists.dialog.action", values: {} },
+      value: { key: `blocklists.dialog.actionOf.${action}`, values: {} },
+    },
+    { label: { key: "blocklists.review.where", values: {} }, value: String(entry.path ?? ""), mono: true },
+  ]
+  const notes: Phrase[] = [{ key: actionWords(action).askDeleteDetail, values: {} }]
+  if (groups.length > 0) {
+    notes.push({ key: "blocklists.askDeleteGroups", values: { count: groups.length, groups: groups.join(", ") } })
+  }
+  return { line: { key: "blocklists.review.deleteLine", values: { id } }, facts, notes }
+}
+
+// What the page does with the outcome of a delete of the list `id`.
+// - `deleted`: the `saved` toast, and the drawer closes. The row has gone, so
+//   the focus goes to "Add a list".
+// - `gone`: a 404, so another change deleted it. The `info` toast, the
+//   drawer closes, and the page reads both answers again.
+// - `notice`: the review stays with its line: a 409 stale-revision, whose
+//   read marks the file stale, or an unknown outcome, whose key stays.
+// - `refused`: the review stays with the words of the server, such as a 409
+//   list-shared or a 422 that names a group.
+// - `aborted`: nothing, because the page went.
+export type DeleteAnswer =
+  | { kind: "deleted"; phrase: Phrase; revision: number }
+  | { kind: "gone"; phrase: Phrase }
+  | { kind: "notice"; phrase: Phrase; readAgain: boolean }
+  | { kind: "refused"; problem: Problem }
+  | { kind: "aborted" }
+
+export function deleteAnswer(outcome: SentOutcome<Applied>, id: string): DeleteAnswer {
+  switch (outcome.kind) {
+    case "saved":
+      return {
+        kind: "deleted",
+        phrase: { key: "blocklists.deleted", values: { id } },
+        revision: outcome.answer.revision,
+      }
+    case "conflict":
+      return { kind: "notice", phrase: { key: "blocklists.deleteStale", values: {} }, readAgain: false }
+    case "unknown":
+      return { kind: "notice", phrase: { key: "blocklists.deleteUnknown", values: {} }, readAgain: true }
+    case "aborted":
+      return outcome
+    case "refused":
+    case "failed":
+      if (outcome.problem.status === 404)
+        return { kind: "gone", phrase: { key: "blocklists.deleteGone", values: { id } } }
+      return { kind: "refused", problem: outcome.problem }
+  }
 }
 
 // The toast of a failed "Download the file" of the list `id`, with the words

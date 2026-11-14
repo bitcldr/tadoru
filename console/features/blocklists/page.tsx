@@ -7,11 +7,12 @@ import { useTranslation } from "react-i18next"
 import { RefreshAll, RowActions } from "@/features/blocklists/actions"
 import { offersCatalog } from "@/features/blocklists/catalog"
 import { CatalogDrawer } from "@/features/blocklists/catalog-drawer"
-import { RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
+import { DeleteReview, RemoveQuestion, SourceMenu } from "@/features/blocklists/edit-parts"
 import { SourceDialog } from "@/features/blocklists/source-dialog"
 import { BlocklistTable } from "@/features/blocklists/table"
 import { offersUpload, writeWaits } from "@/features/blocklists/upload"
 import type { UploadLink } from "@/features/blocklists/upload-form"
+import { useDelete } from "@/features/blocklists/use-delete"
 import { useUpload } from "@/features/blocklists/use-upload"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
@@ -87,6 +88,8 @@ export function Blocklists() {
   // The form of a source, or null.
   const [dialog, setDialog] = useState<Opened | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
+  // The row whose uploaded list the review of "Delete" names, or null.
+  const [deleting, setDeleting] = useState<string | null>(null)
   // "Add a known list" is open.
   const [knownOpen, setKnownOpen] = useState(false)
   const api = useApi()
@@ -115,6 +118,13 @@ export function Blocklists() {
   // names, and the "Undo" or the menu button of the row of the question.
   const afterReview = useRef<string | null>(null)
   const asked = useRef<string | null>(null)
+  // "Add a list" takes the focus after a delete, because the row and its
+  // menu button have gone.
+  const addButton = useRef<HTMLButtonElement>(null)
+  const deleted = useRef(false)
+  // The row of the review of "Delete", whose menu button takes the focus
+  // after a close with no delete.
+  const deleteRow = useRef<string | null>(null)
 
   const writer = session !== null && canWrite(session.identity.role)
   // "Add a known list" needs a writer and a server with the route of the catalog.
@@ -134,6 +144,15 @@ export function Blocklists() {
           onReadAgain: readBoth,
         }
       : undefined
+  // The delete of an uploaded list waits for the same causes as the upload,
+  // and the page keeps its pending key (use-delete.ts).
+  const deletes = useDelete(
+    state.etag,
+    state.loaded ? { entries: draft.base.map((item) => item.entry), etag: state.etag } : null,
+  )
+  const deletingEntry = deleting === null ? null : (draft.list.find((item) => item.key === deleting)?.entry ?? null)
+  // A row that went, such as after a read, closes its review.
+  if (deleting !== null && deletingEntry === null) setDeleting(null)
   const sources = query.data ?? null
   const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
@@ -221,6 +240,14 @@ export function Blocklists() {
             moveDown: () => edit.move("source", row.key, 1),
             download: () => void download(id),
             uploadNew: () => setDialog({ key: row.key, entry: row.entry, version: true }),
+            delete: () => {
+              deleteRow.current = row.key
+              // A delete of an earlier review that ended after its drawer
+              // closed, such as after the back gesture while it sent, does
+              // not move the focus of this one.
+              deleted.current = false
+              setDeleting(row.key)
+            },
             remove: () => {
               asked.current = row.key
               setRemoving(row.key)
@@ -283,7 +310,7 @@ export function Blocklists() {
             </Button>
           ) : null}
           {writer && state.loaded ? (
-            <Button size="sm" onClick={() => setDialog({ key: "new" })}>
+            <Button ref={addButton} size="sm" onClick={() => setDialog({ key: "new" })}>
               {t("blocklists.add")}
             </Button>
           ) : null}
@@ -384,6 +411,24 @@ export function Blocklists() {
           onAdd={(entry) => edit.add("source", entry)}
         />
       ) : null}
+      <DeleteReview
+        entry={deletingEntry}
+        deletes={deletes}
+        waits={writeWaits(edit.count > 0, allRunning, edit.saving, "row", state.etag !== undefined)}
+        onReadAgain={readBoth}
+        onClose={() => setDeleting(null)}
+        onGone={() => {
+          deleted.current = true
+        }}
+        finalFocus={() => {
+          const key = deleteRow.current
+          const after = deleted.current
+          deleteRow.current = null
+          deleted.current = false
+          if (after || key === null) return addButton.current ?? true
+          return control(key, "menu") ?? addButton.current ?? true
+        }}
+      />
       <RemoveQuestion
         id={removing === null ? null : String(removingRow?.entry.id ?? "")}
         action={removing === null ? "block" : removalAction(state, removing, removingRow?.report ?? null)}

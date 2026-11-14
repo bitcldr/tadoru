@@ -2155,6 +2155,15 @@
     "download": "Download the file",
     "downloadFailed": "The file of {{id}} did not download.",
     "uploadNew": "Upload a new version",
+    "delete": "Delete",
+    "askDeleteDetail": "The server stops blocking the names of this list at once. History can roll the delete back.",
+    "askDeleteDetailAllow": "The server stops allowing the names of this list at once, so other lists can block them. History can roll the delete back.",
+    "askDeleteGroups_one": "The group {{groups}} names this list. The server refuses the delete until it stops naming it.",
+    "askDeleteGroups": "The groups {{groups}} name this list. The server refuses the delete until they stop naming it.",
+    "askDeleteButton": "Delete list and file",
+    "deleted": "{{id}} is deleted.",
+    "deleteStale": "Another change of blocking.toml came first. Delete again to delete over it.",
+    "deleteUnknown": "The server did not say whether the delete landed. Read the list again before you delete again.",
     "undo": "Undo",
     "rowActions": "Actions of {{id}}",
     "notReadYet": "Not read yet",
@@ -2177,6 +2186,7 @@
       "where": "Where",
       "fileMember": "file",
       "actionChange": "{{new}}, in place of {{old}}",
+      "deleteLine": "Delete {{id}} and its file",
       "removed": "Removed"
     },
     "upload": {

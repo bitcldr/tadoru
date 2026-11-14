@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test"
 
 import {
   acceptBlocklist,
+  deleteList,
   readBlocklists,
   readCatalog,
   readListFile,
@@ -11,8 +12,9 @@ import {
   uploadList,
 } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { uploadProblem } from "../../../features/blocklists/upload.ts"
-import { downloadProblem } from "../../../features/blocklists/view.ts"
+import { nextSend, uploadOutcome, uploadProblem } from "../../../features/blocklists/upload.ts"
+import { deleteAnswer, downloadProblem } from "../../../features/blocklists/view.ts"
+import { sendKeyed } from "../../../lib/drafts/save.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -376,4 +378,73 @@ test("a failed download gives its toast, and a 409 no-list-file reads the page a
     phrase: { key: "blocklists.downloadFailed", values: { id: "pro" } },
     readAgain: true,
   })
+})
+
+// Task 7b: the delete of an uploaded list (docs/07-parity/03-blocklists.md, "The row of an uploaded
+// list").
+const APPLIED = { revision: 14, command: "api:6c2f" }
+
+test("deleteList sends DELETE to the path with the id encoded, If-Match, the key and the forgery token", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(APPLIED))
+  const result = await deleteList("our list/2", GUARD, send)
+  assert.equal(calls[0]?.url, "/api/blocking/sources/our%20list%2F2/list")
+  assert.equal(calls[0]?.init.method, "DELETE")
+  const headers = new Headers(calls[0]?.init.headers)
+  assert.equal(headers.get("if-match"), '"rev-7"')
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(calls[0]?.init.body, undefined)
+  assert.deepEqual(result, { ok: true, data: APPLIED, etag: undefined })
+})
+
+// One delete as the page sends it: the resends of sendKeyed, the rule of a 500, then deleteAnswer.
+async function deleteWith(answer: () => Response) {
+  const stub = stubFetch(answer)
+  const outcome = uploadOutcome(
+    await sendKeyed((guard) => deleteList("ours", guard, stub.send), '"rev-7"', "key-1", { wait: async () => {} }),
+  )
+  return { answer: deleteAnswer(outcome, "ours"), calls: stub.calls }
+}
+
+test("each answer of the delete gives its place", async () => {
+  assert.equal((await deleteWith(() => json(APPLIED))).answer.kind, "deleted")
+  assert.equal((await deleteWith(() => problem(404, "/problems/not-found", "Gone"))).answer.kind, "gone")
+  assert.deepEqual((await deleteWith(() => problem(409, "/problems/stale-revision", "Moved"))).answer, {
+    kind: "notice",
+    phrase: { key: "blocklists.deleteStale", values: {} },
+    readAgain: false,
+  })
+  for (const [status, type] of [
+    [409, "/problems/list-shared"],
+    [409, "/problems/source-not-uploaded"],
+    [422, "/problems/invalid-configuration"],
+  ] as const) {
+    const { answer, calls } = await deleteWith(() => problem(status, type, "Refused", "a group names it"))
+    assert.equal(answer.kind, "refused", type)
+    assert.ok(answer.kind === "refused" && answer.problem.type === type)
+    assert.equal(calls.length, 1, type)
+  }
+})
+
+test("an unknown outcome of the delete sends the same key each time, and the resend keeps the key and the tag", async () => {
+  for (const answer of [
+    () => problem(503, "/problems/still-writing", "Still writing"),
+    () => problem(500, "/problems/internal", "Not known", "the command api:1 did not end"),
+  ]) {
+    const { answer: given, calls } = await deleteWith(answer)
+    assert.deepEqual(given, {
+      kind: "notice",
+      phrase: { key: "blocklists.deleteUnknown", values: {} },
+      readAgain: true,
+    })
+    const keys = new Set(calls.map((call) => new Headers(call.init.headers).get("idempotency-key")))
+    assert.deepEqual([...keys], ["key-1"])
+  }
+  // The pending delete covers the same id, so the next click sends its key and its first tag.
+  const pending = { key: "key-1", request: { id: "ours" }, etag: '"rev-7"' }
+  assert.deepEqual(nextSend(pending, { id: "ours" }, '"rev-8"'), pending)
+  const other = nextSend(pending, { id: "theirs" }, '"rev-8"')
+  assert.notEqual(other.key, "key-1")
+  assert.equal(other.etag, '"rev-8"')
 })

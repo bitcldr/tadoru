@@ -254,12 +254,14 @@ test("actionWords gives the words of each action", () => {
     subtree: "blocklists.dialog.subtree",
     subtreeHelp: "blocklists.dialog.help.subtree",
     askRemoveDetail: "blocklists.askRemoveDetail",
+    askDeleteDetail: "blocklists.askDeleteDetail",
   })
   assert.deepEqual(actionWords("allow"), {
     about: "blocklists.dialog.aboutAllow",
     subtree: "blocklists.dialog.subtreeAllow",
     subtreeHelp: "blocklists.dialog.help.subtreeAllow",
     askRemoveDetail: "blocklists.askRemoveDetailAllow",
+    askDeleteDetail: "blocklists.askDeleteDetailAllow",
   })
 })
 
