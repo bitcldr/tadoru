@@ -336,6 +336,19 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   }
 })
 
+// 07.01 task 11b: since server 11.07 task 5, one address can be in http_listen
+// and in acme_http_listen, and it then serves both. So the help of each list
+// quotes the label of the other, and the help of the URL path names the path of
+// the http-01 check, which the server refuses for it.
+test("the help of http_listen and acme_http_listen each quote the label of the other", () => {
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
+  assert.ok(help("http_listen").includes(label("acme_http_listen")))
+  assert.ok(help("acme_http_listen").includes(label("http_listen")))
+  assert.ok(help("acme_http_listen").includes(label("http_trust")))
+  assert.ok(help("http_path").includes("/.well-known/acme-challenge/"))
+})
+
 // 07.01 task 1: the help of each log setting holds the facts of "Words on the
 // screen" of docs/07-parity/01-new-settings.md. TADORU_LOG wins over the
 // lines of a failed answer. A machine with no time zone keeps UTC with a

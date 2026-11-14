@@ -829,7 +829,7 @@
       "http_listen": {
         "label": "Plain HTTP addresses",
         "short": "The addresses where the server answers plain HTTP from a reverse proxy, one on each line.",
-        "help": "The addresses where the server answers plain HTTP from a reverse proxy that holds the TLS session, one on each line. Without a port, the server uses port 8053. Only the proxies in Trusted proxies get an answer. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:8053@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default."
+        "help": "The addresses where the server answers plain HTTP from a reverse proxy that holds the TLS session, one on each line. Without a port, the server uses port 8053. On an address of this list alone, only the proxies in \"Trusted proxies\" get an answer. The same address and port in \"HTTP-01 addresses\", such as 192.168.1.2:80 in both lists, answers the http-01 check too, to anybody. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:8053@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default."
       },
       "http_socket": {
         "label": "HTTP on a Unix socket",
@@ -849,7 +849,7 @@
       "http_path": {
         "label": "URL path",
         "short": "The URL path of every HTTP listener, such as /dns-query.",
-        "help": "The URL path of every HTTP listener. It starts with / and holds no ?, # or space. For example, with /dns-query, a device asks https://dns.example.net/dns-query, where dns.example.net is the host name of this server, as in \"Server name\"."
+        "help": "The URL path of every HTTP listener. It starts with /, holds no ?, # or space, and is not under /.well-known/acme-challenge/, the path of the http-01 check. For example, with /dns-query, a device asks https://dns.example.net/dns-query, where dns.example.net is the host name of this server, as in \"Server name\"."
       },
       "tls_listen": {
         "label": "DNS over TLS addresses",
@@ -939,7 +939,7 @@
       "acme_http_listen": {
         "label": "HTTP-01 addresses",
         "short": "The addresses where the server answers the http-01 check on TCP, one on each line.",
-        "help": "The addresses where the server answers the http-01 check on TCP, one on each line. Without a port, the server uses port 80. Empty by default, and http-01 needs one."
+        "help": "The addresses where the server answers the http-01 check on TCP, one on each line. Without a port, the server uses port 80. No other TCP listener of this server can use the same address and port, except \"Plain HTTP addresses\". The same address and port in both lists answers the DNS queries of the proxies in \"Trusted proxies\", and the http-01 check of anybody. Empty by default, and http-01 needs one."
       },
       "acme_dns01_skip": {
         "label": "Addresses the dns-01 check skips",
