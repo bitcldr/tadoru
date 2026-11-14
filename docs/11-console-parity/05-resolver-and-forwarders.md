@@ -1441,7 +1441,7 @@ top. The estimate of each is in brackets.
       `handshake`. Find which other refusals of the client send alert 51 before the change. Test: a
       server whose certificate names the issuer of a root that did not sign it fails with
       `certificate`. [about 40]
-- [ ] 23. `resolver`: the test `a_settled_loser_sends_nothing_more` of `resolution/race.rs` holds the
+- [x] 23. `resolver`: the test `a_settled_loser_sends_nothing_more` of `resolution/race.rs` holds the
       loser by real time: servers that answer after 10 and 60 ms, and a sleep of 400 ms before it
       counts. Under load the winner can answer after the truncated loser, so the race goes on and the
       loser counts 5 queries in place of 1. It failed once in the landing of 11.03 task 12 and passed
@@ -1476,7 +1476,14 @@ Notes for Zeus:
   one, and leaves nothing of its answer in the cache.
 - **A race spends one budget**, with or without a `Spend` from its caller.
 - **A loser sends nothing after the win**, counts once, does not drain a live connection, and keeps
-  its ID until its reply or the close of the connection.
+  its ID until its reply or the close of the connection. As built in task 23: the test of the
+  settled loser holds the replies of both servers at a gate (`Scripted::gated`). The winner's opens
+  once both servers heard their query, and the loser's after the settle. So the winner answers
+  first under any load, as long as each reply comes within the timeout of the client, 1 second. The
+  test counts with no sleep: where the race was settled, the reply of the loser has left before
+  `next` is asked again, and where it was not, the race has run to its end. A settled race then
+  waits a grace of 200 ms and counts again, which can only let a defect show. Each wait ends at 10
+  seconds.
 - **The query log names the reply that went out**, even where the path is full.
 - **A route goes on past a failed pair**, to the upstreams that the pair did not ask.
 - **Samples stay fresh.** A slow upstream that never wins gets its samples from exploration, and a

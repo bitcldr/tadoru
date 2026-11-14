@@ -872,6 +872,23 @@ mod tests {
             Act::Answer([192, 0, 2, last])
         }
 
+        /// A server that does `act` to each datagram once the test opens its gate, and answers
+        /// over TCP at once.
+        async fn gated(act: Act) -> Scripted {
+            let script = move |over: Over, _: usize, _: bool| match over {
+                Over::Udp => act,
+                Over::Tcp => Act::Answer([192, 0, 2, 99]),
+            };
+            Scripted::gated(Box::new(script)).await
+        }
+
+        /// `running`, which must end within 10 s. Past that the test fails, rather than hangs.
+        async fn within<F: Future>(running: F) -> F::Output {
+            tokio::time::timeout(Duration::from_secs(10), running)
+                .await
+                .expect("the race moves within 10 s")
+        }
+
         fn resolving(client: UpstreamClient, retries: usize, backoff: u64) -> Resolution {
             Resolution::new(
                 client.with_timeout(Duration::from_millis(300)),
@@ -996,6 +1013,17 @@ mod tests {
         /// loser that is settled takes no sample and no silence, so its average stays (review
         /// A-03). Controls: with no `settle`, the truncated loser asks over TCP, the loser with
         /// FORMERR asks again without the OPT record, and the silent one is sampled at the timeout.
+        ///
+        /// The clock orders nothing (11.05 task 23). Both servers hold their replies at a gate. The
+        /// winner's opens once both servers heard their query, and the loser's only after the
+        /// settle or the choice not to settle. So the winner answers first under any load, as long
+        /// as each reply comes within the timeout of the client, 1 s. The count needs no sleep.
+        /// Where the race was settled, its reply has left before `next` is asked again, and a
+        /// member kept past the settle would take it there. Where it was not, the race has run to
+        /// its end, so every query of the loser has been heard. A settled race then waits a grace
+        /// of 200 ms and counts again. The grace cannot fail a correct run, and it lets a settle
+        /// that drains the losers in a task of their own show.
+        ///
         /// Break: keep the futures out in `settle`, and the stream, the second datagram and the
         /// sample of the silence come.
         #[tokio::test]
@@ -1007,15 +1035,24 @@ mod tests {
             ];
             for (act, unsettled) in cases {
                 for settle in [true, false] {
-                    let winner = server(answer(1), 10).await;
-                    let loser = server(act, 60).await;
+                    let winner = gated(answer(1)).await;
+                    let loser = gated(act).await;
                     let upstreams = [
                         Upstream::udp([winner.address]),
                         Upstream::udp([loser.address]),
                     ];
                     let health = sampled(&upstreams);
                     let before = health.smoothed(1);
-                    let resolution = resolving(UpstreamClient::new(), 1, 10);
+                    // A timeout far past a reply on loopback under load, which the silent loser
+                    // runs out where it is not settled.
+                    let resolution = Resolution::new(
+                        UpstreamClient::new().with_timeout(Duration::from_secs(1)),
+                        RetryPolicy {
+                            deadline: Duration::from_secs(5),
+                            max_retries: 1,
+                            backoff: Duration::from_millis(10),
+                        },
+                    );
                     let request = Request::new(question());
                     let mut path = Path::off();
                     let mut race = resolution
@@ -1029,16 +1066,33 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                    let first = race.next().await.expect("the winner answers");
+                    let heard = async {
+                        winner.until(|seen| seen.udp == 1).await;
+                        loser.until(|seen| seen.udp == 1).await;
+                        winner.open();
+                    };
+                    let (first, ()) = tokio::join!(within(race.next()), heard);
+                    let first = first.expect("the winner answers");
                     assert_eq!(answered_by(&first), 1);
                     match settle {
                         true => {
                             race.settle();
-                            assert!(race.next().await.is_none(), "{act:?}: nothing after settle");
+                            loser.open();
+                            if !matches!(act, Act::Silent) {
+                                loser.until(|seen| seen.replied == 1).await;
+                            }
+                            assert!(
+                                within(race.next()).await.is_none(),
+                                "{act:?}: nothing after settle"
+                            );
+                            assert_eq!(loser.counts(), (1, 0), "{act:?}, at the settle");
+                            tokio::time::sleep(Duration::from_millis(200)).await;
                         }
-                        false => while race.next().await.is_some() {},
+                        false => {
+                            loser.open();
+                            while within(race.next()).await.is_some() {}
+                        }
                     }
-                    tokio::time::sleep(Duration::from_millis(400)).await;
                     let expected = if settle { (1, 0) } else { unsettled };
                     assert_eq!(loser.counts(), expected, "{act:?}, settled {settle}");
                     if matches!(act, Act::Silent) {
