@@ -977,7 +977,7 @@ with no change of behavior, so the route and the offline command share it: `name
 `String` that holds the line. It holds the reason, and the line where one line is at fault. The
 command line prints it as today. `exported` takes `&Blocking` and the list, in place of the roots.
 So the route gives the entries of the running snapshot, and the command line those of the config
-root.
+root. The route builds the detail of its `422` with `Refused::said_of`.
 
 **`POST /api/blocking/import?into=allow|block|regex`**
 
@@ -1604,17 +1604,23 @@ AB-A-021).
       LD-I-002). Decide the boundaries of a path token from the original words, not from the
       words after an earlier match. Test: `/x/srv/state/srv/state/cert.pem`, with root `/srv/state`,
       stays as it is.
-- [ ] 21. `config` and `tadoru`: the import of names and the export move into `config::list_import`:
+- [x] 21. `config` and `tadoru`: the import of names and the export move into `config::list_import`:
       `names_in` with the typed `Refused`, `with_names`, `exported(&Blocking, Which)`, `parsed`,
       `normalized` and the counts. The command line prints what it prints today. Tests: every test
       of the import of names and of the export passes unchanged, and each refusal of a line keeps
-      its line in `Refused`.
+      its line in `Refused`. As built: `Refused` holds `line: Option<usize>` and `reason`, and
+      `Refused::said_of(from)` gives the message the command printed. `names_in` no longer takes
+      the name of the file, so the command line adds it. `Which` and `normalized` moved with
+      `with_names`. `Written` and `parsed` moved too, because `with_rules` in `tadoru/src/cli.rs`
+      uses them until tasks 22 to 24. `tadoru` keeps its `Which` for `clap`, and maps it to `list_import::Which`.
 - [ ] 22. `config` and `tadoru`: the read of patterns moves: `Pattern`, `rules_in` with the typed
       `Refused`, and `types_in`. Tests: every test of the import of patterns passes unchanged.
 - [ ] 23. `config` and `tadoru`: the writer of patterns moves, 1 of 2: `fields`, `Same` and the
       texts of a type and an address. Tests: as today.
 - [ ] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as
-      today, and the bound of 200 patterns at 200 and 201.
+      today, and the bound of 200 patterns at 200 and 201. `with_names` and `with_rules` then answer a
+      typed error, `TooMany { total, bound }` or `Unreadable(String)`, in place of a `String`, so
+      the route of task 26 picks its `422` by type and not by text (decision 590).
 - [ ] 25. `config`: a new fuzz target `list_import`, which changes no code that runs. It reads any
       file into each list. Its oracle: a refusal of one line names a line of the file. A refusal of
       the whole file names none. A file that the import takes, imported again into its result, adds
