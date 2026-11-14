@@ -114,8 +114,8 @@ breadcrumb and in the heading.
 - A label of "Names below" or of the breadcrumb comes from the server, in the presentation
   form of DNS. It can hold an escape such as `\032`, or a character that `toAsciiName` refuses.
   `cacheHref(name, true)` then adds `server=1` to the address. The page reads such a name with
-  `serverName(text)`: printable ASCII, no empty label, and at most 253 octets. It goes to the
-  server as it is, with no `URL` API.
+  `serverName(text)`: printable ASCII, and labels that `nameLabels` reads. It goes to the server
+  as it is, with no `URL` API.
 - The tests of `toAsciiName` cover these edges:
   - `_dns.resolver.arpa`, with its label that starts with `_`.
   - A trailing dot, which stays.
@@ -126,7 +126,27 @@ breadcrumb and in the heading.
 - The helper also refuses a name that `URL` cuts or decodes, such as one with a path, a port
   or a `%`. It refuses an empty label, a label of more than 63 octets, and a name of more than
   253 octets.
-- `crumbsOf(name)` gives the labels from the root down, each with its own name. `crumbsAbove(name)`
+- `nameLabels(text)` in `lib/dns-name.ts` gives the labels of a name in the presentation form of
+  RFC 1035 section 5.1. A dot that no backslash escapes ends a label. One trailing dot ends the
+  name. Each label keeps the text as it came, escapes included. So the labels joined with dots
+  are the name again. A backslash escapes the character after it:
+  - `\.` is a dot inside a label, and `\\` is a backslash.
+  - `\DDD` with three digits is the byte DDD, such as `\032` for a space.
+  - Any other character after a backslash is that character, so `\q` is the letter `q`.
+- `nameLabels` counts the octets of the wire form, where each escape is one byte. So a name of
+  escapes is longer in characters than in octets. It refuses:
+  - Text with no label, and an empty label where the text is not the root.
+  - A backslash with nothing after it.
+  - A byte escape that is not three digits, or that is over 255.
+  - A label of more than 63 octets, and a name of more than 255 octets.
+- `serverName` counts the length of a name with `nameLabels` alone, in the octets of the wire
+  form, as the server does (decision 555). A name with no escape still passes at 253 characters
+  without the trailing dot, and fails at 254. The wire form adds the length octet of the first
+  label and the octet of the root to the text. A name with escapes passes up to its 255 octets, however many characters
+  its text has. Before, the page also counted 253 characters of text, and so refused a long name
+  of escapes that the server can write.
+- `crumbsOf(name)` reads the name with `nameLabels` and gives its labels from the root down, each
+  with its own name. A crumb shows the text of its label, escapes included. `crumbsAbove(name)`
   leaves out the last, the name itself, for the links of the breadcrumb. The breadcrumb shows the
   root as "All names", in the sans face, not as a dot.
 - At the root, the heading is "All names", with one short line that says what the root is. The
@@ -405,6 +425,13 @@ in the form of the language, such as "4,120".
       the name (decision 505). The maintainer chose these on 2026-11-11.
 - [x] Open the tip of the word DNSSEC on a tap, a click or a key alone, and no longer on a
       resting pointer, as for every popup of help (the maintainer, decision 536).
+- [x] Read a name by its labels, with the escapes of the text form, in place of a split on every
+      dot. The server writes a dot inside a label as `\.` and a backslash as `\\`, so a name such
+      as `a\.b.com.` breaks today: the breadcrumb shows `com`, `b` and `a\`, and each of those
+      links opens a name that the cache does not hold. The same split makes `serverName` refuse a
+      name whose label is an escaped dot, which the server can write. The page reads the labels as
+      the server does, and the tests cover a dot, a backslash and a byte escape such as `\032` in
+      a label, in the breadcrumb and in the name field. The maintainer reported it on 2026-11-13.
 
 ## Testing
 
