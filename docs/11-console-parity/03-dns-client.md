@@ -772,6 +772,36 @@ Octets that do not read answer `malformed`. A panic of the conversion is `Conver
 which task 16 answers with `503 dns-client-unavailable` (Zeus decision 558). No route serves the
 answer yet, so `manual/api.md` gains its schemas with the route of task 16.
 
+**As built in task 13a.** `api::dns_client::DnsClientQuery` is the body. `check` gives a
+`DnsClientRequest` of the types of `core`, or the first `QueryRefusal`. The order of the checks is
+`transport`, `server`, `name`, `type`, `class`, the rule of the question, `dnssec`, `payload_size`
+and `timeout_ms`. Each refusal is a `422` with the type `unusable-query` and the field in
+`setting`. Its `detail` starts with the field. A server that reads alone but disagrees with
+`transport` names `transport`. `server` and `name` are read as optional, so their absence names its
+field too, and the schema marks the two required. The route reads the body with
+`DnsClientQuery::read`. An unknown field and a value of the wrong JSON type stay
+`422 unreadable-body` with no `setting`, as on every body of the API. But their words name the field
+alone, never a value or a key of the body, because the words of serde quote the value that they
+refuse (review CC-002). The type reads as the blocking search reads it. The class
+is `IN` or `CH` in any case. The OPT record of the request is `RequestEdns`, so DO cannot be asked
+without it.
+
+The text of `server` can hold a user and a password, or a token in the path of a DoH URL. So no
+refusal and no `Debug` shows it as the caller wrote it (reviews CC-P-001 and CC-P-002):
+
+- A refusal that follows the entry starts with the scheme and the host that
+  `config::url::shown_entry` keeps, where the scheme is `tls`, `https` or `quic`. It drops the
+  userinfo before it cuts off the list of addresses, so a `(` in a password shows nothing of it
+  (review CC-A-001). `config` shows an entry of `forwarders` the same way.
+- Any other text shows "the server" in its place. `user:password@host` has no scheme, and a prefix
+  such as `secret123://` is no scheme that the client takes (review CC-001).
+- In `core`, `ClientTargetError::PlainNotATarget` withholds its text. `AddressWithNoList` writes its
+  example from the scheme, the address and the port alone, with `/dns-query` for the path.
+- `UrlPath` withholds its path in `Debug`, so a target or an entry of `forwarders` shows none there.
+- No refusal of `transport`, `name`, `type` or `class` repeats the text either, and the `Debug` of
+  the body shows no text of it. The `Debug` of `DnsClientRequest` shows no name of the question and
+  no host name of the target (ADR-338 point 5, review CC-A-004).
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1305,6 +1335,12 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - 60 quick queries taken and the 61st refused with its wait, and the window at a minute
         boundary
       - two callers at once, from two listeners: one runs
+      - [x] 13a. `core` and `api`: the checks of the request (`DnsClientQuery::check`), each refusal
+            a `422 unusable-query` that names its field in `setting`. No refusal and no `Debug`
+            shows the text of `server`: `ClientTargetError` withholds the text that it refused,
+            and `UrlPath` its path in `Debug` (reviews CC-P-001 and CC-P-002, Zeus decision 578)
+      - [ ] 13b. `api`: `DnsClientControl`, with its permit, its window, the ask and the decision of
+            the task, which sets the deadline as it accepts (review CC-P-003, Zeus decision 578)
 - [ ] 14. `tadoru`: the task of the binary that answers the channel. It spawns a task for each
       query. That task runs the rule on the addresses of the request, against the listeners that the
       binary holds bound. It answers `Refused`, or it accepts and charges the window. Then it calls

@@ -235,11 +235,11 @@ fn an_https_target_needs_its_path() {
 fn a_name_whose_last_label_is_digits_is_refused() {
     assert_eq!(
         refused("resolver.123", None),
-        ClientTargetError::PlainNotATarget("resolver.123".to_owned())
+        ClientTargetError::PlainNotATarget("resolver.123".into())
     );
     assert_eq!(
         refused("resolver.123:53", Some(Transport::Tcp)),
-        ClientTargetError::PlainNotATarget("resolver.123:53".to_owned())
+        ClientTargetError::PlainNotATarget("resolver.123:53".into())
     );
     assert_eq!(
         refused("tls://resolver.123", None),
@@ -309,29 +309,31 @@ fn every_other_refusal_names_its_rule() {
         (
             "tls://192.0.2.1",
             ClientTargetError::AddressWithNoList {
-                text: "tls://192.0.2.1".to_owned(),
+                scheme: "tls",
                 address: ip("192.0.2.1"),
+                port: None,
             },
         ),
         (
             "tls://[2001:db8::1]:853",
             ClientTargetError::AddressWithNoList {
-                text: "tls://[2001:db8::1]:853".to_owned(),
+                scheme: "tls",
                 address: ip("2001:db8::1"),
+                port: Some(853),
             },
         ),
         (
             "[dns.google]:53",
-            ClientTargetError::PlainNotATarget("[dns.google]:53".to_owned()),
+            ClientTargetError::PlainNotATarget("[dns.google]:53".into()),
         ),
         (
             "[192.0.2.1]:53",
-            ClientTargetError::PlainNotATarget("[192.0.2.1]:53".to_owned()),
+            ClientTargetError::PlainNotATarget("[192.0.2.1]:53".into()),
         ),
-        ("", ClientTargetError::PlainNotATarget(String::new())),
+        ("", ClientTargetError::PlainNotATarget("".into())),
         (
             "dns google",
-            ClientTargetError::PlainNotATarget("dns google".to_owned()),
+            ClientTargetError::PlainNotATarget("dns google".into()),
         ),
         ("tls://", ClientTargetError::Entry(ForwarderError::NoName)),
         (
@@ -384,36 +386,37 @@ fn each_refusal_of_a_target_says_where_its_message_goes() {
         (
             refused("tls://192.0.2.1", None),
             "names the address 192.0.2.1 where the name goes, and no addresses. Write the \
-             address in parentheses after it too, as in tls://192.0.2.1 (192.0.2.1)",
+             address in parentheses after the entry too, as in tls://192.0.2.1 (192.0.2.1)",
             true,
         ),
         (
             refused("https://[2001:db8::1]/q", None),
             "names the address 2001:db8::1 where the name goes, and no addresses. Write the \
-             address in parentheses after it too, as in https://[2001:db8::1]/q (2001:db8::1)",
+             address in parentheses after the entry too, as in \
+             https://[2001:db8::1]/dns-query (2001:db8::1)",
             true,
         ),
         (
             refused("quic://192.0.2.1:8853 ", None),
             "names the address 192.0.2.1 where the name goes, and no addresses. Write the \
-             address in parentheses after it too, as in quic://192.0.2.1:8853 (192.0.2.1)",
+             address in parentheses after the entry too, as in quic://192.0.2.1:8853 (192.0.2.1)",
             true,
         ),
         (
             refused("a_b", None),
-            "\"a_b\" is neither an address nor a host name. A host name holds letters, digits \
-             and hyphens, and its last label is not digits alone. Write an IP address or a host \
-             name, with a port after it or left out, or an entry that starts with tls://, \
-             https:// or quic://",
-            false,
+            "is neither an address nor a host name. A host name holds letters, digits and \
+             hyphens, and its last label is not digits alone. Write an IP address or a host name, \
+             with a port after it or left out, or an entry that starts with tls://, https:// or \
+             quic://",
+            true,
         ),
         (
-            refused("resolver.123", None),
-            "\"resolver.123\" is neither an address nor a host name. A host name holds letters, \
-             digits and hyphens, and its last label is not digits alone. Write an IP address or a \
-             host name, with a port after it or left out, or an entry that starts with tls://, \
-             https:// or quic://",
-            false,
+            refused("user@resolver.123", None),
+            "is neither an address nor a host name. A host name holds letters, digits and \
+             hyphens, and its last label is not digits alone. Write an IP address or a host name, \
+             with a port after it or left out, or an entry that starts with tls://, https:// or \
+             quic://",
+            true,
         ),
         (
             refused("Resolver.ONION.", Some(Transport::Tcp)),
@@ -876,4 +879,44 @@ fn a_path_with_parentheses_is_a_path_and_a_list_written_wrong_is_refused() {
             transport: Transport::Tls,
         }
     );
+}
+
+/// No refusal shows the text it refused, in its message or in its `Debug`, and no target shows its
+/// path in its `Debug`: the text can hold a user and a password, or a token in a path (reviews
+/// CC-P-001 and CC-P-002). The control: the path still reads through `path`.
+#[test]
+fn no_refusal_and_no_debug_shows_a_secret_of_the_text() {
+    let texts = [
+        "https://192.0.2.1/SECRET",
+        "https://[2001:db8::1]:8443/SECRET",
+        "tls://192.0.2.1/SECRET",
+        "https://user:SECRET@192.0.2.1/dns-query",
+        "SECRET@dns.example",
+        "dns.example:SECRET",
+        "user:SECRET@dns.example",
+        "SECRET bad",
+        "https://dns.example:99999/SECRET",
+        "https://dns.example/SECRET?x (192.0.2.1)",
+        "https://dns.example/SECRET (SECRET)",
+        "udp://SECRET@dns.example",
+    ];
+    for text in texts {
+        let error = refused(text, None);
+        assert!(!error.to_string().contains("SECRET"), "{text}: {error}");
+        assert!(
+            !format!("{error:?}").contains("SECRET"),
+            "{text}: {error:?}"
+        );
+    }
+    for text in [
+        "https://dns.example/SECRET",
+        "https://dns.example/SECRET (192.0.2.1)",
+    ] {
+        let target = read(text, None);
+        assert!(
+            !format!("{target:?}").contains("SECRET"),
+            "{text}: {target:?}"
+        );
+        assert_eq!(target.path().map(UrlPath::as_str), Some("/SECRET"));
+    }
 }

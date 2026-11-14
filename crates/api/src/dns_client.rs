@@ -1,5 +1,5 @@
-//! The answer of the DNS client, `POST /api/dns-client` (`11-console-parity/03-dns-client.md`,
-//! "The answer", ADR-338).
+//! The DNS client, `POST /api/dns-client` (`11-console-parity/03-dns-client.md`, ADR-338): the
+//! checks of its request ([`DnsClientQuery::check`]) and the answer.
 //!
 //! `api` does not depend on `resolver`, so the task of the binary that asks the server hands back
 //! the octets of the reply, and the handler converts them here, on a blocking thread. The
@@ -9,6 +9,7 @@
 mod convert;
 mod message;
 mod reply;
+mod request;
 
 pub use convert::{
     Bound, Converted, MOST_ENTRIES, MOST_OPTIONS, MOST_TEXT, Unread, convert, convert_within,
@@ -21,3 +22,4 @@ pub use reply::{
     ConversionPanicked, DnsClientAttempt, DnsClientAttemptOutcome, DnsClientOutcome,
     DnsClientReply, DnsClientServer, DnsClientTransport, Unanswered, Unconverted,
 };
+pub use request::{DnsClientQuery, DnsClientRequest, QueryRefusal, RequestEdns};

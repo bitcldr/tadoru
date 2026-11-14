@@ -481,7 +481,7 @@ fn address_of(text: &str) -> Option<IpAddr> {
 }
 
 /// A type by its name, as `TYPE` and its number, or by its number alone.
-fn qtype_of(text: &str) -> Option<RecordType> {
+pub(crate) fn qtype_of(text: &str) -> Option<RecordType> {
     RecordType::parse(text).or_else(|| {
         // `u16::from_str` takes a leading `+`, and `+1` is not a type.
         let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());

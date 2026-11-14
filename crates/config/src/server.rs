@@ -2359,8 +2359,7 @@ fn forwarder(
 ) -> Result<tadoru_core::Forwarder, ConfigError> {
     tadoru_core::Forwarder::parse(text).map_err(|error| {
         let problem = if error.follows_entry() {
-            let entry = text.rsplit_once('(').map_or(text, |(entry, _)| entry);
-            format!("{} {error}", crate::url::shown(entry))
+            format!("{} {error}", crate::url::shown_entry(text))
         } else {
             error.to_string()
         };
@@ -4029,6 +4028,20 @@ mod tests {
             (
                 "https://dns.example/a b%68unter2-i (192.0.2.1)",
                 "https://dns.example",
+            ),
+            // A `(` in the userinfo, which does not start the list (review CC-A-001). With no list,
+            // a cut at the last `(` shows `https://admin:1234`.
+            (
+                "https://admin:1234(@dns.example/dns-query",
+                "https://dns.example",
+            ),
+            (
+                "https://admin:hunter2-m(@dns.example/dns-query (192.0.2.1)",
+                "https://dns.example",
+            ),
+            (
+                "tls://user(hunter2-n:x@dns.example:0 (192.0.2.1)",
+                "tls://dns.example:0",
             ),
             // A scheme that holds a credential or a control character (review LS1F-002).
             (
