@@ -7,7 +7,9 @@
 //!
 //! See `docs/08-encrypted-transports/02-doh.md`.
 
+pub mod challenge;
 pub mod help;
+pub mod plain;
 pub mod request;
 
 use std::io;
@@ -82,6 +84,11 @@ pub struct Http {
     http3: Vec<SocketAddr>,
     /// The help pages of the revision, or `None` where `http_help_page` is off.
     pub(crate) help: Option<help::Pages>,
+    /// What each plain HTTP address serves, or `None` where no revision published a table
+    /// ([`Http::with_modes`]).
+    modes: Option<Arc<std::collections::BTreeMap<SocketAddr, plain::Mode>>>,
+    /// The lookup of the pending tokens of ACME, for the addresses that answer the challenge.
+    tokens: Option<challenge::Tokens>,
 }
 
 impl Http {
@@ -100,7 +107,37 @@ impl Http {
             trust,
             http3: Vec::new(),
             help: None,
+            modes: None,
+            tokens: None,
         })
+    }
+
+    /// The same settings, with what each plain HTTP address serves and the lookup of the tokens
+    /// of ACME (`11-console-parity/07-web-service.md`, "One port for plain DoH and HTTP-01").
+    #[must_use]
+    pub fn with_modes(
+        mut self,
+        modes: std::collections::BTreeMap<SocketAddr, plain::Mode>,
+        tokens: challenge::Tokens,
+    ) -> Self {
+        self.modes = Some(Arc::new(modes));
+        self.tokens = Some(tokens);
+        self
+    }
+
+    /// What the plain HTTP address `address` serves: its mode in the table of the revision, and
+    /// `None` for an address that the table does not hold, which serves nothing. With no table,
+    /// every address serves DoH alone, the mode of `http_listen` before the table existed.
+    pub(crate) fn mode(&self, address: SocketAddr) -> Option<plain::Mode> {
+        match &self.modes {
+            None => Some(plain::Mode::Doh),
+            Some(modes) => modes.get(&address).copied(),
+        }
+    }
+
+    /// The lookup of the tokens of ACME, where a revision gave one.
+    pub(crate) fn tokens(&self) -> Option<&challenge::Tokens> {
+        self.tokens.as_ref()
     }
 
     /// The same settings, with the help pages of the revision
@@ -240,6 +277,7 @@ pub async fn serve_bound(
                     on_socket: false,
                     relay,
                     exempt: false,
+                    plain: None,
                 };
                 serve_http(stream, admission, peer, http, service, max_udp_payload).await;
             }
@@ -248,75 +286,7 @@ pub async fn serve_bound(
     .await
 }
 
-/// Accept plain HTTP from a reverse proxy, on `http_listen`, until the task is cancelled.
-///
-/// No TLS: the proxy holds the TLS session with the client, and names the client in a header.
-/// The listener answers a peer in `http_trust` alone. A plain listener open to anybody is plain DNS
-/// with more steps. HTTP/1.1 and HTTP/2 with prior knowledge are both served.
-///
-/// A peer that is not trusted gets [`FORBIDDEN`] the moment it connects, and the connection
-/// closes. Nothing it sends is parsed, so a stranger costs no request parse and cannot hold the
-/// slot with a slow header. It is still an HTTP answer, so a proxy set up wrong sees the reason in
-/// its log. Review found the first version letting hyper read the request before the check.
-pub async fn serve_plain_bound(
-    bound: Bound,
-    http: LiveHttp,
-    service: DnsService,
-    max_udp_payload: u16,
-) -> io::Result<()> {
-    let admitting = service.clone();
-    let exempt = trusted_sender(&http);
-    crate::tcp::accept_loop(
-        bound,
-        "https",
-        admitting,
-        exempt,
-        true,
-        move |mut stream, mut admission, client, arrived_on, listed| {
-            let service = service.clone();
-            let http = Arc::clone(&http);
-            async move {
-                let relay = match listed {
-                    false => None,
-                    true => {
-                        let deadline =
-                            tokio::time::Instant::now() + crate::tcp::PROXY_HEADER_TIMEOUT;
-                        let Some(relay) = relay(
-                            &mut stream,
-                            &mut admission,
-                            &service,
-                            &http,
-                            client,
-                            deadline,
-                        )
-                        .await
-                        else {
-                            return;
-                        };
-                        Some(relay)
-                    }
-                };
-                let peer = Peer {
-                    client,
-                    arrived_on,
-                    proxy_only: true,
-                    on_socket: false,
-                    relay,
-                    exempt: false,
-                };
-                // The listener answers the HTTP sender in `http_trust` alone: the peer, or the
-                // source a PROXY header named.
-                if !http.load().trusts(peer.sender()) {
-                    debug!(%client, "refused a peer on a proxy listener: http_trust does not allow it, by no entry or by a deny entry");
-                    forbid(stream).await;
-                    return;
-                }
-                serve_http(stream, admission, peer, http, service, max_udp_payload).await;
-            }
-        },
-    )
-    .await
-}
+pub use plain::serve_plain_bound;
 
 /// The name of the socket of the plain mode, in the runtime root, beside the `api.sock` of the
 /// management API. A different file, so a proxy that reaches DNS does not reach the API.
@@ -488,6 +458,7 @@ pub async fn serve_socket_bound(
             on_socket: true,
             relay: None,
             exempt: false,
+            plain: None,
         };
         while serving.try_join_next().is_some() {}
         serving.spawn(serve_http(
@@ -548,6 +519,9 @@ struct Peer {
     /// The connection was admitted for a trusted reverse proxy, so no client cap counts it, and it
     /// serves that proxy alone. Set from the admission when the connection starts.
     exempt: bool,
+    /// The key of the plain HTTP address that the connection reached, whose mode each request
+    /// reads ([`plain::asked`]). `None` on `https_listen` and `doh.sock`.
+    plain: Option<SocketAddr>,
 }
 
 impl Peer {
@@ -584,13 +558,34 @@ async fn relay<S: AsyncRead + Unpin>(
     peer: pipeline::PeerAddress,
     deadline: tokio::time::Instant,
 ) -> Option<Relay> {
+    relay_judged(
+        stream,
+        admission,
+        service,
+        |sender| http.load().trusts(sender),
+        peer,
+        deadline,
+    )
+    .await
+}
+
+/// [`relay`], with `trusts` saying whether a sender is in `http_trust`. The plain listener judges
+/// by the table that its accept read (`11-console-parity/07-web-service.md`).
+async fn relay_judged<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    admission: &mut Admission,
+    service: &DnsService,
+    trusts: impl Fn(std::net::IpAddr) -> bool,
+    peer: pipeline::PeerAddress,
+    deadline: tokio::time::Instant,
+) -> Option<Relay> {
     let header = crate::tcp::read_proxy_header(stream, deadline, peer).await?;
     let named = match header {
         crate::proxy::Header::Proxied { source, .. } => Some(source.ip()),
         crate::proxy::Header::Local => None,
     };
     let sender = named.unwrap_or(peer.ip());
-    if http.load().trusts(sender) {
+    if trusts(sender) {
         if !service.expects_proxy_header(peer.ip()) {
             return None;
         }
@@ -825,6 +820,26 @@ async fn answer(
         activity.closing.notify_one();
         return Err(Closed::new());
     }
+    // On a plain HTTP address, the mode of the revision that answers: the challenge where the
+    // address answers it, and no answer where the address no longer answers DoH, as when a
+    // revision stopped its listener. Before any body is read.
+    if let Some(address) = peer.plain {
+        match plain::asked(http.mode(address), request.uri().path()) {
+            plain::Asked::Challenge => {
+                return Ok(challenge::answer(
+                    request.method(),
+                    request.uri().path(),
+                    http.tokens(),
+                ));
+            }
+            plain::Asked::Doh => {}
+            plain::Asked::Close => {
+                activity.gate.close();
+                activity.closing.notify_one();
+                return Err(Closed::new());
+            }
+        }
+    }
     let (parts, body) = request.into_parts();
     // The body of a POST to the path, from a peer the listener serves, and nothing else. A
     // request the first rows refuse costs no read.
@@ -1017,7 +1032,13 @@ fn advertised(
 
 /// The same response, counted, for a request of `version`.
 fn counted(response: Response<Full<Bytes>>, version: Version) -> Response<Full<Bytes>> {
-    count(response.status(), version);
+    if response
+        .extensions()
+        .get::<challenge::Uncounted>()
+        .is_none()
+    {
+        count(response.status(), version);
+    }
     response
 }
 
@@ -1407,6 +1428,7 @@ mod tests {
             on_socket: false,
             relay: None,
             exempt: false,
+            plain: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -1791,6 +1813,7 @@ mod tests {
             on_socket: false,
             relay: None,
             exempt: false,
+            plain: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -1871,6 +1894,7 @@ mod tests {
             on_socket,
             relay,
             exempt: false,
+            plain: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let mut admission = Admission::new(
@@ -2359,7 +2383,7 @@ mod tests {
         let http = Arc::new(ArcSwap::from_pointee(
             Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
         ));
-        tokio::spawn(serve_plain_bound(bound, http, service, 1232));
+        tokio::spawn(serve_plain_bound(bound, address, http, service, 1232));
         address
     }
 
@@ -2840,6 +2864,7 @@ mod tests {
             on_socket: false,
             relay: None,
             exempt: false,
+            plain: None,
         };
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let admission = Admission::new(
@@ -3343,6 +3368,7 @@ mod tests {
             }
             tokio::spawn(serve_plain_bound(
                 plain_bound,
+                plain_address,
                 Arc::clone(&http),
                 service.clone(),
                 1232,

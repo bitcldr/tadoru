@@ -871,6 +871,17 @@ brackets.
       - a revision between each two of the three modes, on a served address, with no new bind
       - a revision that removes a proxy: its next request gets 403
       - an `http_path` under the challenge path: refused [about 400]
+
+      It lands in two parts (decision 592):
+- [x] 5a. `server`: the modes, the lookup of tokens and the responder on the plain listener, with
+      the intake read in the accept loop, dormant until 5b. The fuzz target `plain_route`. Tests:
+      the tests of task 5 on the listener, a revision between an accept and its task, stalled
+      PROXY headers past 64, HTTP/1.0, a long head, a second request, a PROXY header on the
+      responder alone, and the responder alone that counts no client.
+- [ ] 5b. `config`, `acme` and `tadoru`: the shared address, the reserved path, one listener kind
+      for both lists, the table of each revision, and the removal of the socket responder of
+      `acme`. The manual. Tests: the config, six moves between the modes, a removed proxy, and a
+      start in the shared mode.
 - [ ] 6. `state` and `tadoru`: tests and docs for the backup of `secrets/node/` and
       `pki/self-signed/`, before either exists in use. `manual/backup.md`. Tests: an archive carries
       both, encrypted. A backup with no passphrase is refused once either exists. A restore puts

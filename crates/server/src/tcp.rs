@@ -467,6 +467,26 @@ impl Bound {
     pub fn handle(&self) -> &crate::handle::Tcp {
         &self.handle
     }
+
+    /// A listener of a test socket of both families, which the server never binds, so that a
+    /// test meets a peer in the IPv4-mapped form.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    pub(crate) fn dual_stack() -> Self {
+        let listener =
+            std::net::TcpListener::from(crate::testing::dual_stack(socket2::Type::STREAM));
+        listener.set_nonblocking(true).expect("a test socket");
+        socket2::SockRef::from(&listener)
+            .listen(8)
+            .expect("a test socket");
+        let handle =
+            crate::handle::Tcp::of(&socket2::SockRef::from(&listener), 8).expect("a test socket");
+        Self {
+            address: listener.local_addr().expect("a test socket"),
+            listener,
+            handle,
+        }
+    }
 }
 
 /// Bind the listener, and accept nothing yet.
@@ -584,11 +604,75 @@ pub(crate) async fn accept_loop<F, Fut, E>(
     service: DnsService,
     exempt: E,
     headers: bool,
-    mut serve: F,
+    serve: F,
 ) -> io::Result<()>
 where
     F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, bool) -> Fut,
     E: Fn(std::net::IpAddr) -> bool,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    accept_with(
+        bound,
+        transport,
+        move |client| {
+            // The client's own cap, before the listener's: a client over its connection limit is
+            // closed before anything is read. Before, so an accept the full listener refuses still
+            // counts against the client's minute. Found by review. The permit is held for the
+            // life of the connection (`05-recursive-resolver/07-rate-limiting.md`).
+            // A sender `exempt` names, a trusted reverse proxy, carries the connections of many
+            // clients, so it is held to the listener's cap alone (`08-encrypted-transports/02-doh.md`).
+            //
+            // A source in `proxy_protocol_from` is a load balancer, on a listener that reads the
+            // PROXY header. Its own address is never charged, because it carries the connections
+            // of many clients: the listener's cap comes first, and the connection task charges the
+            // client the header names (`08-encrypted-transports/07-proxy-protocol.md`).
+            let listed = headers && service.expects_proxy_header(client.ip());
+            let exempted = !listed && exempt(client.ip());
+            let permit = match listed || exempted {
+                true => Some(pipeline::rate::Permit::uncounted_connection()),
+                false => service.admit_connection(client.ip()),
+            };
+            let Some(permit) = permit else {
+                debug!(%client, transport, "refused a connection: the client is at its limit");
+                return None;
+            };
+            Some(Admitted {
+                permit,
+                exempt: exempted,
+                with: listed,
+            })
+        },
+        serve,
+    )
+    .await
+}
+
+/// What [`accept_with`] takes for one connection before the listener's cap: the client's place,
+/// whether no client cap counts it, and what the listener decided about it at the accept.
+pub(crate) struct Admitted<T> {
+    /// The client's place, or an uncounted one.
+    pub(crate) permit: pipeline::rate::Permit,
+    /// The connection was admitted for a trusted reverse proxy ([`Admission::exempt`]).
+    pub(crate) exempt: bool,
+    /// What the listener decided at the accept, which `serve` receives with the stream.
+    pub(crate) with: T,
+}
+
+/// Accept connections until the task is cancelled, and serve each one, with `admit` deciding at
+/// each accept, before the listener's cap.
+///
+/// `admit` runs in the accept loop itself, once for each connection, before its task starts, so
+/// what it reads is what the connection keeps (`11-console-parity/07-web-service.md`). `None`
+/// closes the connection with nothing read. [`accept_loop`] is the `admit` of the DNS listeners.
+pub(crate) async fn accept_with<A, T, F, Fut>(
+    bound: Bound,
+    transport: &'static str,
+    mut admit: A,
+    mut serve: F,
+) -> io::Result<()>
+where
+    A: FnMut(PeerAddress) -> Option<Admitted<T>>,
+    F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, T) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
     // The handle lives as long as the loop, so the socket closes when the loop ends, and the weak
@@ -642,25 +726,12 @@ where
         // because a socket this server is already reading from has one.
         let arrived_on = stream.local_addr().unwrap_or(address);
 
-        // The client's own cap, before the listener's: a client over its connection limit is
-        // closed before anything is read. Before, so an accept the full listener refuses still
-        // counts against the client's minute. Found by review. The permit is held for the life
-        // of the connection (`05-recursive-resolver/07-rate-limiting.md`).
-        // A sender `exempt` names, a trusted reverse proxy, carries the connections of many
-        // clients, so it is held to the listener's cap alone (`08-encrypted-transports/02-doh.md`).
-        //
-        // A source in `proxy_protocol_from` is a load balancer, on a listener that reads the PROXY
-        // header. Its own address is never charged, because it carries the connections of many
-        // clients: the listener's cap comes first, and the connection task charges the client
-        // the header names (`08-encrypted-transports/07-proxy-protocol.md`).
-        let listed = headers && service.expects_proxy_header(client.ip());
-        let exempted = !listed && exempt(client.ip());
-        let admitted = match listed || exempted {
-            true => Some(pipeline::rate::Permit::uncounted_connection()),
-            false => service.admit_connection(client.ip()),
-        };
-        let Some(admitted) = admitted else {
-            debug!(%client, transport, "refused a connection: the client is at its limit");
+        let Some(Admitted {
+            permit: admitted,
+            exempt: exempted,
+            with,
+        }) = admit(client)
+        else {
             continue;
         };
 
@@ -684,7 +755,7 @@ where
         // the set grows for the life of the listener, which is the leak a
         // `JoinSet` introduces if nothing ever takes from it.
         while serving.try_join_next().is_some() {}
-        serving.spawn(serve(stream, admission, client, arrived_on, listed));
+        serving.spawn(serve(stream, admission, client, arrived_on, with));
     }
 }
 
