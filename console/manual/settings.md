@@ -213,7 +213,8 @@ No answer of the check stops "Save changes". If you save a refused change, the s
 save, and the form shows its words as for any refused save.
 
 Some changes apply only after a restart of the server: a new count of UDP workers, a new address
-of the metrics, the stop of the metrics, and a longer clock wait after a start. The row of such a setting says "Applies after a
+of the metrics, the stop of the metrics, a longer clock wait after a start, and a new device,
+another device or no device for an address that serves DNS. The row of such a setting says "Applies after a
 restart". A line above the list gives the count of these settings, such as "1 setting applies only
 after a restart of the server". On the This node page, the check then gives the list of the server:
 "After this save, 1 setting of This node waits for a restart of the server." The rows follow that
@@ -640,7 +641,36 @@ The sections hold these settings:
 or a range, such as 8000-8100.
 
 You can only read "Console address" and "API address" here, because a wrong address can cut the
-console off. The server refuses every address in "Console address" until it serves the console.
+console off. A build of the server without the console refuses an address in "Console address".
+
+### A listener on a device
+
+On Linux 5.7 or later, an entry of a DNS address list can end with `@` and the name of a network
+device, such as `192.168.1.2:53@eth0`. The six lists are "DNS addresses", "DNS over TLS
+addresses", "DNS over HTTPS addresses", "Plain HTTP addresses", "DNS over QUIC addresses" and "DNS
+over HTTP/3 addresses". The listener then answers only the queries that arrive on that device. The
+device can also be a VRF, a separate routing table of the machine.
+
+- Write the name of the device as `ip link` shows it. An alias such as `eth0:1` is a label of an
+  address, not a device, so write `eth0`.
+- The address must still be an address of this machine. A wildcard address stays refused.
+- One address and port can be in a list once, whatever the devices. So `192.168.1.2:53@eth0` and
+  `192.168.1.2:53@eth1` in one list are refused.
+- An IPv6 address with a scope, such as `[fe80::1%2]:53`, takes no device, because the scope names
+  a device too. Write `[fe80::1]:53@eth0` in its place.
+- "HTTP-01 addresses", "Console address", "API address" and "Metrics address" take no device.
+
+The server checks each entry when you save, and when the check runs before the save. A name that
+cannot be a device, such as `eth0:1`, gets the words of the server in the row of its list. On a
+system that is not Linux, every entry with a device gets them too. The server also tries each new
+device for a moment. A device that does not exist, or an address outside the routing table of the
+device, refuses the change. So does a served link-local IPv6 address, such as `[fe80::2]:53@eth0`,
+that loses its device, because such an address binds only with a device or a scope. Those words
+name the entry and show above the list of the review.
+
+A new device for an address that the server already serves applies only after a restart. So does
+another device, or an entry that loses its device. The server keeps the listener as it was until
+then. A new address with a device, and the removal of a whole entry, apply at once.
 
 ### The waits of a TCP connection
 
@@ -823,14 +853,17 @@ names a client in a header." or "The console and the API trust no proxy.".
 
 ### The settings that apply after a restart
 
-Three settings on this page can apply only after a restart of the server:
+Nine settings on this page can apply only after a restart of the server:
 
 - "UDP workers": a new count of workers.
 - "Metrics address": a new address, or an empty address that turns the metrics off. If the
   metrics were off, a new address turns them on at once.
 - "Clock wait after a start": a longer wait. A shorter wait applies at once.
+- The six DNS address lists: a new device, another device or no device for an address that the
+  server already serves ([A listener on a device](#a-listener-on-a-device)). A new address and
+  the removal of an entry apply at once.
 
-The review list marks these three settings with "Applies after a restart". When the check of the
+The review list marks these nine settings with "Applies after a restart". When the check of the
 server answers, the marks follow its list, so a change that applies at once loses its mark. The server saves the new
 value at once, but it uses the value only after the next restart.
 

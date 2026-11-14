@@ -118,13 +118,18 @@ test("changesOf keeps the order of the table and marks the restart settings of t
     false,
   )
 
-  let node = newDraft({ listen: ["0.0.0.0:53"], udp_workers: 4, metrics_listen: null }, serverTag(7))
+  let node = newDraft({ listen: ["0.0.0.0:53"], udp_workers: 4, metrics_listen: null, log_level: "info" }, serverTag(7))
+  node = editDraft(node, "log_level", "debug")
   node = editDraft(node, "metrics_listen", "127.0.0.1:9100")
   node = editDraft(node, "listen", "0.0.0.0:5353")
   node = editDraft(node, "udp_workers", "8")
   assert.deepEqual(changesOf(node, rulesOf(readFixture(), "node")).changes, [
-    { key: "listen", old: ["0.0.0.0:53"], new: ["0.0.0.0:5353"], restart: false },
+    // listen has x-restart since server 11.06 task 14 (07.01 task 9), and the
+    // check of the server says whether this change waits.
+    { key: "listen", old: ["0.0.0.0:53"], new: ["0.0.0.0:5353"], restart: true },
     { key: "udp_workers", old: 4, new: 8, restart: true },
+    // log_level has no x-restart, so its change has no mark.
+    { key: "log_level", old: "info", new: "debug", restart: false },
     { key: "metrics_listen", old: null, new: "127.0.0.1:9100", restart: true },
   ])
   assert.ok(changesOf(node).changes.every((change) => !change.restart))

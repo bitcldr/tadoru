@@ -1863,7 +1863,8 @@ export type Health = {
     expiry?: ExpiryHealth;
     last_failure?: null | Failure;
     /**
-     * The addresses this node answers DNS on.
+     * Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
+     * with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
      */
     listen: Array<string>;
     /**
@@ -2786,8 +2787,9 @@ export type Node = {
     acme_dns01_skip?: Array<string> | null;
     /**
      * Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
-     * it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
-     * of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
+     * it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
+     * device, and an address and port of another TCP listener cannot also be here. Empty by
+     * default, and `"http-01"` needs one.
      */
     acme_http_listen?: Array<string> | null;
     /**
@@ -2864,8 +2866,8 @@ export type Node = {
     clock_synchronized_file?: string | null;
     /**
      * Where to serve the web console and the management API, over TLS, on one origin. An address
-     * with a port after it, or without one to default to 5343. The rules of `listen` apply, and
-     * an address and port of another TCP listener cannot also be here. Empty by default. A
+     * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
+     * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
      * non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
      * A binary built without the console refuses a non-empty list.
      */
@@ -2895,9 +2897,9 @@ export type Node = {
     /**
      * Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
      * DNS over TLS. An address with a port after it, or without one to default to 443. The rules
-     * of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here,
-     * and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
+     * cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
+     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
      */
     http3_listen?: Array<string> | null;
     /**
@@ -2906,9 +2908,16 @@ export type Node = {
      */
     http_client_header?: string | null;
     /**
+     * Whether a browser that opens the path of DNS over HTTPS gets a page that says how to use the
+     * address, rather than an error. A `GET` with no variable `dns`, whose `Accept` prefers
+     * `text/html`, gets it. `true` by default.
+     */
+    http_help_page?: boolean | null;
+    /**
      * Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
      * An address with a port after it, or without one to default to 8053. The rules of `listen`
-     * apply, and an address and port of another listener cannot also be here. It answers only
+     * apply, the device included, and an address and port of another listener cannot also be
+     * here. It answers only
      * the proxies in `http_trust`, and 403 to anybody else. Empty by default.
      */
     http_listen?: Array<string> | null;
@@ -2935,15 +2944,19 @@ export type Node = {
     /**
      * Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
      * TLS. An address with a port after it, or without one to default to 443. The rules of
-     * `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
-     * be here. Empty by default. A non-empty list needs `tls_certificate_file` and
+     * `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
+     * `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
      * `tls_private_key_file`.
      */
     https_listen?: Array<string> | null;
     /**
      * Where to answer DNS, on UDP and TCP for every entry. An address with a port
      * after it, or without one to default to 5300. A name, a wildcard address and
-     * port zero are all refused. The default is `["127.0.0.1:5300"]`.
+     * port zero are all refused. The default is `["127.0.0.1:5300"]`. On Linux, an
+     * entry can end with `@` and the name of a device or a VRF, such as
+     * `"192.168.1.2:53@eth0"`: its sockets then take only the queries that arrive on
+     * that device, and answer by the routing table of its VRF. A change of the device of
+     * an address that is served, from none, to none or to another, waits for a restart.
      */
     listen?: Array<string> | null;
     /**
@@ -2969,6 +2982,13 @@ export type Node = {
      * where it is set, and it also takes a level for each part. A new value takes effect at once.
      */
     log_level?: 'error' | 'warn' | 'info' | 'debug' | 'trace' | null;
+    /**
+     * Whether a log line carries the time in the time zone of the machine, with its offset, such
+     * as `2026-11-06T17:02:03.123456+01:00`. The default is `false`, which writes UTC with a `Z`.
+     * The day of a log file follows the same zone. A new value takes effect at once. A change of
+     * the zone of the machine shows after a restart.
+     */
+    log_local_time?: boolean | null;
     /**
      * Where Prometheus reads, as one address, or an empty string to turn it off. The
      * default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
@@ -3014,8 +3034,8 @@ export type Node = {
     /**
      * Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
      * An address with a port after it, or without one to default to 853. The rules of `listen`
-     * apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,
-     * and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
+     * apply, the device included, and port 53 is refused as well. An address and port in
+     * `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
      * needs `tls_certificate_file` and `tls_private_key_file`.
      */
     quic_listen?: Array<string> | null;
@@ -3061,9 +3081,9 @@ export type Node = {
     tls_certificate_file?: string | null;
     /**
      * Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
-     * without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
-     * An address and port in `listen` cannot also be here. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * without one to default to 853. The rules of `listen` apply, the device included, and port
+     * 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
+     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
      */
     tls_listen?: Array<string> | null;
     /**
@@ -3130,8 +3150,9 @@ export type NodePatch = {
     acme_dns01_skip?: Array<string> | null;
     /**
      * Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
-     * it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
-     * of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
+     * it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
+     * device, and an address and port of another TCP listener cannot also be here. Empty by
+     * default, and `"http-01"` needs one.
      */
     acme_http_listen?: Array<string> | null;
     /**
@@ -3208,8 +3229,8 @@ export type NodePatch = {
     clock_synchronized_file?: string | null;
     /**
      * Where to serve the web console and the management API, over TLS, on one origin. An address
-     * with a port after it, or without one to default to 5343. The rules of `listen` apply, and
-     * an address and port of another TCP listener cannot also be here. Empty by default. A
+     * with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
+     * entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
      * non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
      * A binary built without the console refuses a non-empty list.
      */
@@ -3239,9 +3260,9 @@ export type NodePatch = {
     /**
      * Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
      * DNS over TLS. An address with a port after it, or without one to default to 443. The rules
-     * of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here,
-     * and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
+     * cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
+     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
      */
     http3_listen?: Array<string> | null;
     /**
@@ -3250,9 +3271,16 @@ export type NodePatch = {
      */
     http_client_header?: string | null;
     /**
+     * Whether a browser that opens the path of DNS over HTTPS gets a page that says how to use the
+     * address, rather than an error. A `GET` with no variable `dns`, whose `Accept` prefers
+     * `text/html`, gets it. `true` by default.
+     */
+    http_help_page?: boolean | null;
+    /**
      * Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
      * An address with a port after it, or without one to default to 8053. The rules of `listen`
-     * apply, and an address and port of another listener cannot also be here. It answers only
+     * apply, the device included, and an address and port of another listener cannot also be
+     * here. It answers only
      * the proxies in `http_trust`, and 403 to anybody else. Empty by default.
      */
     http_listen?: Array<string> | null;
@@ -3279,15 +3307,19 @@ export type NodePatch = {
     /**
      * Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
      * TLS. An address with a port after it, or without one to default to 443. The rules of
-     * `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
-     * be here. Empty by default. A non-empty list needs `tls_certificate_file` and
+     * `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
+     * `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
      * `tls_private_key_file`.
      */
     https_listen?: Array<string> | null;
     /**
      * Where to answer DNS, on UDP and TCP for every entry. An address with a port
      * after it, or without one to default to 5300. A name, a wildcard address and
-     * port zero are all refused. The default is `["127.0.0.1:5300"]`.
+     * port zero are all refused. The default is `["127.0.0.1:5300"]`. On Linux, an
+     * entry can end with `@` and the name of a device or a VRF, such as
+     * `"192.168.1.2:53@eth0"`: its sockets then take only the queries that arrive on
+     * that device, and answer by the routing table of its VRF. A change of the device of
+     * an address that is served, from none, to none or to another, waits for a restart.
      */
     listen?: Array<string> | null;
     /**
@@ -3313,6 +3345,13 @@ export type NodePatch = {
      * where it is set, and it also takes a level for each part. A new value takes effect at once.
      */
     log_level?: 'error' | 'warn' | 'info' | 'debug' | 'trace' | null;
+    /**
+     * Whether a log line carries the time in the time zone of the machine, with its offset, such
+     * as `2026-11-06T17:02:03.123456+01:00`. The default is `false`, which writes UTC with a `Z`.
+     * The day of a log file follows the same zone. A new value takes effect at once. A change of
+     * the zone of the machine shows after a restart.
+     */
+    log_local_time?: boolean | null;
     /**
      * Where Prometheus reads, as one address, or an empty string to turn it off. The
      * default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
@@ -3358,8 +3397,8 @@ export type NodePatch = {
     /**
      * Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
      * An address with a port after it, or without one to default to 853. The rules of `listen`
-     * apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,
-     * and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
+     * apply, the device included, and port 53 is refused as well. An address and port in
+     * `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
      * needs `tls_certificate_file` and `tls_private_key_file`.
      */
     quic_listen?: Array<string> | null;
@@ -3405,9 +3444,9 @@ export type NodePatch = {
     tls_certificate_file?: string | null;
     /**
      * Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
-     * without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
-     * An address and port in `listen` cannot also be here. Empty by default. A non-empty list
-     * needs `tls_certificate_file` and `tls_private_key_file`.
+     * without one to default to 853. The rules of `listen` apply, the device included, and port
+     * 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
+     * default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
      */
     tls_listen?: Array<string> | null;
     /**

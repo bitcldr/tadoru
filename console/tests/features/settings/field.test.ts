@@ -72,7 +72,8 @@ test("the input is described by the short text, and the help is only in the popu
 // Space, as the popup of a donut legend does, and not on a pointer that only
 // passes over the form. Base UI closes the popup on Escape and gives the
 // focus back to the button, so the source sets no focus of its own. On a
-// phone, the popup opens above the button, so it does not cover the input.
+// phone, the popup opens above the button, so it does not cover the input,
+// and a help taller than the room above scrolls inside.
 test("the button beside the label opens the help in a popup named by the label", () => {
   const tip = SOURCE.slice(SOURCE.indexOf("function HelpTip"))
   assert.match(tip, /<PopoverTrigger\s+render=\{\s*<Button\s+variant="ghost"\s+size="icon-xs"/)
@@ -80,6 +81,10 @@ test("the button beside the label opens the help in a popup named by the label",
   assert.match(tip, /aria-label=\{t\("settings\.about", \{ label \}\)\}/)
   assert.match(tip, /<RiInformationLine aria-hidden="true"/)
   assert.match(tip, /side=\{phone \? "top" : "bottom"\}/)
+  // A phone keeps the popup above, and never flips it below over the input.
+  assert.match(tip, /collisionAvoidance=\{phone \? ABOVE : undefined\}/)
+  assert.match(SOURCE, /const ABOVE = \{ side: "none", align: "shift", fallbackAxisSide: "none" \} as const/)
+  assert.match(tip, /max-h-\(--available-height\)[^"]*overflow-y-auto/)
   assert.match(tip, /<PopoverTitle[^>]*>\{label\}<\/PopoverTitle>/)
   assert.match(tip, /<PopoverDescription[^>]*>\{help\}<\/PopoverDescription>/)
   assert.doesNotMatch(tip, /initialFocus|finalFocus|modal=/)
@@ -90,7 +95,7 @@ test("the button beside the label opens the help in a popup named by the label",
 test("the popup of the help is as wide as the popup of a donut legend", () => {
   const donut = readFileSync(join(ROOT, "features/overview/donut.tsx"), "utf8")
   for (const source of [SOURCE.slice(SOURCE.indexOf("function HelpTip")), donut]) {
-    assert.match(source, /className="[^"]*\bw-96 max-w-\(--available-width\)/)
+    assert.match(source, /"[^"]*\bw-96 max-w-\(--available-width\)/)
   }
 })
 

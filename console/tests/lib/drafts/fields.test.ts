@@ -203,7 +203,12 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: { log_file_days: "07.01 task 1", log_file_mib: "07.01 task 1" },
+  node: {
+    log_file_days: "07.01 task 1",
+    log_file_mib: "07.01 task 1",
+    log_local_time: "07.01 task 1",
+    http_help_page: "07.01 task 11",
+  },
   blocking: {},
 }
 

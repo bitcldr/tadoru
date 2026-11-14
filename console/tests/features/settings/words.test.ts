@@ -295,6 +295,31 @@ test("each landed key of the new settings has the text of the table", () => {
   }
 })
 
+// 07.01 task 9: since server 11.06 tasks 13 and 14, an entry of each of the
+// six DNS listen lists can name a device after @, and the schema marks each
+// list with x-restart. So each help gives the form of an entry with a device,
+// with the usual port of its list (53 for listen, whose default is 5300), and
+// says when it waits for a restart.
+test("the help of each DNS listen list gives an entry with a device and its restart", () => {
+  const ports = {
+    listen: 53,
+    tls_listen: 853,
+    https_listen: 443,
+    http_listen: 8053,
+    quic_listen: 853,
+    http3_listen: 443,
+  }
+  for (const [key, port] of Object.entries(ports)) {
+    const help = String(english(`settingsFields.node.${key}.help`))
+    assert.ok(help.includes(`192.168.1.2:${port}@eth0`), key)
+    assert.ok(help.includes("Linux 5.7"), key)
+    assert.ok(help.includes("applies after a restart"), key)
+  }
+  for (const key of ["acme_http_listen", "console_listen", "api_listen", "metrics_listen"]) {
+    assert.ok(!String(english(`settingsFields.node.${key}.help`)).includes("@"), key)
+  }
+})
+
 // 07.01 task 5: with 2 or 3 parallel queries, the hedge of a walk that a
 // client waits for does nothing, so each help names the other by its label.
 test("the help of hedge and of recursion_parallel each quote the label of the other", () => {

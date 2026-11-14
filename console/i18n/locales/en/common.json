@@ -753,7 +753,7 @@
       "listen": {
         "label": "DNS addresses",
         "short": "The addresses where the server answers DNS on UDP and TCP, one on each line.",
-        "help": "The addresses where the server answers DNS on UDP and TCP, one on each line, such as 192.168.1.2:53. Without a port, the server uses port 5300. A name, a wildcard address and port 0 are not allowed. The default is 127.0.0.1:5300."
+        "help": "The addresses where the server answers DNS on UDP and TCP, one on each line, such as 192.168.1.2:53. Without a port, the server uses port 5300. A name, a wildcard address and port 0 are not allowed. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:53@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. The default is 127.0.0.1:5300. For example, 10.8.0.1:53@wg0 answers only the queries that come in over the WireGuard tunnel wg0."
       },
       "udp_workers": {
         "label": "UDP workers",
@@ -828,7 +828,7 @@
       "http_listen": {
         "label": "Plain HTTP addresses",
         "short": "The addresses where the server answers plain HTTP from a reverse proxy, one on each line.",
-        "help": "The addresses where the server answers plain HTTP from a reverse proxy that holds the TLS session, one on each line. Without a port, the server uses port 8053. Only the proxies in Trusted proxies get an answer. Empty by default."
+        "help": "The addresses where the server answers plain HTTP from a reverse proxy that holds the TLS session, one on each line. Without a port, the server uses port 8053. Only the proxies in Trusted proxies get an answer. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:8053@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default."
       },
       "http_socket": {
         "label": "HTTP on a Unix socket",
@@ -853,22 +853,22 @@
       "tls_listen": {
         "label": "DNS over TLS addresses",
         "short": "The addresses where the server answers DNS over TLS (DoT), one on each line.",
-        "help": "The addresses where the server answers DNS over TLS (DoT), one on each line. DoT sends DNS inside TLS, the encryption of HTTPS sites, so others on the network cannot read the names. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an Android phone asks over DoT when its \"Private DNS\" names this server."
+        "help": "The addresses where the server answers DNS over TLS (DoT), one on each line. DoT sends DNS inside TLS, the encryption of HTTPS sites, so others on the network cannot read the names. Without a port, the server uses port 853. Port 53 is not allowed. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:853@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an Android phone asks over DoT when its \"Private DNS\" names this server."
       },
       "https_listen": {
         "label": "DNS over HTTPS addresses",
         "short": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line.",
-        "help": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line. DoH sends DNS inside HTTPS, as a browser loads a web page. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser with secure DNS, or an iPhone with an encrypted DNS profile, asks over DoH when it names this server."
+        "help": "The addresses where the server answers DNS over HTTPS (DoH) on TCP, one on each line. DoH sends DNS inside HTTPS, as a browser loads a web page. Without a port, the server uses port 443. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:443@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser with secure DNS, or an iPhone with an encrypted DNS profile, asks over DoH when it names this server."
       },
       "quic_listen": {
         "label": "DNS over QUIC addresses",
         "short": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line.",
-        "help": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line. QUIC is a newer encrypted transport on UDP. Without a port, the server uses port 853. Port 53 is not allowed. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an app that you set up with quic://dns.example.net, the DoQ address of this server, asks over DoQ."
+        "help": "The addresses where the server answers DNS over QUIC (DoQ) on UDP, one on each line. QUIC is a newer encrypted transport on UDP. Without a port, the server uses port 853. Port 53 is not allowed. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:853@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, an app that you set up with quic://dns.example.net, the DoQ address of this server, asks over DoQ."
       },
       "http3_listen": {
         "label": "DNS over HTTP/3 addresses",
         "short": "The addresses where the server answers DNS over HTTPS on HTTP/3, one on each line.",
-        "help": "The addresses where the server answers DNS over HTTPS on HTTP/3, which uses UDP, one on each line. Without a port, the server uses port 443. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser that asks over DNS over HTTPS can move to HTTP/3 by itself, when \"DNS over HTTPS addresses\" names the same IP address."
+        "help": "The addresses where the server answers DNS over HTTPS on HTTP/3, which uses UDP, one on each line. Without a port, the server uses port 443. On Linux 5.7 or later, an entry can end with @ and a network device, such as 192.168.1.2:443@eth0, to answer only on that device. For an address that the server already serves, a new device, another device or no device applies after a restart. Empty by default. This needs \"Certificate file\" and \"Private key file\", or \"Certificate names\". For example, a browser that asks over DNS over HTTPS can move to HTTP/3 by itself, when \"DNS over HTTPS addresses\" names the same IP address."
       },
       "tls_certificate_file": {
         "label": "Certificate file",
@@ -978,7 +978,7 @@
       "console_listen": {
         "label": "Console address",
         "short": "Where the server serves this console and the management API over TLS.",
-        "help": "Where the server serves this console and the management API over TLS, on one address. You can only read this setting. The server refuses every address here until it serves the console."
+        "help": "Where the server serves this console and the management API over TLS, on each address. You can only read this setting. A build of the server without the console refuses an address here."
       },
       "api_listen": {
         "label": "API address",
