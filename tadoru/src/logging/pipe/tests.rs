@@ -1035,6 +1035,9 @@ fn the_counter_of_losses_holds_the_count_since_the_start() {
         ("write_failed", 0),
         ("writer_gone", 0),
         ("ring_busy", 0),
+        ("file_full", 0),
+        ("file_write_failed", 0),
+        ("file_queue_full", 0),
     ] {
         assert!(
             text.contains(&format!(
@@ -1939,3 +1942,5 @@ fn a_slot_is_back_before_its_drain_ends() {
 /// The ring of recent lines as the thread `log` writes it. Its hooks are in a debug build alone.
 #[cfg(debug_assertions)]
 mod ring;
+
+mod to_file;
