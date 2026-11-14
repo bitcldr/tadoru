@@ -9,24 +9,26 @@
 second is a primary zone from a zone file. The third is a stub zone. A zone file is the text of a
 master file, such as the file that "Download zone file" saves. A stub zone sends the questions under
 its name to other servers. On the page of one zone, "Replace records from a file" replaces every
-record of the zone with the records of a zone file. An `operator` or an `admin` does each of these.
-A `viewer` sees none of them.
+record of the zone with the records of a zone file. "Import records from a file" adds the records
+of a zone file to the zone. It can also replace the records of each name and type in the file. An `operator` or an `admin` does each of these. A `viewer` sees none of them.
 
 ## Why
 
 Without this feature, a user moves a zone from another server with `tadoru zone import` on the
 server. A user who restores a zone from a downloaded copy needs the server too. A user who sends the
 names of an Active Directory domain to its domain controllers writes the `zone.toml` of a stub by
-hand.
+hand. A user with 40 new hosts in a file adds them one at a time with "Add record". The other way is
+to replace the whole zone, which drops each record that the file does not hold.
 
 ## Routes
 
 Each route is on `main` of the server, in API contract 2.
 
-| Route                        | Role                  | What the page does with the answer                                                          |
-| ---------------------------- | --------------------- | ------------------------------------------------------------------------------------------- |
-| `POST /api/zones`            | `operator` or `admin` | Adds a primary or a stub, then reads the list                                               |
-| `PUT /api/zones/{id}/import` | `operator` or `admin` | With `name`, adds a zone from the file, with its `serial`. Without it, replaces the records |
+| Route                                 | Role                  | What the page does with the answer                                                          |
+| ------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------- |
+| `POST /api/zones`                     | `operator` or `admin` | Adds a primary or a stub, then reads the list                                               |
+| `PUT /api/zones/{id}/import`          | `operator` or `admin` | With `name`, adds a zone from the file, with its `serial`. Without it, replaces the records |
+| `POST /api/zones/{id}/records/import` | `operator` or `admin` | Adds the records of the file to the zone, then reads the zone and its records again         |
 
 `POST /api/zones` now takes `kind`, `primaries` and `servers`:
 
@@ -425,42 +427,334 @@ and the user decides whether to send the file again. The lines `zones.replaceSta
 The import changes the records, and so the records table starts again from its first page. The
 paging of `features/zones/paging.ts` already does that after the read again.
 
+### Import records into a zone
+
+Server feature 11.01 (task 24) adds `POST /api/zones/{id}/records/import`. It merges the records of
+a zone file into a zone that exists, as one change of the records of the zone. It does not make a
+revision, as `PUT /api/zones/{id}/import` does. ADR-075 holds the rules of this section.
+
+The route:
+
+- The body is the text of a zone file, read as UTF-8, with the apex of the zone as its origin. So
+  `www` is `www.home.arpa.`, and `$TTL` and `$ORIGIN` work. An `$INCLUDE` line is refused. The body
+  is 1 MiB at most. The file holds 10,000 records at most, the skipped ones counted. One change holds at most 10,000 records, the SOA before and after it included. So a file of
+  plain records adds 9,998 at most (`change-too-large`). So the help says "about 10,000".
+- Each record of the file is an add, with the TTL that the file gives it: its own, that of `$TTL`, or
+  the last one stated. A record with no TTL is refused.
+- The server skips each SOA record of the file, because the zone keeps its own SOA. The serial moves
+  by the serial number scheme of the zone. The server also skips each record that is off in the
+  file. The answer counts both as `skipped`.
+- The query `replace` is `false` by default. Without it, an add to a name and type that the zone
+  serves must have the TTL of those records (`lifetime-differs`). A record that the zone serves
+  already keeps its comment and expiry time.
+- With `replace=true`, each name and type of a record of the file that is not skipped ends as the
+  file states it. Its served records
+  that the file does not hold leave, and the set takes the TTL, the comments and the expiry times of
+  the file. Its records that are off stay off. A name and type that the file does not hold keeps
+  its records.
+- A zone that takes updates takes the merge too, because the merge goes through the journal. A
+  zone that is off (409 `zone-off`) or frozen (409 `zone-frozen`) refuses it.
+- `Idempotency-Key` is required. `If-Match` takes the version of the records, as the save of the
+  draft does. The server names the merge by the id, `replace` and the text. The same key with the
+  same request gets the first answer for 24 hours.
+- The answer is `RecordsImported`: `result` (`applied` or `unchanged`), `serial`, `version`, and the
+  counts `added`, `removed`, `in_effect` and `skipped`. Its ETag is the new version of the records.
+- A refusal of a record of the file has `list` `file`, the `line` where the record starts, and the
+  `excerpt` of that line.
+
+```
++--------------------------------------------------+
+| Import records into home.arpa                    |
+| The server adds the records of a zone file to    |
+| home.arpa, as one change of its records.         |
+|                                                  |
+| Zone file [Choose a file] hosts.zone, 2.1 KiB    |
+|           A text file of records, such as the    |
+|           line nas 300 IN A 192.168.1.10. ...    |
+|                                                  |
+| [ ] Replace the records of each name and type    |
+|     in the file                                  |
+|     The records of each name and type in the     |
+|     file that the zone serves now leave. ...     |
+|                                                  |
+|                       [Cancel] [Review and save] |
++--------------------------------------------------+
+```
+
+The place on the page:
+
+- "Import records from a file" is an item of the menu of the page of one zone. It comes after
+  "Freeze", and before "Replace records from a file" or the line "Takes updates: replace its
+  records on the server.".
+- `zoneMenu` gives `importRecords` where `canChangeRecords` holds: a primary zone that is on and not
+  frozen, for an `operator` or an `admin`. A zone that takes updates gets it too. A zone that is off
+  gets none, because the server refuses the merge. Its page already shows "Turn the zone on to
+  change its records.". A frozen zone, a stub and a `viewer` get none.
+- The item has the plain style, not the `destructive` one, because the import adds records by
+  default.
+- The item is off from the click of "Import records" to the outcome, as the other items are while
+  a change of the page runs. So no answer comes to a form that the user opened again.
+- A zone that froze, went off or lost the right of the user closes the drawer (`importOpen`). So
+  the drawer does not open by itself after a later Thaw or Turn on.
+- The item is in the menu, not in the header. The header already holds "Add record", "Download zone
+  file" and "Read again". A fourth button wraps the header at 360 px, and an import is rarer than an
+  add.
+- The console ships with its server (ADR-071), so the item checks no route in the OpenAPI document.
+
+The form:
+
+- It is `features/zones/records-import-form.tsx`, in the form drawer of ADR-049, beside the records.
+  Its title is "Import records into home.arpa", and its description says what the import does.
+- First comes the line of a wait, in `ochre`, where `importWaits(count, saving, records)` gives one,
+  as ADR-069.4 does for the upload of a list. `records` is the state of the read of the records:
+  `ready` with its tag, `reading`, or `failed`. "Review and save" is off while a line shows, and so
+  is "Import records" in the review. The import waits:
+  - while the draft of the records holds a change: `zones.importRecords.waitsDraft`. The merge moves
+    the version of the records. The save of the draft then gets 409 `version-moved`, and the lines
+    that the review of the draft shows as removed are stale.
+  - while the save of the draft runs: `zones.importRecords.waitsSave`.
+  - while the records read, also the read again after a 409 `version-moved`, and while the page
+    has no tag of the records: `zones.importRecords.waitsRead`.
+  - after a read of the records that failed: `zones.importRecords.waitsReadFailed`, with "Read
+    again" (`settings.readAgain`) beside it, which reads the records again. The form keeps the file.
+    The review has no slot for a button, so its line names no button that it does not show
+    (decision 566). `reviewWaits` gives `zones.importRecords.waitsReadFailedReview` there, which
+    says to go back and read the records again.
+- "Zone file" is `FileField` of `components/forms/file-field.tsx`, with the bound
+  `RECORDS_IMPORT_LIMIT` of `features/zones/records-import.ts`, 1 MiB (1,048,576 bytes). The tests
+  of size and text are those of the Add dialog, through `fileText` of `lib/file-text.ts`. A file
+  over the bound gives `zones.importRecords.tooLarge`, which names 1 MiB. The other errors keep
+  `zones.file.needed`, `zones.file.notText` and `zones.file.unread`. `fileProblem` of
+  `features/zones/import.ts` takes the bound and the key of a file too large, so both fields share
+  it.
+- The box "Replace the records of each name and type in the file" comes under the file field, with
+  its help under it. It starts off. With the box on, the line `zones.replaceCopy` and "Download zone
+  file" show under the help, as in the Replace panel. So the user can keep a copy.
+- The form holds a change where a file is chosen or the box is on, so Cancel arms first (ADR-049.4).
+  The armed Cancel is the plain "Discard changes" in the destructive style, because the action of
+  the form is "Review and save", which removes nothing.
+- "Review and save" (`settings.review`) reads the file and shows the review in the same drawer
+  (`writeView` of `lib/drafts/write.ts`). The title then reads "Review your changes". While the
+  file is read, nothing closes the drawer, and a second click does nothing.
+
+The review:
+
+```
++--------------------------------------------------+
+| Review your changes                              |
+|                                                  |
+| +----------------------------------------------+ |
+| | Import the records of hosts.zone into        | |
+| | home.arpa                                    | |
+| |   File                   hosts.zone, 2.1 KiB | |
+| |   Records that the zone  Stay. The file adds | |
+| |   has                    to them.            | |
+| |   Records in the zone    14, 1 off           | |
+| |   Serial now             2026102103          | |
+| | The server reads the file, and checks each   | |
+| | record against the zone. ...                 | |
+| +----------------------------------------------+ |
+|                          [Back] [Import records] |
++--------------------------------------------------+
+```
+
+- It is `WriteReview` of `components/forms/write-review.tsx`, from the form (ADR-069.2), with the
+  order of `ListsReview`. A refusal that names no record of the file comes first. The line of a
+  stale read or of an unknown outcome follows, in `ochre`. The change comes last.
+- The line of the change is `zones.importRecords.reviewLine`, or
+  `zones.importRecords.reviewLineReplace` with the box on. Each names the file and the zone.
+- The facts under it, each with its label:
+  - "File": the name and the size of the file, such as "hosts.zone, 2.1 KiB".
+  - "Records that the zone has": "Stay. The file adds to them." without the box, and
+    "Leave at each name and type that the file adds to." with it.
+  - "Records in the zone now": the count of the read of the zone, such as "14, 1 off", as the list
+    gives it. The fact goes where the read has no count.
+  - "Serial now": the serial of the read of the zone.
+- Two lines follow the facts. `zones.importRecords.reviewHelp` says that the server reads the file,
+  skips its SOA and its records that are off, and moves the serial by the scheme of the zone. Then
+  `zones.importRecords.keepHelp` or `zones.importRecords.replaceHelp` says what happens to the
+  records that the zone has.
+- The review does not list the records of the file. The console has no reader of zone files, with
+  `$TTL`, `$ORIGIN`, a record over several lines in parentheses, and escapes. The server owns that
+  reader, and the route has no dry run. A count of the lines of the text is wrong for a record
+  over several lines. So the review gives the facts that the page knows, and the answer gives the
+  counts. The review shows no line about a check (ADR-036.6).
+- The button is "Import records" (`zones.importRecords.action`). It has the `destructive` style
+  with the box on. "Back" goes back to the form, with the file and the box as they were.
+- While the import sends, the button says "Saving", "Back" is off, and nothing but the back
+  gesture of a phone closes the drawer. The import then runs to its outcome, and a toast still
+  shows.
+- `importReview(file, replace, zone, lang)` of `features/zones/records-import.ts` gives the line,
+  the facts and the two lines.
+
+The request:
+
+- `importRecords(id, text, replace, guard)` in `lib/api/zones.ts` calls `merge` of the SDK. It sends
+  the query `replace` as `true` or `false`, the text as `text/plain; charset=utf-8`, the key, and the
+  version of the records in `If-Match`. It answers `Result<RecordsImported>`.
+- The send goes through `sendKeyed` with the tag of the first page of the records, as the save of
+  the draft does. So a change of another session since the read is a 409 `version-moved`.
+- The pending identity of the key is `{ replace, digest }`, where `digest` is the SHA-256 of the
+  text in hex (`importIdentity`, through `crypto.subtle`). So the page keeps no text of a file
+  after its drawer closes. A browser on plain HTTP from another host has no `crypto.subtle`. There
+  the digest is a 64-bit FNV-1a of the text with its length. A clash of two files there fails
+  safe, because the server refuses a key that it knows with another body (422 `key-reused`).
+- `importSend(pending, identity, tag, serial)` gives the next send. The page keeps one pending
+  import for each identity until its outcome is known, so a send of another file never drops the
+  key of a file sent before it. A send of a pending identity keeps the key, the tag and the serial
+  of its first try, as ADR-072 says of the upload. A send of another identity takes a new key, the
+  tag of the last read and the serial of the read of the zone. `importsAfter` keeps or drops the
+  send after its outcome.
+- After an outcome, the key follows the rule of a records change, `recordsPendingAfter` (ADR-038),
+  not ADR-069.3. The server keeps a refusal of the zone under the key. A refusal of the file alone
+  is kept nowhere (`manual/api.md`), and so is an answer with a status of `KEPT_NOWHERE`. So the key
+  stays after no answer, an abort, and a 408, 429 or 503. Every other answer settles it, and so does
+  a 503 `recovery-owed`. `recordsPendingAfter` takes the type of its pending send as a parameter,
+  so the import uses it with its own.
+- The page keeps the pending keys, not the drawer, so a close of the drawer keeps them (ADR-069.3).
+  After no answer, the first try can land later. A new key with the newest tag can then, with the
+  box on, remove a record that another session added since the first try. The first key with the
+  first tag gets the first outcome, or a 409 `version-moved` where the first try did not land. A
+  key goes at a known outcome. Every key goes at a move to another page.
+- The send never fails in silence. Where the browser cannot make the digest, or any other defect
+  stops the send before the request, the `failed` toast says `zones.importRecords.failedStart`.
+- The import is the mutation `recordsImport(id)` of `features/zones/reads.ts`. After each outcome
+  but an abort and a 404, it reads the zone, the list and the first page of the records again. The
+  save of the draft does the same. The line about a move of the records goes. The mutation lets its
+  variables go after the outcome, so the text does not stay in the cache.
+
+The answers. `importStep(outcome, name, open)` of `features/zones/records-import.ts` gives what
+the page does, and `importPhrase(answer, name, file, replace, serial)` gives the toast. `open` says
+whether the drawer is still open. `serial` is the serial of the read of the zone at the first try
+of the send. A replay after no answer can come after a read that shows the new serial already. The
+serial of that read then says, by mistake, that the serial stays.
+
+| Answer                                                            | What the page shows                                                                                                     |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 200 `applied`                                                     | The drawer closes. The toast "Records imported into home.arpa, serial 2026102104", with the counts under it             |
+| 200 `applied` with the serial of the read                         | The same, with the title "Records imported into home.arpa. The serial stays at 2026102103."                             |
+| 200 `unchanged` with `in_effect` more than 0                      | The drawer closes. The info toast "home.arpa holds every record of hosts.zone already. Nothing changed."                |
+| 200 `unchanged` with `in_effect` 0                                | The drawer closes. The info toast "Nothing changed in home.arpa.", with the skipped count under it                      |
+| 422 or 413 with `list` `file`                                     | The review stays. The words of the server, with the line of the file, under the change. "Back" puts them under the file |
+| 422 `invalid-import`, 413 `too-many-records` or `body-too-large`  | The same, without the line where the server gives none                                                                  |
+| 422 of a rule with no line, such as `change-too-large`            | The same, without the line                                                                                              |
+| 400 `unreadable-body`                                             | The review stays. The words of the server under the change. "Back" puts them under the file                             |
+| 400 `bad-request`, 422 `key-reused`                               | The review stays, with the words of the server above the change                                                         |
+| 409 `version-moved`                                               | The review stays with the line `zones.importRecords.stale`. The records read again. The next click sends a new key      |
+| 409 `zone-frozen`                                                 | The drawer closes. The toast "Thaw the zone first.", and the zone reads again                                           |
+| 409 `zone-off`, `zone-listed`, `journal-lost`                     | The drawer closes. The `failed` toast with the words of the server, and the zone reads again                            |
+| 404                                                               | The toast "home.arpa is gone. Another change removed it.", and the page goes to the list                                |
+| 500 `not-in-journal`, `unknown`, `append-refused`, `unreplayable` | The review stays, with the words of the server above the change. The records read again. The next click sends a new key |
+| 503 `recovery-owed`                                               | The review stays, with the words of the server above the change. The next click sends a new key                         |
+| 408, 429, every other 503                                         | The review stays, with the words of the server above the change. The next click sends the same key                      |
+| Every other failure                                               | The review stays, with the words of the server above the change                                                         |
+| No answer after the resends of `sendKeyed`                        | The review stays with the line `zones.importRecords.unknown`. The next click sends the same key                         |
+
+- A change of the TTL, the comments or the expiry times alone, with the box on, is `applied` with
+  `added` 0 and `removed` 0. Where only comments and expiry times change, the serial stays, as for
+  a change of notes in the draft. So the toast compares the serial of the answer with the serial
+  of the read, as `savedStep` does with `zones.edit.savedSameSerial`.
+- Where the back gesture of a phone closed the drawer during the send, a row where the review
+  stays gives a toast in its place. A refusal and a stale read give the `failed` toast with the
+  words of the server. No answer gives the `failed` toast `zones.importRecords.unknownClosed`, which
+  says to open the import again with the same file and box.
+  The key follows the same rule, so the next import of the same file sends the same key.
+- The toast of an `applied` import has the counts under its title, one sentence each: "Added: 2.",
+  "Removed: 1." with the box on, "Already in the zone: 5.", and "Skipped: 1, each an SOA record or
+  a record that is off." where `skipped` is more than 0. The toast of an `unchanged` import has the
+  skipped count alone, where it is more than 0. The counts are sentences with a label, so the toast
+  needs no plural forms and no list joined with dots.
+- A refusal of a record of the file shows the place under the words of the server: "Line" with the
+  number, and "Text of the line" with the excerpt in the mono face. `fileLine(problem)` gives the two,
+  or null where the problem has no `list` `file`. The console puts no line number into a sentence,
+  because the words of the server can hold it too.
+- `importStep` takes the problem of a file as `field`, so `WriteReview` shows it under the change.
+  After "Back", the form shows the same words under "Zone file", and the focus moves to them. A new
+  file clears them.
+- The line of a stale read and the line of no answer take the focus, as `WriteReview` does with a
+  notice.
+
+The phone:
+
+- The drawer rises from the bottom, and only its fields scroll. The help of the box wraps under it.
+- The facts of the review keep their two columns, as on the Blocklists page. A long file name
+  breaks inside its value.
+
 ### Words on the screen
 
 These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zones.kind`,
 `zones.kindWord.primary` and `zones.kindWord.stub`. Source reuses `zones.stub.source` and
 `zones.stub.learned`. Records reuses `zones.records`. Primaries reuses `zones.stub.primaries`.
 
-| Key                          | Text                                                                                                                                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `zones.fromDefaults`         | Start with an SOA and an NS record                                                                                                                                                                               |
-| `zones.fromFile`             | From a zone file                                                                                                                                                                                                 |
-| `zones.stub.listed`          | Servers that you list                                                                                                                                                                                            |
-| `zones.stub.listedHelp`      | This server keeps the servers in the files of the zone. The page of the zone then says "{{word}}".                                                                                                               |
-| `zones.stub.defaults`        | A new stub tests its answers with DNSSEC, and refuses answers with private addresses, such as 10.0.0.53. The console cannot change that yet. Change rebind_protection and dnssec in its zone.toml on the server. |
-| `zones.stub.primariesHelp`   | One address on each line, such as 192.168.1.2 or 192.168.1.2:5353. One to eight.                                                                                                                                 |
-| `zones.stub.server`          | Server {{number}}                                                                                                                                                                                                |
-| `zones.stub.serverHelp`      | The full name, such as dc1.corp.example.                                                                                                                                                                         |
-| `zones.stub.serverAddresses` | Addresses                                                                                                                                                                                                        |
-| `zones.stub.addressesHelp`   | One address on each line, such as 10.0.0.53. No port.                                                                                                                                                            |
-| `zones.stub.needsAddress`    | {{name}} is inside the zone, so it needs an address.                                                                                                                                                             |
-| `zones.stub.oneLabel`        | {{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.                                                                                                                 |
-| `zones.stub.addServer`       | Add a server                                                                                                                                                                                                     |
-| `zones.stub.removeServer`    | Remove server {{number}}                                                                                                                                                                                         |
-| `zones.file.label`           | Zone file                                                                                                                                                                                                        |
-| `zones.file.needed`          | Choose a zone file.                                                                                                                                                                                              |
-| `zones.file.tooLarge`        | {{file}} is {{size}}. The server takes a zone file of 16 MiB at most.                                                                                                                                            |
-| `zones.file.notText`         | {{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.                                                                                                                                              |
-| `zones.file.unread`          | The browser cannot read {{file}}. Choose it again.                                                                                                                                                               |
-| `zones.replace`              | Replace records from a file                                                                                                                                                                                      |
-| `zones.updatesOnServer`      | Takes updates: replace its records on the server.                                                                                                                                                                |
-| `zones.replaceTitle`         | Replace the records of {{name}}?                                                                                                                                                                                 |
-| `zones.replaceDescription`   | The server deletes every record of {{name}}, and serves the records of the file in their place. A record that the file does not hold is gone, also a record that is off. The serial comes from the file.         |
-| `zones.replaceCopy`          | Download the zone file first to keep a copy.                                                                                                                                                                     |
-| `zones.replaceAction`        | Replace records                                                                                                                                                                                                  |
-| `zones.replaced`             | Records of {{name}} replaced                                                                                                                                                                                     |
-| `zones.replaceStale`         | {{name}} changed after the page read it. Look at its records, then click "Replace records" again.                                                                                                                |
-| `zones.replaceUnknown`       | The server did not say whether it replaced the records. Click "Replace records" to ask again. The same request cannot apply twice.                                                                               |
+| Key                                         | Text                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zones.fromDefaults`                        | Start with an SOA and an NS record                                                                                                                                                                                                                                                                                                                  |
+| `zones.fromFile`                            | From a zone file                                                                                                                                                                                                                                                                                                                                    |
+| `zones.stub.listed`                         | Servers that you list                                                                                                                                                                                                                                                                                                                               |
+| `zones.stub.listedHelp`                     | This server keeps the servers in the files of the zone. The page of the zone then says "{{word}}".                                                                                                                                                                                                                                                  |
+| `zones.stub.defaults`                       | A new stub tests its answers with DNSSEC, and refuses answers with private addresses, such as 10.0.0.53. The console cannot change that yet. Change rebind_protection and dnssec in its zone.toml on the server.                                                                                                                                    |
+| `zones.stub.primariesHelp`                  | One address on each line, such as 192.168.1.2 or 192.168.1.2:5353. One to eight.                                                                                                                                                                                                                                                                    |
+| `zones.stub.server`                         | Server {{number}}                                                                                                                                                                                                                                                                                                                                   |
+| `zones.stub.serverHelp`                     | The full name, such as dc1.corp.example.                                                                                                                                                                                                                                                                                                            |
+| `zones.stub.serverAddresses`                | Addresses                                                                                                                                                                                                                                                                                                                                           |
+| `zones.stub.addressesHelp`                  | One address on each line, such as 10.0.0.53. No port.                                                                                                                                                                                                                                                                                               |
+| `zones.stub.needsAddress`                   | {{name}} is inside the zone, so it needs an address.                                                                                                                                                                                                                                                                                                |
+| `zones.stub.oneLabel`                       | {{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.                                                                                                                                                                                                                                                    |
+| `zones.stub.addServer`                      | Add a server                                                                                                                                                                                                                                                                                                                                        |
+| `zones.stub.removeServer`                   | Remove server {{number}}                                                                                                                                                                                                                                                                                                                            |
+| `zones.file.label`                          | Zone file                                                                                                                                                                                                                                                                                                                                           |
+| `zones.file.needed`                         | Choose a zone file.                                                                                                                                                                                                                                                                                                                                 |
+| `zones.file.tooLarge`                       | {{file}} is {{size}}. The server takes a zone file of 16 MiB at most.                                                                                                                                                                                                                                                                               |
+| `zones.file.notText`                        | {{file}} is not UTF-8 text. Save it as UTF-8, then choose it again.                                                                                                                                                                                                                                                                                 |
+| `zones.file.unread`                         | The browser cannot read {{file}}. Choose it again.                                                                                                                                                                                                                                                                                                  |
+| `zones.replace`                             | Replace records from a file                                                                                                                                                                                                                                                                                                                         |
+| `zones.updatesOnServer`                     | Takes updates: replace its records on the server.                                                                                                                                                                                                                                                                                                   |
+| `zones.replaceTitle`                        | Replace the records of {{name}}?                                                                                                                                                                                                                                                                                                                    |
+| `zones.replaceDescription`                  | The server deletes every record of {{name}}, and serves the records of the file in their place. A record that the file does not hold is gone, also a record that is off. The serial comes from the file.                                                                                                                                            |
+| `zones.replaceCopy`                         | Download the zone file first to keep a copy.                                                                                                                                                                                                                                                                                                        |
+| `zones.replaceAction`                       | Replace records                                                                                                                                                                                                                                                                                                                                     |
+| `zones.replaced`                            | Records of {{name}} replaced                                                                                                                                                                                                                                                                                                                        |
+| `zones.replaceStale`                        | {{name}} changed after the page read it. Look at its records, then click "Replace records" again.                                                                                                                                                                                                                                                   |
+| `zones.replaceUnknown`                      | The server did not say whether it replaced the records. Click "Replace records" to ask again. The same request cannot apply twice.                                                                                                                                                                                                                  |
+| `zones.importRecords.menu`                  | Import records from a file                                                                                                                                                                                                                                                                                                                          |
+| `zones.importRecords.title`                 | Import records into {{name}}                                                                                                                                                                                                                                                                                                                        |
+| `zones.importRecords.description`           | The server adds the records of a zone file to {{name}}, as one change of its records.                                                                                                                                                                                                                                                               |
+| `zones.importRecords.fileHelp`              | A text file of records, such as the line nas 300 IN A 192.168.1.10. A name with no final dot is under the zone. 1 MiB and about 10,000 records at most.                                                                                                                                                                                             |
+| `zones.importRecords.tooLarge`              | {{file}} is {{size}}. The server imports a file of 1 MiB at most.                                                                                                                                                                                                                                                                                   |
+| `zones.importRecords.box`                   | Replace the records of each name and type in the file                                                                                                                                                                                                                                                                                               |
+| `zones.importRecords.boxHelp`               | Without this box, the import only adds records, and each record of the zone keeps its TTL, comment and expiry time. With it, the zone keeps only the records of the file at each name and type that the file adds to. For example, with the line www 300 IN A 192.0.2.20 in the file, the other addresses of www go. Records that are off stay off. |
+| `zones.importRecords.waitsDraft`            | Save or discard your changes to the records first. The import is a change of its own.                                                                                                                                                                                                                                                               |
+| `zones.importRecords.waitsSave`             | Your changes to the records are being saved. Wait for the save to end.                                                                                                                                                                                                                                                                              |
+| `zones.importRecords.waitsRead`             | The records are loading. Wait for them to show.                                                                                                                                                                                                                                                                                                     |
+| `zones.importRecords.waitsReadFailed`       | The records did not load, so the import cannot start. Click "Read again".                                                                                                                                                                                                                                                                           |
+| `zones.importRecords.waitsReadFailedReview` | The records did not load, so the import cannot start. Click "Back", then "Read again".                                                                                                                                                                                                                                                              |
+| `zones.importRecords.reviewLine`            | Import the records of {{file}} into {{name}}                                                                                                                                                                                                                                                                                                        |
+| `zones.importRecords.reviewLineReplace`     | Import the records of {{file}} into {{name}}, and replace each name and type that it holds                                                                                                                                                                                                                                                          |
+| `zones.importRecords.file`                  | File                                                                                                                                                                                                                                                                                                                                                |
+| `zones.importRecords.fileValue`             | {{file}}, {{size}}                                                                                                                                                                                                                                                                                                                                  |
+| `zones.importRecords.same`                  | Records that the zone has                                                                                                                                                                                                                                                                                                                           |
+| `zones.importRecords.sameKeep`              | Stay. The file adds to them.                                                                                                                                                                                                                                                                                                                        |
+| `zones.importRecords.sameReplace`           | Leave at each name and type that the file adds to.                                                                                                                                                                                                                                                                                                  |
+| `zones.importRecords.recordsNow`            | Records in the zone now                                                                                                                                                                                                                                                                                                                             |
+| `zones.importRecords.serialNow`             | Serial now                                                                                                                                                                                                                                                                                                                                          |
+| `zones.importRecords.reviewHelp`            | The server reads the file, and checks each record against the zone. The zone keeps its own SOA record, so the server skips the SOA of the file and each record that is off in it. The serial moves by the serial number scheme of the zone.                                                                                                         |
+| `zones.importRecords.keepHelp`              | Each record of the file must have the TTL that the zone serves for its name and type. Else the server refuses the file. A record that the zone serves already keeps its comment and expiry time.                                                                                                                                                    |
+| `zones.importRecords.replaceHelp`           | Each name and type that the file adds to keeps only the records of the file. They take the TTL, the comments and the expiry times of the file. Records that are off stay off. A name and type that the file does not add to keeps its records.                                                                                                      |
+| `zones.importRecords.action`                | Import records                                                                                                                                                                                                                                                                                                                                      |
+| `zones.importRecords.saved`                 | Records imported into {{name}}, serial {{serial}}                                                                                                                                                                                                                                                                                                   |
+| `zones.importRecords.savedSameSerial`       | Records imported into {{name}}. The serial stays at {{serial}}.                                                                                                                                                                                                                                                                                     |
+| `zones.importRecords.added`                 | Added: {{number}}.                                                                                                                                                                                                                                                                                                                                  |
+| `zones.importRecords.removed`               | Removed: {{number}}.                                                                                                                                                                                                                                                                                                                                |
+| `zones.importRecords.inEffect`              | Already in the zone: {{number}}.                                                                                                                                                                                                                                                                                                                    |
+| `zones.importRecords.skipped`               | Skipped: {{number}}, each an SOA record or a record that is off.                                                                                                                                                                                                                                                                                    |
+| `zones.importRecords.unchanged`             | {{name}} holds every record of {{file}} already. Nothing changed.                                                                                                                                                                                                                                                                                   |
+| `zones.importRecords.nothingChanged`        | Nothing changed in {{name}}.                                                                                                                                                                                                                                                                                                                        |
+| `zones.importRecords.line`                  | Line                                                                                                                                                                                                                                                                                                                                                |
+| `zones.importRecords.excerpt`               | Text of the line                                                                                                                                                                                                                                                                                                                                    |
+| `zones.importRecords.stale`                 | The records of {{name}} changed after the page read them. Look at them, then click "Import records" again.                                                                                                                                                                                                                                          |
+| `zones.importRecords.unknown`               | The server did not say whether it imported the records. Click "Import records" to ask again. The same request cannot apply twice.                                                                                                                                                                                                                   |
+| `zones.importRecords.unknownClosed`         | The server did not say whether it imported the records. Open "Import records from a file" again, with the same file and box, to ask again.                                                                                                                                                                                                          |
+| `zones.importRecords.failedStart`           | The console did not send the import. Read the page again, then try again.                                                                                                                                                                                                                                                                           |
 
 The button "Choose a file" and the line of the chosen file are the words of `FileField`:
 `forms.file.choose` and `forms.file.chosen`, in the table of `01-foundation/04-feedback.md`.
@@ -498,6 +792,19 @@ ends with an example where that helps (decision 241).
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
 - [x] Say what the primaries of a stub and a zone file are, with an example each (the
       maintainer, 2026-11-06, decision 241).
+- [ ] Write the rules of "Import records from a file", with no change on the screen (server 11.01
+      task 24, decision 556). Write `importRecords` in `lib/api/zones.ts`, and
+      `features/zones/records-import.ts`: `RECORDS_IMPORT_LIMIT`, `importWaits`, `importIdentity`,
+      `importSend`, `importReview`, `importStep`, `importPhrase` and `fileLine`. Give `fileProblem`
+      its bound and its key, and `recordsPendingAfter` the type of its pending send. Write their
+      tests. About 250 lines.
+- [ ] Add "Import records from a file" to the page of one zone: `importRecords` in `zoneMenu` and
+      the menu, the mutation `recordsImport`, and the form and its review in
+      `features/zones/records-import-form.tsx`. Add the words, the words test, and the item to the
+      order of the menu in `01-zones.md`. Update `manual/zones.md` ("Change a zone"). Remove the row
+      "An import of records into a zone that exists (11.01)" of
+      `docs/99-reference/server-requests.md`. Check in Chrome against a scratch Tadoru, with
+      screenshots before and after, in both themes and at 360 px. About 350 lines.
 
 ## Testing
 
@@ -534,6 +841,38 @@ ends with an example where that helps (decision 241).
   `replace` gives "Thaw the zone first.".
 - `tests/features/zones/words.test.ts`: holds `common.json` to the tables of `01-zones.md` and of this
   file. No key is in both tables.
+- The import of records into a zone:
+  - `tests/lib/api/zones.test.ts`: `importRecords` sends `POST` to
+    `/api/zones/home-arpa/records/import` with `replace=false` or `replace=true` in the query, the
+    text as `text/plain; charset=utf-8`, the key, the tag in `If-Match` and the forgery token. A
+    200 gives `RecordsImported`, and a 422 gives `line`, `list` and `excerpt` in the problem.
+  - `tests/features/zones/view.test.ts`: `zoneMenu` gives `importRecords` after `freeze` for a
+    static and a dynamic primary that is on, for each writing role. It gives none for a zone that
+    is off or frozen, a stub and a `viewer`.
+  - `tests/features/zones/records-import.test.ts`: `importWaits` of a draft with a change, of a
+    save that runs, of records that read, of a failed read, of no tag, and of none. `importReview`
+    with and without the box, and without a count of records. `fileProblem` of a file one byte over
+    1 MiB names 1 MiB. `importStep` of each row of the table of the answers, with the drawer open
+    and closed. `importPhrase` of `applied` with and without the box, and with the serial of the read. Also
+    with a skipped count of 0 and of 1, and of `unchanged` with and without records in effect.
+    `fileLine` of a refusal with `list` `file`, of one without an excerpt, and of a refusal of a
+    records change.
+  - `importIdentity` gives the same digest for the same text and another for one more byte, with
+    and without `crypto.subtle`. `importSend` of a pending import keeps its key, its first tag and
+    its first serial after no answer, also with a newer tag. A new file or a new state of the box
+    takes a new key and the newest tag. File A with no answer, then file B, then A again: A keeps
+    its key and its first tag. A replay of an import that landed compares the serial of its first
+    try. `reviewWaits` of a failed read, and `importOpen` of a zone that froze or went off.
+  - `tests/features/zones/records-outcome.test.ts`: `recordsPendingAfter` of the identity of an
+    import keeps the key after no answer and after a 503. It settles the key after a 422, a 409,
+    a 500 `not-in-journal` and a 503 `recovery-owed`.
+  - By hand, against a scratch Tadoru of server `main`: import a file of new hosts into a static
+    zone and into a zone that takes updates. Import the file that "Download zone file" saved, and
+    read the toast of `unchanged`. Import a file with another TTL for a served set, without and
+    with the box. Import a file with a CNAME beside an A record, and read the line of the file.
+    Make a change in a second tab, then import, and read the stale line. Add a record to the draft,
+    and read the wait line. Look at the form and the review at 360 px and 1280 px, in both themes,
+    and with the keyboard only.
 - By hand, against a scratch Tadoru of contract 2:
   - Add a learned stub with two primaries. Add a static stub with one server inside the zone and one
     outside it. Add a stub with `dc1` as a server, and read the hint. Add a stub with a server

@@ -854,7 +854,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The server added `seq` without a new contract number, so the fallback keeps an older server
     working.
 
-## ADR-038: The records of a zone change through a draft and one review, and the key stays only where the server kept nothing (extends ADR-016 and ADR-023, points 1 and 4 extended by ADR-074)
+## ADR-038: The records of a zone change through a draft and one review, and the key stays only where the server kept nothing (extends ADR-016 and ADR-023, points 1 and 4 extended by ADR-074, point 1 excepted by ADR-075)
 
 - **Context:** `POST /api/zones/{id}/records` of the server changes the records of one zone in
   one request: adds, removals, turns off, turns on, and `set_ttl`, the TTL of a whole set. Each
@@ -1352,7 +1352,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
 
-## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052, points 3 and 4 extended by ADR-054, extended by ADR-069 and ADR-070)
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog (point 7 changed by ADR-050, point 4 extended by ADR-052, points 3 and 4 extended by ADR-054, extended by ADR-069, ADR-070 and ADR-075)
 
 - **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
   or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
@@ -2029,7 +2029,7 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     sidebar opens in full again.
   - The design is in `docs/01-foundation/01-shell.md`, under "The layout".
 
-## ADR-069: Three writes of `blocking.toml` use their own routes after a review in the drawer, and the field Blocking goes on the Blocking settings page (an exception to ADR-008 for three routes, extends ADR-016, ADR-036, ADR-040 and ADR-049, point 3 amended by ADR-072)
+## ADR-069: Three writes of `blocking.toml` use their own routes after a review in the drawer, and the field Blocking goes on the Blocking settings page (an exception to ADR-008 for three routes, extends ADR-016, ADR-036, ADR-040 and ADR-049, point 3 amended by ADR-072, points 2 and 4 extended by ADR-075)
 
 - **Context:** Server feature 11.02 adds three routes that change `blocking.toml` with a revision of
   their own. `PUT /api/blocking/sources/{id}/list` uploads a list file and adds its source.
@@ -2313,3 +2313,47 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     carry takes three lines of the 1,000 of a request.
   - Until the console carries them, an "Edit" of the data of a record drops its comment and its
     expiry time. `manual/zones.md` says so.
+
+## ADR-075: The import of records into a zone is a write of its own route, after a review in the drawer (an exception to point 1 of ADR-038, extends ADR-049 and points 2 and 4 of ADR-069)
+
+- **Context:** Server feature 11.01 (task 24) adds `POST /api/zones/{id}/records/import`. It merges
+  the records of a zone file into a zone as one change of the journal. It takes a key, and the
+  version of the records in `If-Match`. With the query `replace`, each name and type of the file ends as
+  the file states it. ADR-038 sends every change of the records as one draft, and the route of the
+  draft takes lines, not a file. ADR-069 gives a write of its own route a review in the drawer, but
+  it covers three writes of `blocking.toml` alone. The route has no dry run. The design is in
+  `docs/06-serve/02-zone-files-and-stubs.md`, under "Import records into a zone" (decision 556).
+- **Decision:**
+  1. "Import records from a file" is an item of the menu of the page of one zone, for a zone that
+     can take a change of its records. It sends its own route, not the draft.
+  2. A review in the drawer comes before the send, as ADR-069.2 says, through `WriteReview`. It
+     names the file, the choice of the replace, and the count and the serial of the zone. It does
+     not list the records of the file, because only the server reads a zone file.
+  3. The import waits while the draft of the records holds a change, while its save runs, and
+     while the records read or their read failed, as ADR-069.4 says. A line names the cause. An
+     import with no tag of the records cannot send, as ADR-038.2 says of a draft.
+  4. The key follows the rule of a change of records (ADR-038), not ADR-069.3. The server keeps a
+     refusal of the zone under its key. A refusal of the file alone, and an answer that the server
+     keeps nowhere, keep nothing. After those, and after no answer, the key stays. A resend of the
+     same request keeps the tag of its first try, as ADR-072 says. The page keeps the key, not the
+     drawer, with a digest of the text in place of the text: its SHA-256, or a 64-bit FNV-1a where
+     the browser has no `crypto.subtle`. It keeps one pending import for each file and box until
+     its outcome is known. After no answer, a close of the drawer keeps the key, and so does a send
+     of another file.
+- **Options rejected:**
+  - The records of the file as adds in the draft, sent by "Save changes". The console then needs a
+    reader of zone files, with `$TTL`, `$ORIGIN`, parentheses and escapes, and the server owns that
+    reader. The draft also takes 1,000 lines a request, and a file takes 10,000 records.
+  - A list of the records of the file in the review, from a reader in the console. A reader that
+    differs from the server shows records that the server does not add.
+  - The import with no review. It breaks ADR-016, and the Replace panel and the import then look
+    like two kinds of save.
+  - The import beside the draft, with the draft sent after it. The save of the draft then gets a
+    409 `version-moved`, and its review of the records that a replace removes is stale.
+  - A button in the header. The header already holds three buttons, and a fourth wraps it at 360 px.
+- **Consequences:**
+  - `zoneMenu` gains `importRecords`, and `lib/api/zones.ts` gains `importRecords`.
+  - `recordsPendingAfter` takes the type of its pending send as a parameter, so the draft and the import
+    share it.
+  - The import makes no revision, so its toast has no link to History. The toast of the draft has
+    none either.

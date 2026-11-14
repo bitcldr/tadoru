@@ -29,8 +29,9 @@ that order, so the zone editor does not wait for DHCP.
 
 1. `01-zones.md`: the Zones page and the page of one zone, on the zone routes of server phase 09.
    The user changes the records of a zone in a draft, and saves it with one review.
-2. `02-zone-files-and-stubs.md`: a stub zone and a zone from a zone file in "Add zone", and the
-   replace of the records of a zone from a zone file.
+2. `02-zone-files-and-stubs.md`: a stub zone and a zone from a zone file in "Add zone", the
+   replace of the records of a zone from a zone file, and the import of the records of a zone file
+   into a zone. The import uses a route of server feature 11.01.
 3. `03-record-fields.md`: fields for the data of each record type in "Add record" and "Edit",
    with the data as text for what the fields cannot hold.
 4. `04-zone-replication.md`: who can transfer the zones and which servers they notify, on the DNS
