@@ -4121,7 +4121,7 @@ One value the cache holds at the name, for one type.
 | `forward` | string | no | The suffix of the `[[forward]]` whose part of the cache holds this value, at the trust epoch of the forward. Absent for every other part, and where `store_names` is off. |
 | `kind` | [`EntryKind`](#schema-entrykind) | yes |  |
 | `records` | array of string | no | The records, one master file line each, with the time to live that is left. Only for `records`. |
-| `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`. |
+| `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`, and absent for a denial that came with no SOA. |
 | `stale` | boolean | yes | Past its time to live, and kept to answer while the upstreams do not. |
 | `stub` | string | no | The apex of the stub zone whose part of the cache holds this value, which a query of this type reads. At the apex of a stub, a DS value is in the part of the route above it. Absent for the shared part, and where `store_names` is off. |
 | `ttl` | integer | yes | The time to live a client is told now. For a stale value, the time to live a stale answer goes out with. |
@@ -5101,7 +5101,7 @@ The denial of the whole name: it does not exist, for any type.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `soa` | string | yes | The SOA the denial came with, as one master file line. |
+| `soa` | string | no | The SOA the denial came with, as one master file line. Absent for a denial that came with no SOA. |
 | `stale` | boolean | yes |  |
 | `ttl` | integer | yes |  |
 | `validation` | [`ValidationState`](#schema-validationstate) | yes |  |

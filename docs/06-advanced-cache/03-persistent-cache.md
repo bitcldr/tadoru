@@ -181,6 +181,9 @@ is written while it is live, or inside the stale window that the running `StaleL
   decoder refuses any kind it does not know (rule 7).
 - **The ECS store (`scoped::Scoped`).** Each entry names the client network it was tailored for.
   See "Privacy".
+- **A denial with no SOA**, a bare denial (`11-console-parity/05-resolver-and-forwarders.md`).
+  Kinds 2 and 3 carry the SOA of a denial, and the format has no kind without one. So the format
+  does not change, and a restart loses the bare denials, at a cost of one query for each.
 - **The admission sketch.** Its hash is seeded per process (`RandomState`), so its counters mean
   nothing to another process. The `wanted` byte of each name carries what matters.
 - **The store of zone cuts (`resolver::Delegations`).** See "The recursive mode".
@@ -689,6 +692,9 @@ ownership table gains a row: `cache/snapshot.bin`, written by the snapshot task 
   name is resolved, the switch comes on, and the next write holds no such name.
 - **Two blocks for one name are refused**, although each block alone is canonical.
 - **The recursive mode drops name-wide denials**, and keeps NODATA and positive answers.
+- **A denial with no SOA is not written.** A bare denial of a name writes no block, and a set beside
+  a bare NODATA is written alone. The denials with an SOA come back with their SOA, their state and
+  their lifetime.
 
 **The restore.**
 

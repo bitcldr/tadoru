@@ -1621,16 +1621,7 @@ impl Iteration {
         if let Some(hit) = cache.denial(&key, now)
             && let Value::NameDoesNotExist(denied) = hit.value
         {
-            let mut soa = denied.soa;
-            soa.ttl = hit.ttl;
-            // Without its evidence: the stored sets carry the TTL they arrived with, and a replay
-            // must not give them that lifetime again. The walk judges a denial where it reads it.
-            return Some(Short::Gone(Denial {
-                name: child.clone(),
-                kind: DenialKind::NoName,
-                soa: RecordSet::new(vec![soa]),
-                evidence: tadoru_core::Evidence::default(),
-            }));
+            return Some(Short::Gone(gone_of(child, *denied, hit.ttl)));
         }
         match cache.get(&key, qtype, now)?.value {
             Value::Positive(_) | Value::NoRecordsOfThisType(_) => Some(Short::Skip),
@@ -1672,14 +1663,14 @@ impl Iteration {
             .map(|soa| soa.signature_records(soa.ttl()))
             .unwrap_or_default();
         let evidence = tadoru_core::Evidence::new(denial.evidence.sets().to_vec(), soa_signatures);
-        let bare = tadoru_core::Denial::new(record);
-        let proved = evidence.and_then(|evidence| bare.clone().with_evidence(evidence));
+        let unproved = tadoru_core::Denial::new(record);
+        let proved = evidence.and_then(|evidence| unproved.clone().with_evidence(evidence));
         let answer = NegativeAnswer {
             name: denial.name.clone(),
             class: Class::IN,
             rtype,
             ttl,
-            denial: proved.unwrap_or(bare),
+            denial: proved.unwrap_or(unproved),
         };
         cache.deny(*generation, &answer, kept, arrived);
         // With `aggressive_nsec` off, the span store stays empty.
@@ -3879,6 +3870,25 @@ impl Iteration {
 
 /// The longest a disbelieved shortened name is remembered, whatever its denial says.
 const MOST_DISBELIEF: Duration = Duration::from_secs(3 * 3600);
+
+/// The denial of a shortened name that the cache holds, as the walk reads one, with `ttl` the time
+/// to live that is left. Its SOA, where it has one, carries what is left. A bare denial gives a
+/// denial with no SOA, which the walk answers and never stores.
+///
+/// Without its evidence: the stored sets carry the TTL they arrived with, and a replay must not give
+/// them that lifetime again. The walk judges a denial where it reads it.
+fn gone_of(child: &Name<'static>, denied: tadoru_core::Denial, ttl: Ttl) -> Denial {
+    let soa = denied.soa.and_then(|mut soa| {
+        soa.ttl = ttl;
+        RecordSet::new(vec![soa])
+    });
+    Denial {
+        name: child.clone(),
+        kind: DenialKind::NoName,
+        soa,
+        evidence: tadoru_core::Evidence::default(),
+    }
+}
 
 /// The SOA record of a denial, where it carried one.
 fn soa_of(denial: &Denial) -> Option<Record<'static>> {
@@ -8781,6 +8791,55 @@ mod tests {
                 asked,
                 "the cached denial answered"
             );
+            // The SOA of the cached denial, with the time that is left of the 60 seconds its
+            // MINIMUM gave it, and not the 300 of its own TTL. Its fields are as they arrived.
+            let soa = &below.authorities[0];
+            assert_eq!(soa.name, name("example.com"));
+            assert!(
+                (1..=60).contains(&soa.ttl.seconds()),
+                "the time left, {}",
+                soa.ttl.seconds()
+            );
+            assert!(
+                matches!(&soa.rdata, RData::Soa(fields) if fields.minimum == 60 && fields.serial == 1),
+                "{soa:?}"
+            );
+        }
+
+        /// The denial the cache holds for a shortened name, as the walk reads it: with an SOA,
+        /// the SOA with the time left; a bare denial, no SOA. Neither carries its stored proof.
+        #[test]
+        fn a_cached_denial_sets_the_ttl_of_its_soa_where_it_has_one() {
+            let child = name("b.example.com");
+            let left = ttl(17);
+            let with_soa = gone_of(&child, tadoru_core::Denial::new(soa("example.com")), left);
+            assert_eq!(with_soa.name, child);
+            assert_eq!(with_soa.kind, DenialKind::NoName);
+            let set = with_soa.soa.as_ref().expect("its SOA");
+            assert_eq!(set.name(), &name("example.com"));
+            assert_eq!(set.ttl(), left);
+            assert!(with_soa.evidence.is_empty());
+
+            let bare = gone_of(&child, tadoru_core::Denial::bare(), left);
+            assert_eq!(bare.name, child);
+            assert_eq!(bare.kind, DenialKind::NoName);
+            assert_eq!(bare.soa, None);
+            assert!(bare.evidence.is_empty());
+            // The walk answers it with no SOA in the authority section.
+            let request = Request::new(Question {
+                name: name("a.b.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let reply = reply_of(
+                &request,
+                Resolved::Denial {
+                    denial: bare,
+                    records: Vec::new(),
+                },
+            );
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert!(reply.authorities.is_empty(), "{:?}", reply.authorities);
         }
 
         /// One fallback per resolution, across its restarts. After a fallback the walk stops

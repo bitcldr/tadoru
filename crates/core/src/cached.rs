@@ -221,15 +221,15 @@ pub enum Kind {
     /// Records, each with the time to live that is left.
     Records(Vec<Record<'static>>),
     /// The name holds nothing of this type (RFC 2308 section 2.2). The SOA says where the time to
-    /// live came from, and carries what is left.
-    NoRecords { soa: Record<'static> },
+    /// live came from, and carries what is left. `None` for a bare denial, which came with no SOA.
+    NoRecords { soa: Option<Record<'static>> },
     /// Asking did not work (RFC 9520 section 3.2).
     Failed,
     /// The name does not exist, as the part of the entry holds it, for a question of this type
     /// alone (RFC 2308 section 2.1): the part that this type is routed to is not the part of the
-    /// name, as for DS at the apex of a stub. The SOA carries what is left. The denial of the
-    /// part of the name is `does_not_exist`, apart from this.
-    NoName { soa: Record<'static> },
+    /// name, as for DS at the apex of a stub. The SOA carries what is left, and is `None` for a
+    /// bare denial. The denial of the part of the name is `does_not_exist`, apart from this.
+    NoName { soa: Option<Record<'static>> },
 }
 
 /// One value the answer cache holds at a name.
@@ -255,8 +255,8 @@ pub struct Entry {
 /// The denial of a whole name (RFC 2308 section 2.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameDenied {
-    /// The SOA of the denial, with the time to live that is left.
-    pub soa: Record<'static>,
+    /// The SOA of the denial, with the time to live that is left, and `None` for a bare denial.
+    pub soa: Option<Record<'static>>,
     pub ttl: Ttl,
     pub stale: bool,
     pub validation: Validation,

@@ -395,8 +395,11 @@ impl Value {
 
 /// What a negative answer has to carry to be served again.
 ///
-/// The SOA and nothing else. RFC 2308 section 6 requires a cached negative
-/// reply to carry the SOA, and it is also where the lifetime came from.
+/// The SOA, where the reply carried one, and the records that prove the denial. RFC 2308 section 6
+/// requires a cached negative reply to carry the SOA, and it is also where the lifetime came from. A
+/// bare denial has no SOA (`11-console-parity/05-resolver-and-forwarders.md`). `Cache::deny`
+/// refuses one, because only an SOA gives that call a lifetime, and the answer of one carries no
+/// SOA.
 ///
 /// The alias chain that reached this name is **not** here, although the plan in
 /// `03-negative-caching.md` put it here. Two aliases can reach one missing
@@ -405,8 +408,9 @@ impl Value {
 /// lookup already knows it and storing a second copy could only disagree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Denial {
-    /// The SOA from the authority section of the reply that denied the name.
-    pub soa: Record<'static>,
+    /// The SOA from the authority section of the reply that denied the name, and `None` for a bare
+    /// denial.
+    pub soa: Option<Record<'static>>,
     /// The records that prove the denial, where the reply carried them. Empty for a denial nobody
     /// proved (`07-dnssec-validation/03-denial-of-existence.md`).
     evidence: Evidence,
@@ -415,18 +419,28 @@ pub struct Denial {
 impl Denial {
     pub fn new(soa: Record<'static>) -> Self {
         Self {
-            soa,
+            soa: Some(soa),
+            evidence: Evidence::default(),
+        }
+    }
+
+    /// A bare denial: no SOA, and no proof yet.
+    pub fn bare() -> Self {
+        Self {
+            soa: None,
             evidence: Evidence::default(),
         }
     }
 
     /// The same denial with the records that prove it, or `None` where a signature over the SOA is
-    /// at another owner or in another class than the SOA it claims to cover.
+    /// at another owner or in another class than the SOA it claims to cover. A bare denial has no
+    /// SOA, so it takes no signature over one.
     pub fn with_evidence(self, evidence: Evidence) -> Option<Self> {
-        let fits = evidence
-            .soa_signatures
-            .iter()
-            .all(|record| record.name == self.soa.name && record.class == self.soa.class);
+        let fits = evidence.soa_signatures.iter().all(|record| {
+            self.soa
+                .as_ref()
+                .is_some_and(|soa| record.name == soa.name && record.class == soa.class)
+        });
         fits.then_some(Self { evidence, ..self })
     }
 
@@ -435,7 +449,11 @@ impl Denial {
     }
 
     pub fn heap_size(&self) -> usize {
-        self.soa.name.wire_len() + self.soa.rdata.heap_size() + self.evidence.heap_size()
+        let soa = self
+            .soa
+            .as_ref()
+            .map_or(0, |soa| soa.name.wire_len() + soa.rdata.heap_size());
+        soa + self.evidence.heap_size()
     }
 }
 
@@ -1170,25 +1188,61 @@ mod tests {
             )
             .unwrap()
         };
-        let bare = Denial::new(soa());
-        let proved = bare
+        let unproved = Denial::new(soa());
+        let proved = unproved
             .clone()
             .with_evidence(evidence("example.com", Class::IN))
             .unwrap();
         assert_eq!(proved.evidence().sets().len(), 1);
         assert!(
-            proved.heap_size() > bare.heap_size() + 64,
+            proved.heap_size() > unproved.heap_size() + 64,
             "the proof is counted"
         );
         assert!(
-            bare.clone()
+            unproved
+                .clone()
                 .with_evidence(evidence("example.org", Class::IN))
                 .is_none()
         );
         assert!(
-            bare.with_evidence(evidence("example.com", Class::CH))
+            unproved
+                .with_evidence(evidence("example.com", Class::CH))
                 .is_none()
         );
+    }
+
+    /// A bare denial takes the sets that prove it, and no signature over an SOA, because it has
+    /// none.
+    #[test]
+    fn a_bare_denial_takes_no_soa_signature() {
+        let sets = || Evidence::new(vec![nsec_set("a.example.com")], Vec::new()).unwrap();
+        let signed = || {
+            Evidence::new(
+                vec![nsec_set("a.example.com")],
+                vec![soa_signature("example.com", Class::IN, RecordType::SOA)],
+            )
+            .unwrap()
+        };
+        let proved = Denial::bare().with_evidence(sets()).unwrap();
+        assert_eq!(proved.soa, None);
+        assert_eq!(proved.evidence().sets().len(), 1);
+        assert!(Denial::bare().with_evidence(signed()).is_none());
+        let with_soa = Denial::new(soa()).with_evidence(signed()).unwrap();
+        assert_eq!(with_soa.soa, Some(soa()));
+        assert_eq!(with_soa.evidence().soa_signatures().len(), 1);
+    }
+
+    /// A bare denial counts its proof and no SOA. A denial with an SOA counts the SOA.
+    #[test]
+    fn a_bare_denial_counts_no_soa() {
+        let evidence = Evidence::new(vec![nsec_set("a.example.com")], Vec::new()).unwrap();
+        let bare = Denial::bare().with_evidence(evidence.clone()).unwrap();
+        assert_eq!(bare.heap_size(), evidence.heap_size());
+        assert_eq!(Denial::bare().heap_size(), 0);
+        let with_soa = Denial::new(soa()).with_evidence(evidence).unwrap();
+        // The SOA of `soa()`, counted by hand: its owner `example.com.` is 13 bytes on the wire,
+        // and its fields own MNAME `ns.example.com.` (16) and RNAME `admin.example.com.` (19).
+        assert_eq!(with_soa.heap_size() - bare.heap_size(), 13 + 16 + 19);
     }
 
     /// Every state, with every reason.

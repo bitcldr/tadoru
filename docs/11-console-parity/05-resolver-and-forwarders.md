@@ -616,6 +616,10 @@ setting, `maximum_ttl` (decision 307), and the lifetime of its proof where it ha
 - A positive answer that comes later for the same name replaces it, as it replaces a denial today.
 - It goes in the part of the cache of its route (ADR-178), as any answer.
 
+As built in task 11: `Denial::bare` makes a bare denial, and it takes no signature over an SOA,
+because it has none. `Cache::deny` refuses a denial with no SOA and stores nothing, so the call of
+task 12 is the only way one goes into the cache. `tadoru cache show` prints no SOA line for one.
+
 The answer to the client has no SOA, so it has no TTL of a denial on the wire. A client cannot read
 how long this server keeps it.
 
@@ -1314,7 +1318,7 @@ top. The estimate of each is in brackets.
         the group gets two and the answer comes (review RP10-003)
       - the probe of a negative trust anchor on a cold chain sends no group, and still asks each
         server (review RP10-004) [about 200]
-- [ ] 11. `core`, `cache`, `resolver`, `api` and `tadoru`: `Denial` and `cached::Kind` hold an
+- [x] 11. `core`, `cache`, `resolver`, `api` and `tadoru`: `Denial` and `cached::Kind` hold an
       optional SOA, with no bare denial stored yet. Each reader of the SOA reads the option.
       `manual/api.md`. Tests, each with an SOA as today and with none:
       - `proof_of` puts no SOA in the authority section where it has none

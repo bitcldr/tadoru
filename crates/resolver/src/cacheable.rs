@@ -241,8 +241,8 @@ fn denied(
     // over that SOA. None of it is trusted here (`07-dnssec-validation/03-denial-of-existence.md`).
     let zone = soa.name.clone();
     let evidence = crate::evidence::denial_evidence(reply, &zone, Some(&zone)).unwrap_or_default();
-    let bare = Denial::new(soa);
-    let denial = bare.clone().with_evidence(evidence).unwrap_or(bare);
+    let unproved = Denial::new(soa);
+    let denial = unproved.clone().with_evidence(evidence).unwrap_or(unproved);
     Cacheable {
         sets,
         denial: Some(NegativeAnswer {
