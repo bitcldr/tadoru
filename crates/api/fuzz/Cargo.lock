@@ -68,9 +68,11 @@ dependencies = [
  "api",
  "axum",
  "config",
+ "dns-proto",
  "libfuzzer-sys",
  "serde_json",
  "toml_edit",
+ "zone",
 ]
 
 [[package]]

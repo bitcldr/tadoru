@@ -541,3 +541,8 @@ fn every_regression_holds() {
         }
     }
 }
+
+/// The seeds, the replay and the oracle of the fuzz target `dns_client_reply`, in a file of their
+/// own, as `crates/outbound/tests/regressions.rs` keeps its second target.
+#[path = "regressions/dns_client_reply.rs"]
+mod dns_client_reply;

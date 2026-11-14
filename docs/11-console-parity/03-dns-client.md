@@ -717,6 +717,42 @@ the reader to `Message::parse` where every record is of class IN. It also holds 
 typed reader of that payload alone, written out, where that reader reads it, and to the octets of
 the input otherwise. A message that reads must give a write that reads again.
 
+**As built in task 12a.** `api::dns_client::convert` turns the octets of a reply into
+`DnsClientMessage`, with `Message::parse_keeping_classes`, the reader of the judge. It refuses a
+slice past 65,535 octets before it reads it. The bounds are 4,096 questions and records together,
+4,096 options of the OPT record, and 1 MiB of text as JSON writes it, escapes included. That text is
+the names of the questions, the owners, the data, the zone lines and the texts of the Extended DNS
+Errors. Each text is counted as it is written, so a piece that passes the bound is dropped at once.
+A reply past a bound is `too-large`. It keeps the header part, the response code with its extended
+part joined in, and the counts, and no question, no record and no `edns` (Zeus decision 558). The
+memory, part by part:
+
+- the parsed message: names of at most 48 times the octets, about 3.1 MB, as in a MINFO or an RP of
+  16 octets whose owner and two names are pointers to names of 255 octets (review CR-A-003)
+- the kept text: at most 1 MiB
+- one record while it is written: about 560 KB at most
+- the fixed fields of the JSON: under 1 MiB
+
+The clock is read before the parse and after it, whatever the parse gave (review CR-002). It is
+read after each 256 entries, before and after a record of 1,024 octets of data or more, after each
+256 options as they are counted and again as they are written, and before the end. So a conversion
+that ends late gives no message (review CR-P-002). The count of the options stops at the one past
+the bound (review CR-003). The work that cannot see the clock is the parse of 65,535 octets at most,
+the walk of the TTLs below, and the text and the zone line of one record.
+
+A TTL with its top bit set reads as 0, as RFC 2181 section 8 says and as a resolver reads it. The
+record shows 0 in `ttl` and in its zone line, and the value of the wire in `wire_ttl`, so the
+answer shows the fault of the server (review CR-A-002). The reader of `dns-proto` keeps no value of
+the wire, so a reply with a TTL of 0 walks its records once more to find them, and reads the clock
+after that walk.
+
+`dns_proto::InfoCode::name` is public now, for the name of each Extended DNS Error. An option of
+code 15 that does not read is kept as an option, with its code and length. The fuzz target
+`dns_client_reply` holds the conversion to an oracle that reads the octets again
+(`api/tests/support/dns_client_reply.rs`). It converts each input twice: within 1 MiB, and within a
+bound of text that the first two octets give, so the bound is fuzzed on small replies too (review
+CR-A-005).
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -799,7 +835,9 @@ client is not that resolver. It can ask this server.
 - Each record holds `owner`, `ttl`, `class`, `type` and `data`, the presentation form of its data.
 - The TTLs are the TTLs that the server sent. A DoH reply can carry an `Age` header, and the
   forwarder takes it off the TTLs (`resolver/src/doh.rs`). The DNS client does not. The attempt
-  holds `age`, the value of the header, apart (review DC-A-021, decision 10).
+  holds `age`, the value of the header, apart (review DC-A-021, decision 10). A TTL with its top bit
+  set reads as 0 (RFC 2181 section 8), and the record holds the value of the wire in `wire_ttl`
+  (review CR-A-002).
 
 **The line for a zone (review DC-P-011).** `Record`'s `Display` writes the presentation form of
 every type it knows. The reader of a zone file reads the presentation form of the types of its list
@@ -1235,6 +1273,9 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a deadline that passes before the closure starts: the closure does nothing, and the permit
         drops. A deadline that passes during a long conversion: it stops at the next 256 records.
         Each answers `timeout` with the attempts and no `message` (review DC-C-003)
+      - [x] 12a. `api`: `DnsClientMessage`, `convert` with its bounds and its clock, the fuzz target
+            `dns_client_reply` with its oracle and its seeds, and `InfoCode::name` made public
+            (Zeus decision 558)
 - [ ] 13. `api`: the checks of the request through `ClientTarget::parse`, and `DnsClientControl`
       with its permit, its window and the handle that the task charges. The types of the channel,
       with the actor and the permit inside. No route and no task yet (review DC-A-013). Tests:

@@ -1,0 +1,18 @@
+//! The answer of the DNS client, `POST /api/dns-client` (`11-console-parity/03-dns-client.md`,
+//! "The answer", ADR-338).
+//!
+//! `api` does not depend on `resolver`, so the task of the binary that asks the server hands back
+//! the octets of the reply, and the handler converts them here, on a blocking thread. The
+//! conversion has bounds of its own, because a message of 65,535 octets with compressed names can
+//! write megabytes of text ([`convert`]).
+
+mod convert;
+mod message;
+
+pub use convert::{
+    Bound, Converted, MOST_ENTRIES, MOST_OPTIONS, MOST_TEXT, Unread, convert, convert_within,
+};
+pub use message::{
+    DnsClientCounts, DnsClientEdns, DnsClientExtendedError, DnsClientFlags, DnsClientMessage,
+    DnsClientOption, DnsClientQuestion, DnsClientRecord, NotAddableReason,
+};
