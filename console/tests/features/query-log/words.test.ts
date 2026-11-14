@@ -114,6 +114,22 @@ function logRow(parts: Partial<Query>): Query {
   }
 }
 
+type Step = NonNullable<Query["path"]>["steps"][number]
+
+function step(parts: Partial<Step>): Step {
+  return {
+    server: "192.0.2.1:53",
+    protocol: "udp",
+    for: "answer",
+    name: "example.com",
+    qtype: 1,
+    answer: "answer",
+    elapsed_us: 1_000,
+    queries: 1,
+    ...parts,
+  }
+}
+
 // Every key that the path panel can show has a text.
 test("each key of the path of one answer has a text", () => {
   const rows = [
@@ -129,6 +145,23 @@ test("each key of the path of one answer has a text", () => {
       logRow({ policy }),
       logRow({ policy, client_name: undefined }),
     ]),
+    // A path with each reply, each purpose, a zone, an exchange of two queries, and steps left out.
+    logRow({
+      source: "recursed",
+      path: {
+        left_out: 1,
+        steps: [
+          ...["answer", "referral", "nodata", "nxdomain", "unusable", "timeout", "failed", "lost"].map(
+            (answer, index) => step({ answer, queries: 1 + (index % 2), zone: "com." }),
+          ),
+          ...["SERVFAIL", "RCODE23", "truncated"].map((answer) => step({ answer })),
+          ...(["lookup", "chain", "probe", laterWord<Step["for"]>("prefetch")] as const).map((purpose) =>
+            step({ for: purpose }),
+          ),
+        ],
+      },
+    }),
+    logRow({ path: { left_out: 2, steps: [step({}), step({ protocol: "tls" })] } }),
     ...ORIGINS.map((origin) =>
       logRow({
         source: "blocked",
@@ -150,7 +183,7 @@ test("each key of the path of one answer has a text", () => {
   }
   for (const row of rows) {
     const path = pathOf(row, devices, "en")
-    for (const stop of [path.device, path.group, path.decision, path.answer]) {
+    for (const stop of [path.device, path.group, path.decision, ...path.servers, path.answer]) {
       for (const line of [stop, ...stop.details]) {
         assert.equal(typeof english(line.key), "string", line.key)
       }

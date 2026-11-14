@@ -217,7 +217,7 @@ label:
 - "Result": the result word of the row, with the dot of its color, and a gray line under it that
   says what the word means.
 
-Under the list, four stops show the path, from top to bottom. Each stop has its label:
+Under the list, the stops show the path, from top to bottom. Each stop has its label:
 
 1. "Device": its name and its IP address, for example "laptop (192.168.1.20)". If a proxy
    relayed the query, the line under the stop says "Relayed by" and the address of the proxy.
@@ -226,7 +226,17 @@ Under the list, four stops show the path, from top to bottom. Each stop has its 
 3. "Decision": what the server did, for example "Answered from the cache", "Forwarded to an
    upstream server" or "Resolved from the root servers down". If an upstream server answered, the line under the stop names
    it.
-4. "Answer": the response code, the count of records and the time taken, for example
+4. "Server asked": one stop for each upstream server or name server that the server asked for
+   this query, in the order of the questions. Each stop names the server and how the question
+   went, for example "192.0.2.1:853 over DoT (DNS over TLS, encrypted)". The lines under it give
+   the name and the record type that went out, with what the type holds, the zone in a walk from
+   the root, what the server replied, and the time taken. A reply line says, for example,
+   "Replied with a referral to the name servers of a zone further down" or "Gave no reply in
+   time". An answer from the cache or from a zone of this server has no such stop. A stale answer
+   that went out because its refresh failed shows the servers of that refresh. A query that came
+   while the same question was already on its way shows the servers of the one resolution that
+   answered both.
+5. "Answer": the response code, the count of records and the time taken, for example
    "NXDOMAIN, 0 records, in 14 ms". The line under it says what the code means, for example
    "The name does not exist.", and the next line gives an example of when the code comes, such
    as "For example, the name has a typo, such as exmaple.com." A code of a dynamic update gets a
@@ -239,8 +249,9 @@ and a list show in the mono face.
 
 The dot of the decision has the color of the result word. For example, it is red for "Blocked".
 
-The path ends at "Resolved from the root servers down". The server does not record the servers that it asked during a
-recursion, so the panel cannot show them.
+A walk from the root asks many servers. The log keeps only the first of them, 64 at most. Where it left some
+out, a line under the decision says how many. If the server keeps no names of queries, it keeps
+no servers asked either, so the path has no "Server asked" stop.
 
 If the console cannot read the devices of the server, the group stop shows the policy alone. The
 next time that you open the panel, the console tries to read the devices again.

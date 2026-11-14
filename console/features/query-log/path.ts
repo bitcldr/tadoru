@@ -1,15 +1,26 @@
 // The path of one answer: the device, its group and policy, the decision of
-// the server, and the answer. The rules are in docs/02-monitor/
-// 03-query-log.md. The log does not record the servers that recursion asked,
-// so a recursed row ends at "resolved". The component calls `t`, so this file
-// gives no English, except the names of the IANA registry.
+// the server, each server that forwarding or recursion asked, and the answer.
+// The rules are in docs/02-monitor/03-query-log.md. A row with no `path`, such
+// as an answer from the cache, has no server between the decision and the
+// answer. The component calls `t`, so this file gives no English, except the
+// names of the IANA registry.
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"
-import type { PathLine, PathStop, PathValues } from "../../lib/path-line.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName } from "../../lib/query-rows.ts"
+import { type PathLine, type PathStop, type PathValues, typeInfoKey } from "../../lib/path-line.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName, typeName } from "../../lib/query-rows.ts"
 
-export type AnswerPath = { device: PathStop; group: PathStop; decision: PathStop; answer: PathStop }
+// `servers` holds one stop for each exchange of `path`, in the order they
+// started, and is empty for a row with no path.
+export type AnswerPath = {
+  device: PathStop
+  group: PathStop
+  decision: PathStop
+  servers: PathStop[]
+  answer: PathStop
+}
+
+type Step = NonNullable<Query["path"]>["steps"][number]
 
 const POLICIES = new Set(["applied", "bypassed", "disabled", "group-off"])
 
@@ -98,6 +109,7 @@ export function pathOf(row: Query, devices: DevicePolicy | null, lang: string): 
     device: deviceStop(row),
     group: groupStop(row, devices),
     decision: decisionStop(row),
+    servers: (row.path?.steps ?? []).map((each) => serverStop(each, lang)),
     answer: answerStop(row, lang),
   }
 }
@@ -141,10 +153,71 @@ function groupStop(row: Query, devices: DevicePolicy | null): PathStop {
 
 function decisionStop(row: Query): PathStop {
   if (row.kind === "update") return stop("queries.path.decision.update")
-  if (row.source === "blocked") return stop("queries.path.decision.blocked", {}, blockLines(row))
-  const details = present(row.upstream) ? [{ key: "queries.path.upstream", values: { upstream: row.upstream } }] : []
+  // A name of an alias chain can block after an upstream answered, so a
+  // blocked row can have a path too.
+  if (row.source === "blocked") return stop("queries.path.decision.blocked", {}, [...blockLines(row), ...leftOut(row)])
+  const upstream: PathLine[] = present(row.upstream)
+    ? [{ key: "queries.path.upstream", values: { upstream: row.upstream } }]
+    : []
+  const details = [...upstream, ...leftOut(row)]
   if (!DECISIONS.has(row.source)) return stop("queries.path.decision.other", { source: row.source }, details)
   return stop(`queries.path.decision.${row.source}`, {}, details)
+}
+
+// The log keeps the first steps of a long path, and counts the rest.
+function leftOut(row: Query): PathLine[] {
+  const count = row.path?.left_out ?? 0
+  return count > 0 ? [{ key: "queries.path.leftOut", values: { count, kept: row.path?.steps.length ?? 0 } }] : []
+}
+
+// The words of `answer` of a step that have a text of their own. A response
+// code, such as SERVFAIL, is upper case, and gives its code. Any other word,
+// such as one that a later server adds, gives itself.
+const STEP_ANSWERS = new Set(["answer", "referral", "nodata", "nxdomain", "unusable", "timeout", "failed", "lost"])
+
+// The transports of a step that have words of their own, with a short gloss,
+// such as "DoT (DNS over TLS, encrypted)". A transport of a later server gives
+// its own word in upper case.
+const STEP_PROTOCOLS = new Set(["udp", "tcp", "tls", "https", "quic"])
+
+// Why the server asked, where it was not for the answer to the question.
+const STEP_PURPOSES = new Set(["lookup", "chain", "probe"])
+
+// One exchange with one server: the server and the transport, then, in the
+// order of the exchange, what the server asked with the description of its
+// record type, why it asked where that was not the question itself, the zone
+// of the walk, what came back, and how long it took.
+function serverStop(each: Step, lang: string): PathStop {
+  const lines: PathLine[] = [
+    { key: "queries.path.step.question", values: { name: each.name, type: typeName(each.qtype) } },
+  ]
+  const typeInfo = typeInfoKey(each.qtype)
+  if (typeInfo !== null) lines.push({ key: typeInfo, values: {} })
+  if (each.for !== "answer") {
+    lines.push(
+      STEP_PURPOSES.has(each.for)
+        ? { key: `queries.path.step.for.${each.for}`, values: {} }
+        : { key: "queries.path.step.for.other", values: { purpose: each.for } },
+    )
+  }
+  if (present(each.zone)) lines.push({ key: "queries.path.step.zone", values: { zone: each.zone } })
+  lines.push(...replyLines(each.answer))
+  lines.push({
+    key: "queries.path.step.took",
+    values: { count: each.queries, elapsed: formatDuration(each.elapsed_us, lang) },
+  })
+  return STEP_PROTOCOLS.has(each.protocol)
+    ? stop(`queries.path.step.server.${each.protocol}`, { server: each.server }, lines)
+    : stop("queries.path.step.server.other", { server: each.server, protocol: each.protocol.toUpperCase() }, lines)
+}
+
+function replyLines(answer: string): PathLine[] {
+  if (STEP_ANSWERS.has(answer)) return [{ key: `queries.path.step.answer.${answer}`, values: {} }]
+  if (answer !== "" && answer === answer.toUpperCase()) {
+    const info = RCODE_INFO.has(answer) ? [{ key: `queries.path.rcodeInfo.${answer}`, values: {} }] : []
+    return [{ key: "queries.path.step.answer.code", values: { code: answer } }, ...info]
+  }
+  return [{ key: "queries.path.step.answer.other", values: { answer } }]
 }
 
 // The origin, the rule, the list, the name that matched, and the alias chain.

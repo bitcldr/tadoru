@@ -111,11 +111,186 @@ test("a cached, a stale, a forwarded, a recursed and a local row each give their
   }
 })
 
-test("a recursed row ends at resolved, with no stop after the decision but the answer", () => {
+test("a recursed row with no path ends at resolved, with no server between the decision and the answer", () => {
   const path = pathOf(row({ source: "recursed" }), devices, "en")
-  assert.deepEqual(Object.keys(path), ["device", "group", "decision", "answer"])
+  assert.deepEqual(Object.keys(path), ["device", "group", "decision", "servers", "answer"])
   assert.equal(path.decision.key, "queries.path.decision.recursed")
   assert.deepEqual(path.decision.details, [])
+  assert.deepEqual(path.servers, [])
+})
+
+type Step = NonNullable<Query["path"]>["steps"][number]
+
+function step(parts: Partial<Step> = {}): Step {
+  return {
+    server: "192.0.2.1:53",
+    protocol: "udp",
+    for: "answer",
+    name: "example.com",
+    qtype: 1,
+    answer: "answer",
+    elapsed_us: 12_400,
+    queries: 1,
+    ...parts,
+  }
+}
+
+test("a row with a path gives one stop for each server asked, in the order of the path", () => {
+  const path = pathOf(
+    row({
+      source: "recursed",
+      path: {
+        left_out: 0,
+        steps: [
+          step({ server: "198.41.0.4:53", zone: ".", name: "com", qtype: 2, answer: "referral", elapsed_us: 21_000 }),
+          step({ server: "[2001:db8::1]:853", protocol: "tls", zone: "example.com.", qtype: 28, elapsed_us: 900 }),
+        ],
+      },
+    }),
+    devices,
+    "en",
+  )
+  assert.deepEqual(path.servers, [
+    {
+      key: "queries.path.step.server.udp",
+      values: { server: "198.41.0.4:53" },
+      details: [
+        { key: "queries.path.step.question", values: { name: "com", type: "NS" } },
+        { key: "queries.path.typeInfo.NS", values: {} },
+        { key: "queries.path.step.zone", values: { zone: "." } },
+        { key: "queries.path.step.answer.referral", values: {} },
+        { key: "queries.path.step.took", values: { count: 1, elapsed: "21 ms" } },
+      ],
+    },
+    {
+      key: "queries.path.step.server.tls",
+      values: { server: "[2001:db8::1]:853" },
+      details: [
+        { key: "queries.path.step.question", values: { name: "example.com", type: "AAAA" } },
+        { key: "queries.path.typeInfo.AAAA", values: {} },
+        { key: "queries.path.step.zone", values: { zone: "example.com." } },
+        { key: "queries.path.step.answer.answer", values: {} },
+        { key: "queries.path.step.took", values: { count: 1, elapsed: "0.9 ms" } },
+      ],
+    },
+  ])
+  // The decision keeps its own lines: the path adds none to it.
+  assert.deepEqual(path.decision.details, [])
+})
+
+test("a step of the forwarding mode has no zone, and each transport has its words", () => {
+  const cases: [Step["protocol"], string, string][] = [
+    ["udp", "queries.path.step.server.udp", "{{server}} over UDP (plain DNS)"],
+    ["tcp", "queries.path.step.server.tcp", "{{server}} over TCP (plain DNS)"],
+    ["tls", "queries.path.step.server.tls", "{{server}} over DoT (DNS over TLS, encrypted)"],
+    ["https", "queries.path.step.server.https", "{{server}} over DoH (DNS over HTTPS, encrypted)"],
+    ["quic", "queries.path.step.server.quic", "{{server}} over DoQ (DNS over QUIC, encrypted)"],
+  ]
+  for (const [protocol, key, text] of cases) {
+    const [server] = pathOf(
+      row({ path: { left_out: 0, steps: [step({ protocol, zone: null })] } }),
+      devices,
+      "en",
+    ).servers
+    assert.deepEqual([server?.key, server?.values], [key, { server: "192.0.2.1:53" }], protocol)
+    assert.equal(english(key), text, protocol)
+    assert.ok(!server?.details.some((line) => line.key === "queries.path.step.zone"), protocol)
+  }
+  // A transport of a later server gives its own word, in upper case.
+  const [later] = pathOf(
+    row({ path: { left_out: 0, steps: [step({ protocol: laterWord("dnscrypt") })] } }),
+    devices,
+    "en",
+  ).servers
+  assert.deepEqual(
+    [later?.key, later?.values],
+    ["queries.path.step.server.other", { server: "192.0.2.1:53", protocol: "DNSCRYPT" }],
+  )
+})
+
+test("the question of a step gives the description of its record type, where the type has one", () => {
+  const lines = (qtype: number) =>
+    pathOf(row({ path: { left_out: 0, steps: [step({ qtype })] } }), devices, "en").servers[0]?.details.slice(0, 2)
+  assert.deepEqual(lines(28), [
+    { key: "queries.path.step.question", values: { name: "example.com", type: "AAAA" } },
+    { key: "queries.path.typeInfo.AAAA", values: {} },
+  ])
+  // A type with no description gives the question alone, then the reply.
+  assert.deepEqual(lines(65280), [
+    { key: "queries.path.step.question", values: { name: "example.com", type: "TYPE65280" } },
+    { key: "queries.path.step.answer.answer", values: {} },
+  ])
+})
+
+test("each reply word has its key, a response code gives its code and what it means, and a later word gives itself", () => {
+  // The lines between the question with the description of its type and the time taken, for a
+  // step with no zone.
+  const reply = (answer: string) =>
+    pathOf(row({ path: { left_out: 0, steps: [step({ answer })] } }), devices, "en").servers[0]?.details.slice(2, -1)
+  for (const word of ["answer", "referral", "nodata", "nxdomain", "unusable", "timeout", "failed", "lost"]) {
+    assert.deepEqual(reply(word), [{ key: `queries.path.step.answer.${word}`, values: {} }], word)
+  }
+  assert.deepEqual(reply("SERVFAIL"), [
+    { key: "queries.path.step.answer.code", values: { code: "SERVFAIL" } },
+    { key: "queries.path.rcodeInfo.SERVFAIL", values: {} },
+  ])
+  // A code with no description gives the code alone.
+  assert.deepEqual(reply("RCODE23"), [{ key: "queries.path.step.answer.code", values: { code: "RCODE23" } }])
+  assert.deepEqual(reply("truncated"), [{ key: "queries.path.step.answer.other", values: { answer: "truncated" } }])
+})
+
+test("a step for another purpose than the answer says why the server asked", () => {
+  const why = (purpose: Step["for"]) =>
+    pathOf(row({ path: { left_out: 0, steps: [step({ for: purpose })] } }), devices, "en").servers[0]?.details ?? []
+  assert.ok(!why("answer").some((line) => line.key.startsWith("queries.path.step.for.")))
+  for (const purpose of ["lookup", "chain", "probe"] as const) {
+    assert.deepEqual(why(purpose)[2], { key: `queries.path.step.for.${purpose}`, values: {} }, purpose)
+  }
+  assert.deepEqual(why(laterWord("prefetch"))[2], {
+    key: "queries.path.step.for.other",
+    values: { purpose: "prefetch" },
+  })
+})
+
+test("an exchange of more than one query gives its count", () => {
+  const [server] = pathOf(
+    row({ path: { left_out: 0, steps: [step({ queries: 2, protocol: "tcp", elapsed_us: 1_500_000 })] } }),
+    devices,
+    "en",
+  ).servers
+  assert.deepEqual(server?.details.at(-1), { key: "queries.path.step.took", values: { count: 2, elapsed: "1.5 s" } })
+})
+
+test("a path that left steps out says how many, under the decision", () => {
+  const path = pathOf(
+    row({ source: "recursed", upstream: "192.0.2.9:53", path: { left_out: 3, steps: [step(), step()] } }),
+    devices,
+    "en",
+  )
+  assert.equal(path.servers.length, 2)
+  assert.deepEqual(path.decision.details, [
+    { key: "queries.path.upstream", values: { upstream: "192.0.2.9:53" } },
+    { key: "queries.path.leftOut", values: { count: 3, kept: 2 } },
+  ])
+})
+
+test("a blocked row with a path gives its servers, and its steps left out after the lines of the block", () => {
+  const path = pathOf(
+    row({ source: "blocked", rcode: 3, answers: 0, block_rule: "ads.example", path: { left_out: 1, steps: [step()] } }),
+    devices,
+    "en",
+  )
+  assert.equal(path.servers.length, 1)
+  assert.deepEqual(path.decision.details, [
+    { key: "queries.path.rule", values: { rule: "ads.example" } },
+    { key: "queries.path.leftOut", values: { count: 1, kept: 1 } },
+  ])
+})
+
+test("a row with no path, a null path or a path with no step gives no server", () => {
+  for (const value of [undefined, null, { left_out: 0, steps: [] }]) {
+    assert.deepEqual(pathOf(row({ path: value }), devices, "en").servers, [], JSON.stringify(value))
+  }
 })
 
 test("a source that a later server adds gives its word", () => {
