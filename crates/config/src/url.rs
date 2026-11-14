@@ -17,6 +17,30 @@ pub fn shown(text: &str) -> String {
     shown_parts(text.trim()).unwrap_or_else(|| String::from("a URL that does not read"))
 }
 
+/// [`shown`] of an entry that a list of addresses can follow after a space or a `(`, such as an
+/// entry of `forwarders`: `tls://dns.example (192.0.2.1)` is `tls://dns.example`.
+///
+/// The userinfo is dropped before the list is cut off, because a user or a password can hold a `(`
+/// or a space too: the authority runs to the first `/`, `?` or `#`, its place starts after its last
+/// `@`, and the place ends at its first space or `(` (review CC-A-001). So
+/// `https://admin:12(34@dns.example/dns-query` is `https://dns.example`.
+#[must_use]
+pub fn shown_entry(text: &str) -> String {
+    let text = text.trim();
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return shown(text);
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let place = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, place)| place);
+    let place = place
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or_default();
+    shown(&format!("{scheme}://{place}"))
+}
+
 fn shown_parts(text: &str) -> Option<String> {
     let (scheme, rest) = text.split_once("://")?;
     let mut letters = scheme.chars();
@@ -114,6 +138,41 @@ mod tests {
         ];
         for (text, shown_as) in cases {
             assert_eq!(shown(text), shown_as, "{text}");
+        }
+    }
+
+    /// An entry shows the place of its authority, with the userinfo dropped before the list of
+    /// addresses is cut off, so a `(` or a space in a user or a password shows neither (review
+    /// CC-A-001). Break: cut at the last `(` before the userinfo is dropped.
+    #[test]
+    fn an_entry_shows_its_place_before_its_list_of_addresses() {
+        let cases = [
+            ("tls://dns.example (192.0.2.1)", "tls://dns.example"),
+            ("tls://dns.example(192.0.2.1)", "tls://dns.example"),
+            (
+                "https://dns.example/q(v1) (192.0.2.1)",
+                "https://dns.example",
+            ),
+            (
+                "https://admin:hunter2(@dns.example/dns-query",
+                "https://dns.example",
+            ),
+            (
+                "https://ad(min:hun ter2@dns.example:8443/q (192.0.2.1)",
+                "https://dns.example:8443",
+            ),
+            (
+                "quic://[2001:db8::1]:853 (2001:db8::1)",
+                "quic://[2001:db8::1]:853",
+            ),
+            (
+                "tls://dns.example:x (192.0.2.1)",
+                "a URL that does not read",
+            ),
+            ("dns.example", "a URL that does not read"),
+        ];
+        for (text, shown_as) in cases {
+            assert_eq!(shown_entry(text), shown_as, "{text}");
         }
     }
 

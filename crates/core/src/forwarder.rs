@@ -90,9 +90,17 @@ impl Encryption {
 /// section 3.3 alone, so no query, no fragment and no space.
 ///
 /// The field is private and [`UrlPath::parse`] is the one way to make one, so a path that breaks
-/// the rule cannot reach an [`EncryptedForwarder`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// the rule cannot reach an [`EncryptedForwarder`]. Its `Debug` withholds the path, which can hold a
+/// token, so a forwarder or a target of the DNS client that reaches a log line through `Debug`
+/// does not show it (review CC-P-002).
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct UrlPath(String);
+
+impl std::fmt::Debug for UrlPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UrlPath(..)")
+    }
+}
 
 impl UrlPath {
     /// The path, or `None` for text that breaks the rule. A `%` must start an escape of two hex

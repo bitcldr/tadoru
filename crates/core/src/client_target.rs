@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use crate::forwarder::{self, PLAIN_PORT};
 use crate::route::under;
 use crate::{EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName};
-use crate::{Transport, UrlPath};
+use crate::{Transport, UrlPath, Withheld};
 
 /// A transport of plain DNS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,9 +259,13 @@ impl ClientTarget {
 
 /// Why the `server` of a query of the DNS client cannot be read.
 ///
-/// The message of a variant named `Plain...` starts with its own words, as the plain refusals of
-/// [`ForwarderError`] do. The rest follow the text they refuse. [`ClientTargetError::follows_entry`]
-/// says which.
+/// The message of [`ClientTargetError::UnderOnion`] starts with its own words, as the plain
+/// refusals of [`ForwarderError`] do. The rest follow the text they refuse.
+/// [`ClientTargetError::follows_entry`] says which.
+///
+/// No message and no `Debug` shows the text that was refused, past an address, a port or a host
+/// name that it read. The text can hold a user and a password, or a token in the path of a DoH URL,
+/// and the text of a refusal passed no check that proves it holds none (review CC-P-001).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ClientTargetError {
     /// The text breaks a rule of an entry of `forwarders`, which a target shares.
@@ -293,25 +297,28 @@ pub enum ClientTargetError {
          https://dns.example/dns-query"
     )]
     HttpsWithoutUrl,
-    /// A scheme with an address where the name goes, and no list of addresses.
+    /// A scheme with an address where the name goes, and no list of addresses. The example of the
+    /// message is built from the scheme, the address and the port alone, never from the path.
     #[error(
         "names the address {address} where the name goes, and no addresses. Write the address in \
-         parentheses after it too, as in {text} ({address})"
+         parentheses after the entry too, as in {example}",
+        example = address_example(.scheme, *.address, *.port)
     )]
     AddressWithNoList {
-        /// The text as written, with no space at its end.
-        text: String,
+        /// The scheme of the text.
+        scheme: &'static str,
         /// The address where the name goes.
         address: IpAddr,
+        /// The port that the text names, where it names one.
+        port: Option<u16>,
     },
-    /// Text with no scheme that is neither an address nor a host name.
+    /// Text with no scheme that is neither an address nor a host name. The text is withheld.
     #[error(
-        "{0:?} is neither an address nor a host name. A host name holds letters, digits and \
-         hyphens, and its last label is not digits alone. Write an IP address or a host name, \
-         with a port after it or left out, or an entry that starts with tls://, https:// or \
-         quic://"
+        "is neither an address nor a host name. A host name holds letters, digits and hyphens, \
+         and its last label is not digits alone. Write an IP address or a host name, with a port \
+         after it or left out, or an entry that starts with tls://, https:// or quic://"
     )]
-    PlainNotATarget(String),
+    PlainNotATarget(Withheld),
     /// A host name under `onion`, which the DNS client never looks up or asks (ADR-346).
     #[error(
         "{} is a name under onion, which is reached through Tor alone, and the DNS client goes \
@@ -328,8 +335,9 @@ impl ClientTargetError {
     pub fn follows_entry(&self) -> bool {
         match self {
             Self::Entry(error) => error.follows_entry(),
-            Self::PlainNotATarget(_) | Self::UnderOnion(_) => false,
-            Self::SchemeDisagrees { .. }
+            Self::UnderOnion(_) => false,
+            Self::PlainNotATarget(_)
+            | Self::SchemeDisagrees { .. }
             | Self::PlainEncrypted(_)
             | Self::HttpsWithoutUrl
             | Self::AddressWithNoList { .. } => true,
@@ -344,6 +352,19 @@ fn example(transport: Transport) -> &'static str {
         Transport::Quic => "quic://dns.example (192.0.2.1)",
         Transport::Udp | Transport::Tcp | Transport::Tls => "tls://dns.example (192.0.2.1)",
     }
+}
+
+/// The entry of the message of [`ClientTargetError::AddressWithNoList`]: the address after the
+/// scheme, with the port where the text named one, and `/dns-query` for the path of an `https`
+/// entry, so no part of the path that the text wrote comes back.
+fn address_example(scheme: &str, address: IpAddr, port: Option<u16>) -> String {
+    let host = match address {
+        IpAddr::V4(four) => four.to_string(),
+        IpAddr::V6(six) => format!("[{six}]"),
+    };
+    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+    let path = if scheme == "https" { "/dns-query" } else { "" };
+    format!("{scheme}://{host}{port}{path} ({address})")
 }
 
 /// Whether the last parenthesis of `text`, which [`Forwarder::parse`] reads as the list of
@@ -400,7 +421,7 @@ fn named_plain(
     // as an address is no address, so it is refused too.
     let Some(PeerName::Host(name)) = PeerName::parse(name).filter(|_| !text.starts_with('['))
     else {
-        return Err(ClientTargetError::PlainNotATarget(text.to_owned()));
+        return Err(ClientTargetError::PlainNotATarget(text.into()));
     };
     let port = match &protocol {
         ClientTransport::Plain(_) => match port.unwrap_or(PLAIN_PORT) {
@@ -422,7 +443,7 @@ fn named_encrypted(
     transport: Option<Transport>,
 ) -> Result<ClientTarget, ClientTargetError> {
     let Some((scheme, rest)) = text.split_once("://") else {
-        return Err(ClientTargetError::PlainNotATarget(text.to_owned()));
+        return Err(ClientTargetError::PlainNotATarget(text.into()));
     };
     let (encryption, name, port) = forwarder::encrypted_head(scheme, rest)?;
     agrees(&encryption, transport)?;
@@ -430,8 +451,9 @@ fn named_encrypted(
         PeerName::Host(name) => name,
         PeerName::Address(address) => {
             return Err(ClientTargetError::AddressWithNoList {
-                text: text.trim_end().to_owned(),
+                scheme: encryption.scheme(),
                 address,
+                port,
             });
         }
     };
