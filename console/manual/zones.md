@@ -844,6 +844,47 @@ off while a change or a read is in progress, so you cannot send two changes at o
   44" with "Show in History". If the server refuses the files, the dialog stays open and the focus
   moves to the words. It shows the words of the server, which name the file and the line. The zone
   stays frozen. Fix the file and click "Thaw" again.
+- "Import records from a file" adds the records of a zone file to the zone, as one change of its
+  records. A zone that takes updates has it too. A zone that is off has none: turn the zone on
+  first. The item opens a panel with "Zone file" and the box "Replace the records of each name and
+  type in the file".
+  - The file is UTF-8 text, up to 1 MiB and about 10,000 records. A name with no final dot is
+    under the zone, so `nas 300 IN A 192.168.1.10` adds `nas.home.arpa.`. Each record needs a TTL:
+    its own, the TTL of a `$TTL` line, or the TTL of the record before it. An `$INCLUDE` line is
+    refused. The file that "Download zone file" saves works too.
+  - The zone keeps its own SOA record, so the server skips the SOA of the file. It also skips each
+    record that is off in the file. The serial moves by the serial number scheme of the zone.
+  - Without the box, the import only adds records. Each record of the zone keeps its TTL, comment
+    and expiry time. A record of the file must have the TTL that the zone serves for its name and
+    type, else the server refuses the file.
+  - With the box, the zone keeps only the records of the file at each name and type that the file
+    adds to. They take the TTL, the comments and the expiry times of the file. For example, with
+    the line `www 300 IN A 192.0.2.20` in the file, the other addresses of `www` go. Records that
+    are off stay off. A name and type that the file does not add to keeps its records. The panel
+    then offers "Download zone file", so you can keep a copy first.
+  - Click "Review and save". The panel shows "Review your changes": the file, what happens to the
+    records of the same name and type, the records in the zone now and the serial now. The console
+    does not read the file, so the review does not list its records. Click "Import records". With
+    the box, the button is red, because records can leave.
+  - The toast says "Records imported into home.arpa, serial 2026102104", with the counts under it:
+    "Added", "Removed" with the box, "Already in the zone" and "Skipped". If only comments and expiry
+    times changed, the serial stays, and the toast says so. If the zone already held every record,
+    the toast says "Nothing changed". The page reads the zone and its records again.
+  - If the server refuses the file, the review stays and shows its words. For a record of the file,
+    it also shows "Line", the line where the record starts, and "Text of the line". Click "Back":
+    the words show under "Zone file". Fix the file, choose it again, and click "Review and save".
+  - If another change came after the page read the records, the review says: The records of
+    home.arpa changed after the page read them. Look at them, then click "Import records" again.
+  - The import waits while the page holds your changes to the records, and while the records load.
+    A line in the panel says why. Save or discard your changes first.
+  - If the server does not say whether the import worked, the review says so. Click "Import
+    records" again: the console sends the same request, and it cannot apply twice. This holds also
+    after you close the panel, until you leave the page. If the panel closed during the send, a
+    toast says so: open "Import records from a file" again, with the same file and box.
+  - The import waits too while the records do not load. The panel says so, with "Read again". In
+    the review, click "Back" first.
+  - A frozen zone has no "Import records from a file". If the zone froze after the page read it,
+    the toast says "Thaw the zone first."
 - "Replace records from a file" opens a panel at the right side of the page, or from the bottom on
   a phone. It asks "Replace the records of home.arpa?" The server deletes every record of the
   zone, also the records that are off, and serves the records of your file in their place. The serial comes from the file. The panel offers "Download zone

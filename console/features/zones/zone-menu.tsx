@@ -15,13 +15,23 @@ type ZoneMenuProps = {
   onTurnOn: () => void
   onThaw: () => void
   onReplace: () => void
+  onImportRecords: () => void
 }
 
 // The menu of the page of one zone. The items come from zoneMenu. A frozen
 // zone shows "Thaw the zone first." as a disabled item in place of the turn
 // and the removal. A zone that takes updates shows a disabled line in place of
 // the replace.
-export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw, onReplace }: ZoneMenuProps) {
+export function ZoneMenu({
+  items,
+  disabled,
+  name,
+  onAsk,
+  onTurnOn,
+  onThaw,
+  onReplace,
+  onImportRecords,
+}: ZoneMenuProps) {
   const { t } = useTranslation()
   if (items.length === 0) return null
   return (
@@ -64,6 +74,12 @@ export function ZoneMenu({ items, disabled, name, onAsk, onTurnOn, onThaw, onRep
               return (
                 <DropdownMenuItem key={item} variant="destructive" onClick={() => onAsk("remove")}>
                   {t("zones.remove")}
+                </DropdownMenuItem>
+              )
+            case "importRecords":
+              return (
+                <DropdownMenuItem key={item} onClick={onImportRecords}>
+                  {t("zones.importRecords.menu")}
                 </DropdownMenuItem>
               )
             case "replace":

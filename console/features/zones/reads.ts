@@ -16,10 +16,12 @@ import { type Change, keys, startChange } from "../../lib/api/keys.ts"
 import {
   changeRecords,
   exportZone,
+  importRecords,
   type RecordChange,
   type RecordLine,
   type RecordsChanged,
   type RecordsCursor,
+  type RecordsImported,
   type RecordsPage,
   readRecords,
   readZone,
@@ -145,6 +147,39 @@ export function recordsChange(id: string, send?: typeof fetch) {
     onSuccess: (
       outcome: SentOutcome<RecordsChanged>,
       { settle }: RecordsSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (outcome.kind === "aborted") return
+      if (settle(outcome) && apply) void apply({ kind: "records", id })
+    },
+  }
+}
+
+// One import of a zone file into the records (ADR-075): the text and the box, the version in
+// If-Match and the key of the pending import, the signal of the page, and the step that puts the
+// outcome into the page. The step says whether the zone and its records read again.
+export type ImportSendVars = {
+  text: string
+  replace: boolean
+  etag: string
+  key: string
+  signal?: AbortSignal
+  settle: (outcome: SentOutcome<RecordsImported>) => boolean
+}
+
+// The import of records, with the resends of a save (ADR-023), so it never throws. It reads as the
+// save of the draft does: the zone, the list and the first page of the records, where the step
+// asks for it. The variables hold the text of the file, so the mutation leaves the cache as soon
+// as no page watches it (gcTime 0), and the page lets it go after the outcome.
+export function recordsImport(id: string, send?: typeof fetch) {
+  return {
+    mutationFn: ({ text, replace, etag, key, signal }: ImportSendVars) =>
+      sendKeyed((guard) => importRecords(id, text, replace, guard, send), etag, key, { signal }),
+    gcTime: 0,
+    onMutate: (_send: ImportSendVars, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<RecordsImported>,
+      { settle }: ImportSendVars,
       apply: ReturnType<typeof startChange> | undefined,
     ) => {
       if (outcome.kind === "aborted") return
