@@ -398,7 +398,9 @@ pub struct Server {
     /// Whether queries this server sends carry part of the client's address (RFC 7871), as
     /// `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
     /// IPv6 one. Off by default. It gives a server behind one public address nothing, because its
-    /// clients are on private addresses, which no option carries.
+    /// clients are on private addresses, which no option carries, unless `ecs_network` names its
+    /// public network. Turning it off needs `ecs_network` empty, or an empty `ecs_network` in the
+    /// same body.
     pub ecs_send: Option<String>,
     /// Whether an EDNS Client Subnet option from a sender in `ecs_trust` is honoured, as `"off"`
     /// or `"trusted"`. Off by default. An option from anybody else is read and not used.
@@ -407,6 +409,17 @@ pub struct Server {
     /// top-level domain and the common public suffixes such as `co.uk`, which this server already
     /// leaves out. A name per entry, up to 64, and empty by default.
     pub ecs_exclude: Option<Vec<String>>,
+    /// The networks that queries of the recursive mode carry in place of the address of a client
+    /// that sent no option, at most one of each family, such as `["93.184.216.0/24"]`. Empty by
+    /// default. For a server whose walk leaves through a network that is not its clients', such as
+    /// a tunnel, or a house whose clients are on private addresses. Every client of the family
+    /// with no option then sends this network, and shares one cached answer. A client whose option
+    /// is ignored, or that sends a SOURCE of 0, still sends nothing. Each network routes on the
+    /// internet, and is no longer than the bits of `ecs_send` for its family. It needs `ecs_send`:
+    /// turning `ecs_send` off needs `ecs_network` empty, or an empty `ecs_network` in the same
+    /// body. Each refusal names `ecs_network`. Each authoritative server that the walk asks, outside
+    /// the root, the top-level domains, the public suffixes and `ecs_exclude`, learns the network.
+    pub ecs_network: Option<Vec<String>>,
     /// How many resolutions this server runs at once, across every client. A query past it is
     /// answered SERVFAIL. 1 to 1024, and 256 by default: this server holds 1024 query sockets,
     /// and a resolution holds two at its worst, so 256 leave half of them for everything else.

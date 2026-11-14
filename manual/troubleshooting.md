@@ -3946,6 +3946,28 @@ addresses, which no option carries, and the answer does not change. The counter
 `dns_ecs_sent_total` counts the queries that carried the option, and
 `dns_ecs_unsupported_total` counts the servers that answered without it.
 
+Behind one public address, or where the walk leaves through a tunnel, name the public network of
+your clients in `ecs_network`. Every client with no option then sends that network. Each server
+that the walk asks learns it, and
+[Configuration](configuration.md#telling-a-server-where-a-client-is) says what that costs.
+
+## An `ecs_network` the server will not take
+
+`ecs_network` in `server.toml` is checked when the file is read, by `tadoru config validate`, and
+by a `PATCH` of `/api/server`. Each refusal names `ecs_network`, also the two that the value of
+`ecs_send` causes, so the console shows it on that field. A change that the running server refuses
+leaves the last good configuration serving.
+
+| The message says                                                     | What to do                                                                                    |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `93.184.216.1/24 has bits set past its first 24`                    | Write the network address, which the message gives: `93.184.216.0/24`                         |
+| `... is not an address or a prefix`                                  | Write an address and a length, such as `93.184.216.0/24`                                     |
+| `... is an IPv4 network written as IPv6`                             | Write it as IPv4. A client of IPv4 takes the IPv4 network                                     |
+| `... does not route on the internet, so authoritative servers can ignore it` | Name the public network that your clients reach the internet from, not a private, shared or documentation one |
+| `... are both IPv4 networks` (or IPv6)                               | Keep one network of each family                                                              |
+| `names a network, and ecs_send is off, so no query carries it`       | Empty `ecs_network`, or turn on `ecs_send`. To turn `ecs_send` off, empty `ecs_network` first or in the same change |
+| `... is longer than the 24 bits of an IPv4 address that ecs_send sends` | Shorten the network, or raise the bits of that family in `ecs_send`                      |
+
 ## A recursion list the server will not take
 
 `allow_recursion` and `encrypted_allow_recursion` in `node.toml` are checked when the file is read,

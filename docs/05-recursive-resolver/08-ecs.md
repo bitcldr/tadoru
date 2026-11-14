@@ -457,7 +457,8 @@ RFC 7871 stays `partial` in the index, for the deliberate deviation of the secti
 option: an untrusted option gets an answer with SCOPE 0 rather than REFUSED. The refresh query landed with `06-advanced-cache/02-prefetch.md`.
 A due hit on a tailored answer refreshes with the client's own request. That request carries the
 longest SOURCE this server caches, unless the client's trusted option asked for fewer bits, as
-section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which landed after this file.
+section 7.1.1 allows, or a network that `ecs_network` declares is shorter. A declared network goes
+as its own SOURCE, and so does its refresh (ADR-341, `11-console-parity/05-resolver-and-forwarders.md`). A change to `ecs_send` moves the cache generation, which landed after this file.
 
 ## Tasks
 
@@ -479,6 +480,8 @@ section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which l
 - [x] A refresh query carrying the longest SOURCE this server caches rather than one client's.
       Built with `06-advanced-cache/02-prefetch.md`: the refresh sends the client's own request,
       whose option `outbound_subnet` built, and never one cut to the SCOPE of an earlier answer.
+      A declared network shorter than `ecs_send` goes as its own SOURCE, the refresh included
+      (ADR-341).
 - [x] An inbound option from an untrusted sender read, dropped, and answered with SCOPE 0 rather
       than REFUSED. The deviation from sections 7.1.1, 7.3.2 and 7.5 is written in the code comment
       as well as here.

@@ -527,6 +527,11 @@ mod tests {
         assert_eq!(at("Node", "name", "maxLength"), Some(json!(63)));
         assert_eq!(at("Node", "name", "default"), None);
         assert_eq!(at("Server", "forward", "maxItems"), Some(json!(32)));
+        // One network of each family (11.05 task 18, review EN-A-004), in the read and the body.
+        assert_eq!(at("Server", "ecs_network", "maxItems"), Some(json!(2)));
+        assert_eq!(at("ServerPatch", "ecs_network", "maxItems"), Some(json!(2)));
+        assert_eq!(at("Server", "ecs_network", "default"), Some(json!([])));
+        assert_eq!(at("ServerPatch", "ecs_network", "default"), None);
         assert_eq!(at("Forward", "note", "x-max-bytes"), Some(json!(255)));
         assert_eq!(at("Forward", "dnssec", "default"), Some(json!("validate")));
         assert_eq!(at("Server", "root_hints", "default"), None);

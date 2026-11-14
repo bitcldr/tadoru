@@ -9,7 +9,7 @@
 use std::net::IpAddr;
 
 use dns_proto::IpNet;
-use tadoru_core::SendBits;
+use tadoru_core::{DeclaredNetwork, SendBits};
 
 use crate::Settings;
 
@@ -22,8 +22,10 @@ const FORM: u8 = 6;
 pub(crate) struct AnswerIdentity {
     /// The upstreams, in the order the live rule compares them.
     upstreams: Vec<String>,
-    /// The bits of a client's address that go out (`05-recursive-resolver/08-ecs.md`).
-    send: Option<SendBits>,
+    /// The bits of a client's address that go out (`05-recursive-resolver/08-ecs.md`), and the
+    /// networks that stand in for a client that sent no option, where the bits go out at all
+    /// (ADR-341 point 6, decision 306).
+    send: Option<(SendBits, DeclaredNetwork)>,
     /// The walk: whether it serves the stub zones alone, the hints in written order, the
     /// minimisation mode, and the suffixes that never hear a client's subnet, sorted and
     /// lowercase. The walk for the stub zones alone shapes the answers of a stub as the walk from
@@ -205,7 +207,8 @@ impl AnswerIdentity {
         stub_routes.sort();
         Self {
             upstreams,
-            send: subnets.send(),
+            // A network with the direction off sends nothing, so it decides no answer.
+            send: subnets.send().map(|bits| (bits, subnets.network())),
             walk,
             forwards,
             stubs: stub_routes,
@@ -260,9 +263,21 @@ impl AnswerIdentity {
         for upstream in &self.upstreams {
             text(&mut out, upstream);
         }
-        match self.send {
+        // One for the bits alone, which is the byte of every form before `ecs_network`, so a file
+        // of today keeps its bytes. Two for the bits and the declared networks, IPv4 first.
+        match &self.send {
             None => out.push(0),
-            Some(bits) => out.extend_from_slice(&[1, bits.v4, bits.v6]),
+            Some((bits, network)) if network.is_empty() => {
+                out.extend_from_slice(&[1, bits.v4, bits.v6]);
+            }
+            Some((bits, network)) => {
+                out.extend_from_slice(&[2, bits.v4, bits.v6]);
+                let networks: Vec<String> = network.networks().map(|net| net.to_string()).collect();
+                count(&mut out, networks.len());
+                for net in &networks {
+                    text(&mut out, net);
+                }
+            }
         }
         // One for the walk from the root, which is the byte of the form before the walk for the stub
         // zones alone, and two for that walk.
@@ -323,5 +338,96 @@ impl AnswerIdentity {
             text(&mut out, route);
         }
         out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use tadoru_core::SubnetPolicy;
+
+    fn bytes(subnets: SubnetPolicy) -> Vec<u8> {
+        AnswerIdentity::of(&Settings {
+            subnets,
+            ..Settings::default()
+        })
+        .to_bytes()
+    }
+
+    fn sending() -> SubnetPolicy {
+        SubnetPolicy::new(Some(SendBits { v4: 24, v6: 56 }), false, Vec::new())
+    }
+
+    fn declared(networks: &[&str]) -> DeclaredNetwork {
+        let networks: Vec<IpNet> = networks
+            .iter()
+            .map(|text| IpNet::parse(text).unwrap())
+            .collect();
+        DeclaredNetwork::of(&networks).unwrap()
+    }
+
+    /// The bytes of the settings of today, with the subnet off and with `ecs_send = "24/56"`,
+    /// against the form as it is written: form 6, no upstream, the subnet slot, no walk, no
+    /// forward, no stub, the rebinding switch on, no validation, two empty lists and no route
+    /// above. So a snapshot of the build before `ecs_network` reads back (decision 306). Break:
+    /// write the slot of a set network for an empty one.
+    #[test]
+    fn the_settings_of_today_keep_the_bytes_of_today() {
+        // No walk (1 byte), no forward and no stub (4 each), the rebinding switch on, which is
+        // the default, no validation, and three empty lists (4 each).
+        let tail = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let off: Vec<u8> = [6, 0, 0, 0, 0, 0].iter().chain(&tail).copied().collect();
+        assert_eq!(bytes(SubnetPolicy::default()), off);
+        let on: Vec<u8> = [6, 0, 0, 0, 0, 1, 24, 56]
+            .iter()
+            .chain(&tail)
+            .copied()
+            .collect();
+        assert_eq!(bytes(sending()), on);
+        assert_eq!(
+            bytes(sending().with_network(DeclaredNetwork::default())),
+            on,
+            "an empty declaration is the identity of today"
+        );
+    }
+
+    /// A declared network writes the slot 2, its count and each network, so a revision that sets,
+    /// changes or clears it moves the identity, and the same network written again does not. A
+    /// network with the direction off decides nothing. Break: leave the network out of the bytes,
+    /// or out of `answers_as`.
+    #[test]
+    fn a_declared_network_is_part_of_the_identity() {
+        let one = sending().with_network(declared(&["93.184.216.0/24"]));
+        let mut want: Vec<u8> = vec![6, 0, 0, 0, 0, 2, 24, 56, 1, 0, 0, 0, 15, 0, 0, 0];
+        want.extend_from_slice(b"93.184.216.0/24");
+        assert_eq!(bytes(one.clone())[..want.len()], want[..]);
+        let identity = |subnets: SubnetPolicy| {
+            AnswerIdentity::of(&Settings {
+                subnets,
+                ..Settings::default()
+            })
+        };
+        let base = identity(one.clone());
+        assert!(base.answers_as(&identity(one.clone())), "the same network");
+        for (other, why) in [
+            (sending(), "cleared"),
+            (
+                sending().with_network(declared(&["93.184.217.0/24"])),
+                "changed",
+            ),
+            (
+                sending().with_network(declared(&["93.184.216.0/24", "2a00:1450::/32"])),
+                "a second family",
+            ),
+        ] {
+            assert!(!base.answers_as(&identity(other.clone())), "{why}");
+            assert_ne!(bytes(other), bytes(one.clone()), "{why}");
+        }
+        let off =
+            SubnetPolicy::new(None, false, Vec::new()).with_network(declared(&["93.184.216.0/24"]));
+        assert_eq!(bytes(off), bytes(SubnetPolicy::default()));
     }
 }

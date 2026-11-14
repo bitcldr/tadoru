@@ -52,6 +52,7 @@ pub struct Server {
     ecs_send: Option<tadoru_core::SendBits>,
     ecs_accept: bool,
     ecs_exclude: Vec<dns_proto::Name<'static>>,
+    ecs_network: tadoru_core::DeclaredNetwork,
     max_concurrent_resolutions: u32,
     ipv6: Ipv6,
     delegation_bytes: usize,
@@ -312,6 +313,12 @@ impl Server {
     /// knows.
     pub fn ecs_exclude(&self) -> &[dns_proto::Name<'static>] {
         &self.ecs_exclude
+    }
+
+    /// The networks that a query of the walk carries in place of the address of a client that
+    /// sent no option, at most one of each family (ADR-341 point 6).
+    pub fn ecs_network(&self) -> tadoru_core::DeclaredNetwork {
+        self.ecs_network
     }
 
     /// How many resolutions this server runs at once (`05-recursive-resolver/09-outbound-network.md`).
@@ -749,6 +756,8 @@ impl Server {
         Rule::of("ecs_send", &[]),
         Rule::of("ecs_accept", &[Limit::Choices(&["off", "trusted"])]),
         Rule::of("ecs_exclude", &[Limit::MostItems(Self::MAX_ECS_EXCLUDE)]),
+        // One network of each family.
+        Rule::of("ecs_network", &[Limit::MostItems(2)]),
         Rule::of(
             "max_concurrent_resolutions",
             &[between(Self::MAX_RESOLUTIONS)],
@@ -1224,6 +1233,11 @@ impl Server {
             }
         };
 
+        let ecs_network = match &raw.ecs_network {
+            None => defaults.ecs_network,
+            Some(entries) => declared_network(file, entries, ecs_send)?,
+        };
+
         let lame_interval = match raw.lame_interval_minutes {
             None => defaults.lame_interval,
             Some(minutes) => {
@@ -1494,6 +1508,7 @@ impl Server {
             ecs_send,
             ecs_accept,
             ecs_exclude,
+            ecs_network,
             ipv6: match raw.ipv6.as_deref() {
                 None => defaults.ipv6,
                 Some("enabled") => Ipv6::Enabled,
@@ -2278,6 +2293,7 @@ impl Default for Server {
             ecs_send: None,
             ecs_accept: false,
             ecs_exclude: Vec::new(),
+            ecs_network: tadoru_core::DeclaredNetwork::default(),
             max_concurrent_resolutions: 256,
             ipv6: Ipv6::Enabled,
             delegation_bytes: 8 * 1024 * 1024,
@@ -2403,6 +2419,102 @@ fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigErr
     Ok(tadoru_core::SendBits { v4, v6 })
 }
 
+/// `ecs_network`: at most one network of each family, each one that routes on the internet and no
+/// longer than the bits that `ecs_send` sends of its family. Every refusal names `ecs_network`,
+/// also the two that the value of `ecs_send` causes, so a form shows it on that field
+/// (`11-console-parity/05-resolver-and-forwarders.md`, "The checks").
+///
+/// The routing check reads the network address, which is what the option carries and what an
+/// authoritative server judges, with `tadoru_core::destination::routes_publicly`. So a wide network
+/// whose first address routes, such as `172.0.0.0/8`, passes, and `172.16.0.0/12` does not.
+fn declared_network(
+    file: &Path,
+    entries: &[String],
+    send: Option<tadoru_core::SendBits>,
+) -> Result<tadoru_core::DeclaredNetwork, ConfigError> {
+    let refuse = |problem: String| ConfigError::invalid(file, "ecs_network", problem);
+    let mut networks: Vec<dns_proto::IpNet> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let network = match dns_proto::IpNet::parse(entry) {
+            Some(network) => network,
+            None => return Err(refuse(not_a_network(entry))),
+        };
+        if dns_proto::ip_net::embeds_ipv4_address(network.address()) {
+            return Err(refuse(format!(
+                "{entry} is an IPv4 network written as IPv6. Write it as IPv4"
+            )));
+        }
+        if !tadoru_core::destination::routes_publicly(network.address()) {
+            return Err(refuse(format!(
+                "{entry} does not route on the internet, so authoritative servers can ignore it. \
+                 Name the public network that your clients reach the internet from"
+            )));
+        }
+        if let Some(other) = networks
+            .iter()
+            .find(|other| other.address().is_ipv4() == network.address().is_ipv4())
+        {
+            let family = match network.address().is_ipv4() {
+                true => "IPv4",
+                false => "IPv6",
+            };
+            return Err(refuse(format!(
+                "{other} and {network} are both {family} networks. Name at most one network of \
+                 each family"
+            )));
+        }
+        networks.push(network);
+    }
+    if networks.is_empty() {
+        return Ok(tadoru_core::DeclaredNetwork::default());
+    }
+    let Some(send) = send else {
+        return Err(refuse(String::from(
+            "names a network, and ecs_send is off, so no query carries it. Empty ecs_network, or \
+             turn on ecs_send",
+        )));
+    };
+    for network in &networks {
+        let (bits, family) = match network.address().is_ipv4() {
+            true => (send.v4, "IPv4"),
+            false => (send.v6, "IPv6"),
+        };
+        if network.prefix() > bits {
+            return Err(refuse(format!(
+                "{network} is longer than the {bits} bits of an {family} address that ecs_send \
+                 sends. Shorten the network, or raise ecs_send"
+            )));
+        }
+    }
+    // The family of each was checked above, so two of one family cannot reach here.
+    tadoru_core::DeclaredNetwork::of(&networks)
+        .ok_or_else(|| refuse(String::from("names two networks of one family")))
+}
+
+/// Why `entry` is not a network: bits set past its length, which names the network meant, or no
+/// address and length at all.
+fn not_a_network(entry: &str) -> String {
+    let parts = entry.split_once('/').and_then(|(address, length)| {
+        let address: std::net::IpAddr = address.parse().ok()?;
+        let length: u8 = length.parse().ok()?;
+        let width = match address {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        (length <= width).then_some((address, length))
+    });
+    match parts {
+        Some((address, length)) => {
+            let network = dns_proto::ClientSubnet::new(address, length).address();
+            format!(
+                "{entry} has bits set past its first {length}. Write the network as \
+                 {network}/{length}"
+            )
+        }
+        None => format!("{entry} is not an address or a prefix"),
+    }
+}
+
 /// One entry of `forwarders`, read by [`tadoru_core::Forwarder::parse`]. An encrypted refusal
 /// follows the entry it refuses, and a plain one starts with its own words. An encrypted entry is
 /// shown by the scheme and the host of its part before the list of addresses, because it can hold
@@ -2468,6 +2580,13 @@ impl From<&Server> for raw::Server {
                 false => "off",
             })),
             ecs_exclude: Some(server.ecs_exclude.iter().map(ToString::to_string).collect()),
+            ecs_network: Some(
+                server
+                    .ecs_network
+                    .networks()
+                    .map(|network| network.to_string())
+                    .collect(),
+            ),
             max_concurrent_resolutions: Some(server.max_concurrent_resolutions),
             ipv6: Some(String::from(server.ipv6.as_str())),
             qname_minimization: Some(String::from(server.minimization.as_str())),
@@ -2640,6 +2759,220 @@ mod tests {
         assert!(parse("ecs_accept = \"always\"").is_err());
         let round = Server::validate(raw::Server::from(&on), std::path::Path::new("server.toml"));
         assert_eq!(round.unwrap(), on, "the file writes back what it read");
+    }
+
+    /// `ecs_network` takes one network of each family that routes on the internet and fits in the
+    /// bits of `ecs_send`, and writes it back through the shape of the file. Each refusal names
+    /// `ecs_network` and says what is wrong, also where `ecs_send` causes it. Break: drop each
+    /// check in turn, or read the network address without the check of routing.
+    #[test]
+    fn ecs_network_takes_one_public_network_of_each_family() {
+        let file = |send: &str, network: &str| {
+            parse(&format!("{send}ecs_network = [{network}]")).map(|read| read.ecs_network())
+        };
+        let on = "ecs_send = \"24/56\"\n";
+        let read = file(on, r#""2a00:1450:4000::/40", "93.184.216.0/24""#).unwrap();
+        assert_eq!(
+            read.networks()
+                .map(|net| net.to_string())
+                .collect::<Vec<_>>(),
+            vec!["93.184.216.0/24", "2a00:1450:4000::/40"]
+        );
+        // A wide network whose first address routes is taken. Its network address is what goes out.
+        assert!(file(on, r#""172.0.0.0/8""#).is_ok());
+        // The networks inside 2001::/23 that the IANA registry marks as globally reachable.
+        for public in [
+            "2001:4:112::/48",
+            "2001:20::/28",
+            "2001:3::/32",
+            "2001::/32",
+        ] {
+            assert!(file(on, &format!("\"{public}\"")).is_ok(), "{public}");
+        }
+        assert!(file(on, "").unwrap().is_empty());
+        assert!(
+            file("", "").unwrap().is_empty(),
+            "an empty list needs no ecs_send"
+        );
+        assert!(parse("").unwrap().ecs_network().is_empty());
+        let shape = parse(&format!(
+            "{on}ecs_network = [\"93.184.216.0/24\", \"2a00:1450:4000::/40\"]"
+        ))
+        .unwrap();
+        let round = Server::validate(raw::Server::from(&shape), Path::new("server.toml")).unwrap();
+        assert_eq!(round, shape, "the file writes back what it read");
+
+        let refused = [
+            (
+                on,
+                r#""93.184.216.1/24""#,
+                "93.184.216.1/24 has bits set past its first 24. Write the network as 93.184.216.0/24",
+            ),
+            (
+                on,
+                r#""a network""#,
+                "a network is not an address or a prefix",
+            ),
+            (
+                on,
+                r#""::ffff:93.184.216.0/120""#,
+                "::ffff:93.184.216.0/120 is an IPv4 network written as IPv6. Write it as IPv4",
+            ),
+            (
+                on,
+                r#""10.1.0.0/16""#,
+                "10.1.0.0/16 does not route on the internet, so authoritative servers can ignore it",
+            ),
+            (
+                on,
+                r#""172.16.0.0/12""#,
+                "172.16.0.0/12 does not route on the internet",
+            ),
+            (
+                on,
+                r#""192.168.1.0/24""#,
+                "192.168.1.0/24 does not route on the internet",
+            ),
+            (
+                on,
+                r#""100.64.0.0/24""#,
+                "100.64.0.0/24 does not route on the internet",
+            ),
+            (
+                on,
+                r#""198.51.100.0/24""#,
+                "198.51.100.0/24 does not route on the internet",
+            ),
+            (
+                on,
+                r#""fd00::/8""#,
+                "fd00::/8 does not route on the internet",
+            ),
+            (
+                on,
+                r#""2001:db8:5::/48""#,
+                "2001:db8:5::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""0.0.0.0/0""#,
+                "0.0.0.0/0 does not route on the internet",
+            ),
+            (
+                on,
+                r#""100:0:0:1::/64""#,
+                "100:0:0:1::/64 does not route on the internet",
+            ),
+            (
+                on,
+                r#""5f00::/16""#,
+                "5f00::/16 does not route on the internet",
+            ),
+            (
+                on,
+                r#""2001:2:1::/48""#,
+                "2001:2:1::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""2001:10::/28""#,
+                "2001:10::/28 does not route on the internet",
+            ),
+            (
+                on,
+                r#""2001:1::/48""#,
+                "2001:1::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""192.88.99.2""#,
+                "192.88.99.2 does not route on the internet",
+            ),
+            (
+                on,
+                r#""192.0.0.8""#,
+                "192.0.0.8 does not route on the internet",
+            ),
+            (
+                on,
+                r#""3fff::/20""#,
+                "3fff::/20 does not route on the internet",
+            ),
+            (
+                on,
+                r#""3fff:5::/48""#,
+                "3fff:5::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""2001:2::/48""#,
+                "2001:2::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""fec0::/10""#,
+                "fec0::/10 does not route on the internet",
+            ),
+            (
+                on,
+                r#""64:ff9b:1::/48""#,
+                "64:ff9b:1::/48 does not route on the internet",
+            ),
+            (
+                on,
+                r#""100::/64""#,
+                "100::/64 does not route on the internet",
+            ),
+            (
+                on,
+                r#""93.184.216.0/24", "9.9.9.0/24""#,
+                "93.184.216.0/24 and 9.9.9.0/24 are both IPv4 networks. Name at most one network of each family",
+            ),
+            (
+                on,
+                r#""2a00:1450::/32", "2a00:1451::/32""#,
+                "are both IPv6 networks",
+            ),
+            (
+                on,
+                r#""93.184.216.0/24", "2a00:1450::/32", "9.9.9.0/24""#,
+                "are both IPv4 networks",
+            ),
+            (
+                "",
+                r#""93.184.216.0/24""#,
+                "names a network, and ecs_send is off, so no query carries it. Empty ecs_network, or turn on ecs_send",
+            ),
+            (
+                "ecs_send = \"off\"\n",
+                r#""93.184.216.0/24""#,
+                "ecs_send is off",
+            ),
+            (
+                on,
+                r#""93.184.216.0/25""#,
+                "93.184.216.0/25 is longer than the 24 bits of an IPv4 address that ecs_send sends. Shorten the network, or raise ecs_send",
+            ),
+            (
+                on,
+                r#""93.184.216.7""#,
+                "93.184.216.7 is longer than the 24 bits of an IPv4 address",
+            ),
+            (
+                on,
+                r#""2a00:1450:4000::/57""#,
+                "is longer than the 56 bits of an IPv6 address",
+            ),
+        ];
+        for (send, network, words) in refused {
+            let error = file(send, network).expect_err(network);
+            assert_eq!(
+                error.setting.as_deref(),
+                Some("ecs_network"),
+                "{network}: {error}"
+            );
+            assert!(error.to_string().contains(words), "{network}: {error}");
+        }
     }
 
     #[test]

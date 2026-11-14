@@ -850,6 +850,42 @@ outside `ecs_exclude` learns the declared network. Where the walk leaves through
 authoritative server sees that network only through the option. RFC 7871 stays `partial` in the
 index.
 
+#### As built (task 18, decision 593)
+
+- `tadoru_core::DeclaredNetwork` holds at most one network of each family, so two of one family
+  cannot be held. `SubnetPolicy::with_network` sets it, and `SubnetPolicy::network` reads it. The
+  binary sets it from `config::Server::ecs_network` in `build_settings`. A client written as
+  `::ffff:a.b.c.d` takes the IPv4 network.
+- `inbound_subnet` reads a query with no option as `Subnet::Declared`, where the policy declares a
+  network of the family of the client and `ecs_send` is on. The option is built there once, cut to
+  the bits of `ecs_send`. `outbound_subnet` sends it under the rules of a trusted option, and
+  `Deciding::asker` reads the store by it, with its SOURCE. The answer to the client carries no
+  option.
+- The declared network is a SOURCE that the operator chose, not the most that this server caches.
+  `bits_for` stays what `ecs_send` says. So a declared `/20` with `24/56` stores a reply of SCOPE 24
+  for that exact SOURCE, every client of the family reads it, and its refresh carries the `/20`.
+  A trusted `/24` inside the `/20` asks with its 24 bits (review EN-P-004).
+- After a miss in the store, a declared client reads the plain cache, as a public client does. A
+  plain answer came from a query with no option, and an authoritative server adds no option that
+  nobody asked for (RFC 7871 section 7.2.1), so such an answer can be placed for the address that
+  the walk leaves from. The manual says so. A tailored answer of the network wins over it (review
+  EN-P-005, decision 593 Q3).
+- `AnswerIdentity` writes the slot of the bits as `2`, the bits, and each network, IPv4 first,
+  where a network is declared, and as before where none is. A network with `ecs_send` off is not
+  in the identity, because it sends nothing.
+- The check of routing reads the network address with `routes_publicly`, so `172.0.0.0/8` passes
+  and `172.16.0.0/12` does not (decision 593 Q2). `routes_publicly` now holds the IANA IPv4 and
+  IPv6 Special-Purpose Address Registries as updated on 2025-10-09, both read on 2026-11-14: it
+  refuses each entry whose Globally Reachable is False, and takes the entries inside them that are
+  True, such as `192.0.0.9`, `2001:3::/32` and `2001:4:112::/48`, with Teredo (`2001::/32`). It
+  still refuses multicast and `fec0::/10` (RFC 3879) as well (reviews EN-C-001 and EN-C2-001,
+  decision 604). Only the client subnet option reads it, so a client's own address or a trusted
+  subnet in a refused range no longer goes out either. Two addresses that it refused before now
+  route: `192.0.0.9` and `192.0.0.10`, the anycast addresses of PCP and TURN. A network with bits set past its length is
+  refused with the network meant (review EN-P-006). Each refusal names `ecs_network`, also the two
+  that `ecs_send` causes, because the console sends only the keys that changed and shows the
+  refusal on that field.
+
 ### The catalog of public forwarders (decision 304)
 
 `GET /api/forwarders/catalog` gives the public resolvers that the console offers in "Add a public
@@ -1458,7 +1494,7 @@ top. The estimate of each is in brackets.
         opens a new connection
       - a dropped request resets its stream
       - the label `h3` on the metrics [about 400]
-- [ ] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
+- [x] 18. `config` and `pipeline`: `ecs_network`, its checks, `Deciding::asker`, and
       `AnswerIdentity`. `manual/configuration.md` with the cost of privacy, the refusals in
       `manual/troubleshooting.md`, and RFC 7871 in the index. Tests:
       - a client with no option, on a private address: the prefix of its family goes out, and the
@@ -1472,7 +1508,18 @@ top. The estimate of each is in brackets.
         carries the option and goes alone (moved from task 10, decision 547 Q1)
       - a refresh and a hold of a failure read the same asker
       - today's settings give the bytes of today's identity, against a literal
-      - a revision that changes the network serves none of the old tailored answers [about 400]
+      - a revision that changes the network serves none of the old tailored answers, with two
+        networks that one stored SCOPE covers, a plain answer, and a resolution held across the
+        change (review EN-P-001)
+      - a public client of the declared family, a trusted SOURCE longer than `ecs_send`, and a
+        trusted private subnet, with the FAMILY, SOURCE and ADDRESS that go out, and no option in
+        the answer of a declared client (review EN-P-002)
+      - two declared clients share one exchange, while a trusted other network and a SOURCE of 0
+        each get their own (review EN-P-003)
+      - a declared `/20` stores for its exact SOURCE, and its refresh carries the `/20` (review
+        EN-P-004)
+      - a plain answer answers where no tailored one is stored, and a tailored one wins (review
+        EN-P-005) [about 400]
 - [ ] 19. `config`: `config::catalog::FORWARDERS` and `ForwarderProfile`, with the evidence of each
       profile and the tests of the rules that a test can hold. The manual example of encrypted
       forwarders names a service whose name is a rival product today, and this task replaces it. The

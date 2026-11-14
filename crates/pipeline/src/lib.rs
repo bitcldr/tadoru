@@ -11485,6 +11485,11 @@ fn refused(refusal: Refusal) -> Answer<'static> {
 enum Subnet {
     /// The query carried none, or one this server refused as FORMERR.
     Absent,
+    /// The query carried none, and `ecs_network` names a network of the family of the client,
+    /// which stands in for its address in each query of the walk (ADR-341 point 6). The option is
+    /// built once, here, so the query, the lookup, the store, the flight, the refresh and the hold
+    /// of a failure all read one network. The client gets no option back: none in, none out.
+    Declared(ClientSubnet),
     /// An option from a sender this server does not trust, or with the inbound direction off. It
     /// is read, answered with SCOPE 0, and used for nothing: not a query this server sends, not
     /// the cache, and not who the client is.
@@ -11497,7 +11502,7 @@ impl Subnet {
     /// The option the query carried, honoured or not, which the answer mirrors.
     fn option(self) -> Option<ClientSubnet> {
         match self {
-            Self::Absent => None,
+            Self::Absent | Self::Declared(_) => None,
             Self::Ignored(option) | Self::Honoured(option) => Some(option),
         }
     }
@@ -11515,9 +11520,13 @@ impl Deciding<'_> {
     /// reads only what a zero source stored. An ignored option reads nothing: it never reaches the
     /// cache, and reading by the sender's own address answered with SCOPE 0 for an answer that was
     /// tailored. A query with no option is read by its own address. Found by review.
+    ///
+    /// A declared network is read as a trusted option of that network is, its SOURCE included. A
+    /// network shorter than `ecs_send` stores a reply with a longer SCOPE for that exact SOURCE
+    /// alone, and a read with no SOURCE would never find it (RFC 7871 section 7.3.1).
     fn asker(&self) -> Option<scoped::Asker> {
         match self.subnet {
-            Subnet::Honoured(option) => Some(scoped::Asker {
+            Subnet::Honoured(option) | Subnet::Declared(option) => Some(scoped::Asker {
                 address: option.address(),
                 source: Some(option.source()),
             }),
@@ -11545,10 +11554,10 @@ fn inbound_subnet(
     policy: &tadoru_core::SubnetPolicy,
 ) -> Subnet {
     let Some(Some(Ok(option))) = request.edns.as_ref().map(Edns::client_subnet) else {
-        return Subnet::Absent;
+        return declared(sender, policy);
     };
     if option.scope() != 0 {
-        return Subnet::Absent;
+        return declared(sender, policy);
     }
     counter!(telemetry::ECS_RECEIVED).increment(1);
     match policy.trusts(sender) {
@@ -11557,6 +11566,25 @@ fn inbound_subnet(
             counter!(telemetry::ECS_IGNORED).increment(1);
             Subnet::Ignored(option)
         }
+    }
+}
+
+/// The network that `ecs_network` declares for the family of `client`, as the option a query of
+/// the walk carries, or [`Subnet::Absent`] where it declares none or the outbound direction is off.
+///
+/// The declaration is a SOURCE that the operator chose, not the most this server caches:
+/// `bits_for` stays what `ecs_send` says. The configuration keeps the network within those bits,
+/// and the cut here keeps a policy built another way to them as well.
+fn declared(client: std::net::IpAddr, policy: &tadoru_core::SubnetPolicy) -> Subnet {
+    let Some(network) = policy.network().for_client(client) else {
+        return Subnet::Absent;
+    };
+    match policy.bits_for(network.address()) {
+        Some(most) => Subnet::Declared(ClientSubnet::new(
+            network.address(),
+            network.prefix().min(most),
+        )),
+        None => Subnet::Absent,
     }
 }
 
@@ -11569,7 +11597,9 @@ fn inbound_subnet(
 /// network this server was told to speak about. None for a SOURCE of zero, which asks that no
 /// address be used, in any query of the resolution. None where the address does not route on the
 /// internet, which an authoritative server is told to ignore (sections 10 and 11.3). Otherwise the
-/// address, truncated to the shorter of the configured bits and the client's own SOURCE.
+/// address, truncated to the shorter of the configured bits and the client's own SOURCE. A network
+/// that `ecs_network` declares goes in place of the address of a client that sent no option, which
+/// departs from section 10 (ADR-341 point 6).
 fn outbound_subnet(
     subnet: Subnet,
     client: Option<std::net::IpAddr>,
@@ -11577,7 +11607,11 @@ fn outbound_subnet(
 ) -> Option<ClientSubnet> {
     let (address, asked) = match subnet {
         Subnet::Ignored(_) => return None,
-        Subnet::Honoured(option) => (option.address(), Some(option.source())),
+        // A declared network goes as its own SOURCE, under the same cut and the same check of
+        // routing as a trusted option, which the read of the file already passed.
+        Subnet::Honoured(option) | Subnet::Declared(option) => {
+            (option.address(), Some(option.source()))
+        }
         // The server's own lookup has no address, and sends no option.
         Subnet::Absent => (client?, None),
     };
@@ -13932,6 +13966,9 @@ impl<'a> Answer<'a> {
 mod tests {
     /// A denial with no SOA, kept for the time an operator sets (11.05 task 13).
     mod bare_denial;
+    /// The network of `ecs_network` (11.05 task 18). The routes of the walk need debug assertions.
+    #[cfg(debug_assertions)]
+    mod declared_network;
     mod fallback;
     mod memory;
     /// The walk of work that nobody waits on (task 10). The routes of the walk need debug

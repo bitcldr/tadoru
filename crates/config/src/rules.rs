@@ -659,7 +659,7 @@ mod tests {
     /// The settings that the check reads only beside others, and the lines a text writes before
     /// each. A name of a certificate is checked with an order of one, which needs the terms, a TLS
     /// listener and the place of its challenge. A skip of dns-01 needs that challenge. The shortest
-    /// interval of a source is at most `refresh_hours`.
+    /// interval of a source is at most `refresh_hours`. A declared network needs `ecs_send` on.
     const CONTEXT: &[(&str, &str)] = &[
         (
             "acme_names",
@@ -668,6 +668,7 @@ mod tests {
         ),
         ("acme_dns01_skip", "acme_challenge = \"dns-01\"\n"),
         ("refresh_hours", "min_refresh_minutes = 1\n"),
+        ("ecs_network", "ecs_send = \"24/56\"\n"),
     ];
 
     /// The lines of `CONTEXT` for a setting at the top of its file. An entry of an array of
@@ -793,6 +794,11 @@ mod tests {
             "block" | "allow" => format!("[[{setting}]]\nname = \"n{at}.example\"\n"),
             "regex" => format!("[[regex]]\npattern = \"p{at}\"\n"),
             "rebind_nat64" => format!("\"64:ff9b:1:{at:x}::/64\""),
+            // One network of each family, so a third is the second of its family.
+            "ecs_network" => match at % 2 {
+                0 => format!("\"93.184.{}.0/24\"", 216 + at),
+                _ => format!("\"2a00:1450:{at:x}::/48\""),
+            },
             "forward" => format!("[[forward]]\nsuffix = \"s{at}.lan\"\nto = [\"192.0.2.1\"]\n"),
             "negative_trust_anchor" => format!(
                 "[[negative_trust_anchor]]\nsuffix = \"s{at}.example\"\n\
