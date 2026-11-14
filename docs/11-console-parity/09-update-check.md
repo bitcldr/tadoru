@@ -84,9 +84,11 @@ of a test authority. No setting can do that.
 
 ### The path of a request (decision 340)
 
-1. Before each page, the task reads the `Routes` of the running revision. It also reads the
-   password of the proxy with its generation (feature 08, "A change of the password"). So a
-   password that changes, or a proxy that a revision adds, applies to the next page (decision 357).
+1. Before each page, the task reads the `Routes` of the running revision. Once it has chosen a
+   route through a proxy with a user, it reads the password of the proxy of now. So a password that
+   changes, or a proxy that a revision adds, applies to the next page (decision 357). The check
+   keeps no connection from one page to the next, so it needs no generation of the password
+   (feature 08, "A change of the password").
 2. The task builds the target: the name `api.github.com`, port 443, and its identity, the same name.
 3. It calls `Routes::select(updates, &target)` of feature 08, for each page, as feature 08 does for
    each request.
@@ -97,18 +99,18 @@ of a test authority. No setting can do that.
    `proxy`. A password that does not read fails the check with `proxy` on both kinds. The check
    never goes direct.
 5. On `Direct`, it looks the name up on this machine, and calls `outbound::connect` once for each
-   address, in turn, until one connects. That is the one lookup of the check, and it goes to the
-   resolver of this machine. A lookup that fails, or a name with no address, fails the check with
-   `connect`.
+   address, in turn, until one connects. Each address has 10 seconds of the time of the page.
+   That is the one lookup of the check, and it goes to the resolver of this machine. A lookup that
+   fails, or a name with no address, fails the check with `connect`.
 6. Over the stream, it speaks TLS with `tokio-rustls` and the roots that ACME uses. The certificate
    must name `api.github.com`. Then HTTP/1.1 with `hyper`.
 
 **The new dependencies of the binary.** `tokio-rustls` moves from the dev-dependencies of `tadoru`
 to its dependencies. It takes `default-features = false` and the feature `ring`, as the line of the
 workspace says (ADR-001). `rand`, which the workspace and `resolver` hold, becomes a dependency of
-the binary for the random parts of the schedule. The edge from the binary to `outbound` is the one
-that feature 08 task 15 adds. `hyper`, `hyper-util`, `http-body-util` and `serde_json` are
-dependencies of the binary today.
+the binary for the random parts of the schedule. Task 5 adds the edge from the binary to
+`outbound`, before task 15 of feature 08 (decision 582). `hyper`, `hyper-util`, `http-body-util`
+and `serde_json` are dependencies of the binary today.
 
 **What each party learns.**
 
@@ -155,10 +157,12 @@ constant. It never reads the `Link` header for the next page.
 | A 404, or a 3xx, which GitHub answers for a repository that moved or that this check cannot read | `unavailable` |
 | A 403 with `x-ratelimit-remaining: 0` or `Retry-After`, or a 429  | `limit`       |
 | A 403 without those, or any other status                          | `status`      |
-| A 200 whose `content-type` is not JSON, a body past 4 MiB, or a body that is not a JSON array | `body` |
+| A 200 whose `content-type` is not JSON, a body past 4 MiB, a body that is not a JSON array, or a body that breaks or fails to read after a 200 head | `body` |
 
 - A 200 with an empty array is a good check with no release.
-- A message of failure holds the status or the kind of failure, never bytes of the body.
+- A message of failure holds the status or the kind of failure, never bytes of the body and never
+  the text of a header. The message of `limit` gives the wait in seconds, a count read from a
+  header.
 
 ### The version (decision 340)
 
@@ -350,6 +354,49 @@ purpose, so that a viewer of the console also learns of a release. ADR-347 recor
    finishes on the blocking pool, and nothing reads it.
 5. A crash or a restart: nothing of this feature is state.
 
+### What task 5 built
+
+The module `tadoru/src/release_check.rs`, with the plan review UF-P-001 to UF-P-008 folded in
+(decision 582). No task runs it yet.
+
+- `Feed::check(&Way, wall)` gives the releases whose tag passed the grammar, drafts included, or one
+  `Failure` with its `Reason`. `Feed::github(roots)` is the feed of the project, and a test alone
+  names another target. `link(&Version)` builds the link from `OWNER`, `REPOSITORY` and the version.
+- `Way` holds the routes and the password as two handles that the clones share. Each page reads the
+  routes again, and reads the password only once it has chosen a route through a proxy with a
+  user. The check keeps no connection, so it needs no generation of the password. Task 15 writes
+  the live routes and the credential into a `Way`.
+- A refusal of the selector, which the constant target never meets, is `proxy`, with no socket.
+- Direct, the addresses of the lookup are tried in the order of the resolver, one after the other,
+  with no rule on public addresses. Each address has 10 seconds of the time of the page, so an
+  address that never answers, such as one on a broken path of IPv6, leaves time for the next
+  (review UF-A-002). A private or a loopback answer is connected to, and TLS then refuses a peer
+  that lacks the certificate of the name.
+- The head of an answer has a bound of 64 KiB (`max_header_size` and `max_buf_size` of hyper). A
+  head that does not read is `status`. A body that breaks or fails to read after a 200 head is
+  `body`.
+- A `content-length` past 4 MiB is refused before the body is polled. Every value counts: a second
+  field, and each length of a list such as `5000000, 5000000`, which hyper takes where they agree.
+  The read also refuses a body whose least size, which hyper sets from the length, passes 4 MiB,
+  before its first poll. Otherwise the read stops at the first frame that passes 4 MiB, and polls
+  no frame after it. Every value of `content-encoding` must be `identity` (reviews UF-001 and
+  UF-002).
+- The reader of the body builds no tree. A scan of the bytes first refuses a nesting past 32, since
+  the skip of a value of `serde_json` has no bound of its own. Then `serde_json` reads the array
+  with each element as a borrowed `RawValue`, which it skips by the grammar. So a number such as
+  `1e400` in a field that is not read fails nothing. Each element is read again as an object of the
+  three fields. A key that comes twice skips the entry. A page of more than 30 elements, skipped
+  ones included, is `body`, so the bound of 150 releases holds against any answer.
+- The deadline of a page is checked before each step, around each await, and after the parse.
+  tokio polls a step before its timer, so a step that is ready at or past the deadline is still
+  refused. The timer cuts an await and not the parse: the check after the parse refuses one that
+  ends late, whether it read the page or failed (review UF-003). The end of the page ends a direct
+  connect at once. The end of the share of one address moves to the next.
+- The wait that a failure of `limit` names reads the wall clock once. `Retry-After` comes first,
+  and `x-ratelimit-reset` where it is absent or does not read. A 403 with `Retry-After` present is
+  `limit` even where its value does not read.
+- `serde_json` gains its feature `raw_value` in the binary alone.
+
 ### The ADR this feature needs
 
 ADR-347, after ADR-346 of feature 08. Its title: "The server can ask GitHub about once a day for a
@@ -386,6 +433,11 @@ newer release, off by default, and never installs one". Its points:
    and A347-A-007): GitHub gives `TadoruDNS/tadoru` for the three names of the tree. The project
    keeps every old owner name held, and a request by the id of the repository is rejected. The
    check selects its route before each page.
+
+4. 582 (Zeus, on autopilot, for the review of the maintainer): the plan review of task 5,
+   UF-P-001 to UF-P-008, and its four questions, as "What task 5 built" says.
+5. 591 (Zeus, on autopilot): the reader of a page gets a fuzz target in task 10. Task 5 holds it to
+   property tests alone, because the binary has no fuzz workspace.
 
 ## Tasks
 
@@ -427,7 +479,7 @@ brackets.
         range, a sign, `i64::MIN`, `i64::MAX` and 21 digits: each is refused, with no panic
       - a `Retry-After` of `u64::MAX`, a date in the far future, and a value that does not read
       - the back-off, its random part, and the larger of it and a named wait [about 300]
-- [ ] 5. `tadoru`: the request of the pages through the route of `updates`, with the bounds of a
+- [x] 5. `tadoru`: the request of the pages through the route of `updates`, with the bounds of a
       page, of a body and of the time, the reading of the answer, the reasons, and the link built
       from the tag. The route and the credential read before each page. `tokio-rustls` with `ring`
       moves to the dependencies of the binary. No task runs it yet. Needs the connector of feature
@@ -496,10 +548,15 @@ brackets.
       the deviation lines of this file and of `06-acme.md` go. Review RT-C-004, decision 390.
       `http_date` takes the present as a second argument, in seconds since 1970, for the
       two-digit year. [about 150]
+- [ ] 10. `tadoru` and fuzz: a fuzz target of the reader of a page of the feed, in a fuzz workspace
+      of the binary, or with the reader moved into a crate that has one. Its seeds, a bounded run
+      of 60 seconds, its row in `01-wire-format-and-transports/08-fuzzing.md`, and its directory
+      of regressions under `cargo test`. Decision 591. [about 150]
 
 Notes for Zeus:
 
-- 9 tasks: 2 of docs, 1 of an ADR, 6 of code and tests. Of high risk: 2 (an ADR), 4 (a reader of
+- 10 tasks: 2 of docs, 1 of an ADR, 7 of code and tests. Task 10, the fuzz target, is of medium
+  risk. Of high risk: 2 (an ADR), 4 (a reader of
   network input moved), 5, 6 and 7 (a request to a third party from a setting, its route, its
   cancellation, and what each role reads). Of medium risk: 1 and 3. Of low risk: 8, a change of
   links.

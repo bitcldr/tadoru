@@ -69,6 +69,11 @@ rustls.workspace = true
 # The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
 # DNS over QUIC and DNS over HTTP/3 (`08-encrypted-transports/03-doq.md`).
 quinn.workspace = true
+# The TLS stream of the update check, with ring as the workspace line says (ADR-001), and the
+# connector of feature 08 that takes it through the route of `updates`
+# (`11-console-parity/09-update-check.md`, "The path of a request").
+tokio-rustls.workspace = true
+outbound.workspace = true
 # The trust store of the machine, which the clients of the encrypted forwarders trust
 # (`08-encrypted-transports/04-encrypted-forwarders.md`).
 rustls-native-certs.workspace = true
@@ -110,9 +115,8 @@ tempfile.workspace = true
 # A reader that holds `auth.sqlite`, for the tests of the cut of its log that a reader keeps from
 # its end.
 rusqlite.workspace = true
-# A DNS over TLS client and its certificates, for the tests that a TLS address of the listener
-# set answers.
-tokio-rustls.workspace = true
+# The certificates of a DNS over TLS client, for the tests that a TLS address of the listener set
+# answers, and of the fake release feed.
 rcgen.workspace = true
 # A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
 http.workspace = true

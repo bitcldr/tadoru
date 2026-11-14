@@ -889,10 +889,12 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
       - `ClientTarget::parse("tls://dns.google")` of feature 03 stays a name to look up, and a DNS
         client target under `onion` is refused [about 400]
 - [ ] 15. `config` and `tadoru`: the switch. The refusal of task 14 goes, and the binary hands each
-      caller the `Routes` of the revision and the credential. Docs: `manual/configuration.md` with
-      the warning of decision 337, `manual/troubleshooting.md` and `manual/blocking.md`. Also
-      `manual/cli.md` for the DNS client and the rotation with the server stopped, and
-      `manual/encrypted-dns.md`. Tests:
+      caller the `Routes` of the revision and the credential. The binary depends on `outbound`
+      since task 5 of `09-update-check.md`, whose check takes a `Way` of the routes and the
+      password. This task still writes the live routes and credential into it. Docs:
+      `manual/configuration.md` with the warning of decision 337, `manual/troubleshooting.md` and
+      `manual/blocking.md`. Also `manual/cli.md` for the DNS client and the rotation with the
+      server stopped, and `manual/encrypted-dns.md`. Tests:
       - with a proxy and the default kinds, a list and an order go through it, and a forwarder goes
         direct
       - with `forwarders` added, a forwarder goes through it
