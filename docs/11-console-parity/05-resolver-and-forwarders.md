@@ -1445,6 +1445,11 @@ top. The estimate of each is in brackets.
       loser counts 5 queries in place of 1. It failed once in the landing of 11.03 task 12 and passed
       8 of 8 reruns (decision 579). Hold the loser at a gate that the test opens after the settle, and
       count with no sleep. [about 60]
+- [ ] 24. `config`: a refused entry of `forwarders` shows the scheme of its text, also where the
+      scheme is not `tls`, `https` or `quic`, so a text such as `secret123://dns.example` comes back
+      in the refusal. The DNS client of 11.03 task 13 shows the scheme only for those three and says
+      "the server" for any other (review CC-001, decision 584). Do the same in
+      `crates/config/src/server.rs`, with a test of a secret in the scheme. [about 40]
 
 Notes for Zeus:
 
