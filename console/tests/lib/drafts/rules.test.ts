@@ -65,9 +65,26 @@ test("rulesOf keeps the default of any type as initial, and none where there is 
   assert.equal(SERVER.get("zones.name_server")?.initial, undefined)
 })
 
+// The six DNS listen lists carry x-restart since server 11.06 task 14: a
+// change of the device of an address that serves waits for a restart. The
+// check names a list in waits_for_restart only where its change waits.
 test("rulesOf marks x-restart, and keeps no list as a default", () => {
   const restart = [...NODE].filter(([, rules]) => rules.restart).map(([key]) => key)
-  assert.deepEqual(restart.sort(), ["clock_grace_minutes", "metrics_listen", "udp_workers"])
+  assert.deepEqual(restart.sort(), [
+    "clock_grace_minutes",
+    "http3_listen",
+    "http_listen",
+    "https_listen",
+    "listen",
+    "metrics_listen",
+    "quic_listen",
+    "tls_listen",
+    "udp_workers",
+  ])
+  assert.deepEqual(NODE.get("listen"), { restart: true, least: 1, initial: ["127.0.0.1:5300"] })
+  for (const key of ["acme_http_listen", "console_listen", "api_listen"]) {
+    assert.equal(NODE.get(key)?.restart, false, key)
+  }
   assert.equal(NODE.get("allow_recursion")?.fallback, undefined)
   assert.deepEqual(
     [...SERVER].filter(([, rules]) => rules.restart),

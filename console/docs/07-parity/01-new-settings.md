@@ -100,7 +100,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------- |
 | 11.01          | `zones.ns_ttl`, done                                                                                                             | 3            | Yes            |
 | 11.04          | `log_file_days`, `log_file_mib`                                                                                                  | 11           | Yes            |
-| 11.04          | `log_local_time`                                                                                                                 | 12           | No             |
+| 11.04          | `log_local_time`                                                                                                                 | 12           | Yes            |
 | 11.04          | `log_resolution_errors`                                                                                                          | 13           | No             |
 | 11.04          | `telemetry_storage`, `telemetry_memory_mib`                                                                                      | 19           | No             |
 | 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
@@ -117,9 +117,9 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | The fallback of `edns_upstream_payload` for a learned stub, across questions, and for an alias chain across routes               | 9e, 9f, 9g   | Yes            |
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | Yes            |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | Yes            |
-| 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | No             |
+| 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | Yes            |
 | 11.06          | `rate_window_minutes`, `rate_prefix`, `rate_udp_queries_per_minute`                                                              | 15, 16, 17   | No             |
-| 11.07          | `http_help_page`                                                                                                                 | 4            | No             |
+| 11.07          | `http_help_page`                                                                                                                 | 4            | Yes            |
 | 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | No             |
 | 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | No             |
 | 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | No             |
@@ -936,8 +936,21 @@ Server feature 11.06:
     gives the two metrics: `dns_upstream_payload_fallbacks_total`, once per question and once per
     probe of an upstream at rest, and `dns_upstream_payload_marks_total`. The OpenAPI description
     of the field did not change, so the fixture and `lib/api/gen/` stay those of server 66e0ad28.
-- [ ] 9. The new help of the six listen lists, after 11.06 tasks 13 and 14. About 60 lines. Tests:
+- [x] 9. The new help of the six listen lists, after 11.06 tasks 13 and 14. About 60 lines. Tests:
   - `tests/lib/drafts/rules.test.ts`: the restart mark of `listen` from the fixture
+  - As built: the fixture and `lib/api/gen/` come from server a57bb2e6f. The six lists carry
+    `x-restart`, and `acme_http_listen`, `console_listen` and `api_listen` do not. So the review
+    marks each change of a list with "Applies after a restart" until the check answers, and the
+    marks then follow `waits_for_restart` (ADR-036). The help of each list gives an entry with a
+    device and the usual port of the list, such as `192.168.1.2:853@eth0` (53 for `listen`, whose
+    default is 5300), says that it needs
+    Linux 5.7 or later, and says that a new device, another device or no device for an address
+    that serves applies after a restart. `tests/features/settings/words.test.ts` holds that. The
+    help says "network device" and leaves the VRF, the rules of a name and the scope of an IPv6
+    address to `manual/settings.md`, which also says what the server refuses, after
+    `tadoru/manual/troubleshooting.md`. No field and no rule of the form changes. The fixture of
+    server a57bb2e6f also holds `log_local_time` of 11.04 task 12 and `http_help_page` of 11.07
+    task 4, so `WAITING` of `tests/lib/drafts/fields.test.ts` names them for tasks 1 and 11.
 - [ ] 10. The three settings of the rate limits, after 11.06 tasks 15, 16 and 17, with `inherits`
       on `rate_udp_queries_per_minute`. The new help of `rate_queries_per_minute` and
       `rate_resolutions_per_minute`. About 150 lines. Tests:

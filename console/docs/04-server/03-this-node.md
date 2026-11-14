@@ -24,12 +24,14 @@ listener or of the log level needs a shell on the server. The user then edits th
   text such as `8000-8100` for a range.
 - One revision counter covers every settings file. A save on this page makes the `If-Match` of
   the DNS form stale too, and the other way round.
-- Four changes apply only after a restart of the server: a move of `metrics_listen`, turning it
-  off, a new `udp_workers`, and a longer `clock_grace_minutes`. Turning `metrics_listen` on
-  applies at once. The schema marks the three settings with `x-restart`, and the review list
-  marks them (ADR-031).
+- Five changes apply only after a restart of the server: a move of `metrics_listen`, turning it
+  off, a new `udp_workers`, a longer `clock_grace_minutes`, and a change of the device of an
+  address that serves in one of the six DNS listen lists (server 11.06 task 14). Turning
+  `metrics_listen` on applies at once. The schema marks the nine settings with `x-restart`, and
+  the review list marks them (ADR-031). The check names a setting in `waits_for_restart` only
+  where its change waits, and the marks follow it (ADR-036).
 - `console_listen` and `api_listen` are read-only, because a wrong address there cuts the console
-  off. The server refuses every address in `console_listen` until it serves the console. Both,
+  off. A build of the server without the console refuses an address in `console_listen`. Both,
   `api_trust` and `api_client_header` came with the server in phase 10.
 
 ## Design
@@ -73,8 +75,8 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
   is the protocol that gets a TLS certificate with no manual step.
 - `exclude_ports` is a text area with one entry on each line. A line of digits is a number, and
   any other line stays text.
-- `metrics_listen`, `udp_workers` and `clock_grace_minutes` have "Applies after a restart" in the
-  review list.
+- `metrics_listen`, `udp_workers`, `clock_grace_minutes` and the six DNS listen lists have
+  "Applies after a restart" in the review list, until the check answers.
 - The privacy settings are not on this page, because `server.toml` holds them. `02-dns.md` names
   the conflict with the page map.
 
@@ -127,7 +129,8 @@ feature of a device or an app, and never another DNS server (decision 242).
 
 - `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
   `readOnly` holds `console_listen` and `api_listen`. `tests/lib/drafts/rules.test.ts`: the
-  restart mark is on `metrics_listen`, `udp_workers` and `clock_grace_minutes` only.
+  restart mark is on `metrics_listen`, `udp_workers`, `clock_grace_minutes` and the six DNS
+  listen lists only.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `node.toml` field has a label, a short text and a help that are not empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and

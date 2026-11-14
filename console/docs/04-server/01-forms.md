@@ -92,9 +92,11 @@ waits_for_restart, results_owed }`.
   503 `too-many-changes` while 8 changes wait. Both say that the check did not finish.
 - A check cannot see the bind of a listener. A port in use passes the check, and the save
   refuses it.
-- Four changes apply only after a restart: a move of `metrics_listen`, turning it off, a new
-  `udp_workers`, and a longer `clock_grace_minutes`. Turning `metrics_listen` on applies at once.
-  The schema marks these three settings with `x-restart` (ADR-031).
+- Five changes apply only after a restart: a move of `metrics_listen`, turning it off, a new
+  `udp_workers`, a longer `clock_grace_minutes`, and a change of the device of a served DNS listen
+  address (server 11.06 task 14, `07-parity/01-new-settings.md`, task 9). Turning `metrics_listen`
+  on applies at once. The schema marks these settings with `x-restart`, the six listen lists among
+  them (ADR-031).
 
 ## Design
 
@@ -783,7 +785,7 @@ These are the words of the frame of the form. The words of each page, section an
   nothing. A field before its rules gives nothing.
 - `tests/lib/drafts/rules.test.ts`: `rulesOf` takes the limits from the body schema and the
   default from the read schema, the closed words without `null`, the default of a `[zones]`
-  setting, and `x-restart` on its three settings. Each choice field has closed words, and each
+  setting, and `x-restart` on its settings. Each choice field has closed words, and each
   default of a whole field is within its limits. A document with no schemas gives no rules.
   `withRules` puts the rules on a field, keeps a field with no rules, and makes a choice with no
   closed words a text field.
