@@ -177,6 +177,8 @@ pub struct Node {
     clock_synchronized_file: Option<std::path::PathBuf>,
     log_level: crate::LogLevel,
     log_format: crate::LogFormat,
+    log_file_days: u32,
+    log_file_mib: u32,
 }
 
 impl Node {
@@ -194,6 +196,18 @@ impl Node {
     /// How the server writes a log line. `TADORU_LOG_FORMAT` wins where it is set.
     pub fn log_format(&self) -> crate::LogFormat {
         self.log_format
+    }
+
+    /// How many days of log files `STATE_ROOT/logs/` keeps, or `None` where the server writes no
+    /// file (`11-console-parity/04-logs-and-stats.md`, "The log file").
+    pub fn log_file_days(&self) -> Option<std::num::NonZeroU32> {
+        std::num::NonZeroU32::new(self.log_file_days)
+    }
+
+    /// The most bytes that the log files take in all. The rule of the setting keeps its MiB within
+    /// [`Self::LOG_FILE_MIB`], and the product is in `u64`, so it cannot overflow.
+    pub fn log_file_bytes(&self) -> u64 {
+        u64::from(self.log_file_mib) * 1_048_576
     }
 
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
@@ -530,6 +544,13 @@ impl Node {
     /// not synchronized has another problem, and a longer window only keeps grace open longer.
     const GRACE_MINUTES: (u32, u32) = (0, 60);
 
+    /// Days of log files to keep. Zero writes no file, and a year is the most.
+    const LOG_FILE_DAYS: (u32, u32) = (0, 365);
+
+    /// The room of the log files in MiB: 16 MiB at least, so a day of a quiet server fits, and
+    /// 64 GiB at most.
+    pub const LOG_FILE_MIB: (u32, u32) = (16, 65_536);
+
     /// The longest window any revision may ask for. The binary starts its clock gate with this and
     /// each revision shortens it, because the gate's deadline only moves earlier
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`).
@@ -672,6 +693,8 @@ impl Node {
             &[Limit::Choices(&["error", "warn", "info", "debug", "trace"])],
         ),
         Rule::of("log_format", &[Limit::Choices(&["text", "json"])]),
+        Rule::of("log_file_days", &[between(Self::LOG_FILE_DAYS)]),
+        Rule::of("log_file_mib", &[between(Self::LOG_FILE_MIB)]),
     ];
 
     /// Read, parse and validate the file.
@@ -1208,6 +1231,17 @@ impl Node {
             })?,
         };
 
+        let log_file_days = match raw.log_file_days {
+            None => defaults.log_file_days,
+            Some(days) => {
+                check::in_range(file, "log_file_days", days, Self::LOG_FILE_DAYS, " days")?
+            }
+        };
+        let log_file_mib = match raw.log_file_mib {
+            None => defaults.log_file_mib,
+            Some(mib) => check::in_range(file, "log_file_mib", mib, Self::LOG_FILE_MIB, " MiB")?,
+        };
+
         Ok(Self {
             name,
             listen,
@@ -1255,6 +1289,8 @@ impl Node {
             clock_synchronized_file,
             log_level,
             log_format,
+            log_file_days,
+            log_file_mib,
         })
     }
 }
@@ -1357,6 +1393,9 @@ impl Default for Node {
             // What the server logged before the file had a say.
             log_level: crate::LogLevel::Info,
             log_format: crate::LogFormat::Text,
+            // The file is off until an operator asks for it (decision 282).
+            log_file_days: 0,
+            log_file_mib: 256,
         }
     }
 }
@@ -2282,6 +2321,8 @@ impl From<&Node> for raw::Node {
             ),
             log_level: Some(node.log_level.word().to_owned()),
             log_format: Some(node.log_format.word().to_owned()),
+            log_file_days: Some(node.log_file_days),
+            log_file_mib: Some(node.log_file_mib),
         }
     }
 }
@@ -2412,6 +2453,46 @@ mod tests {
         let text = toml::to_string(&raw::Node::from(&node)).unwrap();
         assert!(text.contains("log_level = \"debug\""), "{text}");
         assert!(text.contains("log_format = \"json\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), node);
+    }
+
+    /// The log file is off by default with a room of 256 MiB. Each bound of the two settings is
+    /// taken and the value past it refused with the setting named, and the room is the MiB in
+    /// bytes, in `u64`. Break: a room multiplied in `u32`.
+    #[test]
+    fn the_log_file_settings_read_and_keep_their_bounds() {
+        let node = parse("").unwrap();
+        assert_eq!(node.log_file_days(), None);
+        assert_eq!(node.log_file_bytes(), 268_435_456);
+        for days in [0_u32, 1, 365] {
+            let node = parse(&format!("log_file_days = {days}\n")).unwrap();
+            assert_eq!(
+                node.log_file_days().map_or(0, std::num::NonZeroU32::get),
+                days
+            );
+        }
+        for (mib, bytes) in [
+            (16_u32, 16_777_216_u64),
+            (256, 268_435_456),
+            (4_096, 4_294_967_296),
+            (65_536, 68_719_476_736),
+        ] {
+            let node = parse(&format!("log_file_mib = {mib}\n")).unwrap();
+            assert_eq!(node.log_file_bytes(), bytes, "{mib}");
+        }
+        for (text, setting) in [
+            ("log_file_days = 366\n", "log_file_days"),
+            ("log_file_mib = 15\n", "log_file_mib"),
+            ("log_file_mib = 65537\n", "log_file_mib"),
+            ("log_file_mib = 0\n", "log_file_mib"),
+        ] {
+            let refused = parse(text).expect_err("past the bound");
+            assert_eq!(refused.setting.as_deref(), Some(setting), "{text}");
+        }
+        let node = parse("log_file_days = 7\nlog_file_mib = 1024\n").unwrap();
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(text.contains("log_file_days = 7"), "{text}");
+        assert!(text.contains("log_file_mib = 1024"), "{text}");
         assert_eq!(parse(&text).unwrap(), node);
     }
 
@@ -4585,6 +4666,8 @@ mod tests {
         "clock_synchronized_file = \"/run/synchronized\"",
         "log_level = \"debug\"",
         "log_format = \"json\"",
+        "log_file_days = 7",
+        "log_file_mib = 512",
     ];
 
     /// The lines that the check of `setting` needs beside it, before the change.

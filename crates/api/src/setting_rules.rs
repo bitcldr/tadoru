@@ -527,6 +527,28 @@ mod tests {
         );
     }
 
+    /// The two settings of the log file keep their bounds and their default in the schema that the
+    /// console reads, a body keeps the bounds alone, and neither waits for a restart (11.04 task
+    /// 11, as console-lead agreed). Break: a rule of the settings that names no bound.
+    #[test]
+    fn the_schema_of_the_log_file_settings() {
+        let document = document();
+        let at = |component: &str, key: &str, keyword: &str| {
+            node(&document, component, key).get(keyword).cloned()
+        };
+        for (key, least, most, default) in [
+            ("log_file_days", 0, 365, 0),
+            ("log_file_mib", 16, 65_536, 256),
+        ] {
+            assert_eq!(at("Node", key, "minimum"), Some(json!(least)), "{key}");
+            assert_eq!(at("Node", key, "maximum"), Some(json!(most)), "{key}");
+            assert_eq!(at("Node", key, "default"), Some(json!(default)), "{key}");
+            assert_eq!(at("Node", key, "x-restart"), None, "{key}");
+            assert_eq!(at("NodePatch", key, "maximum"), Some(json!(most)), "{key}");
+            assert_eq!(at("NodePatch", key, "default"), None, "{key}");
+        }
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]

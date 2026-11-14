@@ -262,6 +262,13 @@ pub struct Node {
     /// to a line, for a log collector. The default is `"text"`. The environment variable
     /// `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
     pub log_format: Option<String>,
+    /// How many days of log files the server keeps in `logs/` of the state root, one file for
+    /// each day. The default is 0, which writes no file. A new value takes effect at once, and a
+    /// lower one deletes the older files at once.
+    pub log_file_days: Option<u32>,
+    /// The most room that the log files take in all, in MiB. The default is 256. Past it, the
+    /// server deletes the oldest file other than that of the day. A new value takes effect at once.
+    pub log_file_mib: Option<u32>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
