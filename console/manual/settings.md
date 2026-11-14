@@ -627,7 +627,7 @@ The sections hold these settings:
 - "Behind a proxy": the settings for a reverse proxy that holds the TLS session and sends plain
   HTTP to the server.
 - "Encrypted DNS": the addresses of DNS over TLS, HTTPS, QUIC and HTTP/3, the certificate and its
-  key, and the name of this node.
+  key, the name of this node, and the page that a browser gets at the DoH address.
 - "Certificates (ACME)": the server gets and renews its certificate by itself from a certificate
   authority such as Let's Encrypt. ACME is the protocol for this. It works only after you turn on
   "Agree to the terms".
@@ -671,6 +671,23 @@ name the entry and show above the list of the review.
 A new device for an address that the server already serves applies only after a restart. So does
 another device, or an entry that loses its device. The server keeps the listener as it was until
 then. A new address with a device, and the removal of a whole entry, apply at once.
+
+### The DoH help page
+
+"DoH help page" is in "Encrypted DNS", after "Tell clients about encrypted DNS". DoH is DNS over
+HTTPS. The switch is on by default, and a change needs no restart.
+
+While it is on, a browser that opens the DoH address of this node gets a short page, such as for
+`https://dns.example.net/dns-query`. The page says that the address is a DNS over HTTPS endpoint. It
+gives the URL to set in a browser or a device, from "Server name" and "URL path". Where "Server
+name" is set, it also names DNS over TLS and DNS over QUIC, with their ports, where this node serves
+them. Without a "Server name", the page gives the path alone, to use with the address in the bar of
+the browser.
+
+The server shows the page on "DNS over HTTPS addresses", "DNS over HTTP/3 addresses" and "Plain
+HTTP addresses", and on the Unix socket of "HTTP on a Unix socket". A DNS client never gets it, and still gets its answer. Anybody who reaches those
+addresses can read the server name and the ports on the page. Turn the switch off to hide them. A
+browser then gets the error of a DoH request with no query.
 
 ### The waits of a TCP connection
 

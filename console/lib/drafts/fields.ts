@@ -272,6 +272,10 @@ export const FIELDS: readonly Field[] = [
     text("tls_private_key_file"),
     text("tls_server_name"),
     flag("advertise_encrypted"),
+    // The page that a browser gets at the DoH path (server 11.07 task 4). It
+    // serves on the DoH listeners, the plain HTTP listener of a proxy and the
+    // Unix socket of http_socket.
+    flag("http_help_page"),
     whole("quic_backlog"),
     whole("quic_idle_timeout_seconds", "seconds"),
     whole("quic_max_streams"),

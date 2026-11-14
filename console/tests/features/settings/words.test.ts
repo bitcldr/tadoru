@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 65, node: 50, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 65, node: 51, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -226,6 +226,7 @@ const LANDED_FIELDS = [
   "node.tcp_backlog",
   "node.udp_receive_buffer_kib",
   "node.udp_send_buffer_kib",
+  "node.http_help_page",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -317,6 +318,16 @@ test("the help of each DNS listen list gives an entry with a device and its rest
   }
   for (const key of ["acme_http_listen", "console_listen", "api_listen", "metrics_listen"]) {
     assert.ok(!String(english(`settingsFields.node.${key}.help`)).includes("@"), key)
+  }
+})
+
+// 07.01 task 11: the help page of DoH serves on the three HTTP listeners of
+// DNS and on the Unix socket of http_socket, and its URL comes from the server
+// name and the URL path, so its help names each of them by its label.
+test("the help of http_help_page quotes the labels of the settings that it uses", () => {
+  const help = String(english("settingsFields.node.http_help_page.help"))
+  for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
+    assert.ok(help.includes(`"${english(`settingsFields.node.${key}.label`)}"`), key)
   }
 })
 
