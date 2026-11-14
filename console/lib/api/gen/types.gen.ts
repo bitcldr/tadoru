@@ -2990,6 +2990,13 @@ export type Node = {
      */
     log_local_time?: boolean | null;
     /**
+     * Whether the log keeps the four lines that report a fault of one resolution: three about an
+     * alias chain, and one about a reply that changed the case of the question. The default is
+     * `true`. With `false` they are dropped, and the lines about the server itself stay. The
+     * environment variable `TADORU_LOG` wins where it is set. A new value takes effect at once.
+     */
+    log_resolution_errors?: boolean | null;
+    /**
      * Where Prometheus reads, as one address, or an empty string to turn it off. The
      * default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address
      * that cannot be bound is logged rather than refused: the revision still stands.
@@ -3352,6 +3359,13 @@ export type NodePatch = {
      * the zone of the machine shows after a restart.
      */
     log_local_time?: boolean | null;
+    /**
+     * Whether the log keeps the four lines that report a fault of one resolution: three about an
+     * alias chain, and one about a reply that changed the case of the question. The default is
+     * `true`. With `false` they are dropped, and the lines about the server itself stay. The
+     * environment variable `TADORU_LOG` wins where it is set. A new value takes effect at once.
+     */
+    log_resolution_errors?: boolean | null;
     /**
      * Where Prometheus reads, as one address, or an empty string to turn it off. The
      * default is `127.0.0.1:9153`. Turning it on takes effect at once, and an address

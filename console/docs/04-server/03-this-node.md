@@ -50,7 +50,8 @@ The page is the form of `01-forms.md` with the file `node`. The header says "Thi
 | Behind a proxy          | `http_listen`, `http_socket`, `http_trust`, `http_client_header`, `http_path`                                                                                                                                                            |
 | Encrypted DNS           | `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `tls_certificate_file`, `tls_private_key_file`, `tls_server_name`, `advertise_encrypted`, `http_help_page`, `quic_backlog`, `quic_idle_timeout_seconds`, `quic_max_streams` |
 | Certificates (ACME)     | `acme_names`, `acme_challenge`, `acme_directory`, `acme_contact`, `acme_terms_agreed`, `acme_http_listen`, `acme_dns01_skip`                                                                                                             |
-| Logging and metrics     | `log_level`, `log_format`, `metrics_listen`                                                                                                                                                                                              |
+| Logging and metrics     | `log_level`, `log_format`, `log_resolution_errors`, `log_local_time`, `metrics_listen`                                                                                                                                                   |
+| Log file                | `log_file_days`, `log_file_mib`                                                                                                                                                                                                          |
 | Clock                   | `clock_grace_minutes`, `clock_grace_names`, `clock_synchronized_file`                                                                                                                                                                    |
 | Disk and API            | `cache_snapshot_minutes`, `console_listen` and `api_listen` (read-only), `api_trust`, `api_client_header`                                                                                                                                |
 
@@ -66,7 +67,7 @@ tabs. Task 16 builds the page, and the page only passes its file to the form.
 | ----------------- | --------------------------------------------------------------------- |
 | Listening         | Name, Listeners, Connections and buffers, Who can ask, Behind a proxy |
 | Encryption        | Encrypted DNS, Certificates (ACME)                                    |
-| Logging and clock | Logging and metrics, Clock                                            |
+| Logging and clock | Logging and metrics, Log file, Clock                                  |
 | Disk and API      | Disk and API                                                          |
 
 ### Notes on the settings

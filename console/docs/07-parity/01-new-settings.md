@@ -101,7 +101,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.01          | `zones.ns_ttl`, done                                                                                                             | 3            | Yes            |
 | 11.04          | `log_file_days`, `log_file_mib`                                                                                                  | 11           | Yes            |
 | 11.04          | `log_local_time`                                                                                                                 | 12           | Yes            |
-| 11.04          | `log_resolution_errors`                                                                                                          | 13           | No             |
+| 11.04          | `log_resolution_errors`                                                                                                          | 13           | Yes            |
 | 11.04          | `telemetry_storage`, `telemetry_memory_mib`                                                                                      | 19           | No             |
 | 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
 | 11.05          | `forwarder_concurrency`                                                                                                          | 8            | Yes            |
@@ -733,11 +733,18 @@ Server feature 11.02:
 
 Server feature 11.04:
 
-- [ ] 1. The log settings, after 11.04 tasks 11, 12 and 13: `log_resolution_errors` and
+- [x] 1. The log settings, after 11.04 tasks 11, 12 and 13: `log_resolution_errors` and
       `log_local_time` in "Logging and metrics", and the section "Log file" with `log_file_days`
       and `log_file_mib`. About 120 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the sections and their keys
   - `tests/features/settings/words.test.ts`: the words
+  - As built: the fixture and `lib/api/gen/` come from server 231b315d7, the commit of 11.04 task
+    13, which adds only `log_resolution_errors` to the fixture of task 9. The two switches have no
+    `onIsDefault`, as `http_help_page` has none: on is a value that the file can hold. No setting
+    of the log has `x-restart`. `log_file_days` runs from 0 to 365 days with the default 0, and
+    `log_file_mib` from 16 to 65536 MiB with the default 256, from the schema. `WAITING` of
+    `tests/lib/drafts/fields.test.ts` is empty again, and `tests/lib/drafts/tabs.test.ts` holds the
+    new section of the tab Logging and clock.
 - [ ] 2. The query log store, after 11.04 task 19: the section "Query log store" on Disk and API
       with `telemetry_storage` and `telemetry_memory_mib` (decision 361), and the new help of
       `stats_retention_days`. About 100 lines. Tests:

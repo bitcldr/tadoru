@@ -44,7 +44,7 @@ test("the This node page has the four tabs that the maintainer asked for", () =>
     [
       ["listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]],
       ["encryption", ["encrypted", "acme"]],
-      ["loggingAndClock", ["logging", "clock"]],
+      ["loggingAndClock", ["logging", "logFile", "clock"]],
       ["diskAndApi", ["diskAndApi"]],
     ],
   )
@@ -71,6 +71,7 @@ test("tabOf gives the tab of a setting, and null for a key that no field holds",
   assert.equal(tabOf("node", "http_path"), "listening")
   assert.equal(tabOf("node", "acme_names"), "encryption")
   assert.equal(tabOf("node", "metrics_listen"), "loggingAndClock")
+  assert.equal(tabOf("node", "log_file_mib"), "loggingAndClock")
   assert.equal(tabOf("node", "api_listen"), "diskAndApi")
   assert.equal(tabOf("server", "listen"), null)
   assert.equal(tabOf("server", "new_setting"), null)

@@ -611,7 +611,7 @@ The page has four tabs. Each tab holds these sections:
 - "Listening": "Name", "Listeners", "Connections and buffers", "Who can ask" and "Behind a
   proxy".
 - "Encryption": "Encrypted DNS" and "Certificates (ACME)".
-- "Logging and clock": "Logging and metrics" and "Clock".
+- "Logging and clock": "Logging and metrics", "Log file" and "Clock".
 - "Disk and API": "Disk and API".
 
 The sections hold these settings:
@@ -631,8 +631,9 @@ The sections hold these settings:
 - "Certificates (ACME)": the server gets and renews its certificate by itself from a certificate
   authority such as Let's Encrypt. ACME is the protocol for this. It works only after you turn on
   "Agree to the terms".
-- "Logging and metrics": how much the server logs, how it writes each line, and where Prometheus
-  reads the metrics.
+- "Logging and metrics": how much the server logs, how it writes each line, whether it logs failed
+  answers and the local time, and where Prometheus reads the metrics.
+- "Log file": how many days of log files the server keeps on its disk, and how much room they take.
 - "Clock": how the server behaves after a start, while it does not trust the clock of the machine.
 - "Disk and API": how often the server writes its cache to disk, the addresses of the console and
   of the API, and the proxies in front of them.
@@ -688,6 +689,39 @@ The server shows the page on "DNS over HTTPS addresses", "DNS over HTTP/3 addres
 HTTP addresses", and on the Unix socket of "HTTP on a Unix socket". A DNS client never gets it, and still gets its answer. Anybody who reaches those
 addresses can read the server name and the ports on the page. Turn the switch off to hide them. A
 browser then gets the error of a DoH request with no query.
+
+### The log
+
+"Logging and metrics" holds two switches after "Log format". A change of each applies at once, with
+no restart.
+
+- "Log failed answers", on by default: the server writes a line for an answer that fails. Four lines
+  report such a fault: an alias chain that is too long, two aliases for one name, an alias with
+  other records beside it, and a reply that changed the case of the question. An alias is a CNAME
+  record. Off drops these four lines. The other lines stay, such as a forwarder that stays down, an
+  answer that failed the DNSSEC check, and a refusal of rebinding protection.
+- "Local time in the log", off by default: each line carries the time in the time zone of this
+  machine, with its offset, such as `2026-11-06T17:02:03.123456+01:00`, in place of UTC with a `Z`.
+  The day of a log file follows the same zone. A new time zone of the machine shows only after a
+  restart of the server. A machine with no time zone keeps UTC, and the server writes a warning.
+  The Server log page of the console still shows each time in the time zone of the browser.
+
+Where the environment variable `TADORU_LOG` is set on the server, it wins over "Log failed
+answers", as it does over "Log level". A save then changes nothing in the log, and the log says so.
+
+The section "Log file" comes after "Logging and metrics". A change of each setting applies at once.
+
+- "Days of log files", from 0 to 365 days, 0 by default: how many days of log files to keep. 0
+  writes no file. Above 0, the server writes one file for each day in the directory `logs` of its
+  state root, such as `/var/lib/tadoru/logs/tadoru-2026-11-14.log`. The day is in UTC, or in the
+  time zone of this machine where "Local time in the log" is on. The state root is the directory
+  where the server keeps its data. Only the account of the server can read the files. A lower
+  number deletes the older files at once. Back to 0, the old files stay.
+- "Room for log files", from 16 to 65536 MiB, 256 by default: the most room that all the log files
+  take together. Past it, the server deletes the oldest file, but never the file of the day. When
+  the file of the day alone fills the room, it takes no more lines that day.
+
+Each line still goes to the journal or the container, with the file on or off.
 
 ### The waits of a TCP connection
 

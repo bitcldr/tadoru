@@ -85,7 +85,7 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
   node: [
     tab("node", "listening", ["identity", "listeners", "sockets", "whoCanAsk", "proxy"]),
     tab("node", "encryption", ["encrypted", "acme"]),
-    tab("node", "loggingAndClock", ["logging", "clock"]),
+    tab("node", "loggingAndClock", ["logging", "logFile", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
   ],
   blocking: [
@@ -289,7 +289,18 @@ export const FIELDS: readonly Field[] = [
     list("acme_http_listen"),
     list("acme_dns01_skip"),
   ]),
-  ...section("node", "logging", [choice("log_level"), choice("log_format"), text("metrics_listen")]),
+  // The two switches of the log (server 11.04 tasks 12 and 13) follow the
+  // format of a line. A revision applies each one at once.
+  ...section("node", "logging", [
+    choice("log_level"),
+    choice("log_format"),
+    flag("log_resolution_errors"),
+    flag("log_local_time"),
+    text("metrics_listen"),
+  ]),
+  // The file of the log, one for each day in logs/ of the state root (server
+  // 11.04 task 11). 0 days writes no file.
+  ...section("node", "logFile", [whole("log_file_days", "days"), whole("log_file_mib", "MiB")]),
   ...section("node", "clock", [
     whole("clock_grace_minutes", "minutes"),
     list("clock_grace_names"),
