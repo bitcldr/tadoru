@@ -99,13 +99,13 @@ When that server task has its commit, the task can start (the loop of the worksp
 | Server feature | Settings and routes                                                                                                              | Server tasks | On server main |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------- |
 | 11.01          | `zones.ns_ttl`, done                                                                                                             | 3            | Yes            |
-| 11.04          | `log_file_days`, `log_file_mib`                                                                                                  | 11           | No             |
+| 11.04          | `log_file_days`, `log_file_mib`                                                                                                  | 11           | Yes            |
 | 11.04          | `log_local_time`                                                                                                                 | 12           | No             |
 | 11.04          | `log_resolution_errors`                                                                                                          | 13           | No             |
 | 11.04          | `telemetry_storage`, `telemetry_memory_mib`                                                                                      | 19           | No             |
 | 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
 | 11.05          | `forwarder_concurrency`                                                                                                          | 8            | Yes            |
-| 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | No             |
+| 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | Yes            |
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
@@ -771,11 +771,24 @@ Server feature 11.05:
     changes nothing with one forwarder, and that background work, such as an early refresh, asks one
     forwarder at a time. `tests/features/settings/words.test.ts` holds its label and short text to
     the table.
-- [ ] 5. `recursion_parallel` after `hedge`, with the new help of `hedge`, after 11.05 task 10.
-      `denial_without_soa_ttl` in "Cache", after 11.05 task 13. `ecs_network` in "Client subnet",
-      after 11.05 task 18. Each lands with its server task where they do not land together.
-      About 120 lines. Tests:
-  - `tests/lib/drafts/fields.test.ts`: the sections and their keys
+- [x] 5a. `recursion_parallel` after `hedge`, with the new help of `hedge`, after 11.05 task 10.
+      About 40 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` come from server e73276cd4. The field has no unit and
+    no `inherits`, and the limits line takes the range 1 to 3 and the default 1 from the schema,
+    with no restart mark. The help of each of the two settings quotes the label of the other, and
+    `tests/features/settings/words.test.ts` holds that. The help says that the walk asks fewer
+    servers where it knows fewer addresses or has few of its 64 queries left, that it now and then
+    asks one server alone to measure it, and that the forward mode uses the setting only for the
+    walk of a stub zone. The fixture of server e73276cd4 also holds `log_file_days` and
+    `log_file_mib` of 11.04 task 11, so `WAITING` of `tests/lib/drafts/fields.test.ts` names them
+    for task 1.
+- [ ] 5b. `denial_without_soa_ttl` in "Cache", after `failure_ttl`, after 11.05 task 13. It lands
+      with its server task where they do not land together. About 40 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section and its keys
+- [ ] 5c. `ecs_network` in "Client subnet", after `ecs_send`, after 11.05 task 18. It lands with
+      its server task where they do not land together. About 40 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section and its keys
 
 Server feature 11.06:
 

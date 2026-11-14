@@ -399,6 +399,31 @@ queries are one question. After the last forwarder comes the first. A row of "Fo
 with more than one resolver asks two of them at once. Work in the background, such as an early
 refresh of an answer in the cache, still asks one forwarder at a time. The change needs no restart.
 
+### Parallel queries to a zone
+
+"Parallel queries to a zone" is in "Upstreams". It sets how many servers of a zone the walk asks at
+once on its first query to that zone. The walk is the work of the recurse mode: it asks the servers
+of the DNS from the root down. The field stands after "Ask a second server when slow". The value is
+1, 2 or 3, and 1 by default.
+
+With 1, the walk asks one server at a time. If that server is slow, "Ask a second server when slow"
+can send the query to a second server. With 2 or 3, the first query to each zone goes to more than
+one address of its name servers at once. This is only for a question that a client waits for. The
+first useful reply wins, so a slow name server costs the client less time. "Ask a second server
+when slow" then does nothing for these questions, even where a first query goes to one server
+alone. Turning it off leaves the parallel queries on.
+
+The walk asks fewer servers where it knows fewer addresses, or where few of its 64 queries are left.
+Now and then it asks one server alone, so it can measure that server. A query that carries a part
+of the address of the client always goes alone. So with "Send client subnet" set, the setting acts
+only on some queries. These are the queries to the root, to the top-level domains, to the public
+suffixes and to the zones of "Zones without client subnet". The forward mode uses the setting only
+for the walk of a stub zone.
+
+The cost is more queries upstream. The name servers get up to that many times the first queries,
+and a walk spends its 64 queries sooner. Work in the background, such as an early refresh of an
+answer in the cache, still asks one server at a time. The change needs no restart.
+
 ### The size of a message over UDP
 
 Plain DNS limits a message over UDP to 512 bytes. EDNS is the extension of DNS for larger

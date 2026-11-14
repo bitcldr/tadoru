@@ -2139,6 +2139,120 @@
       }
     },
     "/api/blocking/sources/{id}/list": {
+      "get": {
+        "tags": ["blocking"],
+        "summary": "Give the list file of source `id`, as the running revision holds it.",
+        "description": "A source with a `path` gives the bytes of its file in the generation of the running revision,\nat its path with each `./` step taken out. They are `text/plain; charset=utf-8` where they are\nUTF-8 and `application/octet-stream` where they are not, and never converted. The `ETag` names\nthe revision, so the answer can go back as the `If-Match` of the delete. A file larger than 1 MiB\ntakes the one place of the large bodies while its bytes are in flight. The body has 120 seconds\nto reach the client from the moment it is ready, and ends with an error after them.\n\nRole: any role. No socket.",
+        "operationId": "read_list_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the source: lower case letters, digits and hyphens, 40 bytes at most",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The list file, byte for byte as the running revision holds it: `text/plain; charset=utf-8` where it is UTF-8, and `application/octet-stream` where it is not",
+            "headers": {
+              "etag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The revision this answer is from, with its record. Send it back as If-Match to delete against it"
+              }
+            },
+            "content": {
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "ads.example.com\ntracker.example.net\n"
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The id is not an id a source can have, the running revision names no source with it, or the revision holds no file at the path of the source (`not-found`). The detail says which",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The source reads a URL, so it has no list file (`no-list-file`). Or the revision that the read named stopped running and its files went before they were read (`stale-revision`): read again",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another large body or answer held the one place of the large bodies for 1 second (`busy`), which a file larger than 1 MiB takes, or the read did not end within 10 seconds (`out-of-time`). Send it again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "tags": ["blocking"],
         "summary": "Upload the text of a list as the list file of source `id`, `blocklists/<id>.txt`, in one\nrevision with its `[[source]]`.",
@@ -2373,7 +2487,177 @@
             }
           },
           "503": {
-            "description": "The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["blocking"],
+        "summary": "Delete the list file of source `id`, and the source where it reads it, in one revision.",
+        "description": "The source must read `blocklists/<id>.txt`, the place of an upload, and no other source may read\nit. A file at that place that no source reads, which a `PATCH` that removed its source left, goes\nalone. A source whose file the revision does not hold goes alone. A group of `clients.toml` that\nnames the source refuses the delete with the words of the check of the configuration. The\ncommand is named by the id alone, so a repeat of its key gets the first answer, whatever the\nrevision holds by then. A revision that moved between the read of the route and the write is\n`409`, and nothing is deleted.\n\nRole: `operator` or `admin`. No socket.",
+        "operationId": "delete_list_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the source: lower case letters, digits and hyphens, 40 bytes at most",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration or of the list, as the read gave it, or a list of such tags. It names the revision and its record. A delete written against a tag that does not run is refused with 409",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this delete, so sending it again answers with the first outcome rather than deleting twice",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Applied"
+                },
+                "example": {
+                  "command": "api:6c2f80d1a94e37b5f0e2c8a1",
+                  "revision": 14
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An `If-Match` or an `Idempotency-Key` that this cannot read. Nothing is recorded. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The id is not an id a source can have, or the revision names no source with it and holds no file at `blocklists/<id>.txt` (`not-found`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`). A request with a key keeps its first refusal, so it goes again with a new key, or with none",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command, its outcome is not known: send it again with the same key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The delete did not settle inside the write timeout (`still-writing`), with its command, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9058,7 +9342,7 @@
             }
           },
           "503": {
-            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10166,6 +10450,11 @@
             "description": "The name, or `other` for the blocked questions the list left out."
           }
         }
+      },
+      "BlockedReason": {
+        "type": "string",
+        "description": "Why a group of records that is past its expiry time is still in its zone.",
+        "enum": ["gate", "clock", "outage", "state", "rule", "cross-file", "failed"]
       },
       "Blocking": {
         "type": "object",
@@ -11715,6 +12004,52 @@
         "description": "What a value of one type is.",
         "enum": ["records", "no-records", "failed", "no-name"]
       },
+      "ExpiryHealth": {
+        "type": "object",
+        "description": "What blocks the expiry sweep, for the full health report: the zone clock and the gate once,\nand each zone whose sweep a check refused or a write failed. Absent where nothing blocks a record\npast its time.",
+        "properties": {
+          "checked_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server last looked, in seconds since 1970."
+          },
+          "clock": {
+            "$ref": "#/components/schemas/ZoneClockHealth",
+            "description": "The zone clock, where it holds a zone past its time, where it or the task of the sweep\nbroke, or where a write of `aging.clock` failed."
+          },
+          "gate": {
+            "$ref": "#/components/schemas/GateWord",
+            "description": "The verdict of the clock gate, `wrong` or `unconfirmed`, where it lets no record leave."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpiryZoneHealth"
+            },
+            "description": "Each zone whose last sweep a rule or a check across files refused, or that failed."
+          }
+        }
+      },
+      "ExpiryZoneHealth": {
+        "type": "object",
+        "description": "A zone whose expiry sweep a check refused, or that failed.",
+        "required": ["zone", "blocked"],
+        "properties": {
+          "blocked": {
+            "$ref": "#/components/schemas/BlockedReason",
+            "description": "`rule`, `cross-file` or `failed`."
+          },
+          "retry_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server tries the zone again, in seconds since 1970, an estimate."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone."
+          }
+        }
+      },
       "Failure": {
         "type": "object",
         "description": "A change the server refused.",
@@ -11897,6 +12232,11 @@
           }
         }
       },
+      "GateWord": {
+        "type": "string",
+        "description": "The verdict of the clock gate.",
+        "enum": ["wrong", "unconfirmed"]
+      },
       "GroupSources": {
         "type": "string",
         "description": "What the `sources` of a client group wrote: every enabled source, or a list of ids.",
@@ -11969,6 +12309,10 @@
               }
             ]
           },
+          "expiry": {
+            "$ref": "#/components/schemas/ExpiryHealth",
+            "description": "What blocks the removal of records at their expiry times: the zone clock and the clock\ngate once, and each zone whose last sweep a check refused or that failed. Absent where\nnothing blocks, and on the answer that needs no credential."
+          },
           "last_failure": {
             "oneOf": [
               {
@@ -12014,6 +12358,11 @@
             "description": "Each zone that takes no dynamic update as its journal says, with the reason, and each zone\nturned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every\nname in it, a zone at its files answers from its files, and the answers of an unsettled zone\ncan hold an update that did not finish. A frozen zone answers as before until its thaw, and\ncarries a note where it has been frozen for more than a day. None of them takes a dynamic\nupdate. Absent where every zone takes updates."
           }
         }
+      },
+      "HoldEndWord": {
+        "type": "string",
+        "description": "How a hold of the zone clock ends.",
+        "enum": ["quiet", "resume"]
       },
       "Hour": {
         "type": "object",
@@ -13241,6 +13590,22 @@
             "default": ["127.0.0.1:5300"],
             "minItems": 1
           },
+          "log_file_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many days of log files the server keeps in `logs/` of the state root, one file for\neach day. The default is 0, which writes no file. A new value takes effect at once, and a\nlower one deletes the older files at once.",
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0
+          },
+          "log_file_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most room that the log files take in all, in MiB. The default is 256. Past it, the\nserver deletes the oldest file other than that of the day. A new value takes effect at once.",
+            "default": 256,
+            "maximum": 65536,
+            "minimum": 16
+          },
           "log_format": {
             "type": ["string", "null"],
             "description": "How the server writes a log line: `\"text\"` for a person, or `\"json\"` for one JSON object\nto a line, for a log collector. The default is `\"text\"`. The environment variable\n`TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.",
@@ -13587,6 +13952,20 @@
             "description": "Where to answer DNS, on UDP and TCP for every entry. An address with a port\nafter it, or without one to default to 5300. A name, a wildcard address and\nport zero are all refused. The default is `[\"127.0.0.1:5300\"]`.",
             "minItems": 1
           },
+          "log_file_days": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many days of log files the server keeps in `logs/` of the state root, one file for\neach day. The default is 0, which writes no file. A new value takes effect at once, and a\nlower one deletes the older files at once.",
+            "maximum": 365,
+            "minimum": 0
+          },
+          "log_file_mib": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most room that the log files take in all, in MiB. The default is 256. Past it, the\nserver deletes the oldest file other than that of the day. A new value takes effect at once.",
+            "maximum": 65536,
+            "minimum": 16
+          },
           "log_format": {
             "type": ["string", "null"],
             "description": "How the server writes a log line: `\"text\"` for a person, or `\"json\"` for one JSON object\nto a line, for a log collector. The default is `\"text\"`. The environment variable\n`TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.",
@@ -13773,6 +14152,11 @@
             "minimum": 0
           }
         }
+      },
+      "PassedState": {
+        "type": "string",
+        "description": "A state of a zone that the expiry sweep passes over.",
+        "enum": ["frozen", "off", "stopped", "at-files", "unsettled", "listed", "received"]
       },
       "PendingKeyHealth": {
         "type": "object",
@@ -14996,7 +15380,7 @@
           },
           "hedge": {
             "type": ["boolean", "null"],
-            "description": "Whether the recursive mode asks a second name server where the first takes three times\nits own average to reply. On by default. The first reply that is of use wins. Off, every\nzone gets one query at a time.",
+            "description": "Whether the recursive mode asks a second name server where the first takes three times\nits own average to reply. On by default. The first reply that is of use wins. Off, a walk\nthat asks one server sends no second query. It acts on a walk that `recursion_parallel`\nleaves at 1: where that setting is 1, and for background work, such as a prefetch. Off\nleaves the groups of `recursion_parallel` on.",
             "default": true
           },
           "ipv6": {
@@ -15152,6 +15536,14 @@
             "type": ["boolean", "null"],
             "description": "Whether an answer from outside that points at a private address is refused. On by\ndefault. It is what stops a name on the internet becoming a way to reach the router.",
             "default": true
+          },
+          "recursion_parallel": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many addresses of the name servers of a zone the walk asks at once at its first\nexchange with the zone, for a question that a client waits for. The first reply of use\nwins. 1 to 3, and 1 by default, the walk of before with its hedge. With 2 or 3 the walk asks\nup to that many: fewer where fewer addresses are known or the budget of the walk is short,\nand one alone on a turn of exploration or where the query carries part of a client's\naddress. The name servers get up to that many times the queries of a first exchange.\nBackground work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge`\nis on.",
+            "default": 1,
+            "maximum": 3,
+            "minimum": 1
           },
           "resolution": {
             "type": ["string", "null"],
@@ -15374,7 +15766,7 @@
           },
           "hedge": {
             "type": ["boolean", "null"],
-            "description": "Whether the recursive mode asks a second name server where the first takes three times\nits own average to reply. On by default. The first reply that is of use wins. Off, every\nzone gets one query at a time."
+            "description": "Whether the recursive mode asks a second name server where the first takes three times\nits own average to reply. On by default. The first reply that is of use wins. Off, a walk\nthat asks one server sends no second query. It acts on a walk that `recursion_parallel`\nleaves at 1: where that setting is 1, and for background work, such as a prefetch. Off\nleaves the groups of `recursion_parallel` on."
           },
           "ipv6": {
             "type": ["string", "null"],
@@ -15509,6 +15901,13 @@
           "rebind_protection": {
             "type": ["boolean", "null"],
             "description": "Whether an answer from outside that points at a private address is refused. On by\ndefault. It is what stops a name on the internet becoming a way to reach the router."
+          },
+          "recursion_parallel": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "How many addresses of the name servers of a zone the walk asks at once at its first\nexchange with the zone, for a question that a client waits for. The first reply of use\nwins. 1 to 3, and 1 by default, the walk of before with its hedge. With 2 or 3 the walk asks\nup to that many: fewer where fewer addresses are known or the budget of the walk is short,\nand one alone on a turn of exploration or where the query carries part of a client's\naddress. The name servers get up to that many times the queries of a first exchange.\nBackground work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge`\nis on.",
+            "maximum": 3,
+            "minimum": 1
           },
           "resolution": {
             "type": ["string", "null"],
@@ -16379,6 +16778,11 @@
         "description": "The gate that refuses a list as unusable.",
         "enum": ["too_large", "not_a_list", "too_few", "too_big", "drifted"]
       },
+      "UnwrittenStep": {
+        "type": "string",
+        "description": "The step of a write of `aging.clock` that failed.",
+        "enum": ["before-rename", "directory-sync", "aside-rename", "aside-sync"]
+      },
       "UploadAction": {
         "type": "string",
         "description": "What the rules of the list do, as the query names it.",
@@ -16388,6 +16792,29 @@
         "type": "string",
         "description": "What DNSSEC says of a value. `unchecked` where validation is off, and the four states of RFC\n4035 otherwise. `secure`: a chain of signed keys runs to the value. `insecure`: no chain can.\n`bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.",
         "enum": ["unchecked", "secure", "insecure", "bogus", "indeterminate"]
+      },
+      "ZoneClockHealth": {
+        "type": "object",
+        "description": "The zone clock, for the health report.",
+        "required": ["state", "way_out"],
+        "properties": {
+          "ends": {
+            "$ref": "#/components/schemas/HoldEndWord",
+            "description": "How a hold ends: `quiet`, after one quiet hour with the gate `Synchronized`, or `resume`,\nwith `tadoru zone clock resume` alone."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ZoneClockState",
+            "description": "`broken` after a panic of the zone clock, `ended` where the task of the sweep ended,\n`stopped` once the server stops, `held` after a step or at a start, `outage` while a record\nwhose time fell while the server was stopped waits, `unsampled` where the clocks of the\nhost gave no coherent reading, and `running` where only a failed write is to say. The first\nthat holds wins."
+          },
+          "unwritten": {
+            "$ref": "#/components/schemas/UnwrittenStep",
+            "description": "The step of the last write of `aging.clock` that failed: `before-rename`,\n`directory-sync`, `aside-rename` or `aside-sync`."
+          },
+          "way_out": {
+            "type": "string",
+            "description": "What to do, in the words of this server."
+          }
+        }
       },
       "ZoneClockResumed": {
         "type": "object",
@@ -16405,6 +16832,11 @@
             "minimum": 0
           }
         }
+      },
+      "ZoneClockState": {
+        "type": "string",
+        "description": "Where the zone clock is.",
+        "enum": ["broken", "ended", "stopped", "held", "outage", "unsampled", "running"]
       },
       "ZoneDefaults": {
         "type": "object",
@@ -16517,6 +16949,31 @@
         "description": "How the records of a zone change.",
         "enum": ["dynamic", "frozen", "static"]
       },
+      "ZoneExpiryRow": {
+        "type": "object",
+        "description": "What blocks the expiry sweep of one zone. Present for a primary zone with `record_expiry` on\n`GET /api/zones/{id}` alone.",
+        "required": ["next_at"],
+        "properties": {
+          "blocked": {
+            "$ref": "#/components/schemas/BlockedReason",
+            "description": "Why a group that is past its time is still in the zone, the first reason that holds:\n`gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed`. Absent where no\ngroup is past its time, where the zone is due and its sweep is still to come, and where\nthe server has not yet looked at the zone as it is now, which it does after each change\nand at least once a minute."
+          },
+          "next_at": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The earliest due time of a group of the zone, in seconds since 1970: a record alone at its\nexpiry time, and the timed records of a delegation together at the latest of their times.\n`null` where no record of the zone has an expiry time."
+          },
+          "retry_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the server tries the zone again, with `blocked` `rule`, `cross-file` or `failed`\nalone, in seconds since 1970: an estimate, from the wall clock of the last look and the\ntime that the wait had left."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PassedState",
+            "description": "The state of the zone that the sweep passes over, with `blocked` `state` alone."
+          }
+        }
+      },
       "ZoneHealth": {
         "type": "object",
         "description": "A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.",
@@ -16565,6 +17022,10 @@
           "enabled": {
             "type": "boolean",
             "description": "Whether `zone.toml` turns the zone on. A zone turned off answers no name."
+          },
+          "expiry": {
+            "$ref": "#/components/schemas/ZoneExpiryRow",
+            "description": "What blocks the removal of the records of the zone at their expiry times: the next due\ntime, and why a group past its time is still there. Present for a primary zone with\n`record_expiry` on `GET /api/zones/{id}` alone."
           },
           "first_serial": {
             "type": "integer",

@@ -482,7 +482,12 @@
       "hedge": {
         "label": "Ask a second server when slow",
         "short": "In the recurse mode, the server asks a second name server when the first is slow.",
-        "help": "In the recurse mode, the server asks a second name server if the first one is three times slower than usual. The first useful reply wins. On by default."
+        "help": "In the recurse mode, the server asks a second name server if the first one is three times slower than usual. The first useful reply wins. On by default. It acts only on a walk that \"Parallel queries to a zone\" leaves at 1: while that setting is 1, and for work in the background, such as an early refresh of an answer in the cache. With 2 or 3, a question that a client waits for gets no second query, even where its first query goes to one server alone. Off leaves those parallel queries on."
+      },
+      "recursion_parallel": {
+        "label": "Parallel queries to a zone",
+        "short": "How many servers of a zone the walk asks at once on its first query.",
+        "help": "How many servers of a zone the walk asks at once on its first query to that zone, for a question that a client waits for. The walk is the work of the recurse mode: it asks the servers of the DNS from the root down. With 1, the walk asks one server at a time. With 2 or 3, it asks up to that many addresses of the name servers of the zone at once, and the first useful reply wins. It asks fewer where it knows fewer addresses, or where few of its 64 queries are left. Now and then it asks one server alone, so it can measure that server. A query that carries a part of the address of the client, for \"Send client subnet\", always goes alone. With 2 or 3, \"Ask a second server when slow\" does nothing for these questions. The name servers get up to that many times the first queries, and a walk spends its 64 queries sooner. Work in the background, such as an early refresh of an answer in the cache, still asks one server at a time. The forward mode uses this setting only for the walk of a stub zone. For example, if one name server of a zone is slow now and then, 2 lets the reply of another server go out first."
       },
       "case_randomization": {
         "label": "Mix the case of names",

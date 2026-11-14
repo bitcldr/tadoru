@@ -95,6 +95,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "resolution_deadline_ms",
       "latency_alpha",
       "hedge",
+      "recursion_parallel",
       "case_randomization",
       "max_concurrent_resolutions",
       "lame_interval_minutes",
@@ -202,7 +203,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {},
+  node: { log_file_days: "07.01 task 1", log_file_mib: "07.01 task 1" },
   blocking: {},
 }
 
@@ -571,6 +572,26 @@ test("forwarder_concurrency is a whole number with no unit, right after forwarde
 test("limitsPhrase gives forwarder_concurrency the range 1 to 2 of the server, then the default 1", () => {
   assert.deepEqual(limitsPhrase(fieldOf("forwarder_concurrency")), [
     { key: "settings.limits.range", values: { least: 1, most: 2 } },
+    { key: "settings.limits.fallback", values: { value: 1 } },
+  ])
+})
+
+// 07.01 task 5: recursion_parallel is a count of 1 to 3, so the range and the
+// default come from the schema, as for forwarder_concurrency.
+test("recursion_parallel is a whole number with no unit, right after hedge", () => {
+  const field = fieldOf("recursion_parallel")
+  assert.equal(field.file, "server")
+  assert.equal(field.section, "upstreams")
+  assert.equal(field.kind, "whole")
+  assert.equal(field.unit, undefined)
+  assert.equal(field.inherits, undefined)
+  const keys = fieldsOf("server").map((entry) => entry.key)
+  assert.equal(keys.indexOf("recursion_parallel"), keys.indexOf("hedge") + 1)
+})
+
+test("limitsPhrase gives recursion_parallel the range 1 to 3 of the server, then the default 1", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("recursion_parallel")), [
+    { key: "settings.limits.range", values: { least: 1, most: 3 } },
     { key: "settings.limits.fallback", values: { value: 1 } },
   ])
 })
