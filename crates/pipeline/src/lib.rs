@@ -8862,12 +8862,22 @@ impl DnsService {
                 }
             }
         }
+        // A denial with no SOA is a bare denial (`resolver::cacheable`). It goes in through its own
+        // call, which reads the limit that the operator set under the lock of its shard, so a
+        // revision that lowers it holds a resolution that runs across it
+        // (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). A Bogus one has no
+        // `kept`, and its failure entry below is all that is written.
         if let Some(denial) = &answer.denial
             && unflushed()
             && policy.caches_at(forwarder, &denial.name)
             && let Some(kept) = answer.kept(&denial.name, denial.class, denial.rtype, false)
         {
-            self.cache.deny(partition.clone(), denial, kept, arrived);
+            match denial.denial.soa {
+                Some(_) => self.cache.deny(partition.clone(), denial, kept, arrived),
+                None => self
+                    .cache
+                    .insert_bare_denial(partition.clone(), denial, kept, arrived),
+            };
         }
         // The NSEC and NSEC3 sets that proved a denial answer later names of their zone. The chase
         // gives them only for a proof that held against a trusted clock. With `aggressive_nsec`
@@ -10505,6 +10515,10 @@ impl Forwarder {
                 // judges the reply of a forward, with each chain question on the route of its name.
                 // A chain that leaves the stub is judged as its aliases alone: the name at its end
                 // is another route's to answer or deny. Review found it read as a denial.
+                //
+                // What the cache keeps is read first, from the walk, which knows whether its server
+                // sent a denial bare. The reply cannot say it (review BT-P-001).
+                let kept = walked.cacheable(&request.question);
                 let verdict = match (walk, &self.validator) {
                     (RouteWalk::Stub(_), Some(validator))
                         if !resolver::is_failure_code(walked.reply.rcode()) =>
@@ -10544,7 +10558,6 @@ impl Forwarder {
                 let spent = walked.arrived.map_or(0, |arrived| {
                     u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX)
                 });
-                let kept = cacheable(&reply, &request.question);
                 // So the cache does not take a chain that leaves a stub as an answer. Found by
                 // review.
                 let kept = match leaves {
@@ -13917,6 +13930,8 @@ impl<'a> Answer<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A denial with no SOA, kept for the time an operator sets (11.05 task 13).
+    mod bare_denial;
     mod fallback;
     mod memory;
     /// The walk of work that nobody waits on (task 10). The routes of the walk need debug

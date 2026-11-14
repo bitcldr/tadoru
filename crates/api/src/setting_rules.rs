@@ -638,6 +638,26 @@ mod tests {
         assert_eq!(at("ServerPatch", "default"), None);
     }
 
+    /// `denial_without_soa_ttl` is 0 to 300 seconds of `GET` and `PATCH /api/server`, 0 by default
+    /// in the read and with no default in a body, and it waits for no restart (11.05 task 13).
+    /// Breaks: a range of (0, 3600), or a default of 30, in the rules of `config`.
+    #[test]
+    fn the_schema_of_the_bare_denial_setting() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "denial_without_soa_ttl")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Server", "minimum"), Some(json!(0)));
+        assert_eq!(at("Server", "maximum"), Some(json!(300)));
+        assert_eq!(at("Server", "default"), Some(json!(0)));
+        assert_eq!(at("Server", "x-restart"), None);
+        assert_eq!(at("ServerPatch", "minimum"), Some(json!(0)));
+        assert_eq!(at("ServerPatch", "maximum"), Some(json!(300)));
+        assert_eq!(at("ServerPatch", "default"), None);
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]

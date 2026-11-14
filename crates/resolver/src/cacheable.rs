@@ -210,9 +210,12 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
 /// section 2.2): NOERROR, no answer of the type asked for, and an SOA in the
 /// authority section.
 ///
-/// A negative answer with no SOA is not stored. RFC 2308 section 5 says it
-/// should not be cached, and there is nothing to say how long it is good for;
-/// inventing a lifetime would be inventing an answer.
+/// A negative answer with no SOA is a bare denial where [`is_bare`] holds. RFC 2308 section 5
+/// advises against keeping one, because nothing says how long it is good for. So it carries no
+/// lifetime here (`ttl` is zero), and the cache keeps it for the time an operator sets, or not at
+/// all (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). Its proof is the NSEC
+/// and NSEC3 sets of the authority section, which the chase judges for a denial with no SOA too.
+/// Any other negative answer with no usable SOA keeps no denial.
 fn denied(
     reply: &Message<'_>,
     question: &Question<'_>,
@@ -234,7 +237,25 @@ fn denied(
     // case. Review found the first version taking either for both.
     let strictly_above = rtype.is_none();
     let Some((soa, ttl)) = authority_soa(reply, question.qclass, terminal, strictly_above) else {
-        return Cacheable { sets, denial: None };
+        if !is_bare(reply, terminal, None) {
+            return Cacheable { sets, denial: None };
+        }
+        // The answer section is empty, so `terminal` is the name asked and `sets` is empty.
+        let evidence =
+            crate::evidence::denial_evidence(reply, &Name::root(), None).unwrap_or_default();
+        let denial = Denial::bare()
+            .with_evidence(evidence)
+            .unwrap_or_else(Denial::bare);
+        return Cacheable {
+            sets,
+            denial: Some(NegativeAnswer {
+                name: terminal.clone().into_owned(),
+                class: question.qclass,
+                rtype,
+                denial,
+                ttl: Ttl::ZERO,
+            }),
+        };
     };
 
     // The records that can prove the denial, owned inside the zone of its SOA, with the signatures
@@ -295,6 +316,54 @@ fn authority_soa(
     let minimum = Ttl::new(soa.minimum)?;
     let ttl = record.ttl.min(minimum);
     Some((record.clone().into_owned(), ttl))
+}
+
+/// Whether `reply`, a NOERROR or an NXDOMAIN for `denied` with nothing of the type asked, is a bare
+/// denial that the cache can keep (ADR-341 point 5, `11-console-parity/05-resolver-and-forwarders.md`).
+///
+/// - The answer section is empty. An alias chain with nothing at its end denies nothing, and ADR-179
+///   chases its target on the route of the target.
+/// - The authority section holds no SOA, of any owner or class. A reply with an SOA that is not the
+///   zone's is a suspect reply rather than a bare one, so nothing of it is kept.
+/// - A NOERROR holds no NS record. With one, it is a referral (RFC 2308 section 2.2).
+/// - An NXDOMAIN can hold the NS set of a zone above the name, which is the answer of type 4 of RFC
+///   2308 section 2.1. Each NS record is owned by a name strictly above `denied`, and, where `zone`
+///   names the zone asked, at or above it: the NS set of a cut below the zone asked is a
+///   delegation, not the servers of the zone that denied the name (review BT-A-004). The forward
+///   knows no zone, so it passes `None`.
+/// - An NXDOMAIN holds no other record owned at or below `denied`: such a record says the name
+///   exists, so the reply contradicts itself. An NSEC3 record and a signature over one are the
+///   exception, because the owner of an NSEC3 is a hash and says nothing of a name that exists
+///   (RFC 5155 section 7.2.8). A name can spell that hash, and its denial carries the NSEC3 at it
+///   (review BT-C-001).
+///
+/// The question is not read here. A forward checks the question of the reply before it reaches
+/// this (`case::read_reply`), and the walk checks it in `Step::read`. So `denied` is the name the
+/// caller asked.
+pub(crate) fn is_bare(reply: &Message<'_>, denied: &Name<'_>, zone: Option<&Name<'_>>) -> bool {
+    if !reply.answers.is_empty() {
+        return false;
+    }
+    let nxdomain = match reply.rcode() {
+        Rcode::NXDOMAIN => true,
+        Rcode::NOERROR => false,
+        _ => return false,
+    };
+    reply
+        .authorities
+        .iter()
+        .all(|record| match (record.record_type(), &record.rdata) {
+            (RecordType::SOA, _) => false,
+            (RecordType::NS, _) => {
+                nxdomain
+                    && *denied != record.name
+                    && denied.is_subdomain_of(&record.name)
+                    && zone.is_none_or(|zone| zone.is_subdomain_of(&record.name))
+            }
+            (RecordType::NSEC3, _) => true,
+            (_, RData::Rrsig(rrsig)) if rrsig.type_covered() == RecordType::NSEC3 => true,
+            _ => !(nxdomain && record.name.is_subdomain_of(denied)),
+        })
 }
 
 /// The records at one name, of one type, as a set.
@@ -996,15 +1065,270 @@ mod tests {
         }
     }
 
-    /// A negative answer with no SOA is not kept. There is nothing to say how
-    /// long it is good for, and inventing a lifetime is inventing an answer.
+    /// A negative answer with no SOA, no record in its answer section and no referral is a bare
+    /// denial: an NXDOMAIN denies every type, a NODATA the type asked. It carries no SOA and no
+    /// lifetime, because nothing in the reply gives one. Break: keep no denial without an SOA.
     #[test]
-    fn a_denial_without_an_soa_is_refused() {
+    fn a_bare_nxdomain_and_a_bare_nodata_are_bare_denials() {
         let asked = question(WWW, RecordType::A);
         let mut answered = reply(&asked, Vec::new());
         answered.set_rcode(Rcode::NXDOMAIN);
+        let denial = cacheable(&answered, &asked).denial.expect("a bare denial");
+        assert_eq!(denial.name, name(WWW));
+        assert_eq!(denial.rtype, None);
+        assert!(denial.denial.soa.is_none());
+        assert_eq!(denial.ttl, Ttl::ZERO);
 
-        assert!(cacheable(&answered, &asked).denial.is_none());
+        let six = question(WWW, RecordType::AAAA);
+        let kept = cacheable(&reply(&six, Vec::new()), &six);
+        let denial = kept.denial.expect("a bare NODATA");
+        assert_eq!(denial.rtype, Some(RecordType::AAAA));
+        assert!(denial.denial.soa.is_none());
+        assert!(kept.sets.is_empty());
+    }
+
+    fn ns(owner: &[u8], server: &[u8]) -> Record<'static> {
+        Record::new(
+            name(owner),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Ns(name(server)),
+        )
+    }
+
+    /// An NXDOMAIN with the NS set of the zone above the name and no SOA is the answer of type 4
+    /// of RFC 2308 section 2.1, and a bare denial. Breaks: refuse every NS record (this fails), or
+    /// accept an NS record for NOERROR (a row of the next test fails).
+    #[test]
+    fn an_nxdomain_with_the_servers_of_its_zone_is_bare() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        answered.authorities.push(ns(
+            b"\x07example\x03com\x00",
+            b"\x03ns1\x07example\x03com\x00",
+        ));
+        let denial = cacheable(&answered, &asked)
+            .denial
+            .expect("a type 4 answer");
+        assert!(denial.denial.soa.is_none());
+        assert_eq!(denial.rtype, None);
+    }
+
+    /// An NXDOMAIN for a name that spells the hash of an NSEC3 carries that NSEC3, and a signature
+    /// over it, at the name. The owner of an NSEC3 is a hash, which says nothing of a name that
+    /// exists (RFC 5155 section 7.2.8), so the denial is bare. An NSEC at the name says the name
+    /// exists, and that reply keeps nothing. Breaks: drop the exception of NSEC3 (this fails), or
+    /// of its signature (this fails too).
+    #[test]
+    fn an_nsec3_at_the_name_denied_does_not_say_it_exists() {
+        let hashed = b"\x203msev9usmd4br9s97v51r2tdvmr9iqo1\x07example\x03com\x00";
+        let asked = question(hashed, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        let hash =
+            dns_proto::Nsec3::hash_from_base32hex(b"3msev9usmd4br9s97v51r2tdvmr9iqo1").unwrap();
+        answered.authorities.push(Record::new(
+            name(hashed),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec3(
+                dns_proto::Nsec3::new(
+                    dns_proto::Nsec3Hash::SHA1,
+                    0,
+                    0,
+                    Vec::new(),
+                    hash,
+                    dns_proto::TypeBitmap::from_types(&[RecordType::SOA, RecordType::NS]),
+                )
+                .unwrap(),
+            ),
+        ));
+        answered
+            .authorities
+            .push(signature(hashed, RecordType::NSEC3, 5));
+        let denial = cacheable(&answered, &asked).denial.expect("a bare denial");
+        assert!(denial.denial.soa.is_none());
+
+        let mut at_an_nsec = reply(&asked, Vec::new());
+        at_an_nsec.set_rcode(Rcode::NXDOMAIN);
+        at_an_nsec.authorities.push(Record::new(
+            name(hashed),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name(b"\x01z\x07example\x03com\x00"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        ));
+        assert!(cacheable(&at_an_nsec, &asked).denial.is_none());
+    }
+
+    /// The replies that are not bare denials keep no denial, each for its own reason. Breaks: drop
+    /// the check of the answer section (the alias rows fail), of NS records (the referral rows
+    /// fail), of an SOA of any kind (the SOA rows fail), or of records at or below an NXDOMAIN name.
+    #[test]
+    fn what_is_not_a_bare_denial() {
+        let asked = question(WWW, RecordType::A);
+        let with =
+            |rcode: Rcode, answers: Vec<Record<'static>>, authorities: Vec<Record<'static>>| {
+                let mut message = reply(&asked, answers);
+                message.set_rcode(rcode);
+                message.authorities = authorities;
+                message
+            };
+        let mut chaos = soa(3_600, 300);
+        chaos.class = Class::CH;
+        let mut stranger = soa(3_600, 300);
+        stranger.name = name(BANK);
+        let mut own = soa(3_600, 300);
+        own.name = name(WWW);
+        let mut truncated = with(Rcode::NXDOMAIN, Vec::new(), Vec::new());
+        truncated.flags = truncated.flags.with_truncated(true);
+        let rows: Vec<(&str, Message<'static>, Question<'static>)> = vec![
+            (
+                "an alias alone",
+                with(Rcode::NOERROR, vec![alias(WWW, CDN)], Vec::new()),
+                asked.clone(),
+            ),
+            (
+                "an alias and NXDOMAIN",
+                with(Rcode::NXDOMAIN, vec![alias(WWW, CDN)], Vec::new()),
+                asked.clone(),
+            ),
+            (
+                "a referral",
+                with(
+                    Rcode::NOERROR,
+                    Vec::new(),
+                    vec![ns(b"\x07example\x03com\x00", CDN)],
+                ),
+                asked.clone(),
+            ),
+            (
+                "a referral to the name",
+                with(Rcode::NOERROR, Vec::new(), vec![ns(WWW, CDN)]),
+                asked.clone(),
+            ),
+            (
+                "an NXDOMAIN with a cut at the name",
+                with(Rcode::NXDOMAIN, Vec::new(), vec![ns(WWW, CDN)]),
+                asked.clone(),
+            ),
+            (
+                "an NXDOMAIN with a name below",
+                with(
+                    Rcode::NXDOMAIN,
+                    Vec::new(),
+                    vec![ns(b"\x01a\x03www\x07example\x03com\x00", CDN)],
+                ),
+                asked.clone(),
+            ),
+            (
+                "an NXDOMAIN with the servers of another zone",
+                with(
+                    Rcode::NXDOMAIN,
+                    Vec::new(),
+                    vec![ns(b"\x05other\x03com\x00", CDN)],
+                ),
+                asked.clone(),
+            ),
+            (
+                "an NXDOMAIN with an address at the name",
+                with(Rcode::NXDOMAIN, Vec::new(), vec![address(WWW, 1)]),
+                asked.clone(),
+            ),
+            (
+                "an SOA of another zone",
+                with(Rcode::NXDOMAIN, Vec::new(), vec![stranger]),
+                asked.clone(),
+            ),
+            (
+                "an SOA of another class",
+                with(Rcode::NXDOMAIN, Vec::new(), vec![chaos]),
+                asked.clone(),
+            ),
+            (
+                "the SOA of the name for NXDOMAIN",
+                with(Rcode::NXDOMAIN, Vec::new(), vec![own]),
+                asked.clone(),
+            ),
+            ("a truncated reply", truncated, asked.clone()),
+            (
+                "SERVFAIL",
+                with(Rcode::SERVFAIL, Vec::new(), Vec::new()),
+                asked.clone(),
+            ),
+            (
+                "REFUSED",
+                with(Rcode::REFUSED, Vec::new(), Vec::new()),
+                asked.clone(),
+            ),
+            (
+                "a record at another name",
+                with(Rcode::NXDOMAIN, vec![address(BANK, 1)], Vec::new()),
+                asked.clone(),
+            ),
+            (
+                "an ANY question",
+                with(Rcode::NXDOMAIN, Vec::new(), Vec::new()),
+                question(WWW, RecordType::ANY),
+            ),
+            (
+                "an RRSIG question",
+                with(Rcode::NXDOMAIN, Vec::new(), Vec::new()),
+                question(WWW, RecordType::RRSIG),
+            ),
+        ];
+        for (row, message, asked) in rows {
+            let kept = cacheable(&message, &asked);
+            assert!(
+                kept.denial
+                    .as_ref()
+                    .is_none_or(|denial| denial.denial.soa.is_some()),
+                "{row}: {kept:?}"
+            );
+        }
+    }
+
+    /// A bare denial keeps the NSEC sets of the authority section with their signatures, the
+    /// proof the chase judges for a denial with no SOA. Break: a bare denial with no evidence.
+    #[test]
+    fn a_bare_denial_keeps_the_proof_of_the_authority_section() {
+        let asked = question(WWW, RecordType::A);
+        let mut answered = reply(&asked, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        let abc = b"\x03abc\x07example\x03com\x00";
+        answered.authorities.push(Record::new(
+            name(abc),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Nsec(dns_proto::Nsec {
+                next_domain_name: name(b"\x01z\x07example\x03com\x00"),
+                type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+            }),
+        ));
+        answered
+            .authorities
+            .push(signature(abc, RecordType::NSEC, 2));
+        let denial = cacheable(&answered, &asked).denial.expect("a bare denial");
+        assert!(denial.denial.soa.is_none());
+        let evidence = denial.denial.evidence();
+        assert_eq!(evidence.sets().len(), 1);
+        assert_eq!(evidence.sets()[0].signatures().len(), 1);
+    }
+
+    /// The question of the reply is not read here: the caller checked it. So a reply to another
+    /// question gives a denial of the question passed in, which is why a forward reads the reply
+    /// through `case::read_reply` first. This holds the boundary, so a change of it is a choice.
+    #[test]
+    fn the_question_of_the_reply_is_the_callers_to_check() {
+        let other = question(BANK, RecordType::A);
+        let mut answered = reply(&other, Vec::new());
+        answered.set_rcode(Rcode::NXDOMAIN);
+        let asked = question(WWW, RecordType::A);
+        let denial = cacheable(&answered, &asked).denial.expect("read as asked");
+        assert_eq!(denial.name, name(WWW));
     }
 
     /// The class travels with the question here too. An SOA in another class
