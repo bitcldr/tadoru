@@ -13,6 +13,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)                                                                        | none   | Refresh all after a 202                                       |
 | Query log filters by name, type, response and group                                                                                            | D4     | The query log                                                 |
 | The servers that recursion asked, in each row of the query log                                                                                 | none   | The path of one answer                                        |
+| A filter of the query log by the kind of a row, a query or a dynamic update                                                                    | none   | The Result filter of the query log                            |
 | Routes that forward a per-node request to another node (14.09)                                                                                 | none   | Phase 05                                                      |
 | The settings of `zone.toml` in `GET /api/zones/{id}`                                                                                           | none   | The page of one zone                                          |
 | A filter of the records of a zone by name and by type                                                                                          | none   | The page of one zone                                          |
@@ -103,26 +104,22 @@ already showed rows. The server main at 4bfd1487 counts the current hour of
 current hour there too, from the rows of the query log, so its row here is gone.
 
 The console finds a later server through probes of the OpenAPI document (ADR-013, ADR-015). The
-probes of D4 guess a name, because those requests have no design yet. The server can adopt a name
-as it is. If it chooses another name, the maintainer decides, and the probe changes in one line.
-The server on `main` (54811de8) has the route and the fields of the other probes, with the names
-that the probes look for.
+server on `main` (54811de8) had the route and the fields of the probes below, with the names that
+the probes looked for.
 
-| Request                | Probe of the console                    | Where                          |
-| ---------------------- | --------------------------------------- | ------------------------------ |
-| D4, filter by name     | Parameter `name` of `GET /api/queries`  | `lib/polling/log-filters.ts`   |
-| D4, filter by type     | Parameter `qtype` of `GET /api/queries` | `lib/polling/log-filters.ts`   |
-| D4, filter by response | Parameter `rcode` of `GET /api/queries` | `lib/polling/log-filters.ts`   |
-| D7                     | Route `GET /api/stats/top-blocked`      | `features/overview/waiting.ts` |
-| D8                     | Field `devices` of the schema `Hour`    | `features/overview/waiting.ts` |
-| D9                     | Field `qtypes` of the schema `Hour`     | `features/overview/waiting.ts` |
-| By transport           | Field `transports` of the schema `Hour` | `features/overview/waiting.ts` |
-| By source              | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
+| Request      | Probe of the console                    | Where                          |
+| ------------ | --------------------------------------- | ------------------------------ |
+| D7           | Route `GET /api/stats/top-blocked`      | `features/overview/waiting.ts` |
+| D8           | Field `devices` of the schema `Hour`    | `features/overview/waiting.ts` |
+| D9           | Field `qtypes` of the schema `Hour`     | `features/overview/waiting.ts` |
+| By transport | Field `transports` of the schema `Hour` | `features/overview/waiting.ts` |
+| By source    | Field `forwarded` of the schema `Hour`  | `features/overview/waiting.ts` |
 
-The filter by group of D4 has no probe yet. The top blocked names of D7, the devices per hour of
-D8, the record types of D9, the transports and the parts of "How answered" by source draw where
-their probe is ready. A filter of D4 keeps its waiting chip, because its shape is not
-known. A change of the console follows each server change.
+The top blocked names of D7, the devices per hour of D8, the record types of D9, the transports
+and the parts of "How answered" by source draw where their probe is ready. The filters of D4, by
+name, type, response and group, had waiting chips and probes that guessed the names of the
+parameters. The server then added the filters, with `name`, `qtype` and `rcode` as the probes
+guessed. The console then built the filters, and the chips and their probes went.
 
 ## What phase 03 learned
 

@@ -17,11 +17,11 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
-import { Field, FieldError, FieldLabel } from "@/components/ui/field"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
-import { Skeleton } from "@/components/ui/skeleton"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { useApi } from "@/contexts/api"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   appliedText,
   deviceOf,
@@ -33,78 +33,90 @@ import {
   takesText,
 } from "@/features/query-log/address"
 import { offeredQuery } from "@/features/query-log/reads"
-import { probeView } from "@/lib/api/capabilities"
 import { devicesQuery } from "@/lib/api/devices"
+import { recordTypeInfoKey, QUERY_TYPES } from "@/lib/query-rows"
 import {
-  FILTER_PROBES,
   LOG_RANGES,
+  LOG_RESULTS,
   type LogFilters,
   type LogRange,
+  type LogResult,
   logHref,
-  type WaitingFilter,
+  nameOf,
 } from "@/lib/polling/log-filters"
+
+// The texts of the query string that the page refuses: a device that is not
+// an address, and a name that is not one in ASCII. The page then reads
+// nothing until the user fixes it.
+export type Refused = { device: boolean; name: boolean }
 
 type FiltersProps = {
   filters: LogFilters
-  // The device of the query string is not an address, so the page reads
-  // nothing until the user fixes it.
-  invalid: boolean
-  // Gets the place at the end of the row of the device, where the page puts
+  refused: Refused
+  // Gets the place at the end of the row of the range, where the page puts
   // its poll bar.
   pollPlace: (node: HTMLDivElement | null) => void
 }
 
-// The filter bar: the time range and the device, which the server filters
-// today, and the name, type and result filters, which wait for the server
-// (ADR-015). The filters live in the query string. The device and the chips
-// share one row with the poll bar, at the end of the row, as the range and
-// the poll bar of the overview do. On a narrow screen, the row wraps.
-export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
+// The filter bar: the time range with the poll bar at its end, as the range
+// and the poll bar of the overview do. Under it, one row with the device and
+// the name, which the user types, and one row of the choices of a type and a
+// result, which apply at once. The server filters the rows, and the filters
+// live in the query string. On a narrow screen, each row wraps.
+export function Filters({ filters, refused, pollPlace }: FiltersProps) {
   const { t } = useTranslation()
-  const errorId = useId()
+  const deviceError = useId()
+  const nameError = useId()
   return (
     <div className="flex flex-col gap-4">
-      <RangeControl
-        label={t("queries.range.label")}
-        ranges={LOG_RANGES}
-        current={filters.range}
-        target={(range) => logHref({ ...filters, range })}
-        text={(range) => t(`queries.range.${range}`)}
-      />
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <TextFilters key={filters.device ?? ""} filters={filters} errorId={invalid ? errorId : null} />
-            <WaitingChip filter="name" label={t("queries.name")} />
-            <WaitingChip filter="type" label={t("queries.type")} />
-            <WaitingChip filter="result" label={t("queries.resultLabel")} />
-          </div>
-          {/* The poll bar, in the height of the field, so its buttons line
-              up with the field. It stays empty while the device is not an
-              address, because the page then reads nothing. */}
-          <div ref={pollPlace} className="flex min-h-8 items-center empty:hidden" />
-        </div>
-        {/* The error sits under the whole row, so the chips stay in line
-            with the field. */}
-        {invalid ? <FieldError id={errorId}>{t("queries.deviceInvalid")}</FieldError> : null}
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <RangeControl
+          label={t("queries.range.label")}
+          ranges={LOG_RANGES}
+          current={filters.range}
+          target={(range) => logHref({ ...filters, range })}
+          text={(range) => t(`queries.range.${range}`)}
+        />
+        {/* The poll bar, in the height of the range, so its buttons line up
+            with the range. It stays empty while a text is refused, because
+            the page then reads nothing. */}
+        <div ref={pollPlace} className="flex min-h-8 items-center empty:hidden" />
       </div>
+      <div className="flex flex-col gap-2">
+        <TextFilters
+          key={`${filters.device ?? ""} ${filters.name ?? ""} ${filters.subtree}`}
+          filters={filters}
+          errorIds={{ device: refused.device ? deviceError : null, name: refused.name ? nameError : null }}
+        />
+        {/* The errors sit under the whole row, so the fields stay in line. */}
+        {refused.device ? <FieldError id={deviceError}>{t("queries.deviceInvalid")}</FieldError> : null}
+        {refused.name ? <FieldError id={nameError}>{t("queries.nameInvalid")}</FieldError> : null}
+      </div>
+      <ChoiceFilters filters={filters} />
     </div>
   )
 }
 
-// The fields that the user types, in one form: the device. Enter in the
-// field, "Apply" and a pick of a device apply it. The form mounts again for
-// each new device of the query string, such as after "Show queries of this
-// device" in the path panel.
-function TextFilters({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
+// The ids of the errors under the row, or null where the text is not refused.
+type ErrorIds = { device: string | null; name: string | null }
+
+// The fields that the user types, in one form: the device, and the name with
+// "And the names under it". Enter in a field, "Apply" and a pick of a device
+// apply them together. An empty field gives any device or any name. The form
+// mounts again for each new device, name or subtree of the query string, such
+// as after "Show queries of this device" in the path panel.
+function TextFilters({ filters, errorIds }: { filters: LogFilters; errorIds: ErrorIds }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const id = useId()
   const offered = useOfferedDevices(filters.range)
   const [device, setDevice] = useState(filters.device ?? "")
+  const [name, setName] = useState(filters.name ?? "")
+  const [subtree, setSubtree] = useState(filters.subtree)
 
   function apply(applied: string) {
-    void navigate({ ...logHref({ ...filters, device: deviceOf(applied) }), resetScroll: false })
+    const target = logHref({ ...filters, device: deviceOf(applied), name: nameOf(name), subtree })
+    void navigate({ ...target, resetScroll: false })
   }
 
   // A name of one offered device applies its address, and the field shows the
@@ -118,23 +130,111 @@ function TextFilters({ filters, errorId }: { filters: LogFilters; errorId: strin
   }
 
   return (
-    <form onSubmit={onSubmit} className="flex items-end gap-2">
+    <form onSubmit={onSubmit} className="flex flex-wrap items-end gap-3">
       <DeviceFilter
         id={`${id}-device`}
         text={device}
         onText={setDevice}
         offered={offered}
-        errorId={errorId}
+        errorId={errorIds.device}
         onPick={(address) => {
           setDevice(address)
           apply(address)
         }}
       />
+      <Field data-invalid={errorIds.name === null ? undefined : true} className="w-64">
+        <FieldLabel htmlFor={`${id}-name`}>{t("queries.name")}</FieldLabel>
+        <Input
+          id={`${id}-name`}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={t("queries.nameAny")}
+          autoComplete="off"
+          spellCheck={false}
+          className="font-mono"
+          aria-invalid={errorIds.name === null ? undefined : true}
+          aria-describedby={errorIds.name ?? undefined}
+        />
+      </Field>
+      {/* The box has the height of a field, so it lines up with the fields. */}
+      <Field orientation="horizontal" className="h-8 w-auto">
+        <Checkbox id={`${id}-subtree`} checked={subtree} onCheckedChange={(next) => setSubtree(next === true)} />
+        <FieldLabel htmlFor={`${id}-subtree`}>{t("queries.subtree")}</FieldLabel>
+      </Field>
       <Button type="submit" variant="outline">
         {t("queries.deviceApply")}
       </Button>
     </form>
   )
+}
+
+// The choices of a type and a result. Each one applies at once, as "Rows per
+// page" does, and keeps the text that the fields hold. The type has the plain
+// description of the type under it. A result is a word of the table, so the
+// tip of the column Result says what it means.
+function ChoiceFilters({ filters }: { filters: LogFilters }) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const id = useId()
+  const apply = (next: Partial<LogFilters>) =>
+    void navigate({ ...logHref({ ...filters, ...next }), resetScroll: false })
+  const typeInfo = filters.type === null ? null : recordTypeInfoKey(filters.type)
+  return (
+    <div className="flex flex-wrap items-start gap-3">
+      <Field className="w-36 sm:w-48">
+        <FieldLabel htmlFor={`${id}-type`}>{t("queries.type")}</FieldLabel>
+        <NativeSelect
+          id={`${id}-type`}
+          value={filters.type ?? ""}
+          onChange={(event) => apply({ type: chosen(QUERY_TYPES, event.target.value) })}
+          className={filters.type === null ? "w-full" : "w-full font-mono"}
+          aria-describedby={typeInfo === null ? undefined : `${id}-type-info`}
+        >
+          <NativeSelectOption value="" className="font-sans">
+            {t("queries.typeAny")}
+          </NativeSelectOption>
+          {QUERY_TYPES.map((type) => (
+            <NativeSelectOption key={type} value={type} className="font-mono">
+              {type}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+        {typeInfo === null ? null : <FieldDescription id={`${id}-type-info`}>{t(typeInfo)}</FieldDescription>}
+      </Field>
+      <Field className="w-36 sm:w-48">
+        <FieldLabel htmlFor={`${id}-result`}>{t("queries.resultLabel")}</FieldLabel>
+        <NativeSelect
+          id={`${id}-result`}
+          value={filters.result ?? ""}
+          onChange={(event) => apply({ result: chosen(LOG_RESULTS, event.target.value) })}
+          className="w-full"
+        >
+          <NativeSelectOption value="">{t("queries.resultAny")}</NativeSelectOption>
+          {LOG_RESULTS.map((result) => (
+            <NativeSelectOption key={result} value={result}>
+              {t(RESULT_KEYS[result])}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </Field>
+    </div>
+  )
+}
+
+// The value of a choice, or null for "Any".
+function chosen<Value extends string>(values: readonly Value[], text: string): Value | null {
+  return values.find((each) => each === text) ?? null
+}
+
+// The words of the results. The table says "Failed: SERVFAIL", and the
+// filter "Failed", for any code.
+const RESULT_KEYS: Readonly<Record<LogResult, string>> = {
+  answered: "queries.result.answered",
+  cached: "queries.result.cached",
+  local: "queries.result.local",
+  blocked: "queries.result.blocked",
+  failed: "queries.resultFailed",
+  stale: "queries.result.stale",
 }
 
 // One IP address, in the combobox of shadcn. The list offers the busiest
@@ -245,27 +345,3 @@ function useOfferedDevices(range: LogRange): OfferedDevice[] {
 }
 
 const NO_ADDRESSES: string[] = []
-
-// A filter that waits for the server keeps its place in the bar. It is not a
-// control. A server with its parameter still shows the chip, because the
-// console has no control for the filter yet.
-function WaitingChip({ filter, label }: { filter: WaitingFilter; label: string }) {
-  const { t } = useTranslation()
-  if (probeView(useApi(), FILTER_PROBES[filter]) === "loading") return <Skeleton className="h-8 w-24" />
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            tabIndex={0}
-            className="text-muted-foreground focus-visible:ring-ring/50 inline-flex h-8 items-center rounded-lg border border-dashed px-3 text-sm outline-none focus-visible:ring-3"
-          />
-        }
-      >
-        {label}
-        <span className="sr-only">: {t("queries.waiting")}</span>
-      </TooltipTrigger>
-      <TooltipContent>{t("queries.waiting")}</TooltipContent>
-    </Tooltip>
-  )
-}

@@ -107,6 +107,23 @@ const RCODES: Readonly<Record<number, string>> = {
   10: "NOTZONE",
 }
 
+// The record types that the type filter of the query log offers, by name in
+// the order of the alphabet. OPT is not one: it carries the options of a
+// message, and no device asks for it.
+const OPT = 41
+export const QUERY_TYPES: readonly string[] = Object.entries(TYPES)
+  .filter(([qtype]) => Number(qtype) !== OPT)
+  .map(([, name]) => name)
+  .toSorted()
+
+// The number of a type of QUERY_TYPES, or null for a name that it does not
+// hold. The query log filters by the number, because the server does not
+// know each name of the table, such as SPF.
+export function typeNumber(name: string): number | null {
+  const found = Object.entries(TYPES).find(([, each]) => each === name)
+  return found === undefined ? null : Number(found[0])
+}
+
 // An unknown number gives the form of RFC 3597, such as TYPE65280.
 export function typeName(qtype: number): string {
   return TYPES[qtype] ?? `TYPE${qtype}`
@@ -171,6 +188,17 @@ const TYPE_INFO: ReadonlySet<string> = new Set([
   "DS",
   "DNSKEY",
   "ANY",
+  "AXFR",
+  "DNAME",
+  "HINFO",
+  "IXFR",
+  "NAPTR",
+  "NSEC",
+  "NSEC3",
+  "NSEC3PARAM",
+  "RRSIG",
+  "SPF",
+  "TLSA",
 ])
 
 // The key of the plain description of a record type by its name, in any

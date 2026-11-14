@@ -3,9 +3,9 @@
 ## What
 
 The query log is a table of the queries that the server answered, newest first. The user filters
-it by time and by device, moves through the rows one page at a time, and sees new rows arrive. A click on a row opens the
-path of one answer: the device, its group and policy, the decision, and the answer. The page polls
-with `01-polling.md`.
+it by time, device, name, type and result, moves through the rows one page at a time, and sees
+new rows arrive. A click on a row opens the path of one answer: the device, its group and
+policy, the decision, and the answer. The page polls with `01-polling.md`.
 
 ## Why
 
@@ -26,6 +26,11 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   with no `to` there is no upper end. Both ends are inside the range. `client` is one IP address.
   `limit` is 1,000 at most, and 1,000 by default. A bad parameter answers 400. A query log that
   does not run answers 503.
+- The filters of the rows: `name` is one name in any case, in ASCII, and `subtree=true` adds the
+  names under it. The server refuses `subtree` without `name` or with the root. `qtype` and
+  `source` take a list with commas, and any value of the list matches. `failure=true` finds the
+  failed answers: a query, not blocked, with a code other than NOERROR and NXDOMAIN.
+  `failure=false` finds every other row. Two filters match together.
 - `before` reads the next page of a walk, newest first the older rows. It holds the place that the
   walk reached and the newest row that it can give. So the same `before` gives the same rows, and
   each row comes once across the pages of one walk. `after` reads the rows written since an
@@ -50,31 +55,36 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 
 These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
 
-- Filters by name, type and response code (D4).
 - The servers that recursion asked, in each row. So the path of one answer ends at "resolved".
+- A filter by the kind of a row, a query or a dynamic update. So "Local" holds the updates too.
 
 ## Design
 
 ### The route functions
 
-- `readQueries({ from, to, device, limit }, signal?, send?)` in `lib/api/queries.ts`. It sends
-  `device` as `client`, and leaves out each parameter that the caller does not give.
+- `readQueries({ from, to, device, name, subtree, types, failure, sources, limit }, signal?, send?)`
+  in `lib/api/queries.ts`. It sends `device` as `client`, `types` as `qtype` and `sources` as
+  `source`, and leaves out each parameter that the caller does not give.
 - `readDevices(signal?, send?)` in `lib/api/devices.ts`.
 
 ### The layout
 
-From top to bottom: the title with "Clear", the time range, one row with the device filter and
-the poll bar, the line of dropped rows, the line of new rows, the rows, and the pager. On the row
-of the filter, the device field, "Apply" and the waiting chips are at the left, and the poll bar
-is at the right, as the range and the poll bar of the overview are. The row wraps, so on a narrow
-screen the poll bar goes under the chips. The page does not scroll to the side at 360 px.
+From top to bottom: the title with "Clear", one row with the time range and the poll bar, the
+row of the fields that the user types, the row of the choices, the line of dropped rows, the
+line of new rows, the rows, and the pager. The range is at the left of its row, and the poll bar
+at the right, as on the overview. Each row wraps, so on a narrow screen the poll bar goes under
+the range. The page does not scroll to the side at 360 px.
 
 ```
 +---------------------------------------------------------------------------------------+
 | Query log                                                                     [Clear] |
-| [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                                |
-| Device                                                                                |
-| [Any device  v] [Apply] (Name) (Type) (Result)    Read at 21:40:12 [Pause] [Read now] |
+| [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                 |
+|                                                Read at 21:40:12 [Pause] [Read now]    |
+| Device            Name                                                                |
+| [Any device  v]   [Any name       ]  [ ] And the names under it  [Apply]              |
+| Type              Result                                                              |
+| [Any type    v]   [Any result    v]                                                   |
+| IPv6 address                                                                          |
 | 3 new queries. Show the newest                                                        |
 | Time      Device          Name                     Type  Result          Time taken   |
 | ...                                                                                   |
@@ -83,12 +93,14 @@ screen the poll bar goes under the chips. The page does not scroll to the side a
 ```
 
 - The poll bar belongs to the poll, and a new poll mounts for new filters and after a clear. So
-  the filters keep an empty place at the end of the row, and the poll puts its bar there with a
-  portal. The device field does not mount again, and a typed address that is not applied yet
-  stays when the range changes.
-- The place has the height of the field, so the buttons of the poll bar line up with the field.
-- While the device is not an address, the page reads nothing, so the place stays empty. The
-  error goes under the whole row.
+  the filters keep an empty place at the end of the row of the range, and the poll puts its bar
+  there with a portal. The fields do not mount again, and a typed text that is not applied yet
+  stays when the range or a choice changes.
+- The place has the height of the range, so the buttons of the poll bar line up with it. The bar
+  moved from the row of the device to the row of the range with the name field, because the
+  device, the name, the box, "Apply" and the poll bar do not fit on one row of a wide screen.
+- While the device or the name is refused, the page reads nothing, so the place stays empty.
+  Each error goes under the whole row of the fields.
 
 ### The filters
 
@@ -101,20 +113,68 @@ screen the poll bar goes under the chips. The page does not scroll to the side a
 - `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
   hours, from the first bucket that starts at or after `from`. So `from` goes down to the start of
   its UTC hour, and the devices of the whole range count.
+- `?name=` is one name, and `?subtree=true` adds the names under it. `isLogName(text)` in
+  `lib/polling/log-filters.ts` checks that the name is ASCII with no space before a read ("The
+  name field"). `?subtree=` holds only with a name.
+- `?type=` is one record type of `QUERY_TYPES` in `lib/query-rows.ts`, by its name, such as
+  `AAAA`. `?result=` is one result word: `answered`, `cached`, `local`, `blocked`, `failed` or
+  `stale`. Another value gives any type or any result ("The choices").
 - The page reads the query string inside `<Suspense>`, as the login page reads `next`.
-- The name, type and result filters wait for the server (D4). Each one keeps its place in the
-  bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
-  (ADR-015). The console does not filter the loaded rows in the browser.
+- The server filters the rows. Each read of a page and each count of new rows sends every filter
+  (`pageRead` in `features/query-log/paging.ts`), so the count holds only rows that the page can
+  show. The console never filters the loaded rows in the browser (ADR-015).
 - `parseFilters(params)`, `logSpan` and `logHref(filters)` live in `lib/polling/log-filters.ts`.
-  A change of the range, the device or the sort keeps the size, and `logHref` leaves `100` out.
-- The probes of the waiting filters are data, in `lib/polling/log-filters.ts`. They use
-  `hasParameter` of `02-overview.md`.
+  A change of the range, a filter or the sort keeps the size, and `logHref` leaves `100` and each
+  "Any" out.
+- Each filter is in the key of the panel and of each page, so a new filter mounts a new panel and
+  reads the newest page of its rows.
 
-| Filter        | Probe                                          | Request |
-| ------------- | ---------------------------------------------- | ------- |
-| Name filter   | `hasParameter("GET", "/api/queries", "name")`  | D4      |
-| Type filter   | `hasParameter("GET", "/api/queries", "qtype")` | D4      |
-| Result filter | `hasParameter("GET", "/api/queries", "rcode")` | D4      |
+### The name field
+
+- The field has the label "Name", the placeholder "Any name", the mono face and the width
+  `w-64`, at the right of the device field. The box "And the names under it" and "Apply" follow
+  it. The device, the name and the box are one form: Enter in a field, "Apply" and a pick of a
+  device apply all three. An empty field applies "Any name".
+- The text goes to the server as typed, without the spaces around it. The server folds the case,
+  and takes a name with or without its last dot.
+- `isLogName` takes letters, digits and signs of ASCII, with no space. A name in other letters
+  marks the field invalid, and the error "Type one name with no space, such as example.com.
+  Write a name with other letters in its xn-- form." goes under the row, as the error of the
+  device does. The server checks the rest, such as the length of a label, and its 400 shows in
+  the place of the table.
+- The box sends `subtree=true` with the name. The root `.` with the box covers every name, and
+  the server refuses it, so the read sends no name at all.
+- The form mounts again for each new device, name or box of the query string.
+
+### The choices
+
+- "Type" and "Result" are native selects under the fields, `w-36` on a phone and `w-48` wider,
+  as "Rows per page" is a native select. A pick applies at once, with no "Apply", and keeps the
+  text of the fields. The select keeps the focus.
+- "Type" offers "Any type", then the names of `QUERY_TYPES`, in the order of the alphabet, in the
+  mono face. OPT is not one, because it carries the options of a message and no device asks for
+  it. The console sends one type, though the server takes 16. Under a picked type, a gray line
+  gives its plain description, such as "IPv6 address", from `recordTypeInfoKey`. Each offered
+  type has one. The read sends the type by its number (`typeNumber` in `lib/query-rows.ts`), such
+  as `qtype=99` for SPF, because the server does not know each name of the table. The address and
+  the select keep the name.
+- "Result" offers "Any result", then the words of the table: Answered, Cached, Local, Blocked,
+  Failed and Stale. The tip of the column Result says what each one means. `RESULT_READS` in
+  `features/query-log/paging.ts` gives what each word asks of the server, by the rules of
+  `resultOf`:
+
+| Word     | Sent                                      |
+| -------- | ----------------------------------------- |
+| Answered | `source=forwarded,recursed&failure=false` |
+| Cached   | `source=cache&failure=false`              |
+| Local    | `source=local,synthesized&failure=false`  |
+| Blocked  | `source=blocked`                          |
+| Failed   | `failure=true`                            |
+| Stale    | `source=stale&failure=false`              |
+
+- Update is not a word of the choice, because the server has no filter by the kind of a row. An
+  update has the source `local`, so "Local" holds the updates too, and the table names each one
+  "Update".
 
 ### The device field
 
@@ -413,6 +473,8 @@ of the time taken.
   536). A phone has no column names, so its path panel is where it reads the meaning. A
   tip on each result cell was rejected: the row is a button that opens the path panel, and a
   second button in each row would put two stops of the keyboard in it.
+- Each type that the type filter offers has a description, so AXFR, DNAME, HINFO, IXFR, NAPTR,
+  NSEC, NSEC3, NSEC3PARAM, RRSIG, SPF and TLSA have one too.
 - The short descriptions of the types SOA, SVCB, CAA, DS and DNSKEY say more in the same few
   words, because they show beside the code in the query log, the donut of record types, the Cache
   page and the zones.
@@ -537,11 +599,15 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.deviceInvalid`             | Type one IPv4 or IPv6 address.                           |
 | `queries.deviceApply`               | Apply                                                    |
 | `queries.name`                      | Name                                                     |
+| `queries.nameAny`                   | Any name                                                 |
+| `queries.subtree`                   | And the names under it                                   |
 | `queries.type`                      | Type                                                     |
+| `queries.typeAny`                   | Any type                                                 |
 | `queries.resultLabel`               | Result                                                   |
+| `queries.resultAny`                 | Any result                                               |
+| `queries.resultFailed`              | Failed                                                   |
 | `queries.time`                      | Time                                                     |
 | `queries.elapsed`                   | Time taken                                               |
-| `queries.waiting`                   | Arrives with a later Tadoru release                      |
 | `queries.hidden`                    | Hidden by privacy settings                               |
 | `queries.fresh.newest`              | {{count}} new queries. Show the newest                   |
 | `queries.fresh.newest_one`          | {{count}} new query. Show the newest                     |
@@ -648,6 +714,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
 
 | Key                                  | Text                                                                                                                                                                             |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queries.nameInvalid`                | Type one name with no space, such as example.com. Write a name with other letters in its xn-- form.                                                                              |
 | `queries.dropped`                    | The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.               |
 | `queries.dropped_one`                | The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.                         |
 | `queries.resultTip`                  | What each result means                                                                                                                                                           |
@@ -675,7 +742,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
 ## Tasks
 
 - [x] Write `readQueries` and `readDevices`, with their tests.
-- [x] Write the probes of the waiting filters, with their tests.
+- [x] Write the probes of the waiting filters, with their tests. (The probes went with the filters
+      of the server, below.)
 - [x] Write `resultOf`, `typeName`, `rcodeName` and the device label, with their tests.
 - [x] Write the paging rule and `mergeNewRows`, with their tests. Append the ADR for the paging
       rule with its overlap of one millisecond.
@@ -715,6 +783,18 @@ The lines that say what a result, a code or a step of the path means, with an ex
       name of one offered device applies its address.
 - [x] Open the tip of the column Result on a tap, a click or a key alone, and no longer on a
       resting pointer, as for every popup of help (the maintainer, decision 536).
+- [x] Filter the log on the server by name, type and result, with the controls in the filter bar,
+      the filters in the address, and each filter sent with each page and each count (request
+      #340 of server phase 10).
+      As built: "Name" is a text field beside "Device", with the box "And the names under it",
+      because a name is typed, as an address is, and both apply with one "Apply". "Type" and
+      "Result" are native selects in a row under them, because each takes one word of a short
+      list, and they apply at once, as "Rows per page" does. Result offers the words of the table,
+      not the sources of the server, so the filter and the column say the same thing: each word
+      sends its sources and `failure`. The console sends one type and one result, though the
+      server takes lists, because one value is the plainest form. The poll bar moved to the row of the range,
+      because the fields and the bar did not fit on one row. The waiting chips and their probes
+      went: the server of this console has the filters, and it builds the console (ADR-071).
 
 ## Testing
 
@@ -722,9 +802,16 @@ The lines that say what a result, a code or a step of the path means, with an ex
   a 400 and of a 503. The body and the forgery token of `clearColumn`.
 - `tests/features/query-log/clear.test.ts`: the words of each column, the toast with and without newer
   rows, and when the page reads the rows again.
-- `tests/lib/polling/log-filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
-  for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
-  and `logHref`.
+- `tests/lib/polling/log-filters.test.ts`: the filters of the query string, `logSpan` and
+  `logHref`. `?name=`, `?subtree=`, `?type=` and `?result=` read and write back, a value that the
+  page does not offer gives any, `?subtree=` needs a name, `isLogName` and `nameOf`, and the order
+  of `QUERY_TYPES`.
+- Filters: `tests/lib/api/queries.test.ts` checks the words of the request, with commas in a
+  list. `tests/features/query-log/paging.test.ts` checks the name with and without the box, the
+  root with the box, the type, and the request of each result word.
+  `tests/features/query-log/log.test.ts` checks that a count sends the filters, and
+  `tests/features/query-log/reads.test.ts` that a page and its count send them and that each
+  filter has its own keys.
 - `tests/lib/address-form.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one address.
 - `tests/features/query-log/address.test.ts`: `deviceOf` with spaces and an empty field. `takesText`
   with each reason of Base UI that the field takes, and with the reasons of a close, of Escape and
@@ -776,6 +863,9 @@ The lines that say what a result, a code or a step of the path means, with an ex
   each move. On the newest page at the top, new rows come on top. Further down and on an older page,
   the rows stay, and the line counts. A page with no row and `before`, the last page with no row, a
   failed read of a page, and a refused cursor after a restore of the query log.
+- By hand, the filters: a name with and without the box, a name in other letters, Enter in the
+  name field, a pick of a device with a typed name, each choice of Type and Result, and a typed
+  name that stays across a choice. Each one at 360 px and wide, in both themes.
 - By hand, the device field: the list of the busiest devices, a typed address that the list does
   not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
   that does not parse. A named device shows its name over its address, a typed part of a name

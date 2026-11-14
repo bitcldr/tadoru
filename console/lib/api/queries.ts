@@ -11,6 +11,7 @@ export type Query = Gen.Query
 export type Cleared = Gen.Redacted
 export type QuerySort = Gen.QuerySort
 export type QueryOrder = Gen.QueryOrder
+export type QuerySource = Gen.QuerySource
 // The names or the devices. The server calls the device `client`.
 export type ClearColumn = "name" | "client"
 
@@ -18,11 +19,19 @@ export type ClearColumn = "name" | "client"
 // get. With no `to`, the server reads up to its own clock. `device` is one IP
 // address, and the server calls it `client`. `sort` and `order` give another
 // order than newest first, and `before` is the cursor of the next page in
-// that order. `after` reads the rows written since an answer.
+// that order. `after` reads the rows written since an answer. `name` is one
+// name, and `subtree` adds the names under it. The server calls the types
+// `qtype`, and `sources` `source`: any value of a list matches. `failure`
+// true finds the failed answers, and false every other row.
 export type QueryFilter = {
   from?: number
   to?: number
   device?: string
+  name?: string
+  subtree?: boolean
+  types?: string[]
+  failure?: boolean
+  sources?: QuerySource[]
   limit?: number
   sort?: QuerySort
   order?: QueryOrder
@@ -31,11 +40,12 @@ export type QueryFilter = {
 }
 
 export function readQueries(
-  { from, to, device, limit, sort, order, before, after }: QueryFilter,
+  { from, to, device, name, subtree, types, failure, sources, limit, sort, order, before, after }: QueryFilter,
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Queries>> {
-  return call(queries({ query: { from, to, client: device, limit, sort, order, before, after }, signal, fetch: send }))
+  const query = { from, to, client: device, name, subtree, qtype: types, failure, source: sources }
+  return call(queries({ query: { ...query, limit, sort, order, before, after }, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second clear of a

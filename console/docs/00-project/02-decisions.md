@@ -167,7 +167,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   numbers: queries, blocked with its share, answered from cache, rules on lists, and the time of
   the slowest answers.
 
-## ADR-015: The query log shows its waiting filters (extends ADR-013)
+## ADR-015: The query log shows its waiting filters (extends ADR-013, point 1 no longer holds since the server gave the filters and builds the console, ADR-071)
 
 - **Context:** The server filters the query log by time and by device only (D4). The maintainer
   approved a filter bar with name, type and result too. A filter in the browser covers only the

@@ -163,10 +163,9 @@ and the alias chain.
 
 ### The filters
 
-The server filters by time and by device today. The name, type and result filters wait for the
-server (D4). Each one keeps its place in the bar and says "Arrives with a later Tadoru release"
-(ADR-015). The console does not filter the loaded rows in the browser. Such a filter covers only
-the rows on the page. Its answer looks complete, but it is not.
+The server filters by time, device, name, type and result. The console does not filter the
+loaded rows in the browser (ADR-015). Such a filter covers only the rows on the page. Its answer
+looks complete, but it is not.
 
 ### New rows
 

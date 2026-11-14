@@ -1,51 +1,23 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { probeView } from "../../../lib/api/capabilities.ts"
 import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
 import {
-  FILTER_PROBES,
+  isLogName,
   type LogFilters,
   logHref,
   logSearch,
   logSpan,
+  nameOf,
   newestFirst,
   nextSort,
   parseFilters,
-  type WaitingFilter,
 } from "../../../lib/polling/log-filters.ts"
-import { readFixture, withProbe } from "../../helpers.ts"
+import { QUERY_TYPES, recordTypeInfoKey } from "../../../lib/query-rows.ts"
 
-const fixture = readFixture()
-const filters = Object.keys(FILTER_PROBES) as WaitingFilter[]
-
-test("the query log has the three waiting filters of the plan", () => {
-  assert.deepEqual(filters.toSorted(), ["name", "result", "type"])
-})
-
-test("the probes look for the parameters of the plan on GET /api/queries", () => {
-  assert.deepEqual(FILTER_PROBES.name, { kind: "parameter", method: "GET", path: "/api/queries", name: "name" })
-  assert.deepEqual(FILTER_PROBES.type, { kind: "parameter", method: "GET", path: "/api/queries", name: "qtype" })
-  assert.deepEqual(FILTER_PROBES.result, { kind: "parameter", method: "GET", path: "/api/queries", name: "rcode" })
-})
-
-for (const filter of filters) {
-  // The server of the fixture has the filters of D4 now, so a copy without the parameter waits.
-  test(`the filter ${filter} waits for a server without its parameter`, () => {
-    const probe = FILTER_PROBES[filter]
-    const spec = structuredClone(fixture)
-    const operation = spec.paths?.["/api/queries"]?.get as { parameters?: { name?: string }[] }
-    operation.parameters = operation.parameters?.filter(
-      (each) => probe.kind !== "parameter" || each.name !== probe.name,
-    )
-    assert.equal(probeView({ kind: "ready", spec }, probe), "waiting")
-  })
-
-  test(`the filter ${filter} is ready when the server has its parameter`, () => {
-    const spec = withProbe(fixture, FILTER_PROBES[filter])
-    assert.equal(probeView({ kind: "ready", spec }, FILTER_PROBES[filter]), "ready")
-  })
-}
+// The filters of a page that names none but the parts given.
+const DEFAULTS = parseFilters({})
+const withParts = (parts: Partial<LogFilters>): LogFilters => ({ ...DEFAULTS, ...parts })
 
 const NOW = 1_760_000_000_000
 
@@ -65,17 +37,21 @@ test("a 30 day overview link keeps its range and slowest first order in the quer
 })
 
 test("parseFilters reads the range and the device of the query string", () => {
-  assert.deepEqual(read("range=7d&device=192.168.1.20"), {
-    range: "7d",
-    device: "192.168.1.20",
+  assert.deepEqual(read("range=7d&device=192.168.1.20"), withParts({ range: "7d", device: "192.168.1.20" }))
+})
+
+test("parseFilters gives the last hour, any device, name, type and result by default", () => {
+  assert.deepEqual(read(""), {
+    range: "1h",
+    device: null,
+    name: null,
+    subtree: false,
+    type: null,
+    result: null,
     sort: "time",
     order: "desc",
     size: 100,
   })
-})
-
-test("parseFilters gives the last hour and any device by default", () => {
-  assert.deepEqual(read(""), { range: "1h", device: null, sort: "time", order: "desc", size: 100 })
 })
 
 test("logSearch leaves out a key that the address does not hold, and an unknown range", () => {
@@ -92,7 +68,7 @@ test("parseFilters gives the last hour for an unknown range", () => {
 })
 
 test("parseFilters keeps a device that is not an address, so the field can name it", () => {
-  assert.deepEqual(read("device=laptop"), { range: "1h", device: "laptop", sort: "time", order: "desc", size: 100 })
+  assert.deepEqual(read("device=laptop"), withParts({ device: "laptop" }))
   assert.equal(read("device=").device, null)
 })
 
@@ -114,21 +90,17 @@ test("logHref keeps the filters in the query string, and leaves out the defaults
     const { to, search } = logHref(filters)
     return `${to}${stringifySearch(search)}`
   }
-  assert.equal(address({ range: "1h", device: null, sort: "time", order: "desc", size: 100 }), "/queries/")
-  assert.equal(address({ range: "24h", device: null, sort: "time", order: "desc", size: 100 }), "/queries/?range=24h")
-  assert.equal(
-    address({ range: "1h", device: "10.0.0.7", sort: "time", order: "desc", size: 100 }),
-    "/queries/?device=10.0.0.7",
-  )
-  assert.equal(
-    address({ range: "all", device: "fd00::1", sort: "time", order: "desc", size: 100 }),
-    "/queries/?range=all&device=fd00%3A%3A1",
-  )
+  assert.equal(address(DEFAULTS), "/queries/")
+  assert.equal(address(withParts({ range: "24h" })), "/queries/?range=24h")
+  assert.equal(address(withParts({ device: "10.0.0.7" })), "/queries/?device=10.0.0.7")
+  assert.equal(address(withParts({ range: "all", device: "fd00::1" })), "/queries/?range=all&device=fd00%3A%3A1")
 })
 
 test("logHref gives back the filters that parseFilters reads", () => {
-  const filters = { range: "7d", device: "2001:db8::7", sort: "time", order: "desc", size: 250 } as const
+  const filters = withParts({ range: "7d", device: "2001:db8::7", size: 250 })
   assert.deepEqual(read(stringifySearch(logHref(filters).search)), filters)
+  const named = withParts({ name: "example.com", subtree: true, type: "AAAA", result: "blocked", sort: "duration" })
+  assert.deepEqual(read(stringifySearch(logHref(named).search)), named)
 })
 
 // ADR-053. The router keeps `?size=250` as text, and a size that the pager
@@ -149,7 +121,7 @@ test("the size of a page lives in the query string, and 100 stays out", () => {
 
 test("the sort and the order live in the query string, and the defaults stay out", () => {
   const slowest = read("sort=duration&order=desc")
-  assert.deepEqual(slowest, { range: "1h", device: null, sort: "duration", order: "desc", size: 100 })
+  assert.deepEqual(slowest, withParts({ sort: "duration" }))
   assert.equal(stringifySearch(logHref(slowest).search), "?sort=duration")
   assert.equal(stringifySearch(logHref({ ...slowest, order: "asc" }).search), "?sort=duration&order=asc")
   assert.equal(stringifySearch(logHref({ ...slowest, sort: "time" }).search), "")
@@ -163,4 +135,59 @@ test("a click on the column that sorts turns its order round, and another column
   assert.deepEqual(nextSort({ sort: "time", order: "desc" }, "time"), { sort: "time", order: "asc" })
   assert.deepEqual(nextSort({ sort: "time", order: "asc" }, "time"), { sort: "time", order: "desc" })
   assert.deepEqual(nextSort({ sort: "time", order: "asc" }, "duration"), { sort: "duration", order: "desc" })
+})
+
+test("the name, the subtree, the type and the result live in the query string", () => {
+  const filters = read("name=example.com&subtree=true&type=AAAA&result=failed")
+  assert.deepEqual(filters, withParts({ name: "example.com", subtree: true, type: "AAAA", result: "failed" }))
+  assert.equal(stringifySearch(logHref(filters).search), "?name=example.com&subtree=true&type=AAAA&result=failed")
+  assert.equal(
+    stringifySearch(logHref({ ...filters, subtree: false }).search),
+    "?name=example.com&type=AAAA&result=failed",
+  )
+})
+
+// The defaults stay out, so a link never writes them.
+test("any name, type and result stay out of the query string", () => {
+  assert.equal(stringifySearch(logHref(withParts({ name: null, subtree: true, type: null, result: null })).search), "")
+})
+
+test("the subtree holds only with a name", () => {
+  assert.equal(read("subtree=true").subtree, false)
+  assert.equal(read("name=&subtree=true").subtree, false)
+  assert.equal(read("name=example.com").subtree, false)
+  assert.equal(read("name=example.com&subtree=1").subtree, false)
+})
+
+test("a type or a result that the page does not offer gives any", () => {
+  for (const text of ["aaaa", "OPT", "TYPE65", "", "AAAA "]) {
+    assert.equal(read(`type=${encodeURIComponent(text)}`).type, null, text)
+  }
+  for (const text of ["update", "Blocked", "", "failed:SERVFAIL"]) {
+    assert.equal(read(`result=${encodeURIComponent(text)}`).result, null, text)
+  }
+  assert.deepEqual(logSearch({ type: "AAAA", result: "stale", name: "" }), { type: "AAAA", result: "stale" })
+})
+
+// The table of types names each type once, by the IANA name, and OPT is no
+// question.
+test("the type filter offers the named types in the order of the alphabet, without OPT", () => {
+  assert.deepEqual(QUERY_TYPES, QUERY_TYPES.toSorted())
+  assert.equal(new Set(QUERY_TYPES).size, QUERY_TYPES.length)
+  for (const type of ["A", "AAAA", "HTTPS", "MX", "PTR", "TXT"]) assert.ok(QUERY_TYPES.includes(type), type)
+  assert.ok(!QUERY_TYPES.includes("OPT"))
+  // Each offered type has the plain description that shows under the choice.
+  for (const type of QUERY_TYPES) assert.ok(recordTypeInfoKey(type) !== null, type)
+})
+
+test("a name keeps its text, and the page checks that it is ASCII with no space", () => {
+  assert.equal(read("name=Example.COM.").name, "Example.COM.")
+  assert.equal(nameOf("  example.com "), "example.com")
+  assert.equal(nameOf("   "), null)
+  for (const name of ["example.com", "xn--bcher-kva.example", ".", "_dmarc.example.com", "a-b.c"]) {
+    assert.ok(isLogName(name), name)
+  }
+  for (const name of ["b\u00fccher.example", "two words", "tab\there", ""]) {
+    assert.ok(!isLogName(name), name)
+  }
 })
