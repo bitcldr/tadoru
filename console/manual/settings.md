@@ -659,7 +659,10 @@ device can also be a VRF, a separate routing table of the machine.
   `192.168.1.2:53@eth1` in one list are refused.
 - An IPv6 address with a scope, such as `[fe80::1%2]:53`, takes no device, because the scope names
   a device too. Write `[fe80::1]:53@eth0` in its place.
-- "HTTP-01 addresses", "Console address", "API address" and "Metrics address" take no device.
+- "HTTP-01 addresses", "Console address", "API address" and "Metrics address" take no device. An
+  address and port in both "Plain HTTP addresses" and "HTTP-01 addresses" listens on the device
+  of its entry in "Plain HTTP addresses". It keeps that device until a restart, also after it
+  leaves "Plain HTTP addresses".
 
 The server checks each entry when you save, and when the check runs before the save. A name that
 cannot be a device, such as `eth0:1`, gets the words of the server in the row of its list. On a
@@ -672,6 +675,22 @@ name the entry and show above the list of the review.
 A new device for an address that the server already serves applies only after a restart. So does
 another device, or an entry that loses its device. The server keeps the listener as it was until
 then. A new address with a device, and the removal of a whole entry, apply at once.
+
+### One address for DoH and the http-01 check
+
+One address and port can be in "Plain HTTP addresses" and in "HTTP-01 addresses". Write the port
+in both lists, because their default ports differ: 8053 and 80. An example is `192.168.1.2:80` in
+both lists, where the certificate authority asks for the http-01 check on port 80 and a reverse
+proxy sends DoH. DoH is DNS over HTTPS. One listener then serves both:
+
+- A proxy in "Trusted proxies" gets the answers to its DNS queries, and the check too.
+- Anybody else gets the check alone. Any other path gets the error 403.
+
+An address in "HTTP-01 addresses" alone answers the check to anybody. An address in "Plain HTTP
+addresses" alone answers only the proxies in "Trusted proxies". When you move an address into
+both lists, or out of one of them, the server keeps its listener. "URL path" cannot be under
+`/.well-known/acme-challenge/`, because the check uses that path. The server refuses such a path.
+Its words show in the row of "URL path" in the review, and under the field after "Back".
 
 ### The DoH help page
 

@@ -2788,8 +2788,8 @@ export type Node = {
     /**
      * Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
      * it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
-     * device, and an address and port of another TCP listener cannot also be here. Empty by
-     * default, and `"http-01"` needs one.
+     * device, and an address and port of another TCP listener cannot also be here. One of
+     * `http_listen` can, and then answers both. Empty by default, and `"http-01"` needs one.
      */
     acme_http_listen?: Array<string> | null;
     /**
@@ -2917,13 +2917,15 @@ export type Node = {
      * Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
      * An address with a port after it, or without one to default to 8053. The rules of `listen`
      * apply, the device included, and an address and port of another listener cannot also be
-     * here. It answers only
-     * the proxies in `http_trust`, and 403 to anybody else. Empty by default.
+     * here, except one of `acme_http_listen`. It answers only the proxies in `http_trust`, and
+     * 403 to anybody else. An address that `acme_http_listen` names too also answers the HTTP-01
+     * challenge, to anybody. Empty by default.
      */
     http_listen?: Array<string> | null;
     /**
-     * The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
-     * The default is `"/dns-query"`.
+     * The URL path of every HTTP listener. It starts with `/`, holds no `?`, `#` or space, and is
+     * not under `/.well-known/acme-challenge/`, the path of the HTTP-01 challenge. The default is
+     * `"/dns-query"`.
      */
     http_path?: string | null;
     /**
@@ -3158,8 +3160,8 @@ export type NodePatch = {
     /**
      * Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
      * it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
-     * device, and an address and port of another TCP listener cannot also be here. Empty by
-     * default, and `"http-01"` needs one.
+     * device, and an address and port of another TCP listener cannot also be here. One of
+     * `http_listen` can, and then answers both. Empty by default, and `"http-01"` needs one.
      */
     acme_http_listen?: Array<string> | null;
     /**
@@ -3287,13 +3289,15 @@ export type NodePatch = {
      * Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
      * An address with a port after it, or without one to default to 8053. The rules of `listen`
      * apply, the device included, and an address and port of another listener cannot also be
-     * here. It answers only
-     * the proxies in `http_trust`, and 403 to anybody else. Empty by default.
+     * here, except one of `acme_http_listen`. It answers only the proxies in `http_trust`, and
+     * 403 to anybody else. An address that `acme_http_listen` names too also answers the HTTP-01
+     * challenge, to anybody. Empty by default.
      */
     http_listen?: Array<string> | null;
     /**
-     * The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
-     * The default is `"/dns-query"`.
+     * The URL path of every HTTP listener. It starts with `/`, holds no `?`, `#` or space, and is
+     * not under `/.well-known/acme-challenge/`, the path of the HTTP-01 challenge. The default is
+     * `"/dns-query"`.
      */
     http_path?: string | null;
     /**
@@ -4574,8 +4578,8 @@ export type Server = {
      * `dnssec_validation` is off. A name that a zone just added can stay absent here while the
      * proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off
      * to stop a checked denial answering the names it was not stored under. In the recursive mode,
-     * a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps
-     * the answer cache. Turning it off drops the ranges that the server holds.
+     * a name below a cached NXDOMAIN with an SOA gets that NXDOMAIN with the setting on or off. A
+     * change keeps the answer cache. Turning it off drops the ranges that the server holds.
      */
     aggressive_nsec?: boolean | null;
     /**
@@ -4598,6 +4602,18 @@ export type Server = {
      * learned about which servers hold which zone.
      */
     delegation_bytes?: number | null;
+    /**
+     * How long a denial with no SOA record is kept, in seconds: an NXDOMAIN, or an answer with no
+     * record of the type asked, whose answer section is empty and whose authority section contains
+     * no SOA. An answer with no record and an NS set is a referral and is not kept, but an NXDOMAIN
+     * with the NS set of the zone above the name is. 0 to 300, and 0 by
+     * default, which keeps none, as RFC 2308 section 5 advises. The smaller of this and
+     * `maximum_ttl` applies, and a DNSSEC proof that expires sooner ends it sooner. Such a denial
+     * is never served stale, and the cache does not use it for the names below it. Two
+     * resolvers that keep these denials and forward to each other can pass one back and forth with
+     * no end, so keep 0 where this server forwards to a resolver that can forward back.
+     */
+    denial_without_soa_ttl?: number | null;
     /**
      * What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default,
      * treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD
@@ -4778,13 +4794,15 @@ export type Server = {
     qname_minimization?: 'relaxed' | 'strict' | 'off' | null;
     /**
      * How many TCP connections one client address can hold open at once. Five times as many
-     * can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
-     * and 20 by default. Zero turns both limits off.
+     * can be opened in a minute, which is five times this times `rate_window_minutes` in a window.
+     * A connection past either is closed before it is read. 0 to 1000, and 20 by default. Zero
+     * turns both limits off.
      */
     rate_connections?: number | null;
     /**
-     * How many queries one client address can send in a minute before this server drops the
-     * rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
+     * How many queries one client address can send in a minute, times `rate_window_minutes` in
+     * its window, before this server drops the rest until the window ends. 0 to 1000000, and
+     * 1000 by default. Zero turns the limit off.
      * The subnet around the address, a /24 or a /56, is allowed eight times as many.
      */
     rate_queries_per_minute?: number | null;
@@ -4794,11 +4812,21 @@ export type Server = {
      */
     rate_resolutions_in_flight?: number | null;
     /**
-     * How many resolutions one client address can start in a minute. A resolution is a question
-     * the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
-     * 100 by default. Zero turns the limit off. A client past it still gets cached answers.
+     * How many resolutions one client address can start in a minute, times `rate_window_minutes`
+     * in its window. A resolution is a question the cache could not answer, which costs this
+     * server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A
+     * client past it still gets cached answers.
      */
     rate_resolutions_per_minute?: number | null;
+    /**
+     * How many minutes one count of a client runs over. Each limit of a minute holds that many
+     * times as much over the window, and a client can spend the whole of it at once: with 5, a
+     * client can send 5000 queries in its five minutes at the default. Resolutions waiting and
+     * connections open are counts of now, so the window does not change them. Where the table of
+     * counts is full, the entry of a client at or over half of a limit is not dropped to make room
+     * before its window ends. 1 to 60, and 1 by default. A change applies to every client at once.
+     */
+    rate_window_minutes?: number | null;
     /**
      * Names whose private answers are expected, so the check lets them through. At most 64,
      * and empty by default. One name per entry, and a name under an entry is not covered by it.
@@ -4924,8 +4952,8 @@ export type ServerPatch = {
      * `dnssec_validation` is off. A name that a zone just added can stay absent here while the
      * proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off
      * to stop a checked denial answering the names it was not stored under. In the recursive mode,
-     * a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps
-     * the answer cache. Turning it off drops the ranges that the server holds.
+     * a name below a cached NXDOMAIN with an SOA gets that NXDOMAIN with the setting on or off. A
+     * change keeps the answer cache. Turning it off drops the ranges that the server holds.
      */
     aggressive_nsec?: boolean | null;
     /**
@@ -4948,6 +4976,18 @@ export type ServerPatch = {
      * learned about which servers hold which zone.
      */
     delegation_bytes?: number | null;
+    /**
+     * How long a denial with no SOA record is kept, in seconds: an NXDOMAIN, or an answer with no
+     * record of the type asked, whose answer section is empty and whose authority section contains
+     * no SOA. An answer with no record and an NS set is a referral and is not kept, but an NXDOMAIN
+     * with the NS set of the zone above the name is. 0 to 300, and 0 by
+     * default, which keeps none, as RFC 2308 section 5 advises. The smaller of this and
+     * `maximum_ttl` applies, and a DNSSEC proof that expires sooner ends it sooner. Such a denial
+     * is never served stale, and the cache does not use it for the names below it. Two
+     * resolvers that keep these denials and forward to each other can pass one back and forth with
+     * no end, so keep 0 where this server forwards to a resolver that can forward back.
+     */
+    denial_without_soa_ttl?: number | null;
     /**
      * What a zone signed with SHA-1, DNSSEC algorithms 5 and 7, proves. `insecure`, the default,
      * treats the two as unsupported, as RFC 9905 says. Such a zone then answers without the AD
@@ -5128,13 +5168,15 @@ export type ServerPatch = {
     qname_minimization?: 'relaxed' | 'strict' | 'off' | null;
     /**
      * How many TCP connections one client address can hold open at once. Five times as many
-     * can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
-     * and 20 by default. Zero turns both limits off.
+     * can be opened in a minute, which is five times this times `rate_window_minutes` in a window.
+     * A connection past either is closed before it is read. 0 to 1000, and 20 by default. Zero
+     * turns both limits off.
      */
     rate_connections?: number | null;
     /**
-     * How many queries one client address can send in a minute before this server drops the
-     * rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
+     * How many queries one client address can send in a minute, times `rate_window_minutes` in
+     * its window, before this server drops the rest until the window ends. 0 to 1000000, and
+     * 1000 by default. Zero turns the limit off.
      * The subnet around the address, a /24 or a /56, is allowed eight times as many.
      */
     rate_queries_per_minute?: number | null;
@@ -5144,11 +5186,21 @@ export type ServerPatch = {
      */
     rate_resolutions_in_flight?: number | null;
     /**
-     * How many resolutions one client address can start in a minute. A resolution is a question
-     * the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
-     * 100 by default. Zero turns the limit off. A client past it still gets cached answers.
+     * How many resolutions one client address can start in a minute, times `rate_window_minutes`
+     * in its window. A resolution is a question the cache could not answer, which costs this
+     * server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A
+     * client past it still gets cached answers.
      */
     rate_resolutions_per_minute?: number | null;
+    /**
+     * How many minutes one count of a client runs over. Each limit of a minute holds that many
+     * times as much over the window, and a client can spend the whole of it at once: with 5, a
+     * client can send 5000 queries in its five minutes at the default. Resolutions waiting and
+     * connections open are counts of now, so the window does not change them. Where the table of
+     * counts is full, the entry of a client at or over half of a limit is not dropped to make room
+     * before its window ends. 1 to 60, and 1 by default. A change applies to every client at once.
+     */
+    rate_window_minutes?: number | null;
     /**
      * Names whose private answers are expected, so the check lets them through. At most 64,
      * and empty by default. One name per entry, and a name under an entry is not covered by it.

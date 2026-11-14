@@ -120,7 +120,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | Yes            |
 | 11.06          | `rate_window_minutes`, `rate_prefix`, `rate_udp_queries_per_minute`                                                              | 15, 16, 17   | No             |
 | 11.07          | `http_help_page`                                                                                                                 | 4            | Yes            |
-| 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | No             |
+| 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | Yes            |
 | 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | No             |
 | 11.07          | `tls_pkcs12_file`                                                                                                                | 15           | No             |
 | 11.07          | A wider check of `tls_server_name`, new help                                                                                     | 17           | No             |
@@ -469,7 +469,8 @@ rule, change in the task of that server change:
   can end with `@` and a device, such as `192.168.1.2:53@eth0`, on Linux 5.7 or later. A change of
   the device of an address that serves waits for a restart (11.06 task 14).
 - `http_listen` and `acme_http_listen`: one address can be in both, and it then serves plain DoH
-  and the http-01 check (11.07 task 5).
+  and the http-01 check (11.07 task 5). `http_path`: it cannot be under
+  `/.well-known/acme-challenge/`, the path of that check (11.07 task 5).
 - `tls_server_name`: it names the certificate that the server makes and the help page of DoH, and
   an address of the console counts as a listener for its check (11.07 tasks 4, 17 and 18).
 - `rate_queries_per_minute` and `rate_resolutions_per_minute`: each stays an average for one
@@ -978,10 +979,17 @@ Server feature 11.07:
     server name and the ports, and what a browser gets while it is off. The page names DNS over
     TLS and DNS over QUIC only where "Server name" is set. `tests/features/settings/words.test.ts` holds the
     labels in the help. `manual/settings.md` alone says what the page gives with no "Server name".
-- [ ] 11b. The new help of `http_listen` and `acme_http_listen`, after 11.07 task 5: one address
+- [x] 11b. The new help of `http_listen` and `acme_http_listen`, after 11.07 task 5: one address
       can be in both, and it then serves plain DoH and the http-01 check. It lands with its server
-      task where they do not land together. About 20 lines. No words table holds a help, so the
-      test of the words stays as it is.
+      task where they do not land together. About 20 lines.
+  - As built: the fixture and `lib/api/gen/` come from the document of server b817a03ff. It
+    changes the descriptions of `http_listen`, `acme_http_listen` and `http_path`. It also holds
+    `rate_window_minutes` of 11.06 task 15 and `denial_without_soa_ttl` of 11.05 task 13, so
+    `WAITING` of `tests/lib/drafts/fields.test.ts` names them for tasks 10 and 5b. The help of each list quotes the label of the other. The help of
+    `acme_http_listen` says that no other TCP listener takes its address and port, and the help of
+    `http_path` names `/.well-known/acme-challenge/`, which the server refuses for it.
+    `tests/features/settings/words.test.ts` holds the labels and the path. `manual/settings.md`
+    says what each sender of a shared address gets, and which device it listens on.
 - [ ] 12. The secret, after 11.07 tasks 8 and 15. About 400 lines. Where it passes 400 lines, the
       route functions and `secretOutcome` land first, and the row second, with
       `tests/features/settings/secret.test.tsx`. The parts:

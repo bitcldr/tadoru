@@ -204,7 +204,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // Until its entry lands, the page shows the setting read-only in "Other
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: {},
+  server: { denial_without_soa_ttl: "07.01 task 5b", rate_window_minutes: "07.01 task 10" },
   node: {},
   blocking: {},
 }
