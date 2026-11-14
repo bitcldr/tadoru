@@ -69,6 +69,7 @@ pub struct Server {
     minimum_ttl: u32,
     maximum_ttl: u32,
     failure_ttl: u32,
+    denial_without_soa_ttl: u32,
     stale_ttl: u32,
     stale_answer_ttl: u32,
     stale_reset_ttl: u32,
@@ -436,6 +437,13 @@ impl Server {
         self.failure_ttl
     }
 
+    /// How long a denial with no SOA, a bare denial, is kept, in seconds. Zero keeps none, as RFC
+    /// 2308 section 5 advises. The cache keeps one for the smaller of this and `maximum_ttl`, and
+    /// no longer than its proof (`11-console-parity/05-resolver-and-forwarders.md`).
+    pub fn denial_without_soa_ttl(&self) -> u32 {
+        self.denial_without_soa_ttl
+    }
+
     /// How long past its time to live an answer is kept for serve-stale, in seconds. Zero is off
     /// (`06-advanced-cache/01-serve-stale.md`).
     pub fn stale_ttl(&self) -> u32 {
@@ -547,6 +555,9 @@ impl Server {
     const MAXIMUM_TTL: (u32, u32) = (60, 604_800);
     /// RFC 9520 section 3.2 allows one second to five minutes.
     const FAILURE_TTL: (u32, u32) = (1, 300);
+    /// Zero keeps none. Five minutes bounds what one copy of a bare denial adds, which ADR-341 point 5
+    /// sets.
+    const DENIAL_WITHOUT_SOA_TTL: (u32, u32) = (0, 300);
     /// Seven days is the longest RFC 8767 section 6 names, and zero is off.
     const STALE_TTL: (u32, u32) = (0, 604_800);
     /// RFC 8767 section 4 forbids zero, and five minutes is past any reason to go longer.
@@ -770,6 +781,10 @@ impl Server {
         Rule::of("minimum_ttl", &[between(Self::MINIMUM_TTL)]),
         Rule::of("maximum_ttl", &[between(Self::MAXIMUM_TTL)]),
         Rule::of("failure_ttl", &[between(Self::FAILURE_TTL)]),
+        Rule::of(
+            "denial_without_soa_ttl",
+            &[between(Self::DENIAL_WITHOUT_SOA_TTL)],
+        ),
         Rule::of("stale_ttl", &[between(Self::STALE_TTL)]),
         Rule::of("stale_answer_ttl", &[between(Self::STALE_ANSWER_TTL)]),
         Rule::of("stale_reset_ttl", &[between(Self::STALE_RESET_TTL)]),
@@ -1090,6 +1105,16 @@ impl Server {
         let failure_ttl = match raw.failure_ttl {
             None => defaults.failure_ttl,
             Some(ttl) => check::in_range(file, "failure_ttl", ttl, Self::FAILURE_TTL, " seconds")?,
+        };
+        let denial_without_soa_ttl = match raw.denial_without_soa_ttl {
+            None => defaults.denial_without_soa_ttl,
+            Some(ttl) => check::in_range(
+                file,
+                "denial_without_soa_ttl",
+                ttl,
+                Self::DENIAL_WITHOUT_SOA_TTL,
+                " seconds",
+            )?,
         };
         let stale_ttl = match raw.stale_ttl {
             None => defaults.stale_ttl,
@@ -1604,6 +1629,7 @@ impl Server {
             minimum_ttl,
             maximum_ttl,
             failure_ttl,
+            denial_without_soa_ttl,
             stale_ttl,
             stale_answer_ttl,
             stale_reset_ttl,
@@ -2267,6 +2293,8 @@ impl Default for Server {
             minimum_ttl: 0,
             maximum_ttl: 86_400,
             failure_ttl: 60,
+            // None kept, as RFC 2308 section 5 advises (ADR-341 point 5).
+            denial_without_soa_ttl: 0,
             // On by default (ADR-038).
             stale_ttl: 259_200,
             stale_answer_ttl: 30,
@@ -2459,6 +2487,7 @@ impl From<&Server> for raw::Server {
             minimum_ttl: Some(server.minimum_ttl),
             maximum_ttl: Some(server.maximum_ttl),
             failure_ttl: Some(server.failure_ttl),
+            denial_without_soa_ttl: Some(server.denial_without_soa_ttl),
             stale_ttl: Some(server.stale_ttl),
             stale_answer_ttl: Some(server.stale_answer_ttl),
             stale_reset_ttl: Some(server.stale_reset_ttl),
@@ -3088,6 +3117,9 @@ mod tests {
             case("maximum_ttl", "604800", Some("604801"), ""),
             case("failure_ttl", "1", Some("0"), ""),
             case("failure_ttl", "300", Some("301"), ""),
+            // Zero is the default and keeps none, so there is nothing below it to refuse.
+            case("denial_without_soa_ttl", "0", None, ""),
+            case("denial_without_soa_ttl", "300", Some("301"), ""),
             case("stale_ttl", "604800", Some("604801"), ""),
             case("stale_answer_ttl", "1", Some("0"), ""),
             case("stale_answer_ttl", "300", Some("301"), ""),
@@ -3257,6 +3289,24 @@ mod tests {
         assert_eq!(shape.forwarder_concurrency, Some(2));
         let again = parse(&toml::to_string(&shape).unwrap()).unwrap();
         assert_eq!(again.forwarder_concurrency(), Concurrency::Two);
+    }
+
+    /// `denial_without_soa_ttl` reads 0 where the file names none, which keeps no bare denial, and
+    /// the value the file names from 0 to 300. The shape of the file writes it back, so it parses to
+    /// the same value again. 301 is refused by the test of every range. Break: a default of 30.
+    #[test]
+    fn denial_without_soa_ttl_is_0_by_default_and_reads_its_value() {
+        let fresh = parse("").unwrap();
+        assert_eq!(fresh.denial_without_soa_ttl(), 0);
+        assert_eq!(raw::Server::from(&fresh).denial_without_soa_ttl, Some(0));
+        for seconds in [0, 60, 300] {
+            let read = parse(&format!("denial_without_soa_ttl = {seconds}")).unwrap();
+            assert_eq!(read.denial_without_soa_ttl(), seconds);
+            let shape = raw::Server::from(&read);
+            assert_eq!(shape.denial_without_soa_ttl, Some(seconds));
+            let again = parse(&toml::to_string(&shape).unwrap()).unwrap();
+            assert_eq!(again.denial_without_soa_ttl(), seconds);
+        }
     }
 
     /// `recursion_parallel` reads 1 where the file names none, and 2 and 3 where it says so. The
@@ -4243,6 +4293,7 @@ mod tests {
             minimum_ttl = 300
             maximum_ttl = 300
             failure_ttl = 300
+            denial_without_soa_ttl = 300
             stale_ttl = 7200
             stale_answer_ttl = 11
             stale_reset_ttl = 13

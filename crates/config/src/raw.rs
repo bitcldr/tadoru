@@ -342,8 +342,8 @@ pub struct Server {
     /// `dnssec_validation` is off. A name that a zone just added can stay absent here while the
     /// proof lives. That is three hours at most, and less where the zone's SOA says so. Turn it off
     /// to stop a checked denial answering the names it was not stored under. In the recursive mode,
-    /// a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or off. A change keeps
-    /// the answer cache. Turning it off drops the ranges that the server holds.
+    /// a name below a cached NXDOMAIN with an SOA gets that NXDOMAIN with the setting on or off. A
+    /// change keeps the answer cache. Turning it off drops the ranges that the server holds.
     pub aggressive_nsec: Option<bool>,
     /// Whether each outgoing query writes its name in a random mixture of upper and lower case,
     /// and refuses a reply whose question comes back in another one. Every server treats the
@@ -484,6 +484,16 @@ pub struct Server {
     /// How long a resolution failure is remembered, in seconds (RFC 9520). 1 to 300,
     /// and 60 by default.
     pub failure_ttl: Option<u32>,
+    /// How long a denial with no SOA record is kept, in seconds: an NXDOMAIN, or an answer with no
+    /// record of the type asked, whose answer section is empty and whose authority section contains
+    /// no SOA. An answer with no record and an NS set is a referral and is not kept, but an NXDOMAIN
+    /// with the NS set of the zone above the name is. 0 to 300, and 0 by
+    /// default, which keeps none, as RFC 2308 section 5 advises. The smaller of this and
+    /// `maximum_ttl` applies, and a DNSSEC proof that expires sooner ends it sooner. Such a denial
+    /// is never served stale, and the cache does not use it for the names below it. Two
+    /// resolvers that keep these denials and forward to each other can pass one back and forth with
+    /// no end, so keep 0 where this server forwards to a resolver that can forward back.
+    pub denial_without_soa_ttl: Option<u32>,
     /// How long past its time to live an answer is kept for serve-stale, in seconds (RFC 8767).
     /// 0 to 604800, and 259200, three days, by default. 0 turns serve-stale off.
     pub stale_ttl: Option<u32>,

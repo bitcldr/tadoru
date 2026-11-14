@@ -55,8 +55,9 @@ Source: [RFC 2308](https://datatracker.ietf.org/doc/html/rfc2308) section 5.
   end is not one, and ADR-179 keeps it. `denial_without_soa_ttl` is 0 to 300 seconds, and 0 by
   default. It keeps a bare denial for the smallest of the setting, `maximum_ttl`, and the lifetime
   of its proof where it has one. `minimum_ttl` never raises it, and a Bogus bare denial stays a
-  failure. It is never served stale and never written to a snapshot. With 0, the rule above holds
-  as it is (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial").
+  failure. It is never served stale and never written to a snapshot. The cache does not reuse a
+  bare NXDOMAIN for the names below it (RFC 8020). With 0, the rule above holds as it is
+  (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial").
 - The SOA record has to be one that can be the zone's, which RFC 2308 section 3 asks
   for. The zone of a denied name is that name or one above it. An SOA owned by anything
   else is a record about another zone. Reading any SOA let an upstream set this lifetime

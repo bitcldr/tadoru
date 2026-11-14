@@ -116,14 +116,33 @@ pub struct Denial {
     /// that gap with the zone asked.
     pub name: Name<'static>,
     pub kind: DenialKind,
-    /// `None` where the server sent no SOA of that zone. Then the client gets the answer and the
-    /// cache gets nothing, because the lifetime comes from that record (RFC 2308 section 5). The
-    /// signatures over the SOA are inside the set.
+    /// `None` where the server sent no SOA of that zone. The client gets the answer either way.
+    /// A reply that held no SOA at all can be a bare denial ([`Denial::is_bare`]), which the cache
+    /// keeps for the time the operator sets, because no record gives it a lifetime (RFC 2308
+    /// section 5). A reply whose SOA the reader refused gives the cache nothing. The signatures
+    /// over the SOA are inside the set.
     pub soa: Option<RecordSet>,
     /// The NSEC and NSEC3 sets that can prove the denial, each with its signatures. Nothing in it is
     /// trusted until the proof reader of `07-dnssec-validation/03-denial-of-existence.md` says what
-    /// it proves.
+    /// it proves. With no SOA, the sets are those owned inside the zone asked, because no record
+    /// names a zone below it. A missing SOA is not a missing proof.
     pub evidence: Evidence,
+    /// Whether the reply that said it is a bare denial that the cache can keep: an empty answer
+    /// section, no SOA of any kind, and no referral (`cacheable::is_bare`). `false` for one whose
+    /// reply held an SOA that the reader refused. The reply of the walk drops what the reader
+    /// refused, so this is what keeps the shape of the reply the server sent
+    /// (`11-console-parity/05-resolver-and-forwarders.md`, "A bare denial"). Read through
+    /// [`Denial::is_bare`], which also asks that `soa` is `None`.
+    pub(crate) bare: bool,
+}
+
+impl Denial {
+    /// Whether this is a bare denial that the cache can keep: no SOA, and a reply that its server
+    /// sent with no SOA of any kind and no referral. A denial with an SOA is never bare
+    /// (review BT-A-005).
+    pub fn is_bare(&self) -> bool {
+        self.bare && self.soa.is_none()
+    }
 }
 
 /// What a reply to a shortened query said about the outbound name, which the walk stores before it
@@ -426,15 +445,19 @@ fn authoritative(
     let soa = soa_of(reply, &effective, asked.zone, kind);
     // From the zone of the SOA, which holds the denied name, rather than from the zone asked. A
     // server of `com` that also answers for `example.com` must not attach its proof of `bank.com`.
+    // With no SOA, from the zone asked, so a signed bare denial keeps its proof: the first version
+    // kept none, and the chase then read a missing proof (review BT-P-002).
     let evidence = match &soa {
         Some(soa) => evidence_in(reply, soa.name()),
-        None => Evidence::default(),
+        None => evidence_in(reply, asked.zone),
     };
+    let bare = soa.is_none() && crate::cacheable::is_bare(reply, &effective, Some(asked.zone));
     let denial = Denial {
         name: effective,
         kind,
         soa,
         evidence,
+        bare,
     };
     // At a shortened name, a NODATA says the name exists and holds nothing of the fixed type. That
     // proves the zone asked holds the name, so there is no cut there, and RFC 9156 section 3 has
@@ -2929,6 +2952,103 @@ mod tests {
         );
     }
 
+    /// A denial whose server sent no SOA is marked bare, and keeps the NSEC sets owned inside the
+    /// zone asked, so a signed bare denial keeps its proof. A set of another zone stays out. Breaks:
+    /// keep no evidence without an SOA (review BT-P-002), or never mark one bare.
+    #[test]
+    fn a_bare_denial_is_marked_and_keeps_the_proof_of_the_zone_asked() {
+        let nsec = |owner: &str| {
+            record(
+                owner,
+                RData::Nsec(dns_proto::Nsec {
+                    next_domain_name: name("z.example.com"),
+                    type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+                }),
+            )
+        };
+        let mut bare = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        bare.authorities.push(nsec("a.example.com"));
+        bare.authorities.push(nsec("a.example.net"));
+        let Step::Denied { denial, .. } =
+            read(&bare, "gone.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert!(denial.is_bare());
+        assert!(denial.soa.is_none());
+        assert_eq!(denial.evidence.sets().len(), 1);
+        assert_eq!(*denial.evidence.sets()[0].name(), name("a.example.com"));
+
+        let mut typed = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        typed.authorities.push(ns("example.com", "ns1.example.com"));
+        let Step::Denied { denial, .. } =
+            read(&typed, "gone.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert!(
+            denial.is_bare(),
+            "the answer of type 4 of RFC 2308 section 2.1"
+        );
+    }
+
+    /// An NXDOMAIN of the walk with the NS set of a cut below the zone asked is not bare: those are
+    /// the servers of a delegation, not of the zone that denied the name, which the answer of type
+    /// 4 of RFC 2308 section 2.1 carries (review BT-A-004). The NS set of the zone asked is.
+    /// Break: drop the bound of the zone asked in `cacheable::is_bare`.
+    #[test]
+    fn the_servers_of_a_cut_below_the_zone_asked_are_no_type_4_answer() {
+        let mut below = reply("a.sub.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        below
+            .authorities
+            .push(ns("sub.example.com", "ns1.sub.example.com"));
+        match read(&below, "a.sub.example.com", RecordType::A, "example.com") {
+            Step::Denied { denial, .. } => assert!(!denial.is_bare()),
+            other => assert!(!matches!(other, Step::Denied { .. }), "{other:?}"),
+        }
+        let mut own = reply("a.sub.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        own.authorities.push(ns("example.com", "ns1.example.com"));
+        let Step::Denied { denial, .. } =
+            read(&own, "a.sub.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert!(denial.is_bare());
+    }
+
+    /// A denial whose reply held an SOA that the reader refused is not bare: its SOA is of another
+    /// zone, or of another class, or the name's own for an NXDOMAIN. The reply of the walk drops
+    /// that SOA, so this mark is what keeps it out of the cache (review BT-P-001). A denial with
+    /// its SOA is not bare either. Break: mark each denial with no SOA bare.
+    #[test]
+    fn a_denial_with_a_refused_soa_is_not_bare() {
+        let mut chaos = soa("example.com");
+        chaos.class = Class::CH;
+        for (row, record) in [
+            ("another zone", soa("example.net")),
+            ("another class", chaos),
+            ("the name's own", soa("gone.example.com")),
+        ] {
+            let mut refused = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+            refused.authorities.push(record);
+            match read(&refused, "gone.example.com", RecordType::A, "example.com") {
+                Step::Denied { denial, .. } => {
+                    assert!(denial.soa.is_none(), "{row}");
+                    assert!(!denial.is_bare(), "{row}");
+                }
+                other => assert!(matches!(other, Step::Useless(_)), "{row}: {other:?}"),
+            }
+        }
+        let mut kept = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        kept.authorities.push(soa("example.com"));
+        let Step::Denied { denial, .. } =
+            read(&kept, "gone.example.com", RecordType::A, "example.com")
+        else {
+            panic!("a denial");
+        };
+        assert!(denial.soa.is_some() && !denial.is_bare());
+    }
+
     /// Write the fuzz seeds for `step_read`, where somebody asks for them.
     ///
     /// The seeds are messages, so this test builds them with the same helpers as the tests above
@@ -2977,6 +3097,19 @@ mod tests {
         let mut denial = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
         denial.authorities.push(soa("example.com"));
         write("nxdomain", 1, Query::Whole, &denial);
+
+        // A bare denial, with no SOA, and the answer of type 4 of RFC 2308 section 2.1, an NXDOMAIN
+        // with the NS set of its zone. And a referral with AA set, which is no denial.
+        let bare = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        write("bare-nxdomain", 1, Query::Whole, &bare);
+        let mut typed = reply("gone.example.com", RecordType::A, Rcode::NXDOMAIN, true);
+        typed.authorities.push(ns("example.com", "ns1.example.com"));
+        write("nxdomain-with-servers", 1, Query::Whole, &typed);
+        let mut claimed = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
+        claimed
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+        write("referral-with-aa", 2, Query::Whole, &claimed);
 
         let mut rewritten = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
         rewritten.answers.push(dname("example.com", "example.net"));

@@ -619,8 +619,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: proves absent, with no question upstream. It does nothing while validation
 #: is off. A name a zone just added can stay absent here for up to three hours.
 #: Turn it off to stop a checked denial answering names it was not stored
-#: under. In the recursive mode, a name below a cached NXDOMAIN still gets that
-#: NXDOMAIN. A change keeps the answer cache. Turning it off drops the ranges.
+#: under. In the recursive mode, a name below a cached NXDOMAIN with an SOA
+#: still gets that NXDOMAIN. A change keeps the answer cache. Turning it off
+#: drops the ranges.
 
 # aggressive_nsec = true
 
@@ -879,6 +880,20 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: Between 1 and 300 seconds, which is what RFC 9520 section 3.2 allows.
 
 # failure_ttl = 60
+
+#: How long a denial with no SOA record is kept: an NXDOMAIN, or an answer
+#: with no record of the type asked, whose authority section contains no SOA.
+#: An answer with no record and an NS set is a referral and is not kept, but
+#: an NXDOMAIN with the NS set of the zone above the name is. Nothing in such
+#: an answer says how long it holds, so RFC 2308 section 5 advises keeping
+#: none, which 0 does. maximum_ttl caps it. The cache does not use it for the
+#: names below it. Two resolvers that keep such denials and forward to each
+#: other can pass one back and forth with no end, so keep 0 where this server
+#: forwards to a resolver that can forward back to it.
+#:
+#: Between 0 and 300 seconds.
+
+# denial_without_soa_ttl = 0
 
 #: How long past its time to live an answer is kept, so that a name keeps
 #: answering while every upstream is down (RFC 8767). 0 turns this off.
@@ -1845,15 +1860,15 @@ mod tests {
         // buffers are not among the 49, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 49);
-        // `root_hints` is not among the 49. Its default is the list built into the server, which
+        // `root_hints` is not among the 50. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 48, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 50, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            49
+            50
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

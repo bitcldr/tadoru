@@ -572,7 +572,9 @@ back sets 0.
 - An NXDOMAIN, or a NOERROR with no record of the type asked, with no SOA in the authority section.
 - Its answer section is empty. An alias chain with nothing at its end is not a bare denial: ADR-179
   chases it on the route of its target, as today.
-- In the recursive mode, a referral (NS records in the authority section) is not a denial.
+- A referral, a NOERROR with NS records in the authority section, is not a denial, in either mode.
+  An NXDOMAIN with the NS set of a zone above the name is the answer of type 4 of RFC 2308 section
+  2.1, and it is a bare denial (review BT-P-003).
 
 #### Its verdicts
 
@@ -643,6 +645,40 @@ common path too. Task 13 tests that path, with a revision to 0.
 
 The answer to the client has no SOA, so it has no TTL of a denial on the wire. A client cannot read
 how long this server keeps it.
+
+As built in task 13 (decisions 587 and 589, reviews BT-P-001 to BT-P-006):
+
+- The rule lives in `resolver::cacheable::is_bare`, which reads the reply of a forward and the reply
+  of a walk alike, so the two modes cannot drift apart. `resolver` was not a crate of the task
+  line, and Zeus granted it (decision 587). A NOERROR with an NS record is a referral. An NXDOMAIN
+  can carry the NS set of a zone above the name, which is the answer of type 4 of RFC 2308 section
+  2.1, and it is a bare denial. In the walk, each NS owner must also be at or above the zone asked,
+  because the NS set of a cut below it is a delegation (review BT-A-004). A record of its authority
+  section owned at or below the name says the name exists, so such a reply keeps nothing. An NSEC3
+  and a signature over one are the exception: the owner of an NSEC3 is a hash, and a name can spell
+  it (RFC 5155 section 7.2.8, review BT-C-001). An SOA of any owner or class keeps it from being
+  bare: a wrong SOA is a suspect reply, and nothing of it is kept, as before.
+- `cacheable` does not read the question of the reply. The client of a forward checks it
+  (`case::read_reply`), and the walk checks it in `Step::read`.
+- The reply of a walk drops an SOA that `Step::read` refused, and records that it left out. So the
+  walk carries the shape of the reply that its server sent: `step::Denial::bare`, set from the
+  same rule and read through `Denial::is_bare`, which also asks for no SOA, and `Walked::cacheable`,
+  which the pipeline reads in place of `cacheable` of the reply. A denial that its server did not
+  send bare keeps nothing (review BT-P-001).
+- With no SOA, `Step::read` keeps the NSEC and NSEC3 sets owned inside the zone asked, so a signed
+  bare denial of the walk keeps its proof and can be Secure (review BT-P-002).
+- The pipeline sends a denial with an SOA to `Cache::deny` and one without to
+  `Cache::insert_bare_denial`. The chase judges a bare denial as before. With validation on, a
+  forward or a stub judges with `Speaker::Resolver`, so an unproved bare denial asks for the SOA
+  of its name, to find its zone. Where that answer has no SOA either, the chase ends
+  `Unresolvable`, and the client gets SERVFAIL with nothing kept, as before (decision 589 Q3). The
+  walk from the root judges with the zone asked as its speaker, so an unproved bare denial of an
+  unsigned zone is Insecure there and kept (review BT-A-003).
+- The cache does not reuse a bare NXDOMAIN for the names below it (RFC 8020, decision 589 Q2):
+  `Cache::denial` and the `denied_by` of the browse skip it, and the name itself reads it through
+  `Cache::get`. A walk can still meet a live denial of a name above on its way down, and a proven
+  span can still answer a name below. Those come from a reply, not from the entry.
+- The binary sets the limit in `cache_policy`. The pipeline holds no copy of it.
 
 ### `tcp://` forwarders (decision 303)
 
@@ -1379,7 +1415,7 @@ top. The estimate of each is in brackets.
       - a positive answer replaces it
       - the browse shows it with no SOA
       - a bounded run of `snapshot_decode`, 60 seconds [about 350]
-- [ ] 13. `pipeline`, `config` and `tadoru`: `denial_without_soa_ttl`, the rule of what a bare
+- [x] 13. `pipeline`, `config` and `tadoru`: `denial_without_soa_ttl`, the rule of what a bare
       denial is, its verdicts, and the wiring of the binary that sets the limit at the apply of a
       revision. `manual/configuration.md` with the risk of circulation, and RFC 2308 in
       `docs/00-project/03-rfc-index.md`. Tests:

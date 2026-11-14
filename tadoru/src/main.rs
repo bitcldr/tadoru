@@ -2405,9 +2405,10 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
         TtlLimits {
             minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
             maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
-            // None yet: task 13 of `11-console-parity/05-resolver-and-forwarders.md` reads the
-            // setting `denial_without_soa_ttl` here.
-            denial_without_soa: Ttl::ZERO,
+            // The cache reads it under the lock of each shard, and `Cache::reload` at the commit of
+            // a revision drops each bare denial when it lowers the limit
+            // (`11-console-parity/05-resolver-and-forwarders.md`).
+            denial_without_soa: Ttl::new(settings.denial_without_soa_ttl()).unwrap_or(Ttl::ZERO),
         },
         stale,
         settings.cache_bytes(),
@@ -6113,6 +6114,65 @@ mod tests {
         let text = handle.render();
         assert!(text.contains("dns_blocking_setting_disabled 0\n"), "{text}");
         assert!(!text.contains("dns_blocking_disabled "), "{text}");
+    }
+
+    /// `denial_without_soa_ttl` reaches the cache at the commit of a revision, and a revision that
+    /// names none sets 0 and drops the bare denial that the cache held. Break: keep `Ttl::ZERO` in
+    /// `cache_policy`.
+    #[test]
+    fn a_commit_sets_the_limit_of_a_bare_denial() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let reload = test_reload(&runtime, dir.path());
+        let with = |revision: u64, text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            config::Snapshot::new(
+                revision,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                Arc::default(),
+            )
+        };
+        reload.commit(&with(1, "denial_without_soa_ttl = 120\n"));
+        assert_eq!(reload.cache.limits().denial_without_soa.seconds(), 120);
+        let gone = dns_proto::Name::from_text("gone.example").unwrap();
+        let generation = reload.service.cache_generation();
+        let answer = tadoru_core::NegativeAnswer {
+            name: gone.clone(),
+            class: dns_proto::Class::IN,
+            rtype: None,
+            denial: tadoru_core::Denial::bare(),
+            ttl: Ttl::ZERO,
+        };
+        let now = std::time::Instant::now();
+        assert!(reload.cache.insert_bare_denial(
+            generation,
+            &answer,
+            tadoru_core::Kept::UNCHECKED,
+            now
+        ));
+        let key = tadoru_core::CacheKey::new(gone, dns_proto::Class::IN, generation);
+        let held = reload.cache.get(&key, dns_proto::RecordType::A, now);
+        assert_eq!(held.map(|hit| hit.stored.seconds()), Some(120));
+
+        reload.commit(&with(2, ""));
+        assert_eq!(reload.cache.limits().denial_without_soa, Ttl::ZERO);
+        assert!(
+            reload
+                .cache
+                .get(&key, dns_proto::RecordType::A, std::time::Instant::now())
+                .is_none()
+        );
+        drop(reload);
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
     }
 
     /// A revision whose `blocking.toml` blocks `ads.example.com`, with the setting `enabled` as

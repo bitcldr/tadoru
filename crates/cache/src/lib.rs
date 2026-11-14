@@ -665,8 +665,14 @@ impl NameEntry {
     /// A failure of one type clears nothing, so a failure and a denial can stand together, and
     /// [`NameEntry::get`] answers with the failure. A reader asking whether the name exists at all
     /// asks this instead.
+    ///
+    /// A bare denial is not given: each reader of this asks about a name below this one (RFC 8020),
+    /// and a bare denial answers its own name alone (`Cache::denial`).
     fn denial(&self, now: Instant, tick: u64) -> Option<&Cached> {
-        let entry = self.denial.as_ref().filter(|entry| entry.is_live(now))?;
+        let entry = self
+            .denial
+            .as_ref()
+            .filter(|entry| entry.is_live(now) && !entry.is_bare())?;
         entry.touch(tick);
         Some(entry)
     }
@@ -838,9 +844,12 @@ impl NameEntry {
         (entries, denied)
     }
 
-    /// Whether this name holds a live denial of the whole name, without touching it.
+    /// Whether this name holds a live denial of the whole name that reaches the names below it,
+    /// without touching it. A bare denial does not reach them, as [`Cache::denial`] says.
     fn denies(&self, now: Instant) -> bool {
-        self.denial.as_ref().is_some_and(|entry| entry.is_live(now))
+        self.denial
+            .as_ref()
+            .is_some_and(|entry| entry.is_live(now) && !entry.is_bare())
     }
 
     /// Whether anything is stored under `rtype`, live or not. For the tests.
@@ -2116,6 +2125,13 @@ impl Cache {
     /// Apart from [`Cache::get`], because a failure of one type can stand beside a denial of the
     /// name, and `get` answers with the failure. The reach of a denial (RFC 8020) asks whether the
     /// name exists at all, which only the denial says.
+    ///
+    /// A bare denial, with no SOA, is not given. Every caller asks about a name above the one a
+    /// client asked, so a bare NXDOMAIN answers its own name alone, through [`Cache::get`], and
+    /// the cache does not reuse it for a name below. One reply with no SOA then cannot deny a whole
+    /// tree for the time the operator set (`11-console-parity/05-resolver-and-forwarders.md`). A
+    /// walk can still meet a live denial above the name on its way down, and a proven span can
+    /// still answer a name below: those come from a reply, not from this entry.
     pub fn denial(&self, key: &CacheKey, now: Instant) -> Option<Hit> {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
@@ -4484,6 +4500,32 @@ mod tests {
             denial: Denial::bare(),
             ..negative(wire, rtype, ttl)
         }
+    }
+
+    /// A bare NXDOMAIN answers its own name alone: `Cache::get` reads it at the name, while
+    /// `Cache::denial`, which the walk reads for the names below (RFC 8020), and the `denied_by` of
+    /// the survey of a name below give nothing. A denial with an SOA at the same name gives both.
+    /// Breaks: drop the filter of `NameEntry::denial`, or of `NameEntry::denies`.
+    #[test]
+    fn a_bare_nxdomain_reaches_no_name_below() {
+        let now = Instant::now();
+        let below = b"\x01a\x07example\x03com\x00";
+        let bare = Cache::new(bare_limits(300), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        assert!(deny_bare(&bare, EXAMPLE, None, now));
+        assert!(matches!(
+            bare.get(&key(EXAMPLE), RecordType::A, now)
+                .map(|hit| hit.value),
+            Some(Value::NameDoesNotExist(_))
+        ));
+        assert!(bare.denial(&key(EXAMPLE), now).is_none());
+        let survey = bare.survey(&name(below), Generation::INITIAL, now, None);
+        assert_eq!(survey.denied_by, None);
+
+        let with_soa = Cache::new(bare_limits(300), StaleLimits::OFF, Cache::DEFAULT_BYTES);
+        assert!(deny_name(&with_soa, EXAMPLE, 300, now));
+        assert!(with_soa.denial(&key(EXAMPLE), now).is_some());
+        let survey = with_soa.survey(&name(below), Generation::INITIAL, now, None);
+        assert_eq!(survey.denied_by, Some(name(EXAMPLE)));
     }
 
     /// Store a bare denial, unchecked, through the one call that stores one.
@@ -6859,17 +6901,16 @@ mod tests {
             )
         }
 
-        /// What the cache holds of a bare denial at `wire`: of the name, or of `rtype`.
+        /// What the cache holds of a bare denial at `wire`: of the name, or of `rtype`. A denial of
+        /// the name is read as an answer to TXT, which no test here stores, because
+        /// [`Cache::denial`] gives no bare denial.
         fn held(
             cache: &Cache,
             wire: &[u8],
             rtype: Option<RecordType>,
             now: Instant,
         ) -> Option<Hit> {
-            let hit = match rtype {
-                None => cache.denial(&key(wire), now),
-                Some(rtype) => cache.get(&key(wire), rtype, now),
-            }?;
+            let hit = cache.get(&key(wire), rtype.unwrap_or(RecordType::TXT), now)?;
             let bare = match &hit.value {
                 Value::NameDoesNotExist(denial) => rtype.is_none() && denial.soa.is_none(),
                 Value::NoRecordsOfThisType(denial) => rtype.is_some() && denial.soa.is_none(),
@@ -7089,13 +7130,16 @@ mod tests {
             assert_eq!(hit.set(), Some(&mail(&nodata, 300)));
 
             assert!(deny_bare(&cache, &gone, None, now));
+            assert!(held(&cache, &gone, None, now).is_some());
             assert!(cache.insert(
                 Generation::INITIAL,
                 addresses(&gone, 300, 1),
                 Kept::UNCHECKED,
                 now
             ));
-            assert!(cache.denial(&key(&gone), now).is_none());
+            // `Cache::denial` gives no bare denial at all, so the read of another type says whether
+            // the denial of the name is gone (review BT-A-001).
+            assert!(held(&cache, &gone, None, now).is_none());
             assert!(
                 cache
                     .get(&key(&gone), RecordType::A, now)
@@ -7165,7 +7209,7 @@ mod tests {
                     );
                     assert!(shard.in_step(), "shard {at}");
                 }
-                assert!(cache.denial(&key(gone), now).is_none());
+                assert!(held(&cache, gone, None, now).is_none());
                 assert!(cache.get(&key(gone), RecordType::A, now).is_none());
                 assert!(cache.get(&key(beside), RecordType::MX, now).is_none());
                 let set = cache

@@ -833,6 +833,7 @@ it is about one machine.
 | `minimum_ttl`                 | `0`                | 0 to 86400 s                             | The shortest time to live an answer is stored with                                                                              |
 | `maximum_ttl`                 | `86400`            | 60 to 604800 s                           | The longest, so a week-long answer cannot pin a name that changed                                                               |
 | `failure_ttl`                 | `60`               | 1 to 300 s                               | How long a resolution failure is remembered (RFC 9520)                                                                          |
+| `denial_without_soa_ttl`      | `0`                | 0 to 300 s                               | How long a denial with no SOA record is kept. `0` keeps none. See [A denial with no SOA](#a-denial-with-no-soa) |
 | `stale_ttl`                   | `259200`           | 0 to 604800 s                            | How long past its TTL an answer is kept for an outage. `0` turns it off                                                         |
 | `stale_answer_ttl`            | `30`               | 1 to 300 s                               | The TTL an answer past its own goes out with                                                                                    |
 | `stale_reset_ttl`             | `30`               | 1 to 300 s                               | After a failed refresh, how long the old answer goes out at once                                                                |
@@ -1011,8 +1012,9 @@ says so. To ask upstream about the names inside a range, set `aggressive_nsec` t
 aggressive_nsec = false
 ```
 
-In the recursive mode, a name below a cached NXDOMAIN gets that NXDOMAIN with the setting on or
-off. A flush of one name ends the wait for that name, and the setting stays on. The flush also
+In the recursive mode, a name below a cached NXDOMAIN that carries an SOA gets that NXDOMAIN with
+the setting on or off. A denial with no SOA answers its own name alone
+([A denial with no SOA](#a-denial-with-no-soa)). A flush of one name ends the wait for that name, and the setting stays on. The flush also
 drops the ranges of the zone that holds the name and of every zone above it.
 
 A change to `aggressive_nsec` keeps the answer cache. Turning it off drops the ranges the server
@@ -1063,6 +1065,41 @@ query.
 longer than `resolution_deadline_ms` is the same as that deadline, because the attempt ends there
 and the old answer goes out. Set `stale_ttl = 0` to turn the feature off. The query log marks each
 old answer with the source `stale`.
+
+### A denial with no SOA
+
+A denial is an NXDOMAIN, or an answer with no record of the type asked. An upstream normally sends
+the SOA record of its zone with it, and the SOA says how long the denial holds. Some forwarders and
+some servers send a denial with no SOA. RFC 2308 section 5 advises against keeping such a denial,
+because nothing says how long it holds. So by default this server keeps none, and a client that
+asks again sends the question upstream again.
+
+`denial_without_soa_ttl` keeps such a denial for that many seconds, 300 at most. These rules apply:
+
+- `maximum_ttl` caps it, and `minimum_ttl` does not raise it.
+- Where DNSSEC proves the denial, the proof can end it sooner. A denial whose proof fails is a
+  failure, kept for `failure_ttl`.
+- With `dnssec_validation` on, a forwarded denial with no proof sends the server to ask for the
+  SOA of the name, to find its zone. So does one from the servers of a stub zone. Where that answer
+  has no SOA either, the client gets SERVFAIL, as with the setting at 0, and nothing is kept. The
+  walk from the root knows the zone it asked, so it needs no such question, and it keeps a denial
+  of an unsigned zone.
+- Only a denial with an empty answer section counts. A referral, an answer with no record and an
+  NS set, counts as no denial. An NXDOMAIN with the NS set of the zone above the name counts.
+- It is never served stale, and a restart loses it.
+- An NXDOMAIN with no SOA answers its own name. The cache does not use it for the names below it.
+- Each such denial shows in the cache browser with no SOA.
+- A client gets no SOA in the answer, so it reads no time to live of the denial.
+
+A revision that lowers the setting, or sets it to 0, drops each such denial, and a resolution that
+runs across the revision stores nothing past the new value.
+
+The risk: two resolvers that keep such denials and ask each other can pass one back and forth.
+Each keeps it for the setting at most. But each one gets a fresh copy from the other, so the denial
+can live with no end among them, and a name that comes into being stays denied. The setting bounds
+how long this server keeps one copy, not how long the denial lives among resolvers. Set 0 where this
+server forwards to a resolver that can forward back to it, or where another resolver that keeps
+such denials forwards to this one. Elsewhere, keep it short, such as 30 to 60 seconds.
 
 ### Public services you can name
 

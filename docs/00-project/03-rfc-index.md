@@ -21,7 +21,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [2136](https://datatracker.ietf.org/doc/html/rfc2136)                                              | Dynamic Updates (DNS UPDATE)                           | 09, 12     | partial |
 | [2142](https://datatracker.ietf.org/doc/html/rfc2142)                                              | Mailbox Names for Common Services, Roles and Functions | 09         | partial |
 | [2181](https://datatracker.ietf.org/doc/html/rfc2181)                                              | Clarifications to the DNS Specification                | 01, 04, 05, 09 | partial |
-| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05, 09 | partial |
+| [2308](https://datatracker.ietf.org/doc/html/rfc2308)                                              | Negative Caching (DNS NCACHE)                          | 02, 04, 05, 09, 11 | partial |
 | [2782](https://datatracker.ietf.org/doc/html/rfc2782)                                              | DNS SRV record                                         | 01         | partial |
 | [2845](https://datatracker.ietf.org/doc/html/rfc2845)                                              | TSIG (obsoleted by 8945)                               | 12         | planned |
 | [2915](https://datatracker.ietf.org/doc/html/rfc2915)                                              | NAPTR record (replaced by 3403)                        | 09         | done    |
@@ -86,7 +86,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7858](https://datatracker.ietf.org/doc/html/rfc7858)                                              | DNS over TLS (DoT)                                     | 08         | done    |
 | [7871](https://datatracker.ietf.org/doc/html/rfc7871)                                              | EDNS Client Subnet (ECS)                               | 05         | partial |
 | [7873](https://datatracker.ietf.org/doc/html/rfc7873)                                              | DNS Cookies                                            | 05         | planned |
-| [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05, 06, 07 | partial |
+| [8020](https://datatracker.ietf.org/doc/html/rfc8020)                                              | NXDOMAIN Really Means There Is Nothing Underneath       | 05, 06, 07, 11 | partial |
 | [8080](https://datatracker.ietf.org/doc/html/rfc8080)                                              | EdDSA for DNSSEC                                       | 07, 13     | partial |
 | [8085](https://datatracker.ietf.org/doc/html/rfc8085)                                              | UDP Usage Guidelines                                   | 02         | planned |
 | [8109](https://datatracker.ietf.org/doc/html/rfc8109)                                              | Priming Queries (obsoleted by 9609)                    | 05         | partial |

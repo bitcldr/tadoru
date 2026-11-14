@@ -299,6 +299,13 @@ enum Resolved {
     TooLong(Vec<Record<'static>>),
 }
 
+impl Resolved {
+    /// Whether this is a denial that its server sent bare ([`Denial::bare`]).
+    fn is_bare(&self) -> bool {
+        matches!(self, Self::Denial { denial, .. } if denial.is_bare())
+    }
+}
+
 /// What a walk answers: the reply, and its verdict where the walk validates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Walked {
@@ -309,6 +316,28 @@ pub struct Walked {
     /// When the earliest reply arrived whose records the answer holds, taken before its chase. A
     /// time to live counts from then (RFC 1035 section 3.2.1). `None` where no reply gave records.
     pub arrived: Option<std::time::Instant>,
+    /// Whether the reply is a denial that its server sent bare: no SOA of any kind, nothing in its
+    /// answer section, and no referral (`step::Denial::bare`). `reply` drops an SOA that the reader
+    /// refused, so it cannot say this itself (review BT-P-001).
+    bare: bool,
+}
+
+impl Walked {
+    /// What the cache keeps of the reply, as [`crate::cacheable`] reads it, less a denial with no SOA
+    /// that its server did not send bare. Such a reply held an SOA of another zone or class, or
+    /// records that the reader left out, and it keeps no denial, as a forwarded one does not.
+    pub fn cacheable(&self, question: &Question<'_>) -> crate::Cacheable {
+        let mut kept = crate::cacheable(&self.reply, question);
+        if !self.bare
+            && kept
+                .denial
+                .as_ref()
+                .is_some_and(|denial| denial.denial.soa.is_none())
+        {
+            kept.denial = None;
+        }
+        kept
+    }
 }
 
 /// How a chain question got its reply.
@@ -793,6 +822,7 @@ impl Iteration {
             .await;
         path.absorb(walk.take_path(), Purpose::Answer);
         let resolved = resolved?;
+        let bare = resolved.is_bare();
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
         // option that went out, so the caller can store the answer under that network
@@ -807,6 +837,7 @@ impl Iteration {
             reply,
             verdict: judging.map(|judging| Verdict::of(judging.sets)),
             arrived: walk.arrived(),
+            bare,
         })
     }
 
@@ -847,6 +878,7 @@ impl Iteration {
             Ok(resolved) => resolved,
             Err(error) => return (Err(error), back),
         };
+        let bare = resolved.is_bare();
         let mut reply = reply_of(request, resolved);
         if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
             let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
@@ -857,6 +889,7 @@ impl Iteration {
             reply,
             verdict: Some(Verdict::of(judging.sets)),
             arrived: walk.arrived(),
+            bare,
         };
         (Ok(walked), back)
     }
@@ -3872,8 +3905,8 @@ impl Iteration {
 const MOST_DISBELIEF: Duration = Duration::from_secs(3 * 3600);
 
 /// The denial of a shortened name that the cache holds, as the walk reads one, with `ttl` the time
-/// to live that is left. Its SOA, where it has one, carries what is left. A bare denial gives a
-/// denial with no SOA, which the walk answers and never stores.
+/// to live that is left. Its SOA carries what is left. `Cache::denial` gives no bare denial, so the
+/// denial read here has an SOA, and a bare one is never reused for a name below it.
 ///
 /// Without its evidence: the stored sets carry the TTL they arrived with, and a replay must not give
 /// them that lifetime again. The walk judges a denial where it reads it.
@@ -3887,6 +3920,8 @@ fn gone_of(child: &Name<'static>, denied: tadoru_core::Denial, ttl: Ttl) -> Deni
         kind: DenialKind::NoName,
         soa,
         evidence: tadoru_core::Evidence::default(),
+        // Never bare: the cache gave it with its SOA.
+        bare: false,
     }
 }
 
@@ -3897,7 +3932,9 @@ fn soa_of(denial: &Denial) -> Option<Record<'static>> {
 }
 
 /// How long a denial lives: the lesser of the SOA's own lifetime and its MINIMUM field (RFC 2308
-/// section 5). `None` for a denial without an SOA, which nothing may keep.
+/// section 5). `None` for a denial without an SOA, which the walk does not store for a shortened
+/// name. A bare denial of the name asked reaches the cache through the pipeline instead
+/// (`Cache::insert_bare_denial`).
 fn negative_ttl(denial: &Denial) -> Option<Ttl> {
     let record = soa_of(denial)?;
     let RData::Soa(fields) = &record.rdata else {
@@ -4472,6 +4509,7 @@ fn chase_of_sets(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod bare;
     mod fallback;
     mod members;
     mod memory;
@@ -4623,6 +4661,7 @@ mod tests {
             kind: DenialKind::NoName,
             soa: Some(soa),
             evidence: tadoru_core::Evidence::new(vec![nsec], vec![]).unwrap(),
+            bare: false,
         };
         let request = Request::new(Question {
             name: name("www.example.com"),

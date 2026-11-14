@@ -18,6 +18,16 @@
 //!   DNAME above the name is a link of the chain whatever the type (RFC 6672 section 3.2), so a
 //!   question for a DNAME is never answered by one owned above the name.
 //!
+//! - A denial that the reader marks bare has no SOA, and its reply has an empty answer section and
+//!   no SOA record of any kind.
+//!
+//! `cacheable` reads the same reply as a forward's. Where it gives a bare denial, a denial with no
+//! SOA, the reply is a NOERROR or an NXDOMAIN that is not truncated, its answer section is empty,
+//! its authority section holds no SOA, a NOERROR holds no NS record, and an NXDOMAIN holds NS
+//! records of names strictly above the name asked alone. The denial is of the name asked, and it
+//! denies every type exactly for an NXDOMAIN. `cacheable` does not read the question of the reply,
+//! which its callers check, so these hold for a reply to another question too.
+//!
 //! Beside the reader, `AliasWalk` reads the same reply: it stays inside its bound, reads no name
 //! twice, and reads the section the same in reverse. Read as the reader reads it, in the zone
 //! asked, it reads no name past the first target outside the zone.
@@ -32,7 +42,7 @@
 
 use std::time::Instant;
 
-use dns_proto::{Class, Message, Name, RData, RecordType};
+use dns_proto::{Class, Message, Name, RData, Rcode, RecordType};
 use libfuzzer_sys::fuzz_target;
 use resolver::{Asked, Intermediate, Query, Signer, Step};
 
@@ -153,6 +163,16 @@ fuzz_target!(|data: &[u8]| {
         Step::Restart { records, .. } => inside(records),
         Step::Denied { records, denial } => {
             inside(records);
+            if denial.is_bare() {
+                assert!(denial.soa.is_none());
+                assert!(reply.answers.is_empty());
+                assert!(
+                    reply
+                        .authorities
+                        .iter()
+                        .all(|record| record.record_type() != RecordType::SOA)
+                );
+            }
             assert!(
                 denial.name.is_subdomain_of(&zone),
                 "{} outside {zone}",
@@ -194,6 +214,29 @@ fuzz_target!(|data: &[u8]| {
         qtype,
         qclass: Class::IN,
     };
+    if let Some(denial) = resolver::cacheable(&reply, &question).denial
+        && denial.denial.soa.is_none()
+    {
+        let nxdomain = reply.rcode() == Rcode::NXDOMAIN;
+        assert!(nxdomain || reply.rcode() == Rcode::NOERROR, "{:?}", reply.rcode());
+        assert!(!reply.flags.truncated());
+        assert!(reply.answers.is_empty());
+        for record in &reply.authorities {
+            assert_ne!(record.record_type(), RecordType::SOA);
+            if record.record_type() == RecordType::NS {
+                assert!(nxdomain, "a referral read as a denial");
+                assert!(
+                    record.name != question.name && question.name.is_subdomain_of(&record.name),
+                    "{} beside {}",
+                    record.name,
+                    question.name
+                );
+            }
+        }
+        assert_eq!(denial.name, question.name);
+        assert_eq!(denial.rtype.is_none(), nxdomain);
+    }
+
     let walk = resolver::AliasWalk::of(&reply.answers, &question);
     assert!(walk.targets.len() <= 16, "{} targets", walk.targets.len());
     for (at, target) in walk.targets.iter().enumerate() {
