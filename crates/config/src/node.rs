@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use tadoru_core::ListenEntry;
+use tadoru_core::{ListenEntry, ListenList};
 
 use crate::check;
 use crate::error::ConfigError;
@@ -353,6 +353,19 @@ impl Node {
         &self.http3_listen
     }
 
+    /// The entries of the DNS listen list `list`: [`Node::listen`] and the five others, one at a
+    /// time, for a reader that walks the six lists in one loop.
+    pub fn listen_list(&self, list: ListenList) -> &[ListenEntry] {
+        match list {
+            ListenList::Listen => &self.listen,
+            ListenList::TlsListen => &self.tls_listen,
+            ListenList::HttpsListen => &self.https_listen,
+            ListenList::HttpListen => &self.http_listen,
+            ListenList::QuicListen => &self.quic_listen,
+            ListenList::Http3Listen => &self.http3_listen,
+        }
+    }
+
     /// The idle timeout that every QUIC listener announces to its clients.
     pub fn quic_idle_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.quic_idle_timeout_seconds))
@@ -517,12 +530,26 @@ impl Node {
     /// The settings of this revision whose change waits for a restart, given what the process
     /// serves, in the order of [`Node::RULES`]. Each has `Applies::SometimesAfterRestart` there.
     ///
-    /// A recorder that runs keeps its address, so another address or none waits. A recorder that
-    /// does not run yet starts at the commit. An address of `listen` that is served keeps its
+    /// A served address of one of the six DNS listen lists keeps the sockets of its bind, and so
+    /// the device that they were bound to. So the list waits where the device of one of its served
+    /// addresses changed, from none, to none or to another, and a new address takes its device at
+    /// once. A recorder that runs keeps its address, so another address or none waits. A recorder
+    /// that does not run yet starts at the commit. An address of `listen` that is served keeps its
     /// sockets, so another count of `udp_workers` for it waits, and a new address takes the count
     /// at once. The clock gate only shortens its window, so a longer window waits.
     pub fn waits_for_restart(&self, serving: &tadoru_core::Serving) -> Vec<&'static str> {
-        let mut waiting = Vec::new();
+        let mut waiting: Vec<&'static str> = ListenList::ALL
+            .into_iter()
+            .filter(|list| {
+                self.listen_list(*list).iter().any(|entry| {
+                    serving
+                        .devices
+                        .get(&(*list, entry.address()))
+                        .is_some_and(|served| served.as_ref() != entry.device())
+                })
+            })
+            .map(ListenList::setting)
+            .collect();
         if serving
             .metrics
             .is_some_and(|running| self.metrics_listen != Some(running))
@@ -604,11 +631,12 @@ impl Node {
 
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
-    /// Three settings can wait for a restart (`10-web-console/03-settings-forms.md`). The
-    /// recorder of `metrics_listen` keeps one address for the life of the process, and an address
-    /// that is served keeps its count of `udp_workers`
-    /// (`03-config-store-and-api/07-hot-reload.md`). The clock gate only shortens its window, so a
-    /// longer `clock_grace_minutes` waits for the next start
+    /// Nine settings can wait for a restart (`10-web-console/03-settings-forms.md`). An address of
+    /// the six DNS listen lists that is served keeps the device of its bind
+    /// (`11-console-parity/06-transport-settings.md`). The recorder of `metrics_listen` keeps one
+    /// address for the life of the process, and an address that is served keeps its count of
+    /// `udp_workers` (`03-config-store-and-api/07-hot-reload.md`). The clock gate only shortens its
+    /// window, so a longer `clock_grace_minutes` waits for the next start
     /// (`07-dnssec-validation/05-clock-sanity-gate.md`). Every other setting applies at once.
     pub const RULES: &'static [Rule] = &[
         Rule::of(
@@ -621,8 +649,8 @@ impl Node {
                 Limit::Pattern(NODE_NAME_PATTERN),
             ],
         ),
-        Rule::of("listen", &[Limit::LeastItems(1)]),
-        Rule::of("tls_listen", &[]),
+        Rule::of("listen", &[Limit::LeastItems(1)]).with_applies(Applies::SometimesAfterRestart),
+        Rule::of("tls_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of("tls_certificate_file", &[]),
         Rule::of("tls_private_key_file", &[]),
         Rule::of(
@@ -642,15 +670,15 @@ impl Node {
             "acme_dns01_skip",
             &[Limit::MostItems(crate::certificate::MAX_DNS01_SKIP)],
         ),
-        Rule::of("https_listen", &[]),
-        Rule::of("http_listen", &[]),
+        Rule::of("https_listen", &[]).with_applies(Applies::SometimesAfterRestart),
+        Rule::of("http_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of("http_socket", &[]),
         Rule::of("http_path", &[]),
         Rule::of("http_trust", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
         Rule::of("http_client_header", &[]),
         Rule::of("http_help_page", &[]),
-        Rule::of("quic_listen", &[]),
-        Rule::of("http3_listen", &[]),
+        Rule::of("quic_listen", &[]).with_applies(Applies::SometimesAfterRestart),
+        Rule::of("http3_listen", &[]).with_applies(Applies::SometimesAfterRestart),
         Rule::of(
             "quic_idle_timeout_seconds",
             &[between(Self::QUIC_IDLE_SECONDS)],
@@ -1583,9 +1611,10 @@ fn listener_addresses(
 /// [`ListenEntry::parse`], with `default_port` where it names none, then the rules of
 /// [`listener_addresses`] on its address, with the same words.
 ///
-/// An entry with a device is refused, after its address and the name of its device read and
-/// before the rules of a listener. This version binds no socket to a device (decision 316), so
-/// the form is refused rather than taken and not honoured.
+/// After the address and the name of the device read, and before the rules of a listener, an
+/// entry with a device is refused on a system that is not Linux, and an entry with a scope and a
+/// device everywhere ([`device_rules`]). So a wildcard with a device gets the words of a wildcard
+/// on Linux.
 fn listen_entries(
     file: &Path,
     setting: &str,
@@ -1604,23 +1633,56 @@ fn listen_entries(
             device => ConfigError::invalid(file, setting, format!("{text:?} {device}")),
         })?;
         let address = entry.address();
-        if let Some(device) = entry.device() {
-            return Err(ConfigError::invalid(
-                file,
-                setting,
-                format!(
-                    "{text:?} names the device {:?}, and this version of Tadoru refuses an entry \
-                     with a device. A later version binds a listener to a device. Remove the \
-                     device to listen on {address}",
-                    device.as_str()
-                ),
-            ));
-        }
+        device_rules(file, setting, text, &entry, cfg!(target_os = "linux"))?;
         listener_address(file, setting, address, taken, &seen, transport)?;
         seen.push(address);
         entries.push(entry);
     }
     Ok(entries)
+}
+
+/// The rules of the device of `entry`, read from `text` of `setting`. A device binds a listener
+/// on Linux alone (`linux`), because the kernels of other systems give `SO_BINDTODEVICE` no such
+/// form. An address with a scope and a device is refused, because the scope of an address names a
+/// device too, and the bind takes the scope in place of the device with no error (review
+/// LD-P-002). The server refuses the same at its bind.
+fn device_rules(
+    file: &Path,
+    setting: &str,
+    text: &str,
+    entry: &ListenEntry,
+    linux: bool,
+) -> Result<(), ConfigError> {
+    let Some(device) = entry.device() else {
+        return Ok(());
+    };
+    let address = entry.address();
+    if !linux {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{text:?} names the device {:?}, and a listener binds to a device on Linux alone. \
+                 Remove the device to listen on {address}",
+                device.as_str()
+            ),
+        ));
+    }
+    if let SocketAddr::V6(scoped) = address
+        && scoped.scope_id() != 0
+    {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!(
+                "{text:?} names the scope %{} and the device {:?}. The scope of an address names \
+                 a device too, so write one of them",
+                scoped.scope_id(),
+                device.as_str()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The rules of a listener on one `address` of `setting`: no wildcard, no IPv4 address in the
@@ -4705,6 +4767,14 @@ mod tests {
                 .iter()
                 .map(|at| (at.address(), workers))
                 .collect(),
+            devices: ListenList::ALL
+                .into_iter()
+                .flat_map(|list| {
+                    node.listen_list(list)
+                        .iter()
+                        .map(move |at| ((list, at.address()), at.device().cloned()))
+                })
+                .collect(),
             clock_grace: node.clock_grace(),
         }
     }
@@ -4728,11 +4798,11 @@ mod tests {
 
     /// One change of each setting of `node.toml`, as the line that the revision writes. The key of
     /// the line is the setting. A setting that gains a rule gains a line here, or the test below
-    /// names it.
+    /// names it. Each of the six DNS listen lists gives a device to an address that is served.
     const CHANGES: &[&str] = &[
         "name = \"dns1\"",
-        "listen = [\"127.0.0.1:5301\"]",
-        "tls_listen = [\"127.0.0.1:854\"]",
+        "listen = [\"127.0.0.1:5300@lo\"]",
+        "tls_listen = [\"127.0.0.1:853@lo\"]",
         "tls_certificate_file = \"/etc/tadoru/tls/other.pem\"",
         "tls_private_key_file = \"/etc/tadoru/tls/other.pem\"",
         "acme_names = [\"doh.example.com\"]",
@@ -4742,15 +4812,15 @@ mod tests {
         "acme_challenge = \"dns-01\"",
         "acme_http_listen = [\"127.0.0.1:80\"]",
         "acme_dns01_skip = [\"192.0.2.1\"]",
-        "https_listen = [\"127.0.0.1:443\"]",
-        "http_listen = [\"127.0.0.1:8080\"]",
+        "https_listen = [\"127.0.0.1:443@lo\"]",
+        "http_listen = [\"127.0.0.1:8080@lo\"]",
         "http_socket = true",
         "http_path = \"/query\"",
         "http_trust = [\"10.0.0.0/8\"]",
         "http_client_header = \"X-Real-IP\"",
         "http_help_page = false",
-        "quic_listen = [\"127.0.0.1:853\"]",
-        "http3_listen = [\"127.0.0.1:443\"]",
+        "quic_listen = [\"127.0.0.1:853@lo\"]",
+        "http3_listen = [\"127.0.0.1:443@lo\"]",
         "quic_idle_timeout_seconds = 60",
         "quic_max_streams = 200",
         "quic_backlog = 512",
@@ -4792,12 +4862,25 @@ mod tests {
             "tls_listen"
             | "tls_certificate_file"
             | "tls_private_key_file"
-            | "https_listen"
-            | "quic_listen"
-            | "http3_listen"
             | "tls_server_name"
             | "console_listen"
             | "api_listen" => TLS,
+            "https_listen" => {
+                "https_listen = [\"127.0.0.1:443\"]\n\
+                 tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+                 tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n"
+            }
+            "http_listen" => "http_listen = [\"127.0.0.1:8080\"]\n",
+            "quic_listen" => {
+                "quic_listen = [\"127.0.0.1:853\"]\n\
+                 tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+                 tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n"
+            }
+            "http3_listen" => {
+                "http3_listen = [\"127.0.0.1:443\"]\n\
+                 tls_certificate_file = \"/etc/tadoru/tls/chain.pem\"\n\
+                 tls_private_key_file = \"/etc/tadoru/tls/key.pem\"\n"
+            }
             "acme_names" | "acme_directory" | "acme_contact" => ACME,
             "acme_dns01_skip" => "acme_challenge = \"dns-01\"\n",
             "udp_workers" => "udp_workers = 2\n",
@@ -4827,6 +4910,12 @@ mod tests {
 
         for rule in Node::RULES {
             let setting = rule.setting;
+            // A device reads on Linux alone, so elsewhere no change of a listen list can wait.
+            if !cfg!(target_os = "linux")
+                && ListenList::ALL.iter().any(|list| list.setting() == setting)
+            {
+                continue;
+            }
             let line = CHANGES
                 .iter()
                 .find(|line| key(line) == setting)
@@ -4902,6 +4991,7 @@ mod tests {
             tadoru_core::Serving {
                 metrics,
                 udp_workers: udp_workers.iter().copied().collect(),
+                devices: std::collections::BTreeMap::new(),
                 clock_grace: std::time::Duration::from_secs(600),
             }
         };
@@ -4947,6 +5037,45 @@ mod tests {
         assert_eq!(
             all.waits_for_restart(&running(on, &[(a, 2)])),
             ["metrics_listen", "udp_workers", "clock_grace_minutes"]
+        );
+    }
+
+    /// A change of the device of an address that is served names its list, for each of the six
+    /// lists and each way: a device added, changed and removed. A new address with a device, the
+    /// device that runs, and an address that left name nothing. The device that another list
+    /// serves on the same address names nothing either, because the key holds the list.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_device_of_a_served_address_waits_for_a_restart() {
+        for list in ListenList::ALL {
+            let setting = list.setting();
+            let at = |entries: &str| format!("{setting} = [{entries}]\n{CERTIFICATE}");
+            let served = at("\"127.0.0.1:5353\"");
+            let on_lo = at("\"127.0.0.1:5353@lo\"");
+            let on_eth = at("\"127.0.0.1:5353@eth0\"");
+            assert_eq!(waits(&served, &on_lo), [setting], "{setting}: added");
+            assert_eq!(waits(&on_lo, &on_eth), [setting], "{setting}: changed");
+            assert_eq!(waits(&on_lo, &served), [setting], "{setting}: removed");
+            assert!(waits(&on_lo, &on_lo).is_empty(), "{setting}: the same");
+            assert!(
+                waits(&served, &at("\"127.0.0.1:5353\", \"127.0.0.1:5354@lo\"")).is_empty(),
+                "{setting}: a new address takes its device"
+            );
+            assert!(
+                waits(&on_lo, &at("\"127.0.0.1:5354@eth0\"")).is_empty(),
+                "{setting}: the served address left"
+            );
+        }
+        let node = parse("listen = [\"127.0.0.1:5353@lo\"]").unwrap();
+        let mut serving = serving_of(&parse("listen = [\"127.0.0.1:5354\"]").unwrap());
+        serving.devices = [(
+            (ListenList::TlsListen, "127.0.0.1:5353".parse().unwrap()),
+            None,
+        )]
+        .into();
+        assert!(
+            node.waits_for_restart(&serving).is_empty(),
+            "another list served on the same address"
         );
     }
 
@@ -5037,70 +5166,172 @@ mod tests {
         assert_eq!(raw.http3_listen.unwrap(), ["192.0.2.1:443@eth1"]);
     }
 
-    /// An entry with a device is refused in each of the six lists, with words that say that a
-    /// later version binds a listener to a device. Control: the same entry with no device reads.
+    /// The words of a name that the rule of a device refuses, after its entry.
+    const NAME_RULE: &str = "The name of a device holds no /, no :, no @, no white space, no \
+                             control character, and no character whose UTF-8 holds the byte 0xA0";
+
+    /// An entry with a device reads in each of the six lists on Linux, and the writer gives it back
+    /// with its device. Break: refuse a device again.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn an_entry_with_a_device_is_refused_in_each_list() {
-        for (setting, entry, address) in [
-            ("listen", "192.0.2.1:53@eth0", "192.0.2.1:53"),
-            ("tls_listen", "192.0.2.1@vrf-blue", "192.0.2.1:853"),
-            ("https_listen", "192.0.2.1@wg0", "192.0.2.1:443"),
-            ("http_listen", "[2001:db8::1]:8053@lo", "[2001:db8::1]:8053"),
-            ("quic_listen", "192.0.2.1:8853@eth0", "192.0.2.1:8853"),
-            ("http3_listen", "192.0.2.1@eth0", "192.0.2.1:443"),
+    fn an_entry_with_a_device_reads_in_each_list() {
+        for (list, entry, address, device) in [
+            (
+                ListenList::Listen,
+                "192.0.2.1:53@eth0",
+                "192.0.2.1:53",
+                "eth0",
+            ),
+            (
+                ListenList::TlsListen,
+                "192.0.2.1@vrf-blue",
+                "192.0.2.1:853",
+                "vrf-blue",
+            ),
+            (
+                ListenList::HttpsListen,
+                "192.0.2.1@wg0",
+                "192.0.2.1:443",
+                "wg0",
+            ),
+            (
+                ListenList::HttpListen,
+                "[2001:db8::1]:8053@lo",
+                "[2001:db8::1]:8053",
+                "lo",
+            ),
+            (
+                ListenList::QuicListen,
+                "192.0.2.1:8853@eth0.100",
+                "192.0.2.1:8853",
+                "eth0.100",
+            ),
+            (
+                ListenList::Http3Listen,
+                "fe80::1@eth0",
+                "[fe80::1]:443",
+                "eth0",
+            ),
         ] {
-            let device = entry.split_once('@').unwrap().1;
-            let text = |entry: &str| format!("{setting} = [\"{entry}\"]\n{CERTIFICATE}");
+            let setting = list.setting();
+            let node = parse(&format!("{setting} = [\"{entry}\"]\n{CERTIFICATE}"))
+                .unwrap_or_else(|error| panic!("{setting} {entry}: {error}"));
+            let read = node.listen_list(list);
+            assert_eq!(read.len(), 1, "{setting}");
+            assert_eq!(read[0].address().to_string(), address, "{setting}");
             assert_eq!(
-                refusal(&text(entry)),
-                (
-                    Some(setting.to_owned()),
-                    format!(
-                        "\"{entry}\" names the device \"{device}\", and this version of Tadoru \
-                         refuses an entry with a device. A later version binds a listener to a \
-                         device. Remove the device to listen on {address}"
-                    )
-                ),
-                "{setting}"
+                read[0].device().map(tadoru_core::Device::as_str),
+                Some(device)
             );
-            let bare = entry.split_once('@').unwrap().0;
-            parse(&text(bare)).unwrap_or_else(|error| panic!("{setting} {bare}: {error}"));
+            let again = Node::validate(raw::Node::from(&node), Path::new("node.toml")).unwrap();
+            assert_eq!(again.listen_list(list), read, "{setting}");
+            assert_eq!(read[0].to_string(), format!("{address}@{device}"));
         }
     }
 
-    /// The order of the checks of an entry: its address reads, then the name of its device, then
-    /// the refusal of a device, then the rules of a listener. So a wildcard, a mapped address,
-    /// port zero and an address named twice with a device give the refusal of the device.
-    /// Breaks: the device refusal after the rules of a listener, and before the read of the name.
+    /// On a system that is not Linux, an entry with a device is refused in each of the six lists,
+    /// with words that say why and name the address to listen on without it. The words are held on
+    /// Linux too, through the argument that names the system. Control: with no device, nothing.
     #[test]
-    fn the_device_is_refused_after_the_form_and_before_the_rules() {
-        let device = |entry: &str, address: &str| {
-            format!(
-                "\"{entry}\" names the device \"eth0\", and this version of Tadoru refuses an \
-                 entry with a device. A later version binds a listener to a device. Remove the \
-                 device to listen on {address}"
-            )
-        };
-        for (list, entry, address) in [
-            (r#"["0.0.0.0:53@eth0"]"#, "0.0.0.0:53@eth0", "0.0.0.0:53"),
+    fn a_device_is_refused_off_linux() {
+        for (setting, text, port, address) in [
+            ("listen", "192.0.2.1:53@eth0", 5300, "192.0.2.1:53"),
+            ("tls_listen", "192.0.2.1@vrf-blue", 853, "192.0.2.1:853"),
+            ("https_listen", "192.0.2.1@wg0", 443, "192.0.2.1:443"),
+            (
+                "http_listen",
+                "[2001:db8::1]:8053@lo",
+                8053,
+                "[2001:db8::1]:8053",
+            ),
+            ("quic_listen", "192.0.2.1:8853@eth0", 853, "192.0.2.1:8853"),
+            ("http3_listen", "192.0.2.1@eth0", 443, "192.0.2.1:443"),
+        ] {
+            let entry = ListenEntry::parse(text, port).unwrap();
+            let device = entry.device().unwrap().as_str().to_owned();
+            let wanted = format!(
+                "{text:?} names the device \"{device}\", and a listener binds to a device on Linux \
+                 alone. Remove the device to listen on {address}"
+            );
+            let error =
+                device_rules(Path::new("node.toml"), setting, text, &entry, false).expect_err(text);
+            assert_eq!(
+                (error.setting.as_deref(), error.problem.as_str()),
+                (Some(setting), wanted.as_str())
+            );
+            assert!(device_rules(Path::new("node.toml"), setting, text, &entry, true).is_ok());
+            let bare = ListenEntry::parse(address, port).unwrap();
+            assert!(device_rules(Path::new("node.toml"), setting, address, &bare, false).is_ok());
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(
+                refusal(&format!("{setting} = [\"{text}\"]\n{CERTIFICATE}")),
+                (Some(setting.to_owned()), wanted)
+            );
+        }
+    }
+
+    /// The rules of a listener apply to an entry with a device, with the words of an entry with
+    /// none: a wildcard, a mapped address, port zero, and one address named twice in one list
+    /// whatever the devices, and in two lists of one transport. An address with a scope and a
+    /// device is refused. A TCP list and a UDP list take one address and port with two devices
+    /// (review LD-P-004).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_rules_of_a_listener_apply_to_an_entry_with_a_device() {
+        for (with, without) in [
+            (r#"["0.0.0.0:53@eth0"]"#, r#"["0.0.0.0:53"]"#),
+            (r#"["[::]:53@eth0"]"#, r#"["[::]:53"]"#),
             (
                 r#"["[::ffff:192.0.2.1]:53@eth0"]"#,
-                "[::ffff:192.0.2.1]:53@eth0",
-                "[::ffff:192.0.2.1]:53",
+                r#"["[::ffff:192.0.2.1]:53"]"#,
             ),
-            (r#"["192.0.2.1:0@eth0"]"#, "192.0.2.1:0@eth0", "192.0.2.1:0"),
+            (r#"["192.0.2.1:0@eth0"]"#, r#"["192.0.2.1:0"]"#),
             (
-                r#"["192.0.2.1:53", "192.0.2.1:53@eth0"]"#,
-                "192.0.2.1:53@eth0",
-                "192.0.2.1:53",
+                r#"["192.0.2.1:53@eth0", "192.0.2.1:53@eth1"]"#,
+                r#"["192.0.2.1:53", "192.0.2.1:53"]"#,
             ),
         ] {
             assert_eq!(
-                refusal(&format!("listen = {list}")),
-                (Some("listen".to_owned()), device(entry, address)),
-                "{list}"
+                refusal(&format!("listen = {with}")),
+                refusal(&format!("listen = {without}")),
+                "{with}"
             );
         }
+        assert_eq!(
+            refusal(&format!(
+                "listen = [\"192.0.2.1:853@eth0\"]\ntls_listen = [\"192.0.2.1:853@eth1\"]\n\
+                 {CERTIFICATE}"
+            )),
+            (
+                Some("tls_listen".to_owned()),
+                "192.0.2.1:853 is also in listen, and one TCP port serves one protocol".to_owned()
+            )
+        );
+        let node = parse(&format!(
+            "tls_listen = [\"192.0.2.1:853@eth0\"]\nquic_listen = [\"192.0.2.1:853@eth1\"]\n\
+             {CERTIFICATE}"
+        ))
+        .unwrap();
+        assert_eq!(
+            node.tls_listen()[0].address(),
+            node.quic_listen()[0].address()
+        );
+        assert_eq!(
+            refusal("listen = [\"[fe80::1%7]:53@eth0\"]"),
+            (
+                Some("listen".to_owned()),
+                "\"[fe80::1%7]:53@eth0\" names the scope %7 and the device \"eth0\". The scope of \
+                 an address names a device too, so write one of them"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// The name of a device is read after its address and before the rules of a listener, and each
+    /// name that the rule refuses gives words of its own, in full. A text that is not an address
+    /// gives the words of an address first.
+    #[test]
+    fn a_name_that_is_no_device_is_refused_with_its_words() {
         let not_an_address = |text: &str| {
             format!(
                 "{text:?} is not an address. Write an IP address, with a port after it or left \
@@ -5108,13 +5339,26 @@ mod tests {
                  resolver this file configures"
             )
         };
+        let character = |text: &str, name: &str, character: &str| {
+            format!("{text:?} names the device {name:?}, which holds {character}. {NAME_RULE}")
+        };
         for (list, words) in [
             (r#"["dns.example@a/b"]"#, not_an_address("dns.example@a/b")),
             (
-                r#"["192.0.2.1:53@a/b"]"#,
-                "\"192.0.2.1:53@a/b\" names the device \"a/b\", which holds '/'. The name of a \
-                 device holds no /, no @, no white space and no control character"
-                    .to_owned(),
+                r#"["0.0.0.0:53@a/b"]"#,
+                character("0.0.0.0:53@a/b", "a/b", "'/'"),
+            ),
+            (
+                r#"["192.0.2.1:53@eth0:1"]"#,
+                character("192.0.2.1:53@eth0:1", "eth0:1", "':'"),
+            ),
+            (
+                r#"["192.0.2.1:53@à"]"#,
+                character("192.0.2.1:53@à", "à", "'à'"),
+            ),
+            (
+                r#"["192.0.2.1:53@eth0@x"]"#,
+                character("192.0.2.1:53@eth0@x", "eth0@x", "'@'"),
             ),
             (
                 r#"["192.0.2.1:53@"]"#,
@@ -5123,9 +5367,8 @@ mod tests {
                     .to_owned(),
             ),
             (
-                r#"["192.0.2.1:53@eth0@x"]"#,
-                "\"192.0.2.1:53@eth0@x\" names the device \"eth0@x\", which holds '@'. The name \
-                 of a device holds no /, no @, no white space and no control character"
+                r#"["192.0.2.1:53@.."]"#,
+                "\"192.0.2.1:53@..\" names the device \"..\", and no device is named . or .."
                     .to_owned(),
             ),
             (
@@ -5149,11 +5392,35 @@ mod tests {
         let (_, words) = refusal("listen = [\"192.0.2.1:53@a\\u0007b\\nc\"]");
         assert_eq!(
             words,
-            "\"192.0.2.1:53@a\\u{7}b\\nc\" names the device \"a\\u{7}b\\nc\", which holds \
-             '\\u{7}'. The name of a device holds no /, no @, no white space and no control \
-             character"
+            format!(
+                "\"192.0.2.1:53@a\\u{{7}}b\\nc\" names the device \"a\\u{{7}}b\\nc\", which holds \
+                 '\\u{{7}}'. {NAME_RULE}"
+            )
         );
         assert!(!words.chars().any(char::is_control), "{words:?}");
+    }
+
+    /// The doors and the responder of ACME take no device: an entry with one is not an address
+    /// there, as before (review Q4 of decision 576).
+    #[test]
+    fn the_doors_take_no_device() {
+        for (setting, port) in [
+            ("console_listen", 5343),
+            ("api_listen", 8453),
+            ("acme_http_listen", 80),
+        ] {
+            let text = "127.0.0.1:9443@lo";
+            let (named, words) = refusal(&format!("{setting} = [\"{text}\"]\n{CERTIFICATE}"));
+            assert_eq!(named.as_deref(), Some(setting));
+            assert!(
+                words.starts_with(&format!("{text:?} is not an address")),
+                "{setting}: {words}"
+            );
+            assert!(
+                words.contains(&format!("to use {port}")),
+                "{setting}: {words}"
+            );
+        }
     }
 
     /// The forms that the lists refused before entries took a device give the same words, in
@@ -5173,7 +5440,8 @@ mod tests {
                 "10.0.0.1:53@eth0 ",
                 Some(
                     "\"10.0.0.1:53@eth0 \" names the device \"eth0 \", which holds ' '. The name \
-                     of a device holds no /, no @, no white space and no control character",
+                     of a device holds no /, no :, no @, no white space, no control character, \
+                     and no character whose UTF-8 holds the byte 0xA0",
                 ),
             ),
         ] {

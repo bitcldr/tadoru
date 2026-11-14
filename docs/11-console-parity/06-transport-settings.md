@@ -593,13 +593,19 @@ tls_listen = ["10.20.0.1:853@vrf-blue"]
 - The address must still be an address of this host, and a wildcard address stays refused, with or
   without a device. ADR-035 refuses it for a reason of the transport: a wildcard UDP socket cannot
   answer from the address that a query reached. A device does not change that.
-- A device name is 1 to 15 bytes, the limit of the kernel (`IFNAMSIZ`), with no `/`, no `@`, no
-  space and no control character. The check refuses another name.
+- A device name is 1 to 15 bytes, the limit of the kernel (`IFNAMSIZ`), with no `/`, no `:`, no
+  `@`, no white space and no control character, and not `.` or `..`. A character whose UTF-8 holds
+  the byte 0xA0 is refused too, because the kernel reads that byte as a space (review LD-P-006).
+  The check refuses another name.
+- An IPv6 address with a scope takes no device, at the check and at the bind of the server: the
+  bind of an address with a scope binds the socket to the device of the scope, with no error
+  (review LD-P-002).
 - The form works on Linux alone. On another system, the check refuses an entry with a device, with a
   message that says so. `socket2` gives `bind_device` only on Linux.
 - A device needs Linux 5.7 or later. Linux 5.6 refuses the option to a process with no
   `CAP_NET_RAW`, and the packaged unit never has it: `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`
-  (`packaging/tadoru.service`), as ADR-035 says. The refusal names the kernel version.
+  (`packaging/tadoru.service`), as ADR-035 says. The refusal names the release of the kernel and
+  Linux 5.6 as one cause, and a security policy of the host as another (review LD-P-007).
   `manual/install.md` says so.
 - The queries that this server sends keep the routing of today. A device binds a listener, not the
   sockets of a forwarder or of the walk. The manual says so, and a walk inside a VRF is a later task
@@ -623,7 +629,7 @@ count of UDP workers of today.
 | A revision that                          | Does                                                                     |
 | ---------------------------------------- | ------------------------------------------------------------------------ |
 | adds an address, with or without a device | Binds it in the preflight, with its device                              |
-| adds, changes or drops the device of a served address | Keeps the served socket. The preflight probes the new device, and `waits_for_restart` names the list |
+| adds, changes or drops the device of a served address | Keeps the served socket. The check half of the preflight probes the new device, or the address with no device where it drops one, and `waits_for_restart` names the list |
 | removes an address                        | Stops its listener, as today                                            |
 | moves an address to another list          | Takes two revisions, as today, because the old listener holds the port  |
 
@@ -633,13 +639,27 @@ count of UDP workers of today.
 - So the rules of the six lists in `Node::RULES` gain `Applies::SometimesAfterRestart`, and
   `Node::waits_for_restart` names the list whose served entry changed its device. The schema then
   marks these lists as "sometimes after a restart", which the console reads.
-- The preflight probes a new device of a served address without the served port. For UDP and for
-  TCP, it opens a socket, binds it to the device, binds the address of the entry with port 0, and
-  closes it. So a device that does not exist refuses the revision before it is published, as for a
-  new address. So does an address that is not in the table of that device or VRF. A bind past the
-  probe then cannot fail at the next start for those reasons.
-- One address and port is refused in two entries of one list, or in two lists, whatever their
-  devices, as today. One port takes one socket.
+- The check half of the preflight probes each device that the binds of now do not hold: that of a
+  new address, and each change of the device of a served address, its removal too (review
+  LD-P-001). For each transport of its list, it opens a socket, binds it to the device of the
+  entry or to none, binds the address of the entry with port 0, and closes it. So a device that
+  does not exist refuses the revision before it is published. So does an address that the routing
+  table of the device does not hold, which is the table of its VRF where it has one. A dry run
+  runs the check half, so it probes too, and it does not test the port (review Q2).
+- A change of the device of a served address that the revision in force asks for already passed
+  its probe, and waits for a restart. A later revision that asks for the same device does not
+  probe it again, so an unrelated change, such as an edit of a zone, is not refused while that
+  device is down (review LD-A-004).
+- An address with a scope and the same address with a device are two keys, even where the scope
+  is the index of the device. So a move of a served link-local address from one form to the other
+  takes two revisions, as a move from one list to another does: the new key binds while the old
+  socket holds the port (review LD-A-005).
+- What a probe shows holds at that moment. The kernel does not check that a device of the default
+  VRF holds an IPv4 address, or an IPv6 address of global scope, and `ip_nonlocal_bind` lets any
+  address pass. It checks a link-local and a loopback IPv6 address on the device itself. A device
+  that goes away later still stops the next start (review LD-P-008).
+- One address and port is refused in two entries of one list, or in two lists of one transport,
+  whatever their devices, as today. A TCP list and a UDP list can share one (review LD-P-004).
 
 What task 13 built:
 
@@ -704,6 +724,43 @@ What task 14a built:
 - The tests take `lo`, so they need no privilege on Linux 5.7 and later. Where the kernel refuses
   `lo` to a process with no capability, they skip, and they fail instead where
   `TADORU_REQUIRE_DEVICE_TESTS=1` is set. CI sets it (review LD-P-003).
+
+What task 14b built:
+
+- `tadoru_core::Device::new` takes the rules of the kernel above. `tadoru_core::ListenList` names
+  one of the six lists, with `ListenList::ALL` in the order of `Node::RULES` and `setting`, its
+  name in `node.toml`. `Serving::devices` holds the device of each served DNS listener, `None`
+  for none, by its list and its address.
+- `config::Node::validate` takes a device on Linux. Off Linux the same step refuses it, and an
+  address with a scope and a device is refused everywhere, after the form and the name read and
+  before the rules of a listener. So a wildcard with a device gets the words of a wildcard.
+  `Node::listen_list` gives one list by its `ListenList`. The rules of the six lists take
+  `Applies::SometimesAfterRestart`, so the schema marks them with `x-restart`, and
+  `waits_for_restart` names a list where an address of it is served with another device.
+- The doors and `acme_http_listen` keep `SocketAddr`, so an entry with `@` is not an address
+  there, as before. Their docs in `config/src/raw.rs` say that they take no device.
+- `Prepared` and `Running` of the listener set keep the device of the bind, and
+  `Listeners::devices` gives the map of `Serving`. A bind that fails names the entry with its
+  device.
+- `Listeners::probe_devices` runs in `Reload::check_for`, after the certificate. It probes each
+  entry whose device the binds of now do not hold, with the probes of each transport of its list
+  from `server::device`, and the first refusal refuses the revision. A new address with no device
+  is not probed: its bind is the test. The probe of a served address says which entry is served.
+  Each commit keeps in `Listeners::asked` the device that its revision asks for each entry, and a
+  device change that the revision in force asks for already is not probed again (review
+  LD-A-004).
+- The test module of `tadoru/src/listeners/device.rs` is built on Linux alone, because it binds
+  devices and joins namespaces (review LD-001). The words off Linux are tests of `config`.
+- `warn_restart` writes one line for a list that waits, with each address and the device it
+  keeps. The health answer and the start line show each entry of `listen` with its device.
+- The tests with a dummy, a VRF or a pair of virtual Ethernet devices run the test binary again
+  in a child process, under `unshare --user --map-root-user --net`, which makes the devices with
+  `ip` and sets the sysctls that the kernel reads to their defaults. The query on another device
+  comes from a second namespace, behind the pair, held by a process of its own: a thread of the
+  child joins it with `setns`, so the query enters through a device. The child writes a line when
+  its body ran, and another where it could not make its devices, so the parent tells a skip from a
+  failure. It is killed after two minutes. Each client waits 5 seconds at most, and a wait that
+  runs out fails.
 
 ### The limits of queries (decisions 313, 314 and 315)
 
@@ -1381,7 +1438,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - the words of `EPERM`, `EADDRNOTAVAIL` and `EINVAL` keep the error of the kernel, and those of
         `EADDRNOTAVAIL` tell a link-local or a loopback address from the others (reviews LD-P-007
         and LD-A-002) [about 150]
-- [ ] 14b. `config`, `core`, `api` and `tadoru`: the device turns on. The name rules of the kernel,
+- [x] 14b. `config`, `core`, `api` and `tadoru`: the device turns on. The name rules of the kernel,
       `ListenList`, and the device in `Serving`. The check half of the preflight probes each new
       device, and each change of the device of a served address, its removal too, so a dry run
       probes as well (reviews LD-P-001 and Q2). The rules of the six lists with
@@ -1403,7 +1460,8 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         does not hold the address binds, as the kernel allows
       - the removal of the device of a served link-local address: the probe refuses the revision
       - a change of the device of a served address: the socket stays, and `waits_for_restart` names
-        the list
+        the list. A later revision does not probe that device again, so it is not refused once the
+        device is gone (review LD-A-004)
       - `tls_listen` and `quic_listen` take one address and port with two devices, and one list
         refuses it twice [about 350]
 - [ ] 15. `config` and `pipeline`: `rate_window_minutes`, one value of the table that every reader

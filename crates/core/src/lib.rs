@@ -67,7 +67,7 @@ pub use forwarder::{
 };
 pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};
-pub use listen_entry::{Device, ListenEntry, ListenEntryProblem};
+pub use listen_entry::{Device, ListenEntry, ListenEntryProblem, ListenList};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use prefetch::Prefetch;
 pub use rates::RateLimits;

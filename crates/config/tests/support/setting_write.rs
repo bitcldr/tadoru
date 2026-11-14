@@ -17,8 +17,9 @@
 //!   table whose table means something with no entry, `[[transfer.allow]]` of `zone.toml`, an
 //!   empty list leaves the table and an `Unset` takes it out (ADR-310).
 //! - A `node.toml` that it gives is read by `config::Node::validate`, which never panics. Where it
-//!   reads, the six DNS listen lists that the writer gives read back as the same entries, and no
-//!   entry names a device, which this version refuses (`read_node`).
+//!   reads, the six DNS listen lists that the writer gives read back as the same entries, with
+//!   their devices. On a system that is not Linux, no entry names a device, which the read
+//!   refuses there (`read_node`).
 
 use std::path::PathBuf;
 
@@ -124,7 +125,7 @@ fn take(table: &mut toml::Table, keys: &[String]) -> Option<toml::Value> {
 
 /// The read of `text` as a `node.toml`, or `None` where it is not one in its shape. Panics where
 /// a node that reads breaks a rule of the six DNS listen lists: one that its writer gives reads
-/// back as other entries, or an entry names a device.
+/// back as other entries, or an entry names a device on a system that is not Linux.
 pub fn read_node(text: &str) -> Option<Result<config::Node, config::ConfigError>> {
     let raw: config::raw::Node = toml::from_str(text).ok()?;
     let file = std::path::Path::new("node.toml");
@@ -147,8 +148,8 @@ pub fn read_node(text: &str) -> Option<Result<config::Node, config::ConfigError>
                 "{setting} written reads back as others\n{text}"
             );
             assert!(
-                entries.iter().all(|entry| entry.device().is_none()),
-                "{setting} took a device\n{text}"
+                cfg!(target_os = "linux") || entries.iter().all(|entry| entry.device().is_none()),
+                "{setting} took a device off Linux\n{text}"
             );
         }
     }

@@ -40,12 +40,16 @@ pub struct Node {
     pub name: Option<String>,
     /// Where to answer DNS, on UDP and TCP for every entry. An address with a port
     /// after it, or without one to default to 5300. A name, a wildcard address and
-    /// port zero are all refused. The default is `["127.0.0.1:5300"]`.
+    /// port zero are all refused. The default is `["127.0.0.1:5300"]`. On Linux, an
+    /// entry can end with `@` and the name of a device or a VRF, such as
+    /// `"192.168.1.2:53@eth0"`: its sockets then take only the queries that arrive on
+    /// that device, and answer by the routing table of its VRF. A change of the device of
+    /// an address that is served, from none, to none or to another, waits for a restart.
     pub listen: Option<Vec<String>>,
     /// Where to answer DNS over TLS, on TCP for every entry. An address with a port after it, or
-    /// without one to default to 853. The rules of `listen` apply, and port 53 is refused as well.
-    /// An address and port in `listen` cannot also be here. Empty by default. A non-empty list
-    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    /// without one to default to 853. The rules of `listen` apply, the device included, and port
+    /// 53 is refused as well. An address and port in `listen` cannot also be here. Empty by
+    /// default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
     pub tls_listen: Option<Vec<String>>,
     /// The certificate that DNS over TLS presents: a PEM file with the chain, the leaf first. An
     /// absolute path. None by default. It goes with `tls_private_key_file`, and one without the
@@ -75,8 +79,9 @@ pub struct Node {
     /// `"http-01"`.
     pub acme_challenge: Option<String>,
     /// Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
-    /// it, or without one to default to 80. The rules of `tls_listen` apply, and an address and port
-    /// of another TCP listener cannot also be here. Empty by default, and `"http-01"` needs one.
+    /// it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
+    /// device, and an address and port of another TCP listener cannot also be here. Empty by
+    /// default, and `"http-01"` needs one.
     pub acme_http_listen: Option<Vec<String>>,
     /// The addresses that the wait of dns-01 does not ask, such as the public address of a router
     /// with no NAT loopback, which drops a query from inside to its own public address. IP
@@ -85,13 +90,14 @@ pub struct Node {
     pub acme_dns01_skip: Option<Vec<String>>,
     /// Where to answer DNS over HTTPS, on TCP for every entry, with the certificate of DNS over
     /// TLS. An address with a port after it, or without one to default to 443. The rules of
-    /// `listen` apply. An address and port in `listen`, `tls_listen` or `http_listen` cannot also
-    /// be here. Empty by default. A non-empty list needs `tls_certificate_file` and
+    /// `listen` apply, the device included. An address and port in `listen`, `tls_listen` or
+    /// `http_listen` cannot also be here. Empty by default. A non-empty list needs `tls_certificate_file` and
     /// `tls_private_key_file`.
     pub https_listen: Option<Vec<String>>,
     /// Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
     /// An address with a port after it, or without one to default to 8053. The rules of `listen`
-    /// apply, and an address and port of another listener cannot also be here. It answers only
+    /// apply, the device included, and an address and port of another listener cannot also be
+    /// here. It answers only
     /// the proxies in `http_trust`, and 403 to anybody else. Empty by default.
     pub http_listen: Option<Vec<String>>,
     /// Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the
@@ -117,15 +123,15 @@ pub struct Node {
     pub http_help_page: Option<bool>,
     /// Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
     /// An address with a port after it, or without one to default to 853. The rules of `listen`
-    /// apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,
-    /// and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
+    /// apply, the device included, and port 53 is refused as well. An address and port in
+    /// `listen` cannot also be here, and one in `tls_listen` can, because that one is TCP. Empty by default. A non-empty list
     /// needs `tls_certificate_file` and `tls_private_key_file`.
     pub quic_listen: Option<Vec<String>>,
     /// Where to answer DNS over HTTPS on HTTP/3, on UDP for every entry, with the certificate of
     /// DNS over TLS. An address with a port after it, or without one to default to 443. The rules
-    /// of `listen` apply. An address and port in `listen` or `quic_listen` cannot also be here,
-    /// and one in `https_listen` can, because that one is TCP. Empty by default. A non-empty list
-    /// needs `tls_certificate_file` and `tls_private_key_file`.
+    /// of `listen` apply, the device included. An address and port in `listen` or `quic_listen`
+    /// cannot also be here, and one in `https_listen` can, because that one is TCP. Empty by
+    /// default. A non-empty list needs `tls_certificate_file` and `tls_private_key_file`.
     pub http3_listen: Option<Vec<String>>,
     /// The idle timeout every QUIC listener announces, in seconds. A connection with no traffic
     /// for this long closes, or sooner where the client announces less. 5 to 300, and 30 by
@@ -204,8 +210,8 @@ pub struct Node {
     /// process.
     pub metrics_listen: Option<String>,
     /// Where to serve the web console and the management API, over TLS, on one origin. An address
-    /// with a port after it, or without one to default to 5343. The rules of `listen` apply, and
-    /// an address and port of another TCP listener cannot also be here. Empty by default. A
+    /// with a port after it, or without one to default to 5343. The rules of `listen` apply, but an
+    /// entry takes no device, and an address and port of another TCP listener cannot also be here. Empty by default. A
     /// non-empty list needs `tls_certificate_file` and `tls_private_key_file`, or `acme_names`.
     /// A binary built without the console refuses a non-empty list.
     pub console_listen: Option<Vec<String>>,

@@ -15,8 +15,15 @@ use std::net::{IpAddr, SocketAddr};
 /// The name of a network device, or of a VRF, that a listener is bound to.
 ///
 /// 1 to 15 bytes, the limit of the kernel (`IFNAMSIZ` holds 16 with the closing NUL), with no
-/// `/`, no `@`, no white space and no control character. [`Device::new`] is the one way to make
-/// one, so a name that [`ListenEntry`] writes always reads back.
+/// `/`, no `:`, no `@`, no white space and no control character, and not `.` or `..`. White space
+/// and control characters are those of Unicode, so a no-break space or an em space past ASCII is
+/// refused too (review LD-A-007). The kernel
+/// refuses the same names in `dev_valid_name`, but for `@`, which an entry splits at, and for the
+/// control characters, which a log line must not carry. Its test of a space also takes the byte
+/// 0xA0, so a character whose UTF-8 holds that byte, such as `à`, is refused too: no device has
+/// such a name. Any other character takes the kernel's rule, so `eth0.100` and a name past ASCII
+/// read. [`Device::new`] is the one way to make one, so a name that [`ListenEntry`] writes always
+/// reads back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Device(String);
 
@@ -34,10 +41,14 @@ impl Device {
                 name: name.to_owned(),
             });
         }
-        if let Some(character) = name
-            .chars()
-            .find(|c| matches!(c, '/' | '@') || c.is_whitespace() || c.is_control())
-        {
+        if matches!(name, "." | "..") {
+            return Err(ListenEntryProblem::DotDevice {
+                name: name.to_owned(),
+            });
+        }
+        if let Some(character) = name.chars().find(|c| {
+            matches!(c, '/' | ':' | '@') || c.is_whitespace() || c.is_control() || holds_a0(*c)
+        }) {
             return Err(ListenEntryProblem::DeviceCharacter {
                 name: name.to_owned(),
                 character,
@@ -51,6 +62,16 @@ impl Device {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Whether the UTF-8 of `character` holds the byte 0xA0, which the kernel reads as a space in a
+/// name of a device.
+fn holds_a0(character: char) -> bool {
+    let mut bytes = [0; 4];
+    character
+        .encode_utf8(&mut bytes)
+        .bytes()
+        .any(|byte| byte == 0xA0)
 }
 
 impl fmt::Display for Device {
@@ -83,7 +104,8 @@ pub enum ListenEntryProblem {
     /// A name that holds a character that no name of a device holds here.
     #[error(
         "names the device {name:?}, which holds {character:?}. The name of a device holds no /, \
-         no @, no white space and no control character"
+         no :, no @, no white space, no control character, and no character whose UTF-8 holds \
+         the byte 0xA0"
     )]
     DeviceCharacter {
         /// The name, as written.
@@ -91,6 +113,58 @@ pub enum ListenEntryProblem {
         /// The first character of the name that is refused.
         character: char,
     },
+    /// The name `.` or `..`, which the kernel gives no device.
+    #[error("names the device {name:?}, and no device is named . or ..")]
+    DotDevice {
+        /// The name, as written.
+        name: String,
+    },
+}
+
+/// One of the six DNS listen lists of `node.toml`, whose entries are [`ListenEntry`].
+///
+/// A served listener of DNS is keyed by its list and its address (decision 317), because one
+/// address and port can be in a TCP list and a UDP list at once, such as `tls_listen` and
+/// `quic_listen`. `Serving` and `config` share this key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ListenList {
+    /// `listen`: plain DNS over UDP and TCP.
+    Listen,
+    /// `tls_listen`: DNS over TLS.
+    TlsListen,
+    /// `https_listen`: DNS over HTTPS.
+    HttpsListen,
+    /// `http_listen`: plain HTTP from a reverse proxy.
+    HttpListen,
+    /// `quic_listen`: DNS over QUIC.
+    QuicListen,
+    /// `http3_listen`: DNS over HTTPS on HTTP/3.
+    Http3Listen,
+}
+
+impl ListenList {
+    /// The six lists, in the order of the rules of `node.toml`.
+    pub const ALL: [Self; 6] = [
+        Self::Listen,
+        Self::TlsListen,
+        Self::HttpsListen,
+        Self::HttpListen,
+        Self::QuicListen,
+        Self::Http3Listen,
+    ];
+
+    /// The name of the list in `node.toml`.
+    #[must_use]
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Listen => "listen",
+            Self::TlsListen => "tls_listen",
+            Self::HttpsListen => "https_listen",
+            Self::HttpListen => "http_listen",
+            Self::QuicListen => "quic_listen",
+            Self::Http3Listen => "http3_listen",
+        }
+    }
 }
 
 /// One entry of a DNS listen list: the address and port to listen on, and the device that the
@@ -288,6 +362,11 @@ mod tests {
             ("a\u{7}b", '\u{7}'),
             ("a\nb", '\n'),
             ("a\u{a0}b", '\u{a0}'),
+            ("eth0:1", ':'),
+            (":", ':'),
+            ("à", 'à'),
+            ("aĠb", 'Ġ'),
+            ("ࠠ", 'ࠠ'),
         ] {
             assert_eq!(
                 ListenEntry::parse(&format!("192.0.2.1:53@{name}"), 53),
@@ -297,6 +376,19 @@ mod tests {
                 }),
                 "{name:?}"
             );
+        }
+        for name in [".", ".."] {
+            assert_eq!(
+                Device::new(name),
+                Err(ListenEntryProblem::DotDevice { name: name.into() })
+            );
+        }
+        // The kernel refuses only the names `.` and `..`, and a dot elsewhere: a VLAN, a name of
+        // dots alone past two, and names past ASCII whose UTF-8 holds no byte 0xA0.
+        for name in [
+            "eth0.100", "a..b", "...", ".a", "vrf-blue", "ñ", "日本", "é水", "Ā",
+        ] {
+            assert_eq!(Device::new(name).unwrap().as_str(), name, "{name:?}");
         }
         // A name of two bytes past the limit in characters of more than one byte is long too:
         // the limit counts bytes.
@@ -317,7 +409,13 @@ mod tests {
         assert_eq!(
             problem.to_string(),
             "names the device \"a\\nb\", which holds '\\n'. The name of a device holds no /, \
-             no @, no white space and no control character"
+             no :, no @, no white space, no control character, and no character whose UTF-8 \
+             holds the byte 0xA0"
+        );
+        let problem = Device::new("..").unwrap_err();
+        assert_eq!(
+            problem.to_string(),
+            "names the device \"..\", and no device is named . or .."
         );
         let problem = Device::new("abcdefghijklmnop").unwrap_err();
         assert_eq!(
@@ -343,8 +441,9 @@ mod tests {
         }
     }
 
-    /// Characters that a name of a device can hold, with some of more than one byte.
-    const NAME: &[char] = &['a', 'z', 'A', '0', '9', '-', '_', '.', ':', 'é', '水'];
+    /// Characters that a name of a device can hold, with some of more than one byte. A dot is
+    /// one of them, and a name of the property that comes out as `.` or `..` takes one more.
+    const NAME: &[char] = &['a', 'z', 'A', '0', '9', '-', '_', '.', 'é', '水'];
 
     /// Property: an entry of a random address, IPv4 or IPv6 with a scope or none, a random port
     /// and a random device or none, reads back from what it writes as the same entry, whatever
@@ -378,6 +477,9 @@ mod tests {
                         }
                         name.push(next);
                     }
+                    if matches!(name.as_str(), "." | "..") {
+                        name.push('a');
+                    }
                     Some(Device::new(&name).unwrap())
                 }
             };
@@ -389,6 +491,68 @@ mod tests {
                 "{written}"
             );
         }
+    }
+
+    /// The rule of the kernel, `dev_valid_name` of `net/core/dev.c`, over the bytes of a name:
+    /// 1 to 15 bytes, not `.` or `..`, and no `/`, no `:` and no byte that its `isspace` takes,
+    /// which are the six spaces of ASCII and 0xA0. Written apart from [`Device::new`], for the
+    /// property below.
+    fn kernel_takes(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        (1..=15).contains(&bytes.len())
+            && !matches!(name, "." | "..")
+            && !bytes
+                .iter()
+                .any(|byte| matches!(byte, b'/' | b':' | b' ' | b'\t'..=b'\r' | 0xA0))
+    }
+
+    /// Property: over random names of an alphabet that holds each edge of the rule, a device
+    /// reads exactly where the kernel takes the name and the name holds no `@` and no control or
+    /// white space character, which this server refuses beside the kernel. Break: take `:`.
+    #[test]
+    fn a_device_reads_where_the_kernel_takes_its_name() {
+        const EDGES: &[char] = &[
+            'a', '0', '-', '.', '/', ':', '@', ' ', '\t', '\u{b}', '\u{7}', '\u{7f}', '\u{85}',
+            '\u{a0}', 'é', 'à', 'Ġ', '水', '\u{2003}',
+        ];
+        let mut draws = Draws(0xdec0_de15_a0a0_0001);
+        let (mut taken, mut refused) = (0, 0);
+        for _ in 0..50_000 {
+            let name: String = (0..draws.below(18))
+                .map(|_| EDGES[draws.below(EDGES.len())])
+                .collect();
+            let ours = !name
+                .chars()
+                .any(|c| c == '@' || c.is_control() || c.is_whitespace());
+            let wanted = kernel_takes(&name) && ours;
+            assert_eq!(Device::new(&name).is_ok(), wanted, "{name:?}");
+            if wanted {
+                taken += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(
+            taken > 1_000 && refused > 1_000,
+            "{taken} taken, {refused} refused"
+        );
+    }
+
+    /// The six lists, in order, each with its name.
+    #[test]
+    fn each_list_has_its_name() {
+        let names: Vec<&str> = ListenList::ALL.iter().map(|list| list.setting()).collect();
+        assert_eq!(
+            names,
+            [
+                "listen",
+                "tls_listen",
+                "https_listen",
+                "http_listen",
+                "quic_listen",
+                "http3_listen"
+            ]
+        );
     }
 
     /// Property: on texts one edit away from a written entry, an inserted, deleted or replaced

@@ -2482,14 +2482,37 @@ fn nothing_served(clock: &tadoru_core::ClockGate) -> Arc<arc_swap::ArcSwap<tador
     Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Serving {
         metrics: None,
         udp_workers: std::collections::BTreeMap::new(),
+        devices: std::collections::BTreeMap::new(),
         clock_grace: clock.window(),
     }))
 }
 
 /// The warning for `setting` of `node`, which waits for a restart against `serving`. One line for
-/// each of the four changes that wait (`10-web-console/03-settings-forms.md`).
+/// each of the changes that wait (`10-web-console/03-settings-forms.md`).
 fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Serving) {
     let workers = node.udp_workers().count();
+    if let Some(list) = tadoru_core::ListenList::ALL
+        .into_iter()
+        .find(|list| list.setting() == setting)
+    {
+        // Each address of the list that is served with another device, and the device it keeps.
+        let kept: Vec<String> = node
+            .listen_list(list)
+            .iter()
+            .filter_map(|entry| {
+                let served = serving.devices.get(&(list, entry.address()))?;
+                (served.as_ref() != entry.device()).then(|| match served {
+                    Some(device) => format!("{} keeps {device}", entry.address()),
+                    None => format!("{} keeps no device", entry.address()),
+                })
+            })
+            .collect();
+        tracing::warn!(
+            setting, kept = %kept.join(", "),
+            "an address that is served keeps the device of its bind, and a new device for it needs a restart"
+        );
+        return;
+    }
     match (setting, node.metrics_listen(), serving.metrics) {
         ("metrics_listen", Some(address), Some(installed)) => tracing::warn!(
             setting, %address, %installed,
@@ -2614,8 +2637,9 @@ impl Reload {
 
     /// Every refusal of this generation that binds nothing, and the certificate it serves.
     ///
-    /// It holds no port: the trial bind of `outbound_addresses` closes its socket at once. It
-    /// leaves what an earlier preflight bound as it is, so a dry run moves nothing.
+    /// It holds no port: the trial bind of `outbound_addresses` and the probe of each device close
+    /// their sockets at once. It leaves what an earlier preflight bound as it is, so a dry run
+    /// moves nothing.
     fn check_for(&self, snapshot: &config::Snapshot) -> Result<Checked, String> {
         #[cfg(test)]
         CHECKS.with(|checks| checks.set(checks.get() + 1));
@@ -2635,6 +2659,9 @@ impl Reload {
         // The files are judged whenever they are named, so a bad file is a refused revision rather
         // than a failed handshake (`08-encrypted-transports/01-dot.md`).
         let certificate = self.listeners.certificate_for(snapshot)?;
+        // Each device that the binds of now do not hold, on port 0 and closed at once, so a dry
+        // run probes it too (`11-console-parity/06-transport-settings.md`).
+        self.listeners.probe_devices(&snapshot.node)?;
         Ok(Checked { certificate })
     }
 
@@ -2821,6 +2848,7 @@ impl Reload {
         let serving = tadoru_core::Serving {
             metrics: self.metrics.get().copied(),
             udp_workers: self.listeners.udp_workers(),
+            devices: self.listeners.devices(),
             clock_grace: self.clock.window(),
         };
         for setting in snapshot.node.waits_for_restart(&serving) {
@@ -6269,6 +6297,7 @@ mod tests {
         let first = tadoru_core::Serving {
             metrics: None,
             udp_workers: [(address, 1)].into(),
+            devices: [((tadoru_core::ListenList::Listen, address), None)].into(),
             clock_grace: minutes(10),
         };
         assert_eq!(**reload.serving.load(), first);
@@ -6292,6 +6321,81 @@ mod tests {
         assert_eq!(grace.len(), 1, "{grace:?}");
         assert!(grace[0].contains("clock_grace_minutes"), "{grace:?}");
         assert_eq!(**reload.serving.load(), first, "the window only shortens");
+    }
+
+    /// A commit that gives a served address another device warns once, with each address that is
+    /// served with another device and the device it keeps, and `Serving` keeps the device of the
+    /// bind. A commit that gives back the device that runs warns no more
+    /// (`11-console-parity/06-transport-settings.md`, task 14b).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_commit_warns_for_a_new_device_of_a_served_address() {
+        // A kernel that refuses `lo` to a process with no capability skips the test, and fails it
+        // where TADORU_REQUIRE_DEVICE_TESTS is set (review LD-003).
+        if !listeners::tests::devices_bind("a_commit_warns_for_a_new_device_of_a_served_address") {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // A gate with the longest window, which each revision shortens, as at a start.
+        let gate = clock::gate(config::Node::LONGEST_GRACE);
+        let reload = Reload {
+            serving: nothing_served(&gate),
+            clock: gate,
+            ..test_reload(&runtime, dir.path())
+        };
+        let (plain, on_lo) = (
+            listeners::tests::free_address(),
+            listeners::tests::free_address(),
+        );
+        let kept = aname::tests::Kept::default();
+        let commit = |revision: u64, listen: &str| {
+            let text = format!("listen = [{listen}]\nmetrics_listen = \"\"\n");
+            let raw: config::raw::Node = toml::from_str(&text).unwrap();
+            let node = config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                revision,
+                node,
+                config::Server::default(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                Arc::default(),
+            );
+            reload.bind_for(&snapshot).unwrap();
+            let before = kept.text().len();
+            tracing::subscriber::with_default(kept.subscriber(tracing::Level::WARN), || {
+                reload.commit(&snapshot);
+            });
+            let logged = kept.text()[before..].to_string();
+            logged
+                .lines()
+                .filter(|line| line.contains("needs a restart"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let lo = || Some(tadoru_core::Device::new("lo").unwrap());
+        let served: std::collections::BTreeMap<_, _> = [
+            ((tadoru_core::ListenList::Listen, plain), None),
+            ((tadoru_core::ListenList::Listen, on_lo), lo()),
+        ]
+        .into();
+
+        let first = format!("\"{plain}\", \"{on_lo}@lo\"");
+        assert_eq!(commit(1, &first), [""; 0]);
+        assert_eq!(reload.serving.load().devices, served);
+        let moved = commit(2, &format!("\"{plain}@lo\", \"{on_lo}\""));
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert!(moved[0].contains("listen"), "{moved:?}");
+        assert!(
+            moved[0].contains(&format!("{plain} keeps no device, {on_lo} keeps lo")),
+            "{moved:?}"
+        );
+        assert_eq!(reload.serving.load().devices, served, "the binds keep them");
+        assert_eq!(commit(3, &first), [""; 0], "the devices that run");
     }
 
     /// The discovery report and the designation follow an update of the TLS name. The local

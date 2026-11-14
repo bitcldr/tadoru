@@ -180,6 +180,34 @@ sudo sysctl --system
 Then restart the server, so each socket asks again. A revision asks again only where it changes
 the setting. A container shares these caps with its host, so set them on the host.
 
+### A listener on a device
+
+An entry of a DNS listen list can name a network device or a VRF on Linux
+([Configuration](configuration.md#a-listener-on-a-device)). It needs Linux 5.7 or later. Linux 5.6
+and older give a socket a device only for a process with `CAP_NET_RAW`, and the unit grants
+`CAP_NET_BIND_SERVICE` alone. A newer kernel needs no more than that, so the unit stays as it is.
+
+The device must exist when the server starts, or the start fails. The unit starts after
+`network-online.target`, and a device that a service of its own makes, such as WireGuard, can come
+later. Order the server after that service with a drop-in:
+
+```bash
+sudo systemctl edit tadoru
+```
+
+```ini
+[Unit]
+After=wg-quick@wg0.service
+Wants=wg-quick@wg0.service
+```
+
+A socket keeps the device of its bind. A device that is deleted and made again under its name, as
+`wg-quick down` and `wg-quick up` do, is a new device, and the listener takes no query until the
+server restarts ([Troubleshooting](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)).
+
+A container sees the devices of its own network namespace. With `network_mode: host`, as in
+`packaging/compose.yaml`, those are the devices of the host.
+
 ### When there is a release
 
 There is no release yet, so the two ways above build the binary. A release will be a tarball and

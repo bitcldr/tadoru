@@ -393,6 +393,13 @@ before it. A setting with `SometimesAfterRestart` must give its own name and not
 other setting must give nothing. So a rule that loses its restart, or gains one, fails the test, and
 so does a name of the answer that has no such rule.
 
+Since task 14b of `11-console-parity/06-transport-settings.md`, the six DNS listen lists can wait
+too. `Serving` gains `devices`: the device that each served DNS listener was bound to, `None` for
+none, by its `tadoru_core::ListenList` and its address, from `Listeners::devices`. A list waits
+where an address of it is served with another device, from none, to none or to another. So nine
+settings carry `x-restart`. `warn_restart` words one more warning, which names each address with
+the device it keeps.
+
 ### `null`: back to the default
 
 A JSON `null` for a setting in a `PATCH` body takes the setting out of the file, so its default

@@ -169,7 +169,9 @@ Dependency rules that prevent cycles (from external review):
   `Recursion`, `api_trust` and `http_trust` hold a `tadoru_core::AccessList`: allow and deny
   entries, where the longest prefix decides (`11-console-parity/06-transport-settings.md`).
 - The six DNS listen lists of `node.toml` hold a `tadoru_core::ListenEntry`: an address, and the
-  device that its socket binds to (`11-console-parity/06-transport-settings.md`).
+  device that its socket binds to (`11-console-parity/06-transport-settings.md`). A
+  `tadoru_core::ListenList` names one of the six lists, and `Serving` keys the device of each
+  served DNS listener by it and the address.
 
 ## Request flow
 

@@ -499,7 +499,26 @@ mod tests {
         assert_eq!(at("ServerPatch", "zones.retry", "minimum"), Some(json!(0)));
         assert_eq!(at("Node", "udp_workers", "x-restart"), Some(json!(true)));
         assert_eq!(at("Node", "listen", "minItems"), Some(json!(1)));
-        assert_eq!(at("Node", "listen", "x-restart"), None);
+        // The six DNS listen lists keep the device of a served address until a restart, read
+        // through the rule of each in `Node::RULES` and in the schema of both components.
+        for list in tadoru_core::ListenList::ALL {
+            let setting = list.setting();
+            let rule = config::Node::RULES
+                .iter()
+                .find(|rule| rule.setting == setting)
+                .unwrap();
+            assert_eq!(rule.applies, Applies::SometimesAfterRestart, "{setting}");
+            assert_eq!(
+                at("Node", setting, "x-restart"),
+                Some(json!(true)),
+                "{setting}"
+            );
+            assert_eq!(
+                at("NodePatch", setting, "x-restart"),
+                Some(json!(true)),
+                "{setting}"
+            );
+        }
         assert_eq!(
             at("Node", "name", "pattern"),
             Some(json!("^[A-Za-z0-9_.-]+$"))
@@ -1141,7 +1160,7 @@ mod tests {
         }
     }
 
-    /// `x-restart` is on exactly the three settings that `03-settings-forms.md` names, in the read
+    /// `x-restart` is on exactly the nine settings that `03-settings-forms.md` names, in the read
     /// of `node.toml` and in its body, and on no other property of any component.
     #[test]
     fn a_restart_is_named_on_exactly_its_settings() {
@@ -1159,7 +1178,17 @@ mod tests {
                 .collect();
             named.sort_unstable();
             let wanted: &[&str] = match component {
-                "Node" | "NodePatch" => &["clock_grace_minutes", "metrics_listen", "udp_workers"],
+                "Node" | "NodePatch" => &[
+                    "clock_grace_minutes",
+                    "http3_listen",
+                    "http_listen",
+                    "https_listen",
+                    "listen",
+                    "metrics_listen",
+                    "quic_listen",
+                    "tls_listen",
+                    "udp_workers",
+                ],
                 _ => &[],
             };
             assert_eq!(named, wanted, "{component}");
