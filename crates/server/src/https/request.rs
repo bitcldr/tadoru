@@ -1,7 +1,8 @@
-//! Reading one DNS over HTTPS request: the checks in their order, and the query they let through.
+//! Reading one DNS over HTTPS request: the checks in their order, and the query or the help page
+//! they let through.
 //!
 //! A pure function. It takes what hyper read, the method, the URI, the headers and the body, and it
-//! answers a query or the status that refuses the request. It does no IO, so a fuzz target reaches
+//! answers a query, the help page of the door, or the status that refuses the request. It does no IO, so a fuzz target reaches
 //! it, and every row of the table in "Reading a request" of `docs/08-encrypted-transports/02-doh.md`
 //! is one test.
 
@@ -9,6 +10,8 @@ use std::net::IpAddr;
 
 use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, Method, StatusCode, Uri};
+
+use super::help::Page;
 
 /// The media type of a DNS message in HTTP (RFC 8484 section 6).
 pub const MEDIA_TYPE: &str = "application/dns-message";
@@ -29,6 +32,9 @@ pub struct Rules<'a> {
     /// Whether the listener serves a proxy alone, which `http_listen` and `doh.sock` do. Such a
     /// listener refuses a peer that is not trusted.
     pub proxy_only: bool,
+    /// The help page of the door that took the request, or `None` where `http_help_page` is off.
+    /// With `None`, every answer is the one of a reader with no page.
+    pub help: Option<&'a Page>,
 }
 
 /// A request that passed every check.
@@ -38,6 +44,16 @@ pub struct Query {
     pub message: Vec<u8>,
     /// The client a trusted proxy named, or `None` where the peer is the client.
     pub client: Option<IpAddr>,
+}
+
+/// What a request that passed the checks asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted<'a> {
+    /// A DNS query, for the pipeline.
+    Query(Query),
+    /// The help page, for a browser: a `GET` with no variable `dns`, whose `Accept` prefers HTML
+    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    Page(&'a Page),
 }
 
 /// Why a request is refused, one variant per row of the table, in its order.
@@ -79,17 +95,22 @@ impl Refusal {
     }
 }
 
-/// Judge one request in the order of the table, and answer the query it carries.
+/// Judge one request in the order of the table, and answer what it asks for.
 ///
 /// The body of a GET is not read. The caller reads a POST body under [`LARGEST`] and a deadline,
 /// and a longer one reaches this as one octet too many, which is refused here.
-pub fn read(
+///
+/// The help page comes after the checks of trust, path, method and client, and right before the
+/// check of `Accept`. A `GET` gets it where no variable of its query decodes to `dns`, and where
+/// its `Accept` prefers HTML ([`Weights::prefers_html`]). Every other request gets the answer of a
+/// reader with no page.
+pub fn read<'a>(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
     body: &[u8],
-    rules: &Rules<'_>,
-) -> Result<Query, Refusal> {
+    rules: &Rules<'a>,
+) -> Result<Wanted<'a>, Refusal> {
     if rules.proxy_only && !rules.trusted {
         return Err(Refusal::Untrusted);
     }
@@ -105,7 +126,16 @@ pub fn read(
         true => Some(named_client(headers, rules.client_header).ok_or(Refusal::NoClient)?),
         false => None,
     };
-    if !accepts(headers) {
+    let query = uri.query().unwrap_or("");
+    let weights = Weights::of(headers);
+    if let Some(page) = rules.help
+        && !post
+        && !names_dns(query)
+        && weights.prefers_html()
+    {
+        return Ok(Wanted::Page(page));
+    }
+    if !weights.accepts() {
         return Err(Refusal::NotAcceptable);
     }
     let message = match post {
@@ -119,7 +149,7 @@ pub fn read(
             body.to_vec()
         }
         false => {
-            let value = dns_parameter(uri.query().unwrap_or("")).ok_or(Refusal::BadParameter)?;
+            let value = dns_parameter(query).ok_or(Refusal::BadParameter)?;
             let message = base64url(value).ok_or(Refusal::BadParameter)?;
             if message.len() > LARGEST {
                 return Err(Refusal::TooLarge);
@@ -130,7 +160,7 @@ pub fn read(
     if message.len() < 12 {
         return Err(Refusal::TooShort);
     }
-    Ok(Query { message, client })
+    Ok(Wanted::Query(Query { message, client }))
 }
 
 /// The client a proxy named: the last entry of the last field of `name`.
@@ -151,95 +181,239 @@ fn named_client(headers: &HeaderMap, name: &HeaderName) -> Option<IpAddr> {
     Some(address)
 }
 
-/// Whether `Accept` is absent or allows a DNS message (RFC 9110 section 12.5.1).
+/// What every `Accept` field of a request says of the two answers this reader gives: a DNS
+/// message, and the help page, whose representation is `text/html; charset=utf-8`. One scan reads
+/// both (RFC 9110 section 12.5.1).
 ///
-/// The most specific range that matches decides: the type itself, then `application/*`, then
-/// `*/*`. It allows the type where its weight is above zero, so `application/dns-message;q=0`
-/// refuses the type even beside `*/*`. An entry whose weight is not an RFC weight matches nothing.
-/// Commas and semicolons inside a quoted value do not split, so a quoted value cannot smuggle a
-/// range in.
-fn accepts(headers: &HeaderMap) -> bool {
-    let mut fields = headers.get_all(ACCEPT).iter().peekable();
-    if fields.peek().is_none() {
-        return true;
-    }
-    // The weight of the most specific matching range: 3 for the type, 2 for `application/*`,
-    // 1 for `*/*`. Where one specificity appears twice, the first counts.
-    let mut decided: Option<(u8, bool)> = None;
-    for field in fields {
-        let Ok(field) = field.to_str() else {
-            continue;
-        };
-        for entry in split_outside_quotes(field, ',') {
-            let mut parts = split_outside_quotes(entry, ';').into_iter();
-            let range = parts.next().unwrap_or("").trim();
-            let specificity = if range.eq_ignore_ascii_case(MEDIA_TYPE) {
-                3
-            } else if range.eq_ignore_ascii_case("application/*") {
-                2
-            } else if range == "*/*" {
-                1
-            } else {
-                continue;
-            };
-            let Some(allowed) = weight_allows(parts) else {
-                continue;
-            };
-            if decided.is_none_or(|(held, _)| specificity > held) {
-                decided = Some((specificity, allowed));
-            }
-        }
-    }
-    decided.is_some_and(|(_, allowed)| allowed)
+/// Each slot holds the weight, in thousandths, of the first range of its kind, so the most
+/// specific kind that appears decides, and where one kind appears twice, the first counts. An
+/// entry whose weight is not an RFC weight matches nothing. Commas and semicolons inside a quoted
+/// value do not split, so a quoted value cannot smuggle a range in. A field that is not visible
+/// ASCII is skipped.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Weights {
+    /// Whether the request has an `Accept` field at all.
+    present: bool,
+    /// A DNS message, by `*/*`, `application/*` and the type, least specific first. Parameters
+    /// of a range are not read, as before the page.
+    message: [Option<u16>; 3],
+    /// The page, by `text/*`, `text/*` with parameters that the page has, `text/html`, and
+    /// `text/html` with parameters that the page has, least specific first. A range with a
+    /// parameter that the page does not have matches nothing, so `text/html;level=1` does not
+    /// choose a page with no level.
+    html: [Option<u16>; 4],
 }
 
-/// Whether the parameters of one range give it a weight above zero. `None` where the `q`
-/// parameter is not a weight as RFC 9110 section 12.4.2 writes one: `0` to `1`, with at most
-/// three decimals. With no `q`, the weight is one.
-fn weight_allows<'a>(parameters: impl Iterator<Item = &'a str>) -> Option<bool> {
-    for parameter in parameters {
-        let Some((name, value)) = parameter.split_once('=') else {
-            continue;
-        };
-        if !name.trim().eq_ignore_ascii_case("q") {
-            continue;
-        }
-        let value = value.trim();
-        let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
-        let valid = decimals.len() <= 3
-            && decimals.bytes().all(|digit| digit.is_ascii_digit())
-            && match whole {
-                "0" => true,
-                "1" => decimals.bytes().all(|digit| digit == b'0'),
-                _ => false,
+impl Weights {
+    fn of(headers: &HeaderMap) -> Self {
+        let mut weights = Self::default();
+        for field in headers.get_all(ACCEPT) {
+            weights.present = true;
+            let Ok(field) = field.to_str() else {
+                continue;
             };
-        if !valid {
-            return None;
+            for entry in split_outside_quotes(field, ',') {
+                weights.read(entry);
+            }
         }
-        return Some(whole == "1" || decimals.bytes().any(|digit| digit != b'0'));
+        weights
     }
-    Some(true)
+
+    /// Take one media range with its parameters.
+    fn read(&mut self, entry: &str) {
+        let mut parts = split_outside_quotes(entry, ';');
+        let range = parts.next().unwrap_or("").trim();
+        let mut weight = None;
+        // Whether every parameter but the weight is one that the page has.
+        let mut page_parameters = Some(false);
+        for parameter in parts {
+            let parameter = parameter.trim();
+            if parameter.is_empty() {
+                continue;
+            }
+            let Some((name, value)) = parameter.split_once('=') else {
+                page_parameters = None;
+                continue;
+            };
+            let name = name.trim();
+            if name.eq_ignore_ascii_case("q") {
+                if weight.is_none() {
+                    // An entry whose weight is not a weight matches nothing.
+                    let Some(quality) = quality(value) else {
+                        return;
+                    };
+                    weight = Some(quality);
+                }
+                continue;
+            }
+            page_parameters = match page_parameters {
+                Some(_)
+                    if name.eq_ignore_ascii_case("charset") && is_utf8_charset(value.trim()) =>
+                {
+                    Some(true)
+                }
+                _ => None,
+            };
+        }
+        let weight = weight.unwrap_or(1000);
+        let message = if range.eq_ignore_ascii_case(MEDIA_TYPE) {
+            Some(2)
+        } else if range.eq_ignore_ascii_case("application/*") {
+            Some(1)
+        } else if range == "*/*" {
+            Some(0)
+        } else {
+            None
+        };
+        if let Some(slot) = message {
+            self.message[slot].get_or_insert(weight);
+        }
+        let html = match page_parameters {
+            None => None,
+            Some(false) if range.eq_ignore_ascii_case("text/*") => Some(0),
+            Some(true) if range.eq_ignore_ascii_case("text/*") => Some(1),
+            Some(false) if range.eq_ignore_ascii_case("text/html") => Some(2),
+            Some(true) if range.eq_ignore_ascii_case("text/html") => Some(3),
+            Some(_) => None,
+        };
+        if let Some(slot) = html {
+            self.html[slot].get_or_insert(weight);
+        }
+    }
+
+    /// Whether `Accept` is absent or allows a DNS message: the most specific range of the type,
+    /// `application/*` and `*/*` has a weight above zero. So `application/dns-message;q=0`
+    /// refuses the type even beside `*/*`.
+    fn accepts(&self) -> bool {
+        !self.present || most_specific(&self.message).is_some_and(|weight| weight > 0)
+    }
+
+    /// Whether `Accept` asks for the page before a DNS message: `text/html` has a weight above
+    /// zero, and at least that of `application/dns-message`. `*/*` counts for neither, so a client
+    /// that names no type, such as curl, gets the answer of today. With no `Accept`, no page.
+    fn prefers_html(&self) -> bool {
+        let html = most_specific(&self.html).unwrap_or(0);
+        let message = most_specific(&self.message[1..]).unwrap_or(0);
+        html > 0 && html >= message
+    }
 }
 
-/// `text` split at `separator` where the separator stands outside a quoted string. A backslash
-/// inside quotes escapes the next character, as RFC 9110 section 5.6.4 writes a quoted pair.
-fn split_outside_quotes(text: &str, separator: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    for (index, character) in text.char_indices() {
-        match character {
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            c if c == separator && !quoted => {
-                parts.push(&text[start..index]);
-                start = index + c.len_utf8();
-            }
-            _ => {}
+/// Whether a parameter value is `utf-8`, in any case, as a token or as a quoted string whose
+/// quoted pairs are decoded first (RFC 9110 section 5.6.4), so `"utf\-8"` is `utf-8`. A quoted
+/// string that does not close where the value ends is no value of the page.
+fn is_utf8_charset(value: &str) -> bool {
+    let Some(quoted) = value.strip_prefix('"') else {
+        return value.eq_ignore_ascii_case("utf-8");
+    };
+    let mut expected = "utf-8".bytes();
+    let mut octets = quoted.bytes();
+    while let Some(octet) = octets.next() {
+        let octet = match octet {
+            // The closing quote must end the value, and every octet of `utf-8` must be read.
+            b'"' => return octets.next().is_none() && expected.next().is_none(),
+            b'\\' => match octets.next() {
+                Some(escaped) => escaped,
+                None => return false,
+            },
+            other => other,
+        };
+        if expected.next() != Some(octet.to_ascii_lowercase()) {
+            return false;
         }
     }
-    parts.push(&text[start..]);
-    parts
+    false
+}
+
+/// The weight of the most specific slot that holds one, of slots least specific first.
+fn most_specific(slots: &[Option<u16>]) -> Option<u16> {
+    slots.iter().rev().find_map(|slot| *slot)
+}
+
+/// A weight as RFC 9110 section 12.4.2 writes one, in thousandths: `0` to `1`, with at most three
+/// decimals. `None` for any other text.
+fn quality(value: &str) -> Option<u16> {
+    let value = value.trim();
+    let (whole, decimals) = value.split_once('.').unwrap_or((value, ""));
+    if decimals.len() > 3 || !decimals.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let thousandths = decimals
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(3)
+        .fold(0_u16, |sum, digit| sum * 10 + u16::from(digit - b'0'));
+    match whole {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
+}
+
+/// Whether a variable of the query is named `dns` once its name is percent-decoded, so that any
+/// spelling of the variable of RFC 8484 section 4.1 keeps the DoH path: `dn%73` and `%64%6E%73`
+/// are `dns`, and `dN%73` and `%64NS` are not. A `%` that two hex digits do not follow stays as it is. The name is
+/// the text before the first `=` of a pair, or the whole pair.
+fn names_dns(query: &str) -> bool {
+    query.split('&').any(|pair| {
+        let name = pair
+            .split_once('=')
+            .map_or(pair, |(name, _)| name)
+            .as_bytes();
+        let mut decoded = Decoded { rest: name };
+        decoded.next() == Some(b'd')
+            && decoded.next() == Some(b'n')
+            && decoded.next() == Some(b's')
+            && decoded.next().is_none()
+    })
+}
+
+/// The octets of a percent-encoded text, decoded once.
+struct Decoded<'a> {
+    rest: &'a [u8],
+}
+
+impl Iterator for Decoded<'_> {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<u8> {
+        let (&first, rest) = self.rest.split_first()?;
+        let hex = |octet: u8| char::from(octet).to_digit(16);
+        if first == b'%'
+            && let Some((Some(high), Some(low))) =
+                rest.get(..2).map(|two| (hex(two[0]), hex(two[1])))
+        {
+            self.rest = &rest[2..];
+            // Two hex digits make one octet, so the sum fits.
+            return u8::try_from(high * 16 + low).ok();
+        }
+        self.rest = rest;
+        Some(first)
+    }
+}
+
+/// The parts of `text` between the `separator`s that stand outside a quoted string. A backslash
+/// inside quotes escapes the next character, as RFC 9110 section 5.6.4 writes a quoted pair. A
+/// quote that never closes runs to the end. It allocates nothing, and reads each character once.
+fn split_outside_quotes(text: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        let (mut quoted, mut escaped) = (false, false);
+        for (index, character) in current.char_indices() {
+            match character {
+                _ if escaped => escaped = false,
+                '\\' if quoted => escaped = true,
+                '"' => quoted = !quoted,
+                c if c == separator && !quoted => {
+                    rest = Some(&current[index + c.len_utf8()..]);
+                    return Some(&current[..index]);
+                }
+                _ => {}
+            }
+        }
+        rest = None;
+        Some(current)
+    })
 }
 
 /// Whether `Content-Type` names a DNS message. Parameters after the type are allowed.
@@ -358,7 +532,16 @@ mod tests {
             client_header: header,
             trusted,
             proxy_only,
+            help: None,
         }
+    }
+
+    /// The query of an answer that is one.
+    fn query(wanted: Result<Wanted<'_>, Refusal>) -> Result<Query, Refusal> {
+        wanted.map(|wanted| match wanted {
+            Wanted::Query(query) => query,
+            Wanted::Page(page) => panic!("a page where a query was due: {page:?}"),
+        })
     }
 
     fn get(query: &str) -> (Method, Uri) {
@@ -377,9 +560,9 @@ mod tests {
         let name = header();
         let open = rules(&name, false, false);
         let (method, uri) = get(&format!("dns={}", encoded(&message())));
-        let by_get = read(&method, &uri, &HeaderMap::new(), &[], &open).unwrap();
+        let by_get = query(read(&method, &uri, &HeaderMap::new(), &[], &open)).unwrap();
         let (method, uri, headers) = post();
-        let by_post = read(&method, &uri, &headers, &message(), &open).unwrap();
+        let by_post = query(read(&method, &uri, &headers, &message(), &open)).unwrap();
         assert_eq!(by_get, by_post);
         assert_eq!(by_get.message, message());
         assert_eq!(by_get.client, None);
@@ -444,19 +627,20 @@ mod tests {
         headers.append(&name, HeaderValue::from_static("203.0.113.9, 198.51.100.1"));
         headers.append(&name, HeaderValue::from_static("192.0.2.7, 198.51.100.7"));
         let trusted = rules(&name, true, true);
-        let read_as = |headers: &HeaderMap| read(&method, &uri, headers, &message(), &trusted);
+        let read_as =
+            |headers: &HeaderMap| query(read(&method, &uri, headers, &message(), &trusted));
         assert_eq!(
             read_as(&headers).unwrap().client,
             Some("198.51.100.7".parse().unwrap()),
             "the last entry of the last field"
         );
-        let untrusted = read(
+        let untrusted = query(read(
             &method,
             &uri,
             &headers,
             &message(),
             &rules(&name, false, false),
-        );
+        ));
         assert_eq!(
             untrusted.unwrap().client,
             None,
@@ -669,6 +853,393 @@ mod tests {
             Err(Refusal::TooShort)
         );
         assert_eq!(Refusal::TooShort.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The `Accept` of the three browsers, the same for each.
+    const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+    fn page() -> Page {
+        let site = super::super::help::Site {
+            name: Some("dns.example.net"),
+            path: "/dns-query",
+            tls_ports: &[],
+            quic_ports: &[],
+        };
+        Page::new(&site, super::super::help::Door::Direct(443))
+    }
+
+    /// A request with these `Accept` fields, to the path or elsewhere, by a method, with a body.
+    fn ask<'a>(
+        method: Method,
+        target: &str,
+        accept: &[&str],
+        body: &[u8],
+        rules: &Rules<'a>,
+    ) -> Result<Wanted<'a>, Refusal> {
+        let mut headers = HeaderMap::new();
+        for field in accept {
+            headers.append(ACCEPT, HeaderValue::from_str(field).unwrap());
+        }
+        if method == Method::POST {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
+        }
+        read(&method, &target.parse().unwrap(), &headers, body, rules)
+    }
+
+    /// A GET with no `dns` whose `Accept` prefers HTML gets the page that the rules hold, by a
+    /// browser, by `text/*`, by equal weights, by the charset of the page, and by a second field.
+    /// A name that only starts like `dns`, or decodes to something else, is no `dns`. Break: a
+    /// reader that ignores `Accept`, or one that reads `*/*` as HTML.
+    #[test]
+    fn a_browser_get_with_no_dns_gets_the_page() {
+        let name = header();
+        let page = page();
+        let on = Rules {
+            help: Some(&page),
+            ..rules(&name, false, false)
+        };
+        for accept in [
+            &[BROWSER][..],
+            &["text/*"],
+            &["text/html, application/dns-message"],
+            &["text/html;q=0.5, application/*;q=0.4"],
+            &["text/html;charset=utf-8;q=0.2, text/html;q=0, application/dns-message;q=0.1"],
+            &["text/html;charset=\"UTF-8\""],
+            &["application/dns-message;q=0.1", "text/html"],
+            &["text/html;level=1;q=0, text/html"],
+            &[r#"text/html;charset="utf\-8""#],
+            &[r#"text/html;charset="UTF-8";q=0.1, text/html;q=0"#],
+            &["text/*;charset=utf-8;q=1, text/*;q=0"],
+            &["text/*;q=0, text/*;charset=utf-8"],
+        ] {
+            match ask(Method::GET, "/dns-query", accept, &[], &on) {
+                Ok(Wanted::Page(got)) => assert!(std::ptr::eq(got, &page), "{accept:?}"),
+                other => panic!("{accept:?}: {other:?}"),
+            }
+        }
+        for target in [
+            "/dns-query?",
+            "/dns-query?x=1",
+            "/dns-query?dnsx=1",
+            "/dns-query?xdns=1",
+            "/dns-query?dn%7=1",
+            "/dns-query?dn%2573=1",
+            "/dns-query?DNS=AA",
+            "/dns-query?d%4Es=AA",
+        ] {
+            assert!(
+                matches!(
+                    ask(Method::GET, target, &[BROWSER], &[], &on),
+                    Ok(Wanted::Page(_))
+                ),
+                "{target}"
+            );
+        }
+    }
+
+    /// Where `Accept` does not prefer HTML, the page changes nothing: the answer is the one of a
+    /// reader with no page. Break: `*/*` read as HTML, a weight of zero read as one, or a range
+    /// with a parameter that the page lacks read as the page.
+    #[test]
+    fn an_accept_that_does_not_prefer_html_keeps_the_answer_of_today() {
+        let name = header();
+        let page = page();
+        let off = rules(&name, false, false);
+        let on = Rules {
+            help: Some(&page),
+            ..off.clone()
+        };
+        for (accept, refusal) in [
+            (&["*/*"][..], Refusal::BadParameter),
+            (&[], Refusal::BadParameter),
+            (&["text/html;q=0"], Refusal::NotAcceptable),
+            (
+                &["text/html;q=0.5, application/dns-message"],
+                Refusal::BadParameter,
+            ),
+            (
+                &["text/*;q=0.3, application/*;q=0.4"],
+                Refusal::BadParameter,
+            ),
+            (
+                &["text/html;level=1;q=1,text/html;q=0,application/dns-message;q=0"],
+                Refusal::NotAcceptable,
+            ),
+            (&["text/html;level=1"], Refusal::NotAcceptable),
+            (&["text/html;charset=latin1"], Refusal::NotAcceptable),
+            (&["text/html;q=0.5;foo"], Refusal::NotAcceptable),
+            // A quoted pair is decoded before the match, so this range forbids the page and,
+            // more specific than the bare type, decides (RFC 9110 section 5.6.4).
+            (
+                &[r#"text/html;charset="utf\-8";q=0,text/html;q=1"#],
+                Refusal::NotAcceptable,
+            ),
+            (&[r#"text/html;charset="utf-8\""#], Refusal::NotAcceptable),
+            (&[r#"text/html;charset="utf-8"x"#], Refusal::NotAcceptable),
+            // A wildcard with the parameters of the page is more specific than a bare one, in
+            // either order of the two.
+            (
+                &["text/*;q=1,text/*;charset=utf-8;q=0"],
+                Refusal::NotAcceptable,
+            ),
+            (
+                &["text/*;charset=utf-8;q=0,text/*;q=1"],
+                Refusal::NotAcceptable,
+            ),
+            (&["text/html;q=2"], Refusal::NotAcceptable),
+            (&["text/plain, application/json"], Refusal::NotAcceptable),
+        ] {
+            let today = ask(Method::GET, "/dns-query", accept, &[], &off);
+            assert_eq!(today, Err(refusal), "{accept:?}, with no page");
+            assert_eq!(
+                ask(Method::GET, "/dns-query", accept, &[], &on),
+                Err(refusal),
+                "{accept:?}"
+            );
+        }
+    }
+
+    /// A variable that decodes to `dns`, however it is spelled, valued or repeated, keeps the DoH
+    /// path and its answer of today, with a browser `Accept`. Break: `names_dns` that reads the
+    /// raw name alone, or the first pair alone.
+    #[test]
+    fn a_dns_variable_in_any_spelling_keeps_the_doh_path() {
+        let name = header();
+        let page = page();
+        let off = rules(&name, false, false);
+        let on = Rules {
+            help: Some(&page),
+            ..off.clone()
+        };
+        let good = encoded(&message());
+        for (target, accept, answer) in [
+            (
+                "/dns-query?dns=A".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?dns=AAA".to_owned(),
+                BROWSER,
+                Err(Refusal::TooShort),
+            ),
+            (
+                "/dns-query?dns=".to_owned(),
+                BROWSER,
+                Err(Refusal::TooShort),
+            ),
+            (
+                "/dns-query?dns=x&dns=y".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?dns".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?x=1&dn%73=AA".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?%64%6e%73=AA".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?%64%6E%73".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?d%6Es=AA".to_owned(),
+                BROWSER,
+                Err(Refusal::BadParameter),
+            ),
+            (
+                "/dns-query?dn%73=AA".to_owned(),
+                "application/json",
+                Err(Refusal::NotAcceptable),
+            ),
+            (
+                format!("/dns-query?ct=x&dns={good}"),
+                BROWSER,
+                Ok(Wanted::Query(Query {
+                    message: message(),
+                    client: None,
+                })),
+            ),
+        ] {
+            assert_eq!(
+                ask(Method::GET, &target, &[accept], &[], &off),
+                answer,
+                "{target} off"
+            );
+            assert_eq!(
+                ask(Method::GET, &target, &[accept], &[], &on),
+                answer,
+                "{target}"
+            );
+        }
+    }
+
+    /// The checks of trust, path, method and client come before the page and keep their answers,
+    /// and a POST never gets the page, with any query. Break: the page moved before any of them.
+    #[test]
+    fn the_checks_of_trust_path_and_method_keep_their_answers() {
+        let name = header();
+        let page = page();
+        let with = |trusted: bool, proxy_only: bool| Rules {
+            help: Some(&page),
+            ..rules(&name, trusted, proxy_only)
+        };
+        let accept = &[BROWSER][..];
+        assert_eq!(
+            ask(Method::GET, "/dns-query", accept, &[], &with(false, true)),
+            Err(Refusal::Untrusted)
+        );
+        for target in ["/other", "/dns-query/", "/DNS-QUERY"] {
+            assert_eq!(
+                ask(Method::GET, target, accept, &[], &with(false, false)),
+                Err(Refusal::NotFound),
+                "{target}"
+            );
+        }
+        for method in [Method::HEAD, Method::PUT, Method::OPTIONS] {
+            assert_eq!(
+                ask(
+                    method.clone(),
+                    "/dns-query",
+                    accept,
+                    &[],
+                    &with(false, false)
+                ),
+                Err(Refusal::Method),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            ask(Method::GET, "/dns-query", accept, &[], &with(true, true)),
+            Err(Refusal::NoClient),
+            "a trusted proxy that names no client"
+        );
+        for target in ["/dns-query", "/dns-query?x=1"] {
+            assert_eq!(
+                query(ask(
+                    Method::POST,
+                    target,
+                    accept,
+                    &message(),
+                    &with(false, false)
+                )),
+                Ok(Query {
+                    message: message(),
+                    client: None,
+                }),
+                "{target}"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static(BROWSER));
+        assert_eq!(
+            read(
+                &Method::POST,
+                &Uri::from_static("/dns-query"),
+                &headers,
+                &message(),
+                &with(false, false),
+            ),
+            Err(Refusal::MediaType),
+            "a POST with no Content-Type"
+        );
+        // A trusted proxy that names its client gets the page, as a client does.
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static(BROWSER));
+        headers.insert(&name, HeaderValue::from_static("192.0.2.7"));
+        assert!(matches!(
+            read(
+                &Method::GET,
+                &Uri::from_static("/dns-query"),
+                &headers,
+                &[],
+                &with(true, true),
+            ),
+            Ok(Wanted::Page(_))
+        ));
+    }
+
+    /// The reader of `Accept` stays right on many fields, on a long field, on separators inside
+    /// quotes and an escaped quote, and on a quote that never closes, which runs to the end of its
+    /// field. Break: a split that ignores quotes, or one that reads the first field alone.
+    #[test]
+    fn the_reader_of_accept_holds_on_hard_fields() {
+        let name = header();
+        let page = page();
+        let on = Rules {
+            help: Some(&page),
+            ..rules(&name, false, false)
+        };
+        let many: Vec<&str> = std::iter::repeat_n("text/plain", 1000)
+            .chain(["text/html"])
+            .collect();
+        assert!(matches!(
+            ask(Method::GET, "/dns-query", &many, &[], &on),
+            Ok(Wanted::Page(_))
+        ));
+        let long = format!("{}text/html", "text/plain;q=0.5, ".repeat(1000));
+        assert!(long.len() > 16 * 1024);
+        assert!(matches!(
+            ask(Method::GET, "/dns-query", &[&long], &[], &on),
+            Ok(Wanted::Page(_))
+        ));
+        for hidden in [
+            r#"text/plain;x="a, text/html""#,
+            r#"text/plain;x="a\", text/html""#,
+            r#"text/plain;x="a, text/html"#,
+            r#"text/plain;x="a;q=0", text/plain"#,
+        ] {
+            assert_eq!(
+                ask(Method::GET, "/dns-query", &[hidden], &[], &on),
+                Err(Refusal::NotAcceptable),
+                "{hidden}"
+            );
+        }
+        // The quote that never closes ends with its field, so the next field is read.
+        assert!(matches!(
+            ask(
+                Method::GET,
+                "/dns-query",
+                &[r#"text/plain;x="a"#, "text/html"],
+                &[],
+                &on
+            ),
+            Ok(Wanted::Page(_))
+        ));
+    }
+
+    /// A weight in thousandths, as RFC 9110 section 12.4.2 writes one.
+    #[test]
+    fn a_weight_reads_in_thousandths() {
+        for (text, weight) in [
+            ("0", Some(0)),
+            ("0.5", Some(500)),
+            ("0.05", Some(50)),
+            ("0.001", Some(1)),
+            ("1", Some(1000)),
+            ("1.", Some(1000)),
+            ("1.000", Some(1000)),
+            (" 0.25 ", Some(250)),
+            ("1.001", None),
+            ("0.0001", None),
+            ("2", None),
+            ("", None),
+            ("0.5a", None),
+            ("-0", None),
+        ] {
+            assert_eq!(quality(text), weight, "{text:?}");
+        }
     }
 
     /// The order of the table: a request that breaks rows 2 and 3 gets the refusal of row 2.

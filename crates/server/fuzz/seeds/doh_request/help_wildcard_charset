@@ -1,0 +1,3 @@
+@/dns-query
+accept: text/*;q=1,text/*;charset=utf-8;q=0
+

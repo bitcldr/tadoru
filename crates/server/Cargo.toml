@@ -57,6 +57,9 @@ zone.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-util", "test-util"] }
 # The tests of a zone transfer read why each one ended from its log line.
 tracing-subscriber.workspace = true
+# The test that the policy of the help page of DoH names the hash of its one style.
+sha2.workspace = true
+base64.workspace = true
 
 [lints]
 workspace = true
