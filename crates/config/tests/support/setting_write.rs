@@ -16,6 +16,9 @@
 //!   `Unset` leaves no entry. Every other value of the file is as it was. For an array inside a
 //!   table whose table means something with no entry, `[[transfer.allow]]` of `zone.toml`, an
 //!   empty list leaves the table and an `Unset` takes it out (ADR-310).
+//! - A `node.toml` that it gives is read by `config::Node::validate`, which never panics. Where it
+//!   reads, the six DNS listen lists that the writer gives read back as the same entries, and no
+//!   entry names a device, which this version refuses (`read_node`).
 
 use std::path::PathBuf;
 
@@ -119,6 +122,39 @@ fn take(table: &mut toml::Table, keys: &[String]) -> Option<toml::Value> {
     taken
 }
 
+/// The read of `text` as a `node.toml`, or `None` where it is not one in its shape. Panics where
+/// a node that reads breaks a rule of the six DNS listen lists: one that its writer gives reads
+/// back as other entries, or an entry names a device.
+pub fn read_node(text: &str) -> Option<Result<config::Node, config::ConfigError>> {
+    let raw: config::raw::Node = toml::from_str(text).ok()?;
+    let file = std::path::Path::new("node.toml");
+    let read = config::Node::validate(raw, file);
+    if let Ok(node) = &read {
+        let again =
+            config::Node::validate(config::raw::Node::from(node), file).unwrap_or_else(|error| {
+                panic!("the node written does not read again: {error}\n{text}")
+            });
+        for (setting, entries, read_again) in [
+            ("listen", node.listen(), again.listen()),
+            ("tls_listen", node.tls_listen(), again.tls_listen()),
+            ("https_listen", node.https_listen(), again.https_listen()),
+            ("http_listen", node.http_listen(), again.http_listen()),
+            ("quic_listen", node.quic_listen(), again.quic_listen()),
+            ("http3_listen", node.http3_listen(), again.http3_listen()),
+        ] {
+            assert_eq!(
+                entries, read_again,
+                "{setting} written reads back as others\n{text}"
+            );
+            assert!(
+                entries.iter().all(|entry| entry.device().is_none()),
+                "{setting} took a device\n{text}"
+            );
+        }
+    }
+    Some(read)
+}
+
 /// Run `edit_text` on `input`, panic where a text it gives breaks a rule above, and give what it
 /// gave.
 pub fn check(input: &Input) -> Result<String, CommandError> {
@@ -127,6 +163,9 @@ pub fn check(input: &Input) -> Result<String, CommandError> {
         other => panic!("an input decodes to {other:?}"),
     };
     let after = config::edit_text(path, &input.text, &input.payload)?;
+    if path == std::path::Path::new("node.toml") {
+        read_node(&after);
+    }
     let mut before = read(&input.text, "the text that edit_text took");
     let mut written = read(&after, "the text that edit_text gave");
     let keys: Vec<String> = toml_edit::Key::parse(setting)

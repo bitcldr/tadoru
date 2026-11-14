@@ -168,6 +168,8 @@ Dependency rules that prevent cycles (from external review):
   operator cannot have meant (`04-blocking-and-first-deploy/11-first-deploy-safety.md`).
   `Recursion`, `api_trust` and `http_trust` hold a `tadoru_core::AccessList`: allow and deny
   entries, where the longest prefix decides (`11-console-parity/06-transport-settings.md`).
+- The six DNS listen lists of `node.toml` hold a `tadoru_core::ListenEntry`: an address, and the
+  device that its socket binds to (`11-console-parity/06-transport-settings.md`).
 
 ## Request flow
 

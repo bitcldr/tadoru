@@ -2352,6 +2352,20 @@ curl -s http://127.0.0.1:9153/metrics | grep dns_https_responses_total
 A request that is not HTTP at all gets its answer from the HTTP library, and the counter does not
 count it.
 
+## A listen entry with a device
+
+This version refuses an entry of a DNS listen list that names a device after `@`. The six lists
+are `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` and `http3_listen`. The
+message names the setting:
+
+```
+node.toml, setting listen: "192.0.2.1:53@eth0" names the device "eth0", and this version of Tadoru refuses an entry with a device. A later version binds a listener to a device. Remove the device to listen on 192.0.2.1:53
+```
+
+Remove `@` and the name of the device. The listener then takes queries on its address from every
+interface, as before. A name that cannot be a device, such as an empty one or one past 15 bytes,
+gets a message that says what is wrong with it.
+
 ## A QUIC listener the server will not take
 
 `quic_listen` and `http3_listen` are refused for these reasons, and the message names the setting:

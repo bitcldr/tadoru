@@ -4794,7 +4794,7 @@ Whether the server is answering, and what it is answering with.
 | `dnssec` | [`DnssecHealth`](#schema-dnssechealth) | no | What DNSSEC validation is doing, where it is on. Absent where no route validates, and before the first probe of a start finishes. |
 | `expiry` | [`ExpiryHealth`](#schema-expiryhealth) | no | What blocks the removal of records at their expiry times: the zone clock and the clock gate once, and each zone whose last sweep a check refused or that failed. Absent where nothing blocks, and on the answer that needs no credential. |
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
-| `listen` | array of string | yes | The addresses this node answers DNS on. |
+| `listen` | array of string | yes | Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@` with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |

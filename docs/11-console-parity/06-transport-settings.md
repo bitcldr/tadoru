@@ -609,7 +609,8 @@ tls_listen = ["10.20.0.1:853@vrf-blue"]
 
 **One entry type.** `tadoru_core::ListenEntry` holds the address and the device. The six lists hold
 it in place of `SocketAddr`, and each reader of them takes `ListenEntry::address`. The writer writes
-an entry back as it was read. The health answer of `api/src/routes.rs` shows each entry of `listen`
+each entry in its canonical form: the address with its port, and `@` with the device after them.
+The health answer of `api/src/routes.rs` shows each entry of `listen`
 as it is written, so a device shows there, and `manual/api.md` says so. The form lands first with
 the device refused, and a later task turns the device on, so no commit offers a form that does
 nothing.
@@ -639,6 +640,34 @@ count of UDP workers of today.
   probe then cannot fail at the next start for those reasons.
 - One address and port is refused in two entries of one list, or in two lists, whatever their
   devices, as today. One port takes one socket.
+
+What task 13 built:
+
+- `tadoru_core::ListenEntry` holds a `SocketAddr` and an optional `tadoru_core::Device`.
+  `ListenEntry::parse` splits a text at its first `@`. It reads the part before it as the lists
+  read an address before, and it reads the part after it through `Device::new`. `Display` writes
+  the address as `SocketAddr` does, and `@` with the device after it. `ListenEntryProblem` says
+  what a text lacks.
+- `Device::new` holds the name rule of this design: 1 to 15 bytes, with no `/`, no `@`, no white
+  space and no control character. The kernel also refuses `:`, `.` and `..` (`dev_valid_name`).
+  Task 14 proposes those rules, and this task does not add them (review LE-P-004).
+- The six lists of `config::Node` hold `ListenEntry`, and their getters give `&[ListenEntry]`.
+  `listen_entries` reads each list. First the address must read, then the name of the device,
+  then the refusal of a device, then the rules of a listener, with the words of before. So a
+  wildcard with a device gets the refusal of the device in this version. The checks of a
+  collision, of a certificate and of `metrics_listen` compare the addresses of the entries.
+- The writer of `node.toml` writes each entry with `Display`. For the six lists, the canonical
+  output of an entry with no device is the one of before.
+- The readers in `cross_file.rs`, `tadoru/src/listeners.rs`, `tadoru/src/main.rs` and
+  `tadoru/src/designation.rs` take the address. A served listener is still keyed by its kind and
+  its address.
+- Two places write each entry of `listen` with `Display`: the health answer, and the start line
+  `tadoru started` of `tadoru/src/main.rs`, in its field `listen`. Both are the same while no
+  entry has a device, and both show `@device` after task 14.
+- The read of the fuzz target `setting_write` gives each `node.toml` that it writes to
+  `Node::validate`. Where the node reads, the six lists that its writer gives must read back to
+  the same entries, and none of them may hold a device. The seed `node-set-listen-device` reaches
+  the refusal (review LE-P-001).
 
 ### The limits of queries (decisions 313, 314 and 315)
 
@@ -1296,7 +1325,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - a reset that does not restore the raw default writes its warning
       - a backlog over `net.core.somaxconn`: the warning names it
       - a new address takes the options of the revision at once [about 350]
-- [ ] 13. `core`, `config`, `api` and `tadoru`: `ListenEntry` in the six lists, its reader and its
+- [x] 13. `core`, `config`, `api` and `tadoru`: `ListenEntry` in the six lists, its reader and its
       writer, with the device refused by the check until task 14. Each reader of the lists takes the
       address, `tadoru/src/designation.rs` included. The health answer shows each entry as written.
       `manual/api.md`. Tests:

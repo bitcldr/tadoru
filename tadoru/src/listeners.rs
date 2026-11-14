@@ -690,53 +690,54 @@ impl Listeners {
         let options = SocketOptions::of(&snapshot.node);
 
         let mut prepared = Vec::new();
-        for address in snapshot.node.listen() {
-            if served.contains(&(Kind::Plain, *address)) {
+        // Each list is keyed by the address of its entries (decision 317).
+        for address in addresses(snapshot.node.listen()) {
+            if served.contains(&(Kind::Plain, address)) {
                 continue;
             }
-            let udp = server::udp::bind_all_with(*address, workers, options.buffers)
+            let udp = server::udp::bind_all_with(address, workers, options.buffers)
                 .map_err(|error| format!("cannot listen on {address} over UDP: {error}"))?;
-            let tcp = server::tcp::bind_with(*address, options.backlog)
+            let tcp = server::tcp::bind_with(address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
             prepared.push(Prepared {
-                address: *address,
+                address,
                 sockets: Sockets::Plain { udp, tcp, workers },
             });
         }
         // An address that moves between the two lists in one revision is still held by its old
         // listener here, because the commit stops the old one after it starts the new one. That
         // bind fails and names the address, and the move takes two revisions.
-        for address in snapshot.node.tls_listen() {
-            if served.contains(&(Kind::Tls, *address)) {
+        for address in addresses(snapshot.node.tls_listen()) {
+            if served.contains(&(Kind::Tls, address)) {
                 continue;
             }
             // The bind of `tls.rs` is this one, under the name of its transport.
-            let tcp = server::tcp::bind_with(*address, options.backlog)
+            let tcp = server::tcp::bind_with(address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TLS: {error}"))?;
             prepared.push(Prepared {
-                address: *address,
+                address,
                 sockets: Sockets::Tls(tcp),
             });
         }
-        for address in snapshot.node.https_listen() {
-            if served.contains(&(Kind::Https, *address)) {
+        for address in addresses(snapshot.node.https_listen()) {
+            if served.contains(&(Kind::Https, address)) {
                 continue;
             }
-            let tcp = server::tcp::bind_with(*address, options.backlog)
+            let tcp = server::tcp::bind_with(address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTPS: {error}"))?;
             prepared.push(Prepared {
-                address: *address,
+                address,
                 sockets: Sockets::Https(tcp),
             });
         }
-        for address in snapshot.node.http_listen() {
-            if served.contains(&(Kind::Http, *address)) {
+        for address in addresses(snapshot.node.http_listen()) {
+            if served.contains(&(Kind::Http, address)) {
                 continue;
             }
-            let tcp = server::tcp::bind_with(*address, options.backlog)
+            let tcp = server::tcp::bind_with(address, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTP: {error}"))?;
             prepared.push(Prepared {
-                address: *address,
+                address,
                 sockets: Sockets::Http(tcp),
             });
         }
@@ -746,14 +747,14 @@ impl Listeners {
             (Kind::Quic, snapshot.node.quic_listen(), "QUIC"),
             (Kind::Http3, snapshot.node.http3_listen(), "HTTP/3"),
         ] {
-            for address in list {
-                if served.contains(&(kind, *address)) {
+            for address in addresses(list) {
+                if served.contains(&(kind, address)) {
                     continue;
                 }
-                let udp = server::quic::bind_with(*address, options.buffers)
+                let udp = server::quic::bind_with(address, options.buffers)
                     .map_err(|error| format!("cannot listen on {address} over {name}: {error}"))?;
                 prepared.push(Prepared {
-                    address: *address,
+                    address,
                     sockets: match kind {
                         Kind::Quic => Sockets::Quic(udp),
                         _ => Sockets::Http3(udp),
@@ -952,7 +953,7 @@ impl Listeners {
             snapshot.node.http_trust().clone(),
         ) {
             Ok(http) => self.http.store(Arc::new(
-                http.with_http3(snapshot.node.http3_listen().to_vec()),
+                http.with_http3(addresses(snapshot.node.http3_listen()).collect()),
             )),
             Err(error) => {
                 tracing::error!(%error, "the HTTP settings of this revision did not apply")
@@ -1096,13 +1097,13 @@ impl Listeners {
             .keys()
             .copied()
             .filter(|(kind, address)| match kind {
-                Kind::Plain => !node.listen().contains(address),
-                Kind::Tls => !node.tls_listen().contains(address),
-                Kind::Https => !node.https_listen().contains(address),
-                Kind::Http => !node.http_listen().contains(address),
+                Kind::Plain => !holds(node.listen(), *address),
+                Kind::Tls => !holds(node.tls_listen(), *address),
+                Kind::Https => !holds(node.https_listen(), *address),
+                Kind::Http => !holds(node.http_listen(), *address),
                 Kind::Socket => !node.http_socket(),
-                Kind::Quic => !node.quic_listen().contains(address),
-                Kind::Http3 => !node.http3_listen().contains(address),
+                Kind::Quic => !holds(node.quic_listen(), *address),
+                Kind::Http3 => !holds(node.http3_listen(), *address),
                 Kind::Acme => !http01_listen(node).contains(address),
                 Kind::Api => !node.api_listen().contains(address),
                 Kind::Console => !node.console_listen().contains(address),
@@ -1961,6 +1962,16 @@ impl Listeners {
             });
         })
     }
+}
+
+/// The address of each entry of a DNS listen list, which keys its listener (decision 317).
+fn addresses(entries: &[tadoru_core::ListenEntry]) -> impl Iterator<Item = SocketAddr> + '_ {
+    entries.iter().map(tadoru_core::ListenEntry::address)
+}
+
+/// Whether an entry of a DNS listen list is on `address`.
+fn holds(entries: &[tadoru_core::ListenEntry], address: SocketAddr) -> bool {
+    addresses(entries).any(|held| held == address)
 }
 
 /// The addresses of the HTTP-01 responder that `node` names: those of `acme_http_listen` where
