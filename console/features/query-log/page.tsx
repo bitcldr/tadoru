@@ -19,6 +19,7 @@ import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/address-form"
 import { NEWEST, newerWalk, olderWalk, type Walk } from "@/lib/page-walk"
 import {
+  isLogName,
   type LogFilters,
   logHref,
   type LogSort,
@@ -32,9 +33,9 @@ import { type LogPage, pageParts } from "@/features/query-log/log"
 import { afterProblem } from "@/features/query-log/paging"
 import { leaveNewest, newestOf, pageQuery, pollLog, readNewest, restartLog } from "@/features/query-log/reads"
 
-// The query log: the title with Clear, the time range, one row with the
-// device filter and the poll bar, the line of dropped rows and the rows. The
-// design is in docs/02-monitor/03-query-log.md.
+// The query log: the title with Clear, the time range with the poll bar, the
+// filters, the line of dropped rows and the rows. The design is in
+// docs/02-monitor/03-query-log.md.
 export function QueryLog() {
   const { t } = useTranslation()
   return (
@@ -48,21 +49,26 @@ export function QueryLog() {
   )
 }
 
-// Reads the filters from the query string. A device that is not an address
-// gets no read: the device field names the error. New filters mount a new
-// poll, so the read of the old filters stops, and its answer never fills the
-// new ones. A clear resets the rows, so the page reads the cleared rows.
-// The poll bar belongs to the poll, but it sits at the end of the row of the
-// device filter. The filters keep an empty place there, and the poll fills it
-// through a portal. So a new poll does not mount the device field again, and
-// the text in the field stays. A new sort mounts a new poll too, so the
-// cursor of the old sort goes, and the page reads the first page of the new one.
-// A new size mounts a new panel too. The select of the old panel goes with it,
-// so the select of the new panel takes the focus when it mounts (`sizing`).
+// Reads the filters from the query string. A device that is not an address,
+// or a name that is not one in ASCII, gets no read: the bar names the error.
+// Each filter is in the key of the panel, so new filters mount a new poll,
+// the read of the old filters stops, and its answer never fills the new ones.
+// A clear resets the rows, so the page reads the cleared rows. The poll bar
+// belongs to the poll, but it sits at the end of the row of the range. The
+// filters keep an empty place there, and the poll fills it through a portal.
+// So a new poll does not mount the fields again, and their text stays. A new
+// sort mounts a new poll too, so the cursor of the old sort goes, and the page
+// reads the first page of the new one. A new size mounts a new panel too. The
+// select of the old panel goes with it, so the select of the new panel takes
+// the focus when it mounts (`sizing`).
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
   const navigate = useNavigate()
-  const valid = filters.device === null || isAddress(filters.device)
+  const refused = {
+    device: filters.device !== null && !isAddress(filters.device),
+    name: filters.name !== null && !isLogName(filters.name),
+  }
+  const valid = !refused.device && !refused.name
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   const [sized, setSized] = useState(false)
   const sizing: Sizing = {
@@ -77,10 +83,10 @@ function FilteredLog() {
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
     <>
-      <Filters filters={filters} invalid={!valid} pollPlace={setPollPlace} />
+      <Filters filters={filters} refused={refused} pollPlace={setPollPlace} />
       {valid ? (
         <LogPanel
-          key={`${filters.range} ${filters.device ?? ""} ${filters.sort} ${filters.order} ${filters.size}`}
+          key={JSON.stringify(filters)}
           filters={filters}
           pollPlace={pollPlace}
           onSort={onSort}

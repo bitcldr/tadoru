@@ -4,12 +4,12 @@ The query log lists the DNS queries that the server answered, newest first. Use 
 what a device asked, and what answer it got. To open it, click "Query log" in the sidebar.
 
 From top to bottom, the page shows the time range, the filter bar, the rows and the pager. The
-poll bar is at the right end of the filter bar. On a narrow screen, such as a phone, the poll bar goes under
-the filters.
+poll bar is at the right end of the row of the time range. On a narrow screen, such as a phone,
+the poll bar goes under the time range.
 
 ## Choose the time range
 
-Above the filter bar are five buttons: "Last hour", "Last 24 hours", "Last 7 days", "Last 30 days" and "Everything". The page starts with "Last hour". Click a button to show the queries of that time
+At the top are five buttons: "Last hour", "Last 24 hours", "Last 7 days", "Last 30 days" and "Everything". The page starts with "Last hour". Click a button to show the queries of that time
 range. The button of the range that is open is shaded.
 
 The page shows the queries of the range one page at a time, the newest 100 first. See "Pages"
@@ -20,6 +20,8 @@ below.
 1. In the field "Device", type the IP address of the device, for example `192.168.1.20` or
    `fd00::1`.
 2. Click "Apply", or press Enter.
+
+"Apply" and Enter apply the fields "Device" and "Name" together, and the box beside them.
 
 The page then shows only the queries that came from that address.
 
@@ -41,7 +43,8 @@ carry the names of other devices than the one the list shows.
 
 To pick a device of the list, click it, or move to it with the arrow keys and press Enter. The
 page shows its queries at once, with no "Apply". The field then shows the IP address of the
-device, because the page filters by the address. Escape closes the list and keeps your text.
+device, because the page filters by the address. A name that you typed in "Name" applies with
+it. Escape closes the list and keeps your text.
 
 To show the queries of all devices again, clear the field, and click "Apply".
 
@@ -53,20 +56,49 @@ If you type the whole name of one device of the list and click "Apply" or press 
 applies the address of that device, and the field shows the address. If two devices of the list
 have that name, or none has, the field takes the text as an address.
 
-The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`.
+The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`
+or `/queries/?name=example.com&type=AAAA`.
 A link or a bookmark to that address opens the same filters. If your session ended, a link or a
 bookmark first asks you to log in. After the login, the page opens with the same filters. On the overview, a click on a device
 in "Top devices" opens the query log with that device.
 
-## Filters that arrive later
+## Show the queries of one name
 
-The filter bar also has "Name", "Type" and "Result". They are gray, with a dashed edge, and you
-cannot use them yet. Put the pointer on one, or move to it with the Tab key, and it says "Arrives
-with a later Tadoru release".
+1. In the field "Name", type the name, for example `example.com`. Capital letters and small
+   letters match the same name, and the last dot does not matter.
+2. To also show the names under it, such as `www.example.com` and `cdn.example.com`, select
+   "And the names under it".
+3. Click "Apply", or press Enter.
 
-The server cannot filter by these yet. The console does not filter the rows in your browser
-either. Such a filter sees only the rows on the page, so it can miss queries and still look
-complete.
+The page then shows only the queries for that name. To show the queries of all names again,
+clear the field, and click "Apply".
+
+The field takes one name with no space. A name with letters outside ASCII, such as
+`bücher.example`, goes in its `xn--` form, here `xn--bcher-kva.example`. Otherwise the field
+turns red, and the page reads nothing until you fix the name. If the server cannot read the
+name, for example because one of its labels is longer than 63 letters, the page shows the words
+of the server in the place of the rows.
+
+A privacy setting of the server can stop it from keeping the names. A query that the server
+wrote while that setting was on has no name, so the field does not find it.
+
+## Show one type or one result
+
+Under the fields are two lists. A pick shows its queries at once, with no "Apply".
+
+- "Type": the type of the question, such as A, AAAA or HTTPS. Under the list, a gray line says
+  what the type holds, for example "IPv6 address" for AAAA.
+- "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or
+  Stale. See "The result words" below. "Failed" shows every failed query, whatever its code.
+
+"Local" also shows the dynamic updates, because the server keeps them as answers from this
+server. Their rows say "Update". To show every type or every result again, pick "Any type" or
+"Any result".
+
+The filters work together. For example, the device `192.168.1.20`, the name `example.com` with
+the names under it, and "Blocked" show the names under `example.com` that the server blocked for
+that device. The server filters the whole time range, not only the rows on the page. A change of
+the time range keeps the filters.
 
 ## The rows
 
@@ -250,7 +282,7 @@ press Escape.
 
 ### Use the keyboard
 
-1. Press Tab until a row has a focus ring. The rows come after the poll bar.
+1. Press Tab until a row has a focus ring. The rows come after the filters.
 2. Press Tab or Shift+Tab to go to the next or the previous row.
 3. Press Enter to open the panel of the row.
 4. Press Escape to close the panel. The focus goes back to the same row.

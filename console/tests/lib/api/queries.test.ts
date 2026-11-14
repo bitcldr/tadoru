@@ -102,3 +102,18 @@ test("readQueries sends the sort, the order and a cursor", async () => {
   assert.equal(calls[0]?.url, "/api/queries?sort=duration&order=asc&before=v2.x")
   assert.equal(calls[1]?.url, "/api/queries?after=v1.9")
 })
+
+// The server takes a list as one value, with commas between the parts.
+test("readQueries sends the name, the subtree, the types, the sources and the failure", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries(
+    { name: "example.com", subtree: true, types: ["AAAA"], sources: ["local", "synthesized"] },
+    undefined,
+    send,
+  )
+  await readQueries({ failure: false, sources: ["cache"] }, undefined, send)
+  await readQueries({ failure: true }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/queries?name=example.com&subtree=true&qtype=AAAA&source=local,synthesized")
+  assert.equal(calls[1]?.url, "/api/queries?failure=false&source=cache")
+  assert.equal(calls[2]?.url, "/api/queries?failure=true")
+})

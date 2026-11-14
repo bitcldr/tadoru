@@ -1,9 +1,7 @@
 // The filters of the query log and their place in the query string. The
-// server filters by time and device only today. The name, type and result
-// filters wait for a later server (request D4, ADR-015). probeView in
-// ../api/capabilities.ts gives what the bar shows for each one.
-import type { Probe } from "../api/capabilities.ts"
+// server filters the rows, never the browser (ADR-015).
 import { DAY_MS, floorToUtcHour, HOUR_MS } from "../hours.ts"
+import { QUERY_TYPES } from "../query-rows.ts"
 
 export type LogRange = "1h" | "24h" | "7d" | "30d" | "all"
 
@@ -32,49 +30,97 @@ export const PAGE_SIZES = [50, 100, 250] as const
 export type PageSize = (typeof PAGE_SIZES)[number]
 const DEFAULT_SIZE: PageSize = 100
 
+// The result words of the result filter, as the table names its rows
+// (resultOf in ../query-rows.ts). Update is not one, because the server has
+// no filter by the kind of a row.
+export const LOG_RESULTS = ["answered", "cached", "local", "blocked", "failed", "stale"] as const
+export type LogResult = (typeof LOG_RESULTS)[number]
+
 // The filters of the page. `device` is the text of `?device=`, or `null` for
 // any device. The page checks it with `isAddress` of lib/address-form.ts
-// before a read. `size` is the count of rows on one page.
-export type LogFilters = { range: LogRange; device: string | null; sort: LogSort; order: LogOrder; size: PageSize }
+// before a read. `name` is the text of `?name=`, or `null` for any name, and
+// the page checks it with `isLogName`. `subtree` adds the names under it.
+// `type` is a name of QUERY_TYPES, and `result` a word of LOG_RESULTS, or
+// `null` for any. `size` is the count of rows on one page.
+export type LogFilters = {
+  range: LogRange
+  device: string | null
+  name: string | null
+  subtree: boolean
+  type: string | null
+  result: LogResult | null
+  sort: LogSort
+  order: LogOrder
+  size: PageSize
+}
 
 // The search of the query log, for its route: `?range=`, `?device=`,
-// `?sort=`, `?order=` and `?size=`. A key that the address does not hold, a
-// value that the page does not know and an empty device stay out, so the page
-// applies its default. The router keeps each value as text, so the size is
-// text too.
+// `?name=`, `?subtree=`, `?type=`, `?result=`, `?sort=`, `?order=` and
+// `?size=`. A key that the address does not hold, a value that the page does
+// not know and an empty text stay out, so the page applies its default. The
+// router keeps each value as text, so the size is text too.
 export type LogSearch = {
   range?: LogRange
   device?: string
+  name?: string
+  subtree?: "true"
+  type?: string
+  result?: LogResult
   sort?: LogSort
   order?: LogOrder
   size?: `${PageSize}`
 }
 
 export function logSearch(search: Record<string, unknown>): LogSearch {
+  const kept: LogSearch = {}
   const range = LOG_RANGES.find((each) => each === search.range)
-  const device = typeof search.device === "string" && search.device !== "" ? search.device : undefined
+  if (range !== undefined) kept.range = range
+  if (typeof search.device === "string" && search.device !== "") kept.device = search.device
+  if (typeof search.name === "string" && search.name !== "") kept.name = search.name
+  if (search.subtree === "true") kept.subtree = "true"
+  const type = QUERY_TYPES.find((each) => each === search.type)
+  if (type !== undefined) kept.type = type
+  const result = LOG_RESULTS.find((each) => each === search.result)
+  if (result !== undefined) kept.result = result
   const sort = LOG_SORTS.find((each) => each === search.sort)
+  if (sort !== undefined) kept.sort = sort
   const order = LOG_ORDERS.find((each) => each === search.order)
+  if (order !== undefined) kept.order = order
   const size = PAGE_SIZES.map((each) => `${each}` as const).find((each) => each === search.size)
-  return {
-    ...(range === undefined ? {} : { range }),
-    ...(device === undefined ? {} : { device }),
-    ...(sort === undefined ? {} : { sort }),
-    ...(order === undefined ? {} : { order }),
-    ...(size === undefined ? {} : { size }),
-  }
+  if (size !== undefined) kept.size = size
+  return kept
 }
 
-// The filters of the page. No range gives the last hour, no device gives any
-// device, the rows come newest first, and a page holds 100 rows.
-export function parseFilters({ range, device, sort, order, size }: LogSearch): LogFilters {
+// The filters of the page. No range gives the last hour, no device, name,
+// type or result gives any, the rows come newest first, and a page holds 100
+// rows. `subtree` holds only with a name.
+export function parseFilters({ range, device, name, subtree, type, result, sort, order, size }: LogSearch): LogFilters {
   return {
     range: range ?? "1h",
     device: device ?? null,
+    name: name ?? null,
+    subtree: name !== undefined && subtree === "true",
+    type: type ?? null,
+    result: result ?? null,
     sort: sort ?? "time",
     order: order ?? "desc",
     size: PAGE_SIZES.find((each) => `${each}` === size) ?? DEFAULT_SIZE,
   }
+}
+
+// The name that the name field applies: its text without the spaces around
+// it, or null for any name when the field is empty.
+export function nameOf(text: string): string | null {
+  const name = text.trim()
+  return name === "" ? null : name
+}
+
+// Whether the text can be the name of a name filter: letters, digits and
+// signs of ASCII, with no space. The server takes only ASCII, so a name in
+// other letters goes in its `xn--` form. The server checks the rest, such as
+// the length of a label.
+export function isLogName(text: string): boolean {
+  return /^[\x21-\x7e]+$/.test(text)
 }
 
 // Whether the rows come newest first, the default. Only that order takes new
@@ -106,11 +152,16 @@ export function logSpan(range: LogRange, now: number): { from: number; to: numbe
 }
 
 // The link target of the query log with these filters. The defaults, the
-// last hour, any device, newest first and 100 rows a page, stay out of the
-// query string. A link that names no sort gives newest first.
+// last hour, any device, name, type and result, newest first and 100 rows a
+// page, stay out of the query string. A link that names no sort gives newest
+// first.
 export function logHref({
   range,
   device,
+  name,
+  subtree,
+  type,
+  result,
   sort,
   order,
   size,
@@ -118,18 +169,14 @@ export function logHref({
   const search: LogSearch = {}
   if (range !== "1h") search.range = range
   if (device !== null) search.device = device
+  if (name !== undefined && name !== null) {
+    search.name = name
+    if (subtree === true) search.subtree = "true"
+  }
+  if (type !== undefined && type !== null) search.type = type
+  if (result !== undefined && result !== null) search.result = result
   if (sort !== undefined && sort !== "time") search.sort = sort
   if (order !== undefined && order !== "desc") search.order = order
   if (size !== undefined && size !== DEFAULT_SIZE) search.size = `${size}`
   return { to: "/queries/", search } as const
-}
-
-// The filters that wait for the server. Each probe guesses the name of its
-// parameter.
-export type WaitingFilter = "name" | "type" | "result"
-
-export const FILTER_PROBES: Readonly<Record<WaitingFilter, Probe>> = {
-  name: { kind: "parameter", method: "GET", path: "/api/queries", name: "name" },
-  type: { kind: "parameter", method: "GET", path: "/api/queries", name: "qtype" },
-  result: { kind: "parameter", method: "GET", path: "/api/queries", name: "rcode" },
 }

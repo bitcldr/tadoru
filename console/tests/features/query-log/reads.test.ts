@@ -14,7 +14,8 @@ import {
   readNewest,
   restartLog,
 } from "../../../features/query-log/reads.ts"
-import type { LogFilters } from "../../../lib/polling/log-filters.ts"
+import { type LogFilters, logSearch, parseFilters } from "../../../lib/polling/log-filters.ts"
+import { parseSearch } from "../../../lib/nav-target.ts"
 import type { Query } from "../../../lib/api/queries.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -22,7 +23,7 @@ import { topQuery } from "../../../features/overview/reads.ts"
 import { heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const NOW = 1_760_000_000_000
-const ALL = { range: "all", device: null, sort: "time", order: "desc", size: 100 } as const
+const ALL: LogFilters = { ...parseFilters({}), range: "all" }
 const OPERATOR = { identity: { id: "1", user: "ada", role: "operator" as const }, csrf: "token-1" }
 
 afterEach(() => {
@@ -255,7 +256,7 @@ test("leaving the newest page stops its read, and the page keeps the before of t
 })
 
 test("a sort sends its sort and order, and the pages of each sort have their own keys", async () => {
-  const slowest = { ...ALL, sort: "duration" } as const
+  const slowest: LogFilters = { ...ALL, sort: "duration" }
   const { urls, send } = server(page({ before: "b1" }, row(NOW, "slow")), page({ after: "a2" }, row(NOW + 1, "n")))
   const { client, stop, data } = watch(send, slowest)
   await pause()
@@ -268,6 +269,35 @@ test("a sort sends its sort and order, and the pages of each sort have their own
   assert.equal(data()?.fresh.count, 1)
   assert.notDeepEqual(pageKey(slowest, null), pageKey({ ...slowest, order: "asc" }, null))
   assert.notDeepEqual(pageKey(ALL, null), pageKey({ ...ALL, size: 250 }, null))
+  stop()
+})
+
+// SPF is a name of the table that the server does not know, so the read
+// sends its number, and the server gives the rows.
+test("?type=SPF reads the rows of the type by its number", async () => {
+  const spf = parseFilters(logSearch(parseSearch("range=all&type=SPF")))
+  assert.equal(spf.type, "SPF")
+  const { urls, send } = server(page({}, row(NOW, "spf")))
+  const { stop, data } = watch(send, spf)
+  await pause()
+  assert.deepEqual(urls, ["GET /api/queries?qtype=99&limit=100"])
+  assert.deepEqual(names(data()), ["spf"])
+  stop()
+})
+
+test("a filter of the page goes with the page and its count, and the pages of each filter have their own keys", async () => {
+  const named: LogFilters = { ...ALL, name: "example.com", result: "failed" }
+  const { urls, send } = server(page({ before: "b1" }, row(NOW, "x")), page({ after: "a2" }))
+  const { client, stop } = watch(send, named)
+  await pause()
+  assert.equal(await pollLog(client, named, { newest: false, atTop: true }, signal(), send), null)
+  assert.deepEqual(urls, [
+    "GET /api/queries?name=example.com&failure=true&limit=100",
+    "GET /api/queries?name=example.com&failure=true&limit=100&after=a1",
+  ])
+  assert.notDeepEqual(pageKey(named, null), pageKey(ALL, null))
+  assert.notDeepEqual(pageKey(named, null), pageKey({ ...named, subtree: true }, null))
+  assert.notDeepEqual(pageKey(ALL, null), pageKey({ ...ALL, type: "A" }, null))
   stop()
 })
 

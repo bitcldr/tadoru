@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Queries, Query } from "../../../lib/api/queries.ts"
-import type { LogFilters } from "../../../lib/polling/log-filters.ts"
+import { type LogFilters, parseFilters } from "../../../lib/polling/log-filters.ts"
 import { applyCount, firstLog, type LogPage, pageParts, pollPlan } from "../../../features/query-log/log.ts"
 
 const NOW = 1_760_000_000_000
@@ -38,7 +38,7 @@ function answer(rows: Query[], parts: Partial<Queries> = {}): Queries {
   }
 }
 
-const NEWEST_FIRST: LogFilters = { range: "1h", device: null, sort: "time", order: "desc", size: 100 }
+const NEWEST_FIRST: LogFilters = parseFilters({})
 const SLOWEST: LogFilters = { ...NEWEST_FIRST, sort: "duration" }
 
 function page(parts: Partial<LogPage> = {}): LogPage {
@@ -95,6 +95,28 @@ test("a count sends the after of the newest page, with the filters and the size"
   assert.deepEqual(plan.step, {
     query: { from: NOW - 3_600_000, limit: 100, sort: "duration", order: "desc", after: "a9" },
     after: "a9",
+  })
+})
+
+// A count with no filter of the page would count rows that the page never
+// shows.
+test("a count sends the name, the type and the result of the page", () => {
+  const filters: LogFilters = { ...NEWEST_FIRST, name: "example.com", subtree: true, type: "A", result: "blocked" }
+  const plan = pollPlan(
+    page({ fresh: { after: "a4", count: 0, more: false } }),
+    filters,
+    { newest: false, atTop: true },
+    NOW,
+  )
+  assert.ok(plan.kind === "count")
+  assert.deepEqual(plan.step.query, {
+    from: NOW - 3_600_000,
+    name: "example.com",
+    subtree: true,
+    types: ["1"],
+    sources: ["blocked"],
+    limit: 100,
+    after: "a4",
   })
 })
 
