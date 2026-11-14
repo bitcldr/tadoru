@@ -965,6 +965,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
         log,
+        file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()),
         serving: nothing_served(&clock),
         auth: Some(Arc::clone(&auth)),
     });
@@ -2562,6 +2563,8 @@ struct Reload {
     renewal: renewal::Renewal,
     /// The log, which each commit gives the level and the format of `node.toml`.
     log: logging::Log,
+    /// The log file, which each commit turns on or off with the settings of `node.toml`.
+    file: logging::FileSwitch,
     /// What the process serves that only a restart moves, which each commit writes and the API
     /// reads for `waits_for_restart` (`10-web-console/03-settings-forms.md`).
     serving: Arc<arc_swap::ArcSwap<tadoru_core::Serving>>,
@@ -2712,6 +2715,7 @@ impl Reload {
 
         // The log first, so that what the rest of this function logs follows the new revision.
         self.log.apply(&snapshot.node);
+        self.file.apply(&snapshot.node);
 
         // The log's privacy first, before anything else reads the new generation. A query
         // that started under the old policy carries what that policy allowed, and it can
@@ -5936,6 +5940,7 @@ mod tests {
             runtime: runtime.handle().clone(),
             renewal: renewal::Renewal::new(config_root),
             log: logging::build(None, None, std::io::sink).1,
+            file: logging::FileSwitch::none(),
         }
     }
 

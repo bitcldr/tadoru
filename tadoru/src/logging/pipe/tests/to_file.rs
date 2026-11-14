@@ -3,6 +3,8 @@
 //! test runs the real worker over a directory of the test.
 
 use std::num::NonZeroU32;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 use super::*;
 
@@ -620,6 +622,226 @@ fn lines_from_many_threads_meet_the_boundary_once() {
         let message = text.rsplit(": ").next().unwrap().to_owned();
         assert!(seen.insert(message), "{text} twice");
     }
+}
+
+/// A node of `text`, read as the server reads `node.toml`.
+fn node_of(text: &str) -> config::Node {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("node.toml");
+    std::fs::write(&path, text).unwrap();
+    config::Node::read(&path).unwrap()
+}
+
+/// The text of the file of the day under `root`, across midnight too.
+fn file_text(root: &Path) -> String {
+    let today = file::Day::of(SystemTime::now());
+    [file::Day::before(today), today]
+        .into_iter()
+        .filter_map(|day| std::fs::read_to_string(root.join("logs").join(day.name()?)).ok())
+        .collect()
+}
+
+/// The limits that the switch sent the worker last.
+fn sent(switch: &crate::logging::FileSwitch) -> Option<Wish> {
+    let worker = switch.worker.lock().unwrap();
+    let (link, _) = worker.as_ref()?;
+    link.commands.latest().map(|command| command.wish)
+}
+
+/// A revision with days turns the file on, one with none turns it off, and one with days again
+/// turns it on with the lines that it missed, all through one worker. The room of each revision is
+/// its MiB in bytes (review LF11-P-010). Break: a revision of 0 days that sends nothing.
+#[test]
+fn a_revision_turns_the_file_on_and_off() {
+    let root = tempfile::tempdir().unwrap();
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let switch = crate::logging::FileSwitch::new(pipe.clone(), root.path().to_path_buf());
+    switch.apply(&node_of("log_file_days = 1\nlog_file_mib = 16\n"));
+    say(&dispatch, &sink, &["while on"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert!(file_text(root.path()).contains("while on"));
+    assert_eq!(
+        sent(&switch),
+        Some(Wish::Open(file::Limits {
+            bytes: 16_777_216,
+            days: NonZeroU32::new(1).unwrap(),
+        }))
+    );
+    switch.apply(&node_of("log_file_days = 0\n"));
+    say(&dispatch, &sink, &["while off"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    // The Closed carries the limits of the Open it coalesced with (LF11-002).
+    let Some(Wish::Closed { kept }) = sent(&switch) else {
+        panic!("Closed with kept limits");
+    };
+    assert!(matches!(kept, Some(file::Limits { .. })));
+    assert!(!file_text(root.path()).contains("while off"));
+    for (mib, bytes) in [
+        (256_u64, 268_435_456_u64),
+        (4_096, 4_294_967_296),
+        (65_536, 68_719_476_736),
+    ] {
+        switch.apply(&node_of(&format!(
+            "log_file_days = 2\nlog_file_mib = {mib}\n"
+        )));
+        assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+        assert_eq!(
+            sent(&switch),
+            Some(Wish::Open(file::Limits {
+                bytes,
+                days: NonZeroU32::new(2).unwrap(),
+            })),
+            "{mib}"
+        );
+    }
+    let text = file_text(root.path());
+    assert_eq!(text.matches("while on").count(), 1, "{text}");
+    assert_eq!(text.matches("while off").count(), 1, "{text}");
+    assert_eq!(lost_in_all(&pipe), 0);
+}
+
+/// A start of the worker that fails leaves the file off, and the next revision starts it, once
+/// (design, "A failure to start it writes a warning and leaves the file off"). Break: a switch
+/// that keeps the failure.
+#[test]
+fn a_failed_start_tries_again_at_the_next_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let switch = crate::logging::FileSwitch::new(pipe.clone(), root.path().to_path_buf());
+    switch.fail_start.store(true, Ordering::SeqCst);
+    let node = node_of("log_file_days = 1\n");
+    switch.apply(&node);
+    say(&dispatch, &sink, &["no file yet"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    assert!(switch.worker.lock().unwrap().is_none());
+    assert_eq!(file_text(root.path()), "");
+    switch.apply(&node);
+    say(&dispatch, &sink, &["a file now"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let text = file_text(root.path());
+    assert!(text.contains("a file now"), "{text}");
+    assert!(text.contains("no file yet"), "the replay: {text}");
+}
+
+/// A file that refuses its lines while standard output is held: the worker settles each line as
+/// `file_write_failed` without a wait on standard output (review LG-P-003). Break: a worker that
+/// writes its warning to standard output itself.
+#[test]
+fn a_failing_file_does_not_wait_on_standard_output() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("logs")).unwrap();
+    std::fs::set_permissions(
+        root.path().join("logs"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let today = file::Day::of(SystemTime::now());
+    for day in [file::Day::before(today), today] {
+        std::os::unix::fs::symlink(
+            elsewhere.path().join("target"),
+            root.path().join("logs").join(day.name().unwrap()),
+        )
+        .unwrap();
+    }
+    let sink = Sink::shut();
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let switch = crate::logging::FileSwitch::new(pipe.clone(), root.path().to_path_buf());
+    switch.apply(&node_of("log_file_days = 1\n"));
+    say(&dispatch, &sink, &["refused one", "refused two"]);
+    until(&pipe, &sink, "the worker", |shared| {
+        shared.total[Loss::FileWriteFailed.index()].load(Ordering::Relaxed) >= 2
+    });
+    assert_eq!(pipe.shared().file.reserved(), 0);
+    assert!(!elsewhere.path().join("target").exists());
+    sink.set(true);
+}
+
+/// An Off while a replay is pending keeps the unfinished range, so a later On replays it with the
+/// lines of the time off, and the live lines of the pending time are not written twice (decision
+/// 550, review LF11-001). The ring is held through On and Off; a live line B goes to Pending.held;
+/// Off coalesces into Closed and sends B; later On replays A and the lines of the time off.
+/// Break: the Off branch that advances the replay checkpoint past A.
+#[cfg(debug_assertions)]
+#[test]
+fn an_off_while_pending_keeps_the_unfinished_replay() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(512, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    say(&dispatch, &sink, &["ring A"]);
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["pending B"]);
+    handed(&pipe, &sink);
+    off(&pipe, 2);
+    handed(&pipe, &sink);
+    drop(hold);
+    say(&dispatch, &sink, &["off line"]);
+    handed(&pipe, &sink);
+    on(&pipe, 3, &link, wide());
+    say(&dispatch, &sink, &["after"]);
+    handed(&pipe, &sink);
+    // One Command item for all three wants, which coalesce in the Commands cell.
+    assert!(is_command(&next_any(&receiver)));
+    // The B line, which went live through Target::Hold while Pending.
+    assert!(says(next_any(&receiver), "pending B"));
+    // The replay of the second On: A and off-line, but NOT B, which already reached the worker
+    // (decision 550, review LF11-001).
+    let (texts, unavailable, excluded, _since_off) = replay_of(next_any(&receiver));
+    let joined = texts.join("\n");
+    assert!(joined.contains("ring A"), "A is replayed: {texts:?}");
+    assert!(joined.contains("off line"), "off-line in replay: {texts:?}");
+    assert!(!joined.contains("pending B"), "B not twice: {texts:?}");
+    assert_eq!((unavailable, excluded), (0, 0));
+    // Then the live line after.
+    assert!(says(next_any(&receiver), "after"));
+}
+
+/// A barrier that reaches the file while the replay is pending waits for the replay before it
+/// answers. The test proves the barrier reached Pending with a counter of the held items (review
+/// LF11-005). Break: a barrier that goes to the worker before the replay is out.
+#[cfg(debug_assertions)]
+#[test]
+fn a_barrier_in_pending_waits_for_the_replay() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(512, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    say(&dispatch, &sink, &["before"]);
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    handed(&pipe, &sink);
+    let before = pipe.shared().pending_held.load(Ordering::Relaxed);
+    let answered = draining(&pipe);
+    until(&pipe, &sink, "the barrier reached Pending", move |shared| {
+        shared.pending_held.load(Ordering::Relaxed) > before
+    });
+    assert!(
+        answered.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the drain waits for the replay"
+    );
+    drop(hold);
+    // The Command item of the On(1).
+    assert!(is_command(&next_any(&receiver)));
+    let FileItem::Replay(replayed) = next_any(&receiver) else {
+        panic!("a replay goes before the barrier");
+    };
+    assert!(!replayed.lines.is_empty());
+    let FileItem::Barrier(answer) = next_any(&receiver) else {
+        panic!("the barrier after the replay");
+    };
+    answer.send(true);
+    assert_eq!(answered.recv_timeout(DEADLINE).unwrap(), Drained::Written);
 }
 
 /// A line sent while the file is off still reaches the file at a later On: the skip set holds the

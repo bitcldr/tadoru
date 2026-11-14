@@ -16,8 +16,9 @@ The log goes to standard output, so whatever started the server keeps it:
 | A container started by hand                         | `docker logs` and the name of the container         |
 | A checkout, with `cargo run`                        | The terminal                                        |
 
-The server keeps no log file of its own, and it rotates nothing. Rotation and retention belong to
-the journal or to the container runtime. No line holds a password or a private key. The setup token
+By default the server keeps no log file of its own, and it rotates nothing. Rotation and retention
+belong to the journal or to the container runtime. `log_file_days` in `node.toml` turns on a file
+for each day in the state root, as [The log file](#the-log-file) says. No line holds a password or a private key. The setup token
 of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
 
 Each line is best effort, at every level, at the start, at the stop and for errors. A line first
@@ -104,6 +105,53 @@ of files.
   names queries whatever `store_names` says, and the route shows what the log wrote.
 
 [API reference](api.md) gives each parameter and the fields of the answer.
+
+## The log file
+
+Set `log_file_days` in `node.toml` to a number of days, from 1 to 365, and the server writes the
+log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC.
+`log_file_mib`, 256 MiB by default, is the most room that the files take in all. A revision applies
+both at once, with no restart.
+
+- The directory is at mode 0700, and each file at mode 0600. A file holds the same lines as
+  standard output, the lines of the libraries too, in the form of `log_format`.
+- When the file turns on, it first gets the lines that the ring of recent lines held since the
+  start, oldest first, and then each new line. Then one line says what the file got: `the log file
+  starts with the lines that the ring held since the start`, at `INFO`. Where some of those lines
+  are missing, the line is at `WARN` and says how many: `unavailable` for the lines that the ring no
+  longer held, `excluded` for those that the queue of the file had no room for, and `failed` for
+  those that the file did not take. This line obeys the level of the log, so `log_level = "error"`
+  hides it. It is best effort: new lines can come before it, and a full queue can drop it.
+- The ring keeps no line of a library, so the first lines of the file hold only the lines of the
+  server itself. A line longer than 64 KiB is in them as its first 64 KiB, with the mark `[cut at 64
+  KiB]`.
+- `log_file_days = 0` turns the file off. The files stay as they are. A later revision that turns
+  the file on again in the same run first writes the lines that the ring still holds from the time
+  the file was off, and no line twice.
+- The day of a line is the day at which the thread of the file takes it, so a line of an event just
+  before midnight can be in the file of the next day.
+- The server deletes the oldest file other than that of the day where the files would pass
+  `log_file_mib`. Where the file of the day alone is past it, the file takes no line for the rest of
+  the day, and the older files stay. The cap counts only the files with the name of a day that are
+  regular files of the server with one link. Any other entry of `logs/`, such as a link or a file of
+  another user with the name of a day, is left as it is, out of the count, with one warning.
+- The cap can delete the files of earlier days of this run, but never the file of the day.
+- A file of an earlier day goes after `log_file_days` days, counted back from the newest file or
+  from today, whichever is earlier. A file that this run wrote stays until `log_file_days` times 24
+  hours passed since its last line, also where the clock moved.
+- Before each line, the server checks that the file system of the state root keeps a floor of free
+  room: 5% of it, or 256 MiB, whichever is smaller. Under the floor, the file takes no line for a
+  minute, so the log never takes the room that the configuration and the databases need. This
+  check reserves no room: another program that writes to the same file system can still fill it.
+- A panic message and the last error of a start that fails go to standard error alone, and are
+  never in the file.
+- The file is best effort, as the rest of the log: the server syncs nothing, so a loss of power can
+  lose the lines of the last seconds. The queue of the file holds 4 096 lines and 4 MiB, so the log
+  takes about 34 MiB of memory at most with the file on.
+
+Each line that the file does not take is counted in `dns_log_dropped_total`, as `file_full`,
+`file_write_failed` or `file_queue_full`, and [Troubleshooting](troubleshooting.md#the-log-file-takes-no-line)
+has the warnings and what to do.
 
 ## What a line looks like
 
@@ -448,6 +496,9 @@ These alerts catch what goes wrong most often:
 | `increase(dns_log_dropped_total{reason="too_large"}[15m]) > 0`    | A line was larger than 8 MiB, and the log dropped it whole |
 | `increase(dns_log_dropped_total{reason="write_failed"}[15m]) > 0` | Standard output refused a write, such as a pipe whose reader closed it |
 | `increase(dns_log_dropped_total{reason="writer_gone"}[15m]) > 0`  | A thread of the log ended in a panic, and its lines are lost until a restart. The panic message is on standard error |
+| `increase(dns_log_dropped_total{reason="file_write_failed"}[15m]) > 0` | The log file did not take lines: a write failed, or the file of the day was refused, such as a link or a file of another user at its name. The warnings of the log name the file and the reason. Standard output and the ring still have the lines |
+| `increase(dns_log_dropped_total{reason="file_full"}[15m]) > 0`    | The log files reached `log_file_mib` with only the file of the day left, or the file system of the state root is under its floor of free room. A file at its cap counts each line for the rest of its day, so keep this alert apart from the others: raise `log_file_mib`, lower `log_file_days`, or free room on the disk |
+| `increase(dns_log_dropped_total{reason="file_queue_full"}[15m]) > 0` | The disk under the log files takes the lines slower than the log makes them, and the queue of the log file, 4096 lines or 4 MiB, ran out of room. Standard output and the ring still have the lines |
 | `increase(dns_log_dropped_total{reason="ring_busy"}[15m]) > 0`    | A read of the recent lines held the ring while the lines that wait for it ran out of their room: 256 lines, or what remains of the 4 MiB of the ring, which is about 4 lines of 64 KiB when the ring is full. The ring lost those lines. Standard output gets each of them on its own try, which can fail too, as `stdout_full` or `write_failed`. No warning line says so |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned the switch off and did not turn it back on     |
@@ -802,7 +853,7 @@ writes the witness first. Look at the disk of the state root then.
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
 | `dns_querylog_scrub_pending`   | gauge   |        | 1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended |
 | `dns_querylog_scrubs_total`    | counter | `outcome` | Scrubs that ended: `complete`, or `limited` for a file without auto-vacuum, whose free pages keep what earlier deletions left |
-| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, `writer_gone` for the lines of a thread of the log, `log` or `log-out`, that ended in a panic, and `ring_busy` for a line that the ring of recent lines had no room for while a read held it. A line lost in the pipe counts once. A line that the thread `log` took, and that both standard output and the ring then lost, counts once for each. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
+| `dns_log_dropped_total`        | counter | `reason` | Log lines lost while the server ran: `stdout_full` for a full queue of standard output, `queue_full` for a full pipe, which the thread `log` did not empty in time, `too_large` for a line larger than the pipe, `write_failed` for a line that standard output refused, `writer_gone` for the lines of a thread of the log, `log`, `log-out` or `log-file`, that ended in a panic, `ring_busy` for a line that the ring of recent lines had no room for while a read held it, `file_full` for a line that the log file did not take because of its cap or the floor of free room, `file_write_failed` for a line whose write to the log file failed or whose file of the day was refused, and `file_queue_full` for a line that the queue of the log file had no room for. A line lost in the pipe counts once. A line that the thread `log` took, and that both standard output and the ring then lost, counts once for each. Each reason is on the page from the start, at 0. It counts while standard output is blocked, and while a level hides the warning of a loss. Lines that still wait at the exit are not counted |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 | `dns_auth_log_cut_pending`     | gauge   |        | 1 while the write-ahead log of `auth.sqlite` holds frames that the last cut of the server could not take, and 0 after a cut. A reader of the file, such as a `tadoru accounts` command, or a failure such as a full disk, holds the cut. The server retries every minute, and the log line gives the reason |
 | `dns_auth_reads_late_total`    | counter | `stage` | Reads of `auth.sqlite` that did not end within the 3 seconds that a request gives them, so the request answered 503 `accounts-busy`. `stage` says where the read was: `place` while it waited for one of the 16 places of the reads, `thread` while it waited for a thread, `read` while the store did not answer |

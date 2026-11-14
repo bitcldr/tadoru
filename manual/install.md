@@ -429,6 +429,13 @@ says. The file belongs to one machine: a backup carries a copy, and a restore me
 it and never replaces it. A start moves a file that does not read aside to
 `STATE/serials.sqlite.damaged`, which the server never reads.
 
+With `log_file_days` above 0 in `node.toml`, the server writes the log to `STATE/logs/`, one file a
+day, `tadoru-YYYY-MM-DD.log`, at mode 0600 in a directory at mode 0700. It keeps `log_file_days`
+days, within `log_file_mib` in all. You can delete a file while the server runs, but the file of
+the day keeps its room until the day ends, because the server holds it open. No backup holds the
+directory, and a restore leaves it as it is. [Logs and metrics](observability.md#the-log-file)
+says what the files hold.
+
 The API socket is `RUNTIME/api.sock` at mode 0660, owned by the user and the group the
 server runs as. That user and that group reach it, and nobody else does. Reaching it also
 needs a runtime root the group can enter, which is how the server makes that directory. A

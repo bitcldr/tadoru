@@ -197,7 +197,6 @@ enum Piece {
     Barrier(Barrier),
     /// Read the state of the log file that the latest revision wants, in [`Shared::wanted`]. At
     /// most one waits in the pipe, in a slot of its own (task 11, review LF11-P-003).
-    #[cfg_attr(not(test), allow(dead_code))]
     Wake,
 }
 
@@ -270,7 +269,6 @@ pub(super) struct Wanted {
 }
 
 /// The log file, on or off.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) enum Want {
     Off,
     On {
@@ -304,7 +302,6 @@ impl FileLink {
 
 /// Start the worker of the log file, with the queue of `log-file`: its lines, the slots of the
 /// barriers, and one slot for a command. The budget of its bytes is in the pipe.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn start_file(
     state_root: std::path::PathBuf,
     limits: file::Limits,
@@ -1425,7 +1422,6 @@ impl Pipe {
     /// Say what the log file of a revision wants, and wake the distributor to read it. It never
     /// waits: one wake at most waits in the pipe, in a slot of its own, and a later revision only
     /// writes the cell, which the distributor reads when it takes that wake (review LF11-P-003).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn want_file(&self, wanted: Wanted) {
         self.shared.wanted.store(Some(Arc::new(wanted)));
         if !self.shared.wake_queued.swap(true, Ordering::SeqCst)
