@@ -21,6 +21,11 @@ mod transfers;
 struct Got {
     apex: String,
     serial: Option<u32>,
+    /// The source of the datagram, which one test on Linux reads.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "read by a test that runs on Linux alone")
+    )]
     from: SocketAddr,
 }
 
@@ -999,6 +1004,7 @@ async fn a_stop_waits_for_the_drop_of_each_round() {
 }
 
 /// The revision `revision` of `node`, with the zone `example` at `serial` notifying `targets`.
+#[cfg(target_os = "linux")]
 fn on_node(
     revision: u64,
     node: config::Node,
@@ -1017,6 +1023,7 @@ fn on_node(
 }
 
 /// A `node.toml` whose `outbound_addresses` names `source`.
+#[cfg(target_os = "linux")]
 fn sourced(source: &str) -> config::Node {
     let raw: config::raw::Node =
         toml::from_str(&format!("outbound_addresses = [\"{source}\"]\n")).unwrap();
