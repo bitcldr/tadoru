@@ -1420,6 +1420,12 @@ top. The estimate of each is in brackets.
       `handshake`. Find which other refusals of the client send alert 51 before the change. Test: a
       server whose certificate names the issuer of a root that did not sign it fails with
       `certificate`. [about 40]
+- [ ] 23. `resolver`: the test `a_settled_loser_sends_nothing_more` of `resolution/race.rs` holds the
+      loser by real time: servers that answer after 10 and 60 ms, and a sleep of 400 ms before it
+      counts. Under load the winner can answer after the truncated loser, so the race goes on and the
+      loser counts 5 queries in place of 1. It failed once in the landing of 11.03 task 12 and passed
+      8 of 8 reruns (decision 579). Hold the loser at a gate that the test opens after the settle, and
+      count with no sleep. [about 60]
 
 Notes for Zeus:
 
