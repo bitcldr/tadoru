@@ -165,7 +165,8 @@ variable `dns` (400). The page takes its place between the method and `Accept`:
 
 **What it says.** The page says that the address is a DNS over HTTPS endpoint of this server. At
 each revision, the binary builds one page for each listener of `https_listen`, `http3_listen` and
-`http_listen`. So each page names the port of its own listener.
+`http_listen`, and the Unix socket of `http_socket` gets the page of a proxied request. So each page
+names the port of its own listener, and the page of the socket names none.
 
 - Where `tls_server_name` is set, it gives the URL to set:
   `https://<tls_server_name>[:<port>]<http_path>`, with the port where it is not 443. It also names
