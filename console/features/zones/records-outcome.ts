@@ -131,11 +131,12 @@ function toast(problem: Problem, reload: "zone" | "records" | null): RecordsStep
 // server kept nothing under it: no known outcome, a closed page, and a
 // failure with a status of KEPT_NOWHERE. After any other answer, a save of
 // the same body sent with the same key would get the same stored answer, so
-// the next save takes a new key.
-export function recordsPendingAfter(
-  outcome: SentOutcome<RecordsChanged>,
-  pending: Pending<RecordChange> | null,
-): Pending<RecordChange> | null {
+// the next save takes a new key. The save of the draft and the import of a
+// file share the rule, each with its own pending send (ADR-075).
+export function recordsPendingAfter<Sent = Pending<RecordChange>>(
+  outcome: SentOutcome<unknown>,
+  pending: Sent | null,
+): Sent | null {
   switch (outcome.kind) {
     case "unknown":
     case "aborted":
