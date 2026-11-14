@@ -28,8 +28,8 @@ const PAUSE: Duration = Duration::from_secs(60);
 /// The largest floor of free room, 256 MiB.
 const FLOOR_MOST: u64 = 256 << 20;
 
-/// The limits of the log files. Task 11 maps `log_file_mib` to `bytes`, and turns the file off for
-/// `log_file_days = 0` rather than send it, so a count of days is never zero.
+/// The limits of the log files. `logging::FileSwitch` maps `log_file_mib` to `bytes`, and turns
+/// the file off for `log_file_days = 0` rather than send it, so a count of days is never zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::logging) struct Limits {
     pub(in crate::logging) bytes: u64,

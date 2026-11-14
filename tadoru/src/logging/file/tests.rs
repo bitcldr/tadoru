@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use super::*;
 
 mod cap;
+mod claims;
 
 /// The longest that a test waits on the worker.
 const BOUND: Duration = Duration::from_secs(10);
@@ -73,6 +74,8 @@ pub(super) struct Hooks {
     trace: Arc<Mutex<Vec<u8>>>,
     /// The items that the worker took and finished, with the flush after each.
     took: AtomicU64,
+    /// For each close, whether it let go of a descriptor.
+    closes: Mutex<Vec<bool>>,
     /// Told the count of `took` each time the worker is about to wait for an item.
     idle: Mutex<Option<mpsc::Sender<u64>>>,
 }
@@ -179,6 +182,10 @@ impl Hooks {
         tracing::subscriber::set_default(subscriber)
     }
 
+    pub(super) fn closed(&self, held: bool) {
+        self.closes.lock().unwrap().push(held);
+    }
+
     pub(super) fn took(&self) {
         self.took.fetch_add(1, Ordering::SeqCst);
     }
@@ -246,6 +253,9 @@ struct Sink {
     worker: FileWorker,
     clock: Arc<TestClock>,
     hooks: Arc<Hooks>,
+    /// The cell of the commands, and the revision of the last one.
+    commands: Arc<Commands>,
+    revision: AtomicU64,
 }
 
 /// Limits that no test of task 9 meets.
@@ -283,6 +293,8 @@ fn sink_at(prepare: impl FnOnce(&Path), hooks: Hooks, days: i64, limits: Limits)
         worker,
         clock,
         hooks,
+        commands: Arc::default(),
+        revision: AtomicU64::new(0),
     }
 }
 
@@ -302,15 +314,33 @@ impl Sink {
 
     fn line(&self, text: &str) {
         self.sender
-            .send(FileItem::Line(Arc::new(format!("{text}\n").into_bytes())))
+            .send(FileItem::Line(Lined::Bare(Arc::new(
+                format!("{text}\n").into_bytes(),
+            ))))
             .unwrap();
     }
 
     /// Whether every line since the last barrier was written, once the worker took them all.
     fn barrier(&self) -> bool {
         let (answer, answered) = mpsc::channel();
-        self.sender.send(FileItem::Barrier(answer)).unwrap();
+        self.sender
+            .send(FileItem::Barrier(Answer::Bare(answer)))
+            .unwrap();
         answered.recv_timeout(BOUND).expect("the worker answers")
+    }
+
+    /// New limits, as a command of a newer revision, through the cell of the commands.
+    fn limits(&self, limits: Limits) {
+        self.command(Wish::Open(limits));
+    }
+
+    fn command(&self, wish: Wish) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.commands.want(Command { revision, wish }) {
+            self.sender
+                .send(FileItem::Command(Arc::clone(&self.commands)))
+                .unwrap();
+        }
     }
 
     fn day(&self, days: i64) {
@@ -507,7 +537,9 @@ fn a_fifo_at_the_name_is_refused_without_a_wait() {
         });
         fifo.line("refused");
         let (answer, answered) = mpsc::channel();
-        fifo.sender.send(FileItem::Barrier(answer)).unwrap();
+        fifo.sender
+            .send(FileItem::Barrier(Answer::Bare(answer)))
+            .unwrap();
         match answered.recv_timeout(Duration::from_secs(5)) {
             Ok(written) => assert!(!written, "{held}"),
             Err(_) => {
@@ -894,7 +926,10 @@ fn a_panic_drops_the_file_and_the_queued_lines() {
         .expect("the worker entered the write");
     let waiting = Arc::new(b"waits\n".to_vec());
     let weak: Weak<Vec<u8>> = Arc::downgrade(&waiting);
-    panics.sender.send(FileItem::Line(waiting)).unwrap();
+    panics
+        .sender
+        .send(FileItem::Line(Lined::Bare(waiting)))
+        .unwrap();
     release.send(()).unwrap();
     worker_ended
         .recv_timeout(BOUND)
@@ -908,7 +943,12 @@ fn a_panic_drops_the_file_and_the_queued_lines() {
         weak.upgrade().is_none(),
         "the queued line outlived the worker"
     );
-    assert!(panics.sender.send(FileItem::Line(Arc::default())).is_err());
+    assert!(
+        panics
+            .sender
+            .send(FileItem::Line(Lined::Bare(Arc::default())))
+            .is_err()
+    );
     assert_eq!(panics.read(19_000), "warm\n");
 }
 
@@ -929,7 +969,9 @@ fn a_failed_spawn_returns_its_error() {
     );
     assert!(spawned.is_err());
     assert!(
-        sender.send(FileItem::Line(Arc::default())).is_err(),
+        sender
+            .send(FileItem::Line(Lined::Bare(Arc::default())))
+            .is_err(),
         "the receiver dropped"
     );
     assert!(!root.path().join("logs").exists());
@@ -943,10 +985,12 @@ fn the_spawn_of_production_writes_to_the_file_of_today() {
     let (sender, receiver) = mpsc::channel();
     let worker = spawn_file(root.path().to_path_buf(), receiver, Today::system(), WIDE).unwrap();
     sender
-        .send(FileItem::Line(Arc::new(b"today\n".to_vec())))
+        .send(FileItem::Line(Lined::Bare(Arc::new(b"today\n".to_vec()))))
         .unwrap();
     let (answer, answered) = mpsc::channel();
-    sender.send(FileItem::Barrier(answer)).unwrap();
+    sender
+        .send(FileItem::Barrier(Answer::Bare(answer)))
+        .unwrap();
     assert!(answered.recv_timeout(BOUND).unwrap());
     // The day of the line, which a run across midnight can move by one.
     let written = [
