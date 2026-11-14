@@ -39777,6 +39777,7 @@ mod tests {
                     TtlLimits {
                         minimum: Ttl::new(limits.0).unwrap(),
                         maximum: Ttl::new(limits.1).unwrap(),
+                        ..TtlLimits::default()
                     },
                     cache::StaleLimits::OFF,
                     Cache::DEFAULT_BYTES,

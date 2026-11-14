@@ -2401,6 +2401,9 @@ fn cache_policy(settings: &config::Server) -> (TtlLimits, cache::StaleLimits, us
         TtlLimits {
             minimum: Ttl::new(settings.minimum_ttl()).unwrap_or(Ttl::ZERO),
             maximum: Ttl::new(settings.maximum_ttl()).unwrap_or(Ttl::ZERO),
+            // None yet: task 13 of `11-console-parity/05-resolver-and-forwarders.md` reads the
+            // setting `denial_without_soa_ttl` here.
+            denial_without_soa: Ttl::ZERO,
         },
         stale,
         settings.cache_bytes(),

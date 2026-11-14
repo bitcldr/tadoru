@@ -599,8 +599,12 @@ setting, `maximum_ttl` (decision 307), and the lifetime of its proof where it ha
 - `Cache::deny` reads the limits before it takes the write lock of the shard. `insert_bare_denial`
   does not follow it: it reads the limit inside the write lock of the shard, and computes the
   lifetime there.
-- A revision that lowers the setting, or sets 0, first publishes the new limits. Then it takes the
-  write lock of each shard in turn and drops every bare denial of that shard.
+- A revision that lowers the setting or `maximum_ttl`, or sets the setting to 0, first publishes the
+  new limits. Then it takes the write lock of each shard in turn and drops every bare denial of that
+  shard. `maximum_ttl` counts too. The setting and `maximum_ttl` live in two atomics. A read
+  between their two stores can pair the new setting with the old `maximum_ttl` (decision 575).
+  Only one revision applies at a time, so the drop compares with the limits of the revision before.
+  With the setting at 0 before and after, no bare denial is held, so the revision walks nothing.
 - So an insert that read nothing yet, or that waits for the lock of a shard, reads the new limit
   once it holds the lock. A resolution that started under an older revision cannot store a bare
   denial past the setting that runs.
@@ -619,6 +623,21 @@ setting, `maximum_ttl` (decision 307), and the lifetime of its proof where it ha
 As built in task 11: `Denial::bare` makes a bare denial, and it takes no signature over an SOA,
 because it has none. `Cache::deny` refuses a denial with no SOA and stores nothing, so the call of
 task 12 is the only way one goes into the cache. `tadoru cache show` prints no SOA line for one.
+
+As built in task 12: `TtlLimits::denial_without_soa` is the limit, 0 by default, and the binary sets
+it to 0 until task 13 reads the setting. A `Ttl` takes 31 bits, so the limit has an atomic of its own
+beside the word of `minimum` and `maximum`. `Cache::insert_bare_denial` takes a `NegativeAnswer` with
+no SOA and does not read its `ttl`. Its lifetime is `kept_ttl` of the smaller of the limit and
+`maximum_ttl`. So the lifetime of a proof and the 30 seconds of an Indeterminate state cap it too.
+It reads the limits through `Cache::bare_ttl`, which takes the write guard of the shard. So no caller
+can read them before the lock (review BD-001). The
+one test of the stale window, `Cached::within`, gives a bare denial no window. Serving stale, the
+sweep, the browse and the snapshot read it, so none of them keeps one past its lifetime. `Cache::peek`
+and `Cache::claim` read the life and not the window, on purpose. For task 13: a refresh of a bare
+denial goes through the same call, so it reads the limit under the lock too. The store of tailored
+answers (ECS) keeps positive record sets alone. The pipeline sends the denial of a tailored reply to
+this cache by the common path, beside `Cache::deny`. So the bare denial of an ECS reply takes the
+common path too. Task 13 tests that path, with a revision to 0.
 
 The answer to the client has no SOA, so it has no TTL of a denial on the wire. A client cannot read
 how long this server keeps it.
@@ -1326,7 +1345,7 @@ top. The estimate of each is in brackets.
       - the writer of the snapshot skips a denial with no SOA, and a snapshot reads back with no
         change of format
       - `GET /api/cache` maps it to an optional `NameDenied.soa` [about 350]
-- [ ] 12. `cache` and `tadoru`: the store of a bare denial. The limit in `TtlLimits`, with the
+- [x] 12. `cache` and `tadoru`: the store of a bare denial. The limit in `TtlLimits`, with the
       default of the struct literal of the binary. `Cache::insert_bare_denial`, which reads the
       limit inside the write lock of the shard, with the cap by `maximum_ttl`. No stale service, and
       the drop of every bare denial, shard by shard after the limits are published. Tests:

@@ -185,7 +185,8 @@ operator who turns a feature off expects.
 
 Three kinds of entry have a window. A positive record set, a NODATA (no records of this type) and
 an NXDOMAIN. RFC 8914 has a code for a stale NXDOMAIN, so resolvers serve them. A failure has no
-window, because a failure is not data about the name.
+window, because a failure is not data about the name. A denial with no SOA has no window either, so
+its lifetime stays the bound of how long it is served (`11-console-parity/05-resolver-and-forwarders.md`).
 
 The lazy sweep changes with it. `NameEntry::expire` drops a record set or a denial where its
 window ends, rather than where its TTL ends. It drops a failure where its lifetime ends.
