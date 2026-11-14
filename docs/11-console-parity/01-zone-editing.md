@@ -1,5 +1,7 @@
 # Zone Editing
 
+Tracked in [#562](https://github.com/bitcldr/tadoru/issues/562).
+
 ## What
 
 This feature adds the zone functions of the console of the reference server that Tadoru lacks.

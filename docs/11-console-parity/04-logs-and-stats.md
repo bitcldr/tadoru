@@ -1,5 +1,7 @@
 # Logs and Statistics
 
+Tracked in [#565](https://github.com/bitcldr/tadoru/issues/565).
+
 ## What
 
 This feature adds the log and statistics functions of the console of the reference server that

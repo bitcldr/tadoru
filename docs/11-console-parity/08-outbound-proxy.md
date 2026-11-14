@@ -1,5 +1,7 @@
 # Outbound Proxy
 
+Tracked in [#569](https://github.com/bitcldr/tadoru/issues/569).
+
 ## What
 
 This feature sends the requests that the server makes for itself through a proxy that the operator

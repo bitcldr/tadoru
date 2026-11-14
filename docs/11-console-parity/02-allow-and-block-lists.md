@@ -1,5 +1,7 @@
 # Allow and Block Lists
 
+Tracked in [#563](https://github.com/bitcldr/tadoru/issues/563).
+
 ## What
 
 This feature adds the list functions of the console of the reference server that Tadoru lacks.

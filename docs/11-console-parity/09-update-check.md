@@ -1,5 +1,7 @@
 # Update Check
 
+Tracked in [#570](https://github.com/bitcldr/tadoru/issues/570).
+
 ## What
 
 This feature lets the server check whether a newer release of Tadoru exists, and lets the console
