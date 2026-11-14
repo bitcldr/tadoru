@@ -246,8 +246,13 @@ fn retried<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> rustix::io::Re
     }
 }
 
-/// Narrow the mode of `fd` to `mode`, or refuse.
-fn narrow(fd: &OwnedFd, mode: u32, #[cfg(test)] hooks: &tests::Hooks) -> Result<(), Refused> {
+/// Narrow the mode of `fd` to `mode`, or refuse. The mode is the raw type of the system, which is
+/// `u16` on macOS and `u32` on Linux, and both callers pass a literal.
+fn narrow(
+    fd: &OwnedFd,
+    mode: rustix::fs::RawMode,
+    #[cfg(test)] hooks: &tests::Hooks,
+) -> Result<(), Refused> {
     #[cfg(test)]
     if hooks.fchmod_fails() {
         return Err(Refused::Mode(io::ErrorKind::PermissionDenied));
