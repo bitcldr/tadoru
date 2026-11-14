@@ -179,6 +179,9 @@ export const FIELDS: readonly Field[] = [
     whole("minimum_ttl", "seconds"),
     whole("maximum_ttl", "seconds"),
     whole("failure_ttl", "seconds"),
+    // A denial with no SOA record, after the time of a failure: 0 to 300
+    // seconds, 0 by default, which keeps none. The range comes from the schema.
+    whole("denial_without_soa_ttl", "seconds"),
     whole("prefetch_minimum_ttl", "seconds"),
     whole("prefetch_trigger_percent", "percent"),
     whole("stale_ttl", "seconds"),

@@ -108,6 +108,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "minimum_ttl",
       "maximum_ttl",
       "failure_ttl",
+      "denial_without_soa_ttl",
       "prefetch_minimum_ttl",
       "prefetch_trigger_percent",
       "stale_ttl",
@@ -204,7 +205,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // Until its entry lands, the page shows the setting read-only in "Other
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: { denial_without_soa_ttl: "07.01 task 5b", rate_window_minutes: "07.01 task 10" },
+  server: { rate_window_minutes: "07.01 task 10" },
   node: {},
   blocking: {},
 }

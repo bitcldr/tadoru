@@ -495,6 +495,40 @@ the server remembers an upstream server. Neither says if a later query was sent 
 
 Raise "Largest upstream answer" only where you know the way to the upstream carries it.
 
+### A denial with no SOA
+
+A denial says that a name does not exist (NXDOMAIN), or that it has no record of the type asked.
+A server normally sends the SOA record of its zone with it, and the SOA says how long the denial
+holds. Some forwarders and servers send a bare denial, with no SOA. "Time to remember a bare
+denial" in "Cache" sets how long the cache keeps one. It stands after "Time to remember a
+failure". The value is from 0 to 300 seconds, and 0 by default. With 0, the cache keeps no such
+denial, so a client that asks again sends the question upstream again.
+
+These rules apply to the time:
+
+- Only a denial with an empty answer section counts. An answer with no record and an NS set is a
+  referral, and the cache does not keep it. An NXDOMAIN that carries the NS set of the zone above
+  the name does count.
+- "Longest time to keep an answer" caps it, and "Shortest time to keep an answer" does not raise
+  it.
+- A DNSSEC proof can end it sooner. A denial whose proof fails is a failure, kept for "Time to
+  remember a failure".
+- With "Check DNSSEC signatures" on, a denial with no proof from a forwarder, or from the servers
+  of a stub zone, makes the server ask for the SOA of the name, to find its zone. If that answer
+  has no SOA either, the client gets SERVFAIL, as with 0, and nothing is kept.
+- The cache never sends such a denial as an old answer, and a restart loses it.
+- An NXDOMAIN with no SOA answers its own name alone, not the names below it.
+- The Cache page shows such a denial with no line "Record of the zone (SOA)".
+
+The change needs no restart. A change that lowers the value, or sets 0, drops each such denial
+that the cache holds.
+
+The risk: two resolvers that keep such denials and ask each other can pass one denial back and
+forth. Each copy lives for the setting at most, but each resolver gets a fresh copy from the other.
+So the denial can live with no end, and a name that comes into being stays denied. Keep 0 where
+this server forwards to a resolver that can forward back to it. Keep 0 also where another resolver
+that keeps such denials forwards to this one. Elsewhere, keep it short, such as 30 to 60 seconds.
+
 ### The lifetime of the NS records
 
 An NS record names a name server of a zone. "Lifetime of the NS records" in "Zone defaults" sets
