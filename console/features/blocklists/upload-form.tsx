@@ -5,12 +5,14 @@ import { FileField } from "@/components/forms/file-field"
 import { FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
 import { Button } from "@/components/ui/button"
+import { Field, FieldError, FieldTitle } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import type { Problem } from "@/lib/api/problem"
 import { writeView, type WriteView } from "@/lib/drafts/write"
 import { problemText } from "@/lib/feedback/problem-message"
 import { takesDone } from "@/lib/form-close"
 import { fileText, fileTooLarge } from "@/lib/file-text"
+import type { Entry } from "@/lib/drafts/list-changes"
 import { type Phrase, textOf } from "@/lib/phrase"
 import { Row } from "@/features/blocklists/form-row"
 import { actionOf, type SourceInputs } from "@/features/blocklists/sources"
@@ -22,6 +24,7 @@ import {
   UNKNOWN_LINE,
   UPLOAD_LIMIT,
   uploadCheck,
+  type UploadForm as UploadInputs,
   type UploadRequest,
   uploadProblem,
   uploadReview,
@@ -35,6 +38,11 @@ export type UploadLink = Uploads & { held: Held; waits: Phrase | null; onReadAga
 
 type UploadFormProps = {
   open: boolean
+  // `add` is "A file from this computer" of "Add a list". `version` is
+  // "Upload a new version" of an uploaded row, whose name is fixed.
+  kind: UploadKind
+  // The entry of the read of the row of a new version, or null.
+  before: Entry | null
   // The inputs of the form of a source differ from those it opened with.
   edited: boolean
   inputs: SourceInputs
@@ -47,6 +55,8 @@ type UploadFormProps = {
   onReview: (reviewing: boolean) => void
   onUploaded: () => void
 }
+
+type UploadKind = UploadInputs["kind"]
 
 type Errors = { id?: Phrase | string; file?: Phrase | string }
 
@@ -69,8 +79,22 @@ type Sent =
 // field moves under that field. A 409 list-shrinks offers "Upload it anyway"
 // under its words, which sends the file again with `accept`. The design is
 // in docs/07-parity/03-blocklists.md, under "Upload a list from this
-// computer" and "A list shrinks".
-export function UploadForm({ open, edited, inputs, set, place, action, link, onReview, onUploaded }: UploadFormProps) {
+// computer" and "A list shrinks". "Upload a new version" of a row shows the
+// same form with the name of the row as text, and its review names what the
+// new version changes ("The row of an uploaded list").
+export function UploadForm({
+  open,
+  kind,
+  before,
+  edited,
+  inputs,
+  set,
+  place,
+  action,
+  link,
+  onReview,
+  onUploaded,
+}: UploadFormProps) {
   const { t, i18n } = useTranslation()
   const id = useId()
   const [file, setFile] = useState<File | null>(null)
@@ -118,7 +142,7 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     // resend after an unknown outcome keeps its key, also after "Back".
     const kept = text.ok ? acceptOf(link.pending, { id: name.trim(), action: chosen, text: text.text }) : null
     const entered = {
-      kind: "add" as const,
+      kind,
       id: name,
       action: chosen,
       file: text,
@@ -126,7 +150,8 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     }
     const check = uploadCheck(entered, link.held, link.pending)
     if (check.kind !== "ready" || file === null) {
-      setErrors(check.kind === "errors" ? check.errors : {})
+      // A new version of a list that the read lost says so under "Name".
+      setErrors(check.kind === "errors" ? check.errors : check.kind === "gone" ? { id: check.line } : {})
       setAttempt((count) => count + 1)
       if (check.kind === "errors" && check.errors.id) requestAnimationFrame(() => nameInput.current?.focus())
       return
@@ -149,7 +174,7 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
     const check = (accepted: string | null) =>
       uploadCheck(
         {
-          kind: "add",
+          kind,
           id: request.id,
           action: request.action,
           file: { ok: true, text: request.text },
@@ -160,7 +185,11 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
       )
     const again = check(accept)
     const taken = !done && again.kind === "errors" ? (again.errors.id ?? null) : null
-    const summary = uploadReview(request, reviewed.file, null, i18n.language, t)
+    // A new version of a list that another change deleted is never sent.
+    const gone = !done && again.kind === "gone" ? again.line : null
+    // A new version names what it changes against the newest read.
+    const read = kind === "version" ? (link.held.read.find((entry) => entry.id === request.id) ?? before) : null
+    const summary = uploadReview(request, reviewed.file, read, i18n.language, t)
     const notice: WriteNotice | null =
       sent?.kind === "unknown"
         ? { phrase: UNKNOWN_LINE, onReadAgain: link.onReadAgain }
@@ -181,7 +210,7 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
       }
       go(writeView(view, { kind: "back" }))
     }
-    const blocked = done ? null : (link.waits ?? taken)
+    const blocked = done ? null : (link.waits ?? taken ?? gone)
     const sendOf = (next: ReturnType<typeof uploadCheck>) => {
       if (link.sending || done || next.kind !== "ready") return
       void link.send(next.request).then((outcome) => {
@@ -192,7 +221,7 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
         } else if (outcome.kind === "conflict") setSent({ kind: "stale" })
         else if (outcome.kind === "unknown") setSent({ kind: "unknown" })
         else if (outcome.kind !== "aborted") {
-          setSent(refusalOf(outcome.problem, request))
+          setSent(refusalOf(outcome.problem, request, kind))
           setAccept((current) => acceptAfter(current, outcome.problem))
         }
       })
@@ -250,23 +279,32 @@ export function UploadForm({ open, edited, inputs, set, place, action, link, onR
             {t(link.waits.key, link.waits.values)}
           </p>
         ) : null}
-        <Row
-          id={`${id}-name`}
-          label={t("blocklists.dialog.id")}
-          help={t("blocklists.dialog.help.id")}
-          error={say(errors.id)}
-        >
-          <Input
-            ref={nameInput}
+        {kind === "version" ? (
+          // The name of a new version is the name of its row.
+          <Field>
+            <FieldTitle>{t("blocklists.dialog.id")}</FieldTitle>
+            <p className="font-mono text-sm break-all">{name}</p>
+            {errors.id ? <FieldError>{say(errors.id)}</FieldError> : null}
+          </Field>
+        ) : (
+          <Row
             id={`${id}-name`}
-            className="font-mono"
-            spellCheck={false}
-            aria-invalid={errors.id ? true : undefined}
-            aria-describedby={describe}
-            value={name}
-            onChange={(event) => set("id", event.target.value)}
-          />
-        </Row>
+            label={t("blocklists.dialog.id")}
+            help={t("blocklists.dialog.help.id")}
+            error={say(errors.id)}
+          >
+            <Input
+              ref={nameInput}
+              id={`${id}-name`}
+              className="font-mono"
+              spellCheck={false}
+              aria-invalid={errors.id ? true : undefined}
+              aria-describedby={describe}
+              value={name}
+              onChange={(event) => set("id", event.target.value)}
+            />
+          </Row>
+        )}
         {place}
         <FileField
           label="blocklists.dialog.uploadFile"
@@ -305,8 +343,8 @@ function noticeOf(phrase: Phrase | null): WriteNotice | null {
 }
 
 // A refusal of the server, with its field and its words (uploadProblem).
-function refusalOf(problem: Problem, request: UploadRequest): Sent {
-  const { field, phrase, lines, accept } = uploadProblem(problem, request.id, "add")
+function refusalOf(problem: Problem, request: UploadRequest, kind: UploadKind): Sent {
+  const { field, phrase, lines, accept } = uploadProblem(problem, request.id, kind)
   const refused = { kind: "refused" as const, refusal: { problem, field: field !== null, phrase, lines }, field }
   return accept === undefined ? refused : { ...refused, accept }
 }

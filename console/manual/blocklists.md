@@ -44,6 +44,9 @@ The table has one row for each list:
 - "List": the name of the list in `blocking.toml`, and under it, where the server reads the list
   from. That is a web address, or a file in the configuration directory of the server. A list that
   allows its names has "Allows names" in gray beside its name. A list that blocks has no such word.
+  A list that reads `blocklists/` and its own name, such as `blocklists/ours.txt`, has "Uploaded"
+  beside its name. That is the place of an upload, so a list that a person wrote there by hand has
+  the word too. A list can have both words.
   If a newer server gives a list another action, the page shows that word, such as "Action
   redirect".
 - "State": what the list does now.
@@ -190,9 +193,13 @@ it, so you can make several changes and save them together.
   file from this computer", sends a file of your computer to the server and saves it at once, as
   "Upload a list from this computer" below says.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
+  A list in a file also has "Download the file", and an uploaded list has "Upload a new version",
+  as "The file of a list" below says. An uploaded list has no "Remove", because a removal leaves its
+  file in the configuration folder.
   - "Edit" opens the same panel. The name of a list that the server already has does not change. To
     rename a list, add a new list, change the groups that name the old one on the Devices page, and
-    then remove the old list.
+    then remove the old list. For an uploaded list, the panel shows "Where the list is" and the file
+    as text, so the list keeps its file.
   - "Move up" and "Move down" move the list one place. The server tries the lists in this order.
   - "Remove" asks first. If a group of devices names the list, the question names the group. The
     server then refuses the save until the group stops naming the list. For a list that allows
@@ -331,6 +338,27 @@ not say whether the upload landed. Read the list again before you upload again."
 again". Click "Upload and save" again for the same file: the same upload cannot apply twice. It
 goes against the revision that the first try read, so if another change came first, the review
 says so, and the upload never replaces a list that the other change added.
+
+### The file of a list
+
+A list in a file of the configuration folder has "Download the file" in the menu of its row. Each
+role sees it, so a `viewer` sees a menu with this item alone. A list that the server reads from a web
+address has no such item, and neither does a list that your changes added and that you did not save.
+
+- "Download the file" saves the file that the server runs now, byte for byte, as the name of the list
+  and `.txt`, such as `ours.txt`. A file that is not UTF-8 keeps its bytes.
+- If the download fails, a message says "The file of ours did not download.", with the words of the
+  server. If the server no longer has the file, or the list now reads a web address, the page reads
+  the lists again too.
+
+An uploaded list also has "Upload a new version", for an `operator` and an `admin`. It opens the
+panel of the upload, titled "Upload a new version", with the name of the list as text and its
+action picked. Choose the new file and, if you want, another "What the list does", then click
+"Review and save". The review says "Change ours: file", with "action" where the action changes.
+Then click "Upload and save". The rest goes as "Upload a list from this computer" above says, and the
+check of a name that another list has does not apply. It also waits while the page holds changes
+that you did not save, and then says "Save or discard the changes of the list first.". If another
+change deleted the list, the panel says "ours is gone already.", and "Upload and save" is off.
 
 ### Save the changes
 

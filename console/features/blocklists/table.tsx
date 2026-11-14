@@ -72,7 +72,7 @@ const ReceivedAt = createContext(0)
 // a phone, the header goes and each row stacks its parts. The column "Next
 // read" shows where the server gives `next_at` (showsNextRead), and
 // `receivedAt` is when the answer of the reports came. `actions` gives the
-// buttons of a row, for an operator and an admin only. The row of `busy`
+// buttons and the menu of a row, or null for a row with none. The row of `busy`
 // waits for its pass. The row that `refusal` names shows the words of the
 // server under it, and takes the error mark (ADR-040.6).
 export function BlocklistTable({ receivedAt, ...rest }: TableProps & { receivedAt: number }) {
@@ -237,7 +237,8 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
           const source = row.original.report
           const lines = source ? rowLines(source) : []
           const refused = refusal !== null && refusal.key === row.original.key ? refusal.problem : null
-          const under = lines.length > 0 || source?.serving !== undefined || actions !== undefined || refused !== null
+          const own = actions ? actions(row.original) : null
+          const under = lines.length > 0 || source?.serving !== undefined || own !== null || refused !== null
           const waits = busy === row.original.entry.id
           const mark = refused
             ? "border-l-crimson"
@@ -270,7 +271,7 @@ function Table({ rows, stateKnown, refusal = null, actions, busy = null }: Table
                         {refused ? <p className="text-crimson text-sm break-words">{problemText(refused, t)}</p> : null}
                         {source ? <Under source={source} lines={lines} describedBy={`${nameId}-${row.index}`} /> : null}
                       </div>
-                      {actions ? actions(row.original) : null}
+                      {own}
                     </div>
                   </td>
                 </tr>

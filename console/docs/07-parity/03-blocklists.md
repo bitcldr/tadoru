@@ -4,8 +4,8 @@ This file adds the list functions of server feature 11.02 to the Blocklists page
 the Blocking settings page and the top bar. The source writes of server feature 10.05 came first.
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
-adds. Server 11.02 tasks 1 to 15, 18 and 19 are on the server main, apart from 10c and 12b. Tasks 0, 1,
-2, 3, 4a, 4b, 5a, 5b, 5c, 6, 8 and 9 of this file are done. Each other task names the server task that it waits
+adds. Server 11.02 tasks 1 to 15, 18, 19 and 20 are on the server main, apart from 10c and 12b. Tasks 0, 1,
+2, 3, 4a, 4b, 5a, 5b, 5c, 6, 7a, 8 and 9 of this file are done. Each other task names the server task that it waits
 for. ADR-069 gives the rules of the three writes that use their own routes after a review in the
 drawer. ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the
 maintainer decided.
@@ -49,7 +49,7 @@ maintainer decided.
 | 18                | `PUT /api/blocking/sources/{id}/list`, and `uploaded`         | Yes (`8e7638515`)  |
 | 19                | `accept` of the upload, and `409 list-shrinks`                | Yes (`09e3311d3`)  |
 | 19                | The accept pass of the upload, `accepted` and the `202`       | Yes (`1bf38cd45`)  |
-| 20                | `GET` and `DELETE /api/blocking/sources/{id}/list`            | No                 |
+| 20                | `GET` and `DELETE /api/blocking/sources/{id}/list`            | Yes (`a95b15ab4`)  |
 | 26                | `POST /api/blocking/import` and `GET /api/blocking/export`    | No                 |
 
 Tasks 4 and 5 already change what the console reads. `serving.rules` of an allow source counts its
@@ -662,8 +662,10 @@ Server task 20 adds the read and the delete of the file. Task 18 adds `uploaded`
   configuration folder. "Edit" of an uploaded row keeps "Where the list is" and the path read-only.
   So an edit cannot move the list to a web address or to another file and leave its file.
   `sourceInputs` gives such an entry the flag `fixedOrigin`, and `sourceOf` keeps its `path`.
-- `rowMenu(entry, report, role, spec)` of `features/blocklists/view.ts` gives the items of the menu
-  of each row.
+- `rowMenu(read, place, role, spec)` of `features/blocklists/view.ts` gives the items of the menu
+  of each row, from the entry of the read. While the OpenAPI document loads or after its read
+  failed, `spec` is null and no route of the list file counts: a writer keeps "Edit", the moves and
+  "Remove", and an uploaded row gets neither "Remove" nor an item of its file (decision 565).
 - The review of "Delete" opens the drawer with no form before it, as a review from a save bar does
   (ADR-069.2). It follows "The review of a write" above:
   - Its line is "Delete ours and its file" (`blocklists.review.deleteLine`), not the "Remove" of the
@@ -1336,7 +1338,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     because the server counts the rules of the list before that the file still keeps (decision
     525).
 
-- [ ] 7a. The row of an uploaded list (11.02 tasks 18 and 20). About 250 lines.
+- [x] 7a. The row of an uploaded list (11.02 tasks 18 and 20). About 250 lines.
   - `rowMenu`, the label "Uploaded", "Download the file", and "Upload a new version", which opens
     the form and the review of task 5c. Such a row has no "Remove", and its form keeps "Where the
     list is" and the path read-only.
@@ -1349,6 +1351,20 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     document without each route gives no item of it.
   - Tests of `blocklists.test.ts`: `readListFile` keeps the bytes of a file that is not UTF-8, and a
     failed download gives its toast.
+  - As built: the SDK has `readListFile` and `deleteListFile` since the types that lane C48
+    generated from a scratch server of main `e73276cd4` (`1284137cd`). Lane C47 generated the same
+    files. `rowMenu(read, place, role, spec)` takes the entry of the read in place of the report, because
+    the rule needs no report, and a row that the draft added has no file on the server yet. So such
+    a row keeps "Remove" and gets no item of the list file, also at the place of an upload. It gives
+    the items as `RowItem` words, and `SourceMenu` draws them. A viewer gets the menu of
+    "Download the file" alone, so the page gives a row its actions for each role. `sourceInputs`
+    gives `fixedOrigin` where the entry of the read (`base`) is uploaded, for the same reason.
+    `readListFile(id)` gives a `Blob`, which `downloadBlob` of `lib/download.ts` saves.
+    `downloadProblem(problem, id)` of `view.ts` gives the toast and whether the page reads again.
+    "Upload a new version" is the form of the upload with the kind `version`: `SourceDialog` takes
+    `version`, the title is `blocklists.uploadNew`, the place is the one place `upload`, and "Name"
+    is text. `gone` of `uploadCheck` shows under "Name" in the form, and blocks the review. The
+    review names the change against the entry of the newest read.
 - [ ] 7b. The delete of an uploaded list and its review (11.02 task 20). About 250 lines.
   - `deleteReview`, the review of the delete through `WriteReview`, `deleteList`, its answers, and
     the focus on "Add a list" after a `200`.

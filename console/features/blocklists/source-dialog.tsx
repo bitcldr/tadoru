@@ -48,6 +48,9 @@ type SourceDialogProps = {
   // The upload of "A file from this computer", for a new list on a server
   // with the route. Without it, the form offers no third place.
   upload?: UploadLink
+  // "Upload a new version" of an uploaded row: the form of the upload, with
+  // the name of the row fixed and its action picked.
+  version?: boolean
 }
 
 // One source of blocking.toml in the form drawer (ADR-049). "Done" puts it
@@ -72,6 +75,7 @@ export function SourceDialog({ open, onClose, ...rest }: SourceDialogProps) {
   }
   const action = picked ?? actionOf(entry?.action)
   let title = entry ? t("blocklists.dialog.editTitle", { id: String(entry.id ?? "") }) : t("blocklists.dialog.newTitle")
+  if (rest.version) title = t("blocklists.uploadNew")
   if (reviewing) title = t("settings.reviewTitle")
   return (
     <FormDrawer
@@ -120,7 +124,8 @@ export function SourceForm({
   start,
   open,
   upload,
-  places = placesOf(false, entry === undefined && upload !== undefined),
+  version = false,
+  places = version ? ["upload"] : placesOf(false, entry === undefined && upload !== undefined),
   back,
   onReview = () => undefined,
   onUploaded = () => undefined,
@@ -128,7 +133,10 @@ export function SourceForm({
   const { t } = useTranslation()
   const id = useId()
   // What the form opened with, so a close asks only after a change.
-  const [opened] = useState<SourceInputs>(() => sourceInputs(start ?? entry, base))
+  const [opened] = useState<SourceInputs>(() => {
+    const first = sourceInputs(start ?? entry, base)
+    return version ? { ...first, where: "upload" } : first
+  })
   const [inputs, setInputs] = useState<SourceInputs>(opened)
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
   const set = (key: string, value: string | boolean) => {
@@ -215,8 +223,11 @@ export function SourceForm({
     )
   }
 
+  // The place and the path of an uploaded list stay as they are, so its
+  // edit never leaves its file behind (ADR-069.6).
+  const fixed = inputs.fixedOrigin === true && !version
   const placeField =
-    places.length === 1 ? (
+    places.length === 1 || fixed ? (
       // One place is no choice, so the form names it as text.
       <Field>
         <FieldTitle>{t("blocklists.dialog.where")}</FieldTitle>
@@ -245,6 +256,8 @@ export function SourceForm({
     return (
       <UploadForm
         open={open}
+        kind={version ? "version" : "add"}
+        before={version ? (base ?? null) : null}
         edited={inputsEdited(opened, inputs)}
         inputs={inputs}
         set={set}
@@ -271,15 +284,22 @@ export function SourceForm({
           </Row>
         ) : null}
         {placeField}
-        <Row
-          id={`${id}-origin`}
-          label={t(where === "url" ? "blocklists.dialog.urlLabel" : "blocklists.dialog.pathLabel")}
-          // Where the form offers an upload, the help of a path says so.
-          help={t(`blocklists.dialog.help.${where}${where === "path" && places.includes("upload") ? "Upload" : ""}`)}
-          error={say(errors.origin)}
-        >
-          {text("origin")}
-        </Row>
+        {fixed ? (
+          <Field>
+            <FieldTitle>{t("blocklists.dialog.pathLabel")}</FieldTitle>
+            <p className="font-mono text-sm break-all">{String(inputs.origin)}</p>
+          </Field>
+        ) : (
+          <Row
+            id={`${id}-origin`}
+            label={t(where === "url" ? "blocklists.dialog.urlLabel" : "blocklists.dialog.pathLabel")}
+            // Where the form offers an upload, the help of a path says so.
+            help={t(`blocklists.dialog.help.${where}${where === "path" && places.includes("upload") ? "Upload" : ""}`)}
+            error={say(errors.origin)}
+          >
+            {text("origin")}
+          </Row>
+        )}
         {actionField}
         <Row id={`${id}-format`} label={t("blocklists.dialog.format")} help={t("blocklists.dialog.help.format")}>
           {choice("format")}

@@ -6,26 +6,36 @@ import { Ask } from "@/components/feedback/ask"
 import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
 import { devicesQuery } from "@/lib/api/devices"
 import { type Action, actionWords, shownGroups } from "@/features/blocklists/sources"
+import type { RowItem } from "@/features/blocklists/view"
 
 type RowMenuProps = {
   id: string
-  // The moves that the place of the row allows.
-  up: boolean
-  down: boolean
-  onEdit: () => void
-  onMove: (step: -1 | 1) => void
-  onRemove: () => void
+  // The items of the menu, in their order (rowMenu of view.ts).
+  items: readonly RowItem[]
+  // What each item does.
+  on: Record<RowItem, () => void>
 }
 
-// The menu of one source: "Edit", "Move up", "Move down" and "Remove". A
-// move that the place of the row does not allow is not in the menu.
-export function SourceMenu({ id, up, down, onEdit, onMove, onRemove }: RowMenuProps) {
+const ITEM_WORDS: Readonly<Record<RowItem, string>> = {
+  edit: "blocklists.edit",
+  moveUp: "blocklists.moveUp",
+  moveDown: "blocklists.moveDown",
+  download: "blocklists.download",
+  uploadNew: "blocklists.uploadNew",
+  remove: "blocklists.remove",
+}
+
+// The menu of one source, with the items of rowMenu, such as "Edit", "Move
+// up", "Download the file" and "Remove". A menu with no item shows no button.
+export function SourceMenu({ id, items, on }: RowMenuProps) {
   const { t } = useTranslation()
-  const items: MenuItem[] = [{ label: t("blocklists.edit"), onClick: onEdit }]
-  if (up) items.push({ label: t("blocklists.moveUp"), onClick: () => onMove(-1) })
-  if (down) items.push({ label: t("blocklists.moveDown"), onClick: () => onMove(1) })
-  items.push({ label: t("blocklists.remove"), onClick: onRemove, destructive: true })
-  return <EntryMenu label={t("blocklists.rowActions", { id })} items={items} />
+  if (items.length === 0) return null
+  const menu: MenuItem[] = items.map((item) => ({
+    label: t(ITEM_WORDS[item]),
+    onClick: on[item],
+    destructive: item === "remove",
+  }))
+  return <EntryMenu label={t("blocklists.rowActions", { id })} items={menu} />
 }
 
 type RemoveProps = {

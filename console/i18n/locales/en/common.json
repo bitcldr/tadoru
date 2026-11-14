@@ -2152,6 +2152,9 @@
     "moveUp": "Move up",
     "moveDown": "Move down",
     "remove": "Remove",
+    "download": "Download the file",
+    "downloadFailed": "The file of {{id}} did not download.",
+    "uploadNew": "Upload a new version",
     "undo": "Undo",
     "rowActions": "Actions of {{id}}",
     "notReadYet": "Not read yet",
@@ -2200,6 +2203,7 @@
       "removed": "removed"
     },
     "label": {
+      "uploaded": "Uploaded",
       "allows": "Allows names",
       "actionOther": "Action {{action}}"
     },
