@@ -6,6 +6,10 @@ import type { Hour } from "../../../lib/api/stats.ts"
 import {
   ANSWER_LOOKS,
   answeredDonut,
+  CODE_LOOKS,
+  codeInfo,
+  CODES_DONUT,
+  codesDonut,
   type DonutPart,
   donutParts,
   donutSummary,
@@ -784,4 +788,99 @@ test("howAnswered gives the parts by source, with the line of the failed queries
   // Before the hours are read, the donut has no data and shows its gray bars.
   const unread = howAnswered("ready", undefined)
   assert.equal(unread.kind === "sources" ? unread.donut : "no", undefined)
+})
+
+// The response codes of the range: NOERROR, NXDOMAIN, SERVFAIL, REFUSED and FORMERR, and Other for
+// the rest, in this order, so each code keeps its color and its place on the ring.
+test("codesDonut sums the response codes of the hours, in a fixed order with Other last", () => {
+  const donut = codesDonut([
+    hour(0, { queries: 100, rcodes: { NOERROR: 70, NXDOMAIN: 20, SERVFAIL: 6, NOTIMP: 1, other: 1, REFUSED: 2 } }),
+    hour(1, { queries: 20, rcodes: { NOERROR: 15, FORMERR: 1, RCODE23: 4 } }),
+  ])
+  assert.deepEqual(
+    donut.parts.map(({ key, count }) => [key, count]),
+    [
+      ["NOERROR", 85],
+      ["NXDOMAIN", 20],
+      ["SERVFAIL", 6],
+      ["REFUSED", 2],
+      ["FORMERR", 1],
+      ["other", 6],
+    ],
+  )
+  assert.equal(tenthsOf(donut.parts), 1000)
+  assert.equal(donut.total, 120)
+  assert.equal(donut.missing, 0)
+})
+
+// An hour that an older build counted has no `rcodes`. Its queries are in no part, and the
+// donut says how many.
+test("codesDonut counts the queries of the hours without response codes apart", () => {
+  const donut = codesDonut([hour(0, { queries: 40 }), hour(1, { queries: 10, rcodes: { NOERROR: 10 } }), hour(2, {})])
+  assert.deepEqual(donut.parts, [{ key: "NOERROR", count: 10, percent: 100 }])
+  assert.equal(donut.total, 10)
+  assert.equal(donut.missing, 40)
+  assert.deepEqual(codesDonut([]), { parts: [], total: 0, missing: 0 })
+  assert.equal(CODES_DONUT.missingKey, "overview.codeParts.missing")
+  assert.match(english("overview.codeParts.missing") as string, /no response code/)
+  assert.equal(typeof english("overview.codeParts.missing_one"), "string")
+})
+
+test("each part of the response codes has words, a meaning, its facts and a neutral category color", () => {
+  assert.deepEqual(Object.keys(CODE_LOOKS), ["NOERROR", "NXDOMAIN", "SERVFAIL", "REFUSED", "FORMERR", "other"])
+  for (const look of Object.values(CODE_LOOKS)) {
+    if (typeof look.label !== "string") assert.equal(typeof english(look.label.key), "string", look.label.key)
+    assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
+    assert.ok((look.facts ?? []).length > 0)
+    for (const fact of look.facts ?? []) assert.equal(typeof english(fact.key), "string", fact.key)
+  }
+  // A code shows as it is, with the plain description of the query log beside it.
+  assert.equal(CODE_LOOKS.NXDOMAIN.label, "NXDOMAIN")
+  assert.equal(english(CODE_LOOKS.NXDOMAIN.meaning.key), "The name does not exist.")
+  // The donut of codes takes the same shades as the donut of record types, in the same order.
+  assert.deepEqual(
+    Object.values(CODE_LOOKS).map((look) => [look.color, look.swatch]),
+    Object.values(TYPE_LOOKS).map((look) => [look.color, look.swatch]),
+  )
+  // A code with an example in the query log gives it as its last fact.
+  for (const code of ["NXDOMAIN", "SERVFAIL", "REFUSED", "FORMERR"] as const) {
+    assert.deepEqual(CODE_LOOKS[code].facts?.at(-1), { key: `queries.path.rcodeExample.${code}`, values: {} }, code)
+  }
+  // SERVFAIL is the one code that the chart of queries counts as Failed.
+  assert.ok(CODE_LOOKS.SERVFAIL.facts?.some((fact) => fact.key === "overview.codeParts.facts.SERVFAIL"))
+  assert.match(english("overview.codeParts.facts.SERVFAIL") as string, /Failed/)
+  assert.match(english("overview.codeParts.otherExample") as string, /^For example, /)
+})
+
+test("codesDonut gives the rows of Other: its codes, the rest, and the rarer codes of the server", () => {
+  const donut = codesDonut([
+    hour(0, { queries: 30, rcodes: { NOERROR: 10, NOTIMP: 6, YXDOMAIN: 5, other: 2, NOTAUTH: 4, NOTZONE: 1 } }),
+    hour(1, { queries: 6, rcodes: { NOTIMP: 2, NXRRSET: 1, RCODE23: 1, BADCOOKIE: 1, NOERROR: 1 } }),
+  ])
+  assert.deepEqual(donut.groups?.other, [
+    { label: "NOTIMP", count: 8, info: { key: "queries.path.rcodeInfo.NOTIMP", values: {} } },
+    { label: "YXDOMAIN", count: 5, info: { key: "queries.path.rcodeInfo.YXDOMAIN", values: {} } },
+    { label: "NOTAUTH", count: 4, info: { key: "queries.path.rcodeInfo.NOTAUTH", values: {} } },
+    { label: "BADCOOKIE", count: 1, info: { key: "overview.codeParts.unknown", values: {} } },
+    { label: "NOTZONE", count: 1, info: { key: "queries.path.rcodeInfo.NOTZONE", values: {} } },
+    { label: { key: "overview.codeParts.more", values: { count: 2 } }, count: 2 },
+    {
+      label: { key: "overview.codeParts.serverOther", values: {} },
+      count: 2,
+      info: { key: "overview.codeParts.serverOtherInfo", values: {} },
+    },
+  ])
+  for (const key of ["more_one", "more", "serverOther", "serverOtherInfo", "numbered", "unknown", "other"]) {
+    assert.equal(typeof english(`overview.codeParts.${key}`), "string", key)
+  }
+  assert.equal(codesDonut([hour(0, { queries: 10, rcodes: { NOERROR: 10 } })]).groups, undefined)
+})
+
+// A code that a later server names, or a number with no name, still gets a plain line.
+test("codeInfo gives the description of a code, or a plain line for a code that it does not know", () => {
+  assert.deepEqual(codeInfo("NOTIMP"), { key: "queries.path.rcodeInfo.NOTIMP", values: {} })
+  assert.deepEqual(codeInfo("RCODE23"), { key: "overview.codeParts.numbered", values: {} })
+  assert.deepEqual(codeInfo("BADVERS"), { key: "queries.path.rcodeInfo.BADVERS", values: {} })
+  // The server writes 23 as RCODE23, so a name for it can come only from a later server.
+  assert.deepEqual(codeInfo("BADCOOKIE"), { key: "overview.codeParts.unknown", values: {} })
 })

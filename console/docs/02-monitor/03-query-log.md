@@ -189,8 +189,9 @@ the range. The page does not scroll to the side at 360 px.
 - Update is not a word of the choice, because the server has no filter by the kind of a row. An
   update has the source `local`, so "Local" holds the updates too, and the table names each one
   "Update".
-- "Response code" offers "Any code", then the codes of RFC 1035 and RFC 2136 in their order,
-  NOERROR to NOTZONE, in the mono face (`LOG_CODES`). Under a picked code, a gray line gives its
+- "Response code" offers "Any code", then the codes that the server names in their order: those
+  of RFC 1035 and RFC 2136, NOERROR to NOTZONE, then BADVERS of RFC 6891, in the mono face
+  (`LOG_CODES`). Under a picked code, a gray line gives its
   plain description, such as "The name does not exist.", from `codeInfoKey` of
   `features/query-log/choices.ts`. A code with "Result" Failed asks for both, so NXDOMAIN with
   Failed shows no row.

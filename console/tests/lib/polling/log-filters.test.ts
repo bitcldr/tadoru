@@ -214,7 +214,7 @@ test("a code or a policy that the page does not offer gives any, and an empty gr
   assert.equal(read("group=Kids%20Room").group, "Kids Room")
 })
 
-test("the code filter offers the codes of RFC 1035 and RFC 2136 in their order", () => {
+test("the code filter offers the codes that the server names, in their order", () => {
   assert.deepEqual(LOG_CODES, [
     "NOERROR",
     "FORMERR",
@@ -227,6 +227,7 @@ test("the code filter offers the codes of RFC 1035 and RFC 2136 in their order",
     "NXRRSET",
     "NOTAUTH",
     "NOTZONE",
+    "BADVERS",
   ])
   assert.deepEqual(LOG_POLICIES, ["applied", "bypassed", "disabled", "group-off"])
 })

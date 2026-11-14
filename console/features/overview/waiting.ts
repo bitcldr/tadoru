@@ -6,7 +6,8 @@
 import { type Probe, probeView } from "../../lib/api/capabilities.ts"
 import type { ApiState } from "../../lib/api/openapi.ts"
 
-export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts" | "latency"
+export type PanelName =
+  "topBlocked" | "devicesPerHour" | "recordTypes" | "responseCodes" | "transports" | "answerParts" | "latency"
 
 export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   // Request D7: a top list of blocked names.
@@ -15,6 +16,8 @@ export const PANEL_PROBES: Readonly<Record<PanelName, Probe>> = {
   devicesPerHour: { kind: "field", schema: "Hour", field: "devices" },
   // Request D9: a split by record type.
   recordTypes: { kind: "field", schema: "Hour", field: "qtypes" },
+  // A split by response code (10.07 of the server).
+  responseCodes: { kind: "field", schema: "Hour", field: "rcodes" },
   transports: { kind: "field", schema: "Hour", field: "transports" },
   // The split of "How answered" into authoritative, resolved and forwarded.
   answerParts: { kind: "field", schema: "Hour", field: "forwarded" },

@@ -1604,6 +1604,24 @@
       "serverOther": "Rarer types",
       "serverOtherInfo": "Past the 32 most frequent types of an hour, which the server does not name"
     },
+    "codeParts": {
+      "other": "Other",
+      "otherMeaning": "Every other response code",
+      "otherExample": "For example, NOTIMP answers a kind of request that this server does not take.",
+      "missing_one": "{{count, number}} query has no response code. An older Tadoru release counted it, but not by response code.",
+      "missing": "{{count, number}} queries have no response code. An older Tadoru release counted them, but not by response code.",
+      "facts": {
+        "NOERROR": "Most answers carry it, also an empty one, where the name exists but has no record of the type asked. A blocked name carries it too, because blocking answers with the address 0.0.0.0 by default.",
+        "NXDOMAIN": "A blocked name counts here only where blocking is set to answer that the name does not exist. That is not the default.",
+        "SERVFAIL": "The chart of queries shows these queries as Failed."
+      },
+      "numbered": "A code with no name, by its number",
+      "unknown": "A code that this console does not describe",
+      "more_one": "{{count, number}} more code",
+      "more": "{{count, number}} more codes",
+      "serverOther": "Rarer codes",
+      "serverOtherInfo": "Past the 16 most frequent codes of an hour, which the server does not name"
+    },
     "devices": "Active devices per hour",
     "devicesCount": "Devices",
     "devicesUnknown": "Not counted",
@@ -1612,6 +1630,7 @@
     "devicesUncounted": "{{count, number}} hours were not counted.",
     "devicesNote": "Some hours with queries have no count of devices. An older Tadoru release did not record it, or the privacy settings left it out.",
     "qtypes": "Record types",
+    "rcodes": "Response codes",
     "transports": "Transports",
     "waiting": "Arrives with a later Tadoru release",
     "noQueries": "No queries in this range"
@@ -1843,7 +1862,8 @@
         "YXRRSET": "A record set exists that must not exist.",
         "NXRRSET": "A record set that must exist does not exist.",
         "NOTAUTH": "The server is not the authority for the zone.",
-        "NOTZONE": "A name is outside the zone."
+        "NOTZONE": "A name is outside the zone.",
+        "BADVERS": "The server does not support the version of EDNS, the extension of DNS, that the question uses."
       },
       "rcodeExample": {
         "FORMERR": "For example, a program sent one query with two questions.",

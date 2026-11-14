@@ -9,12 +9,13 @@ import { readFixture } from "../../helpers.ts"
 const fixture = readFixture()
 const panels = Object.keys(PANEL_PROBES) as PanelName[]
 
-test("the overview has the six waiting panels of the plan", () => {
+test("the overview has the seven waiting panels of the plan", () => {
   assert.deepEqual(panels.toSorted(), [
     "answerParts",
     "devicesPerHour",
     "latency",
     "recordTypes",
+    "responseCodes",
     "topBlocked",
     "transports",
   ])
@@ -24,6 +25,7 @@ test("the probes look for the route and the fields of the plan", () => {
   assert.deepEqual(PANEL_PROBES.topBlocked, { kind: "route", method: "GET", path: "/api/stats/top-blocked" })
   assert.deepEqual(PANEL_PROBES.devicesPerHour, { kind: "field", schema: "Hour", field: "devices" })
   assert.deepEqual(PANEL_PROBES.recordTypes, { kind: "field", schema: "Hour", field: "qtypes" })
+  assert.deepEqual(PANEL_PROBES.responseCodes, { kind: "field", schema: "Hour", field: "rcodes" })
   assert.deepEqual(PANEL_PROBES.transports, { kind: "field", schema: "Hour", field: "transports" })
   assert.deepEqual(PANEL_PROBES.answerParts, { kind: "field", schema: "Hour", field: "forwarded" })
   assert.deepEqual(PANEL_PROBES.latency, { kind: "route", method: "GET", path: "/api/stats/latency" })
@@ -59,7 +61,7 @@ for (const panel of panels) {
 
 // The panels whose content the console draws. The others keep their waiting line, whatever the
 // probe says.
-const DRAWN: readonly PanelName[] = ["topBlocked", "devicesPerHour", "recordTypes", "transports"]
+const DRAWN: readonly PanelName[] = ["topBlocked", "devicesPerHour", "recordTypes", "responseCodes", "transports"]
 
 test("panelReady is true only for a document that has the probe of the panel", () => {
   assert.equal(panelReady({ kind: "loading" }, "topBlocked"), false)

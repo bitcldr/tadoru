@@ -8,7 +8,7 @@ import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"
 import { type PathLine, type PathStop, type PathValues, typeInfoKey } from "../../lib/path-line.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName, typeName } from "../../lib/query-rows.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName, responseCodeInfoKey, typeName } from "../../lib/query-rows.ts"
 
 // `servers` holds one stop for each exchange of `path`, in the order they
 // started, and is empty for a row with no path.
@@ -77,29 +77,12 @@ export function extendedErrorName(code: number): string | null {
   return EXTENDED_ERRORS[code] ?? null
 }
 
-// The response codes that have a plain description in common.json, under
-// `queries.path.rcodeInfo`. The panel shows the description beside the short
-// word. The record types are in lib/path-line.ts (typeInfoKey).
-
-const RCODE_INFO = new Set([
-  "NOERROR",
-  "FORMERR",
-  "SERVFAIL",
-  "NXDOMAIN",
-  "NOTIMP",
-  "REFUSED",
-  "YXDOMAIN",
-  "YXRRSET",
-  "NXRRSET",
-  "NOTAUTH",
-  "NOTZONE",
-])
-
 // The key of the plain description of a response code, such as "The name
-// does not exist" for NXDOMAIN, or null for a code with no description.
+// does not exist" for NXDOMAIN, or null for a code with no description. The
+// panel shows the description beside the short word. The record types are in
+// lib/path-line.ts (typeInfoKey).
 export function rcodeInfoKey(rcode: number): string | null {
-  const name = rcodeName(rcode)
-  return RCODE_INFO.has(name) ? `queries.path.rcodeInfo.${name}` : null
+  return responseCodeInfoKey(rcodeName(rcode))
 }
 
 // `devices` is the answer of GET /api/clients, or null if the read failed.
@@ -214,7 +197,8 @@ function serverStop(each: Step, lang: string): PathStop {
 function replyLines(answer: string): PathLine[] {
   if (STEP_ANSWERS.has(answer)) return [{ key: `queries.path.step.answer.${answer}`, values: {} }]
   if (answer !== "" && answer === answer.toUpperCase()) {
-    const info = RCODE_INFO.has(answer) ? [{ key: `queries.path.rcodeInfo.${answer}`, values: {} }] : []
+    const key = responseCodeInfoKey(answer)
+    const info = key === null ? [] : [{ key, values: {} }]
     return [{ key: "queries.path.step.answer.code", values: { code: answer } }, ...info]
   }
   return [{ key: "queries.path.step.answer.other", values: { answer } }]

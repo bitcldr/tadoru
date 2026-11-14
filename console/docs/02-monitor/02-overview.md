@@ -7,7 +7,8 @@ healthy, and its popup names each problem. Three grouped cards give the query co
 shows the queries per hour by how each was answered, and a chart under it shows the active devices
 per hour. Three top lists show the busiest names, the most blocked names and the busiest devices.
 A device that `clients.toml` names shows its name over its address.
-Three donuts show how the queries were answered, their record types and their transports. Panels
+Four donuts show how the queries were answered, their record types, their response codes and their
+transports. Panels
 that wait for the server keep their place and say so (ADR-013). The page polls with
 `01-polling.md`.
 
@@ -45,7 +46,7 @@ cover a range one hour later than the hours. The next poll reads them all again 
   hour gives only what the last fold counted, which can be minutes behind its rows: a very busy
   hour, or an hour a short time after a restart. `behind` is never `true` without `counting`.
   `hour` is the start of a UTC hour in epoch milliseconds. A `from` after `to` answers 400. A
-  query log that does not run answers 503. The page also uses `devices`, `qtypes`, `transports`,
+  query log that does not run answers 503. The page also uses `devices`, `qtypes`, `rcodes`, `transports`,
   and the sources `stale`, `synthesized`,
   `forwarded`, `recursed`, `local` and `authoritative`, the part of `local` with the AA bit. The
   schema `Hour` of `manual/api.md` in the server repository says what each one counts. A query has
@@ -587,7 +588,7 @@ names of today.
   renamed device shows its new name for the whole range, and the addresses of a removed device show
   alone. The query log keeps the name that each query had.
 
-### The donuts of record types and transports
+### The donuts of record types, response codes and transports
 
 - `typesDonut(hours)` sums `qtypes` over the range into six parts, in this order: A, AAAA, HTTPS,
   PTR, TXT and Other. Other holds every other type and the `other` of the server. A type keeps
@@ -601,6 +602,20 @@ names of today.
   in a tie, then the rest as one row, such as "3 more types", and the `other` of the server last,
   as "Rarer types". `typeInfo(name)` gives the description of a type, or a plain line for a number
   with no name, such as `TYPE65280`, and for a name that the console does not describe.
+- `codesDonut(hours)` sums `rcodes` into six parts in the same way, in this order: NOERROR,
+  NXDOMAIN, SERVFAIL, REFUSED, FORMERR and Other. Other holds every other code and the `other` of
+  the server, the codes past the 16 most frequent of an hour. The donut follows the donut of
+  record types, and takes its shades. Each code has the plain description of the query log beside
+  it, from `responseCodeInfoKey` of `lib/query-rows.ts`, such as "The name does not exist." for
+  NXDOMAIN. The popover of NOERROR says that an empty answer and a name that blocking answers with
+  0.0.0.0 carry it too. The popover of NXDOMAIN says that a blocked name counts there only where
+  blocking answers that the name does not exist. The popover of SERVFAIL says that the chart of
+  queries shows these queries as Failed. NXDOMAIN, SERVFAIL, REFUSED and FORMERR end with the
+  example of the query log (`queries.path.rcodeExample`). Other has its rows under "It holds", as
+  the record types do, and `codeInfo(name)` gives the line of each code, or a plain line for a
+  number with no name, such as `RCODE23`, and for a name that the console does not describe.
+  `namedDonut` and `otherRows` in `features/overview/donuts.ts` hold the rules that the two donuts
+  share.
 - `transportsDonut(hours)` sums `transports` into six parts, in this order: UDP, TCP, DoT, DoH, DoQ
   and Other. Each has a meaning, such as "DNS over TLS, encrypted". `TransportKey` is `keyof
 HourTransports`, so a transport that a newer server adds fails the type check of
@@ -616,15 +631,15 @@ HourTransports`, so a transport that a newer server adds fails the type check of
   `http_listen` with 8053 for DoH, the local socket of DoH too, and `quic_listen` with 853. The
   facts take the ports as values, and a test holds each port to the description of its setting in
   the OpenAPI document.
-- `TYPES_DONUT` and `TRANSPORT_DONUT` hold the looks of a donut with the key of its line of the
+- `TYPES_DONUT`, `CODES_DONUT` and `TRANSPORT_DONUT` hold the looks of a donut with the key of its line of the
   missing queries, and the page spreads them into `Donut`.
 - The hole gives the sum of the parts, the queries that the donut counts. An hour that an older
-  build counted has no `qtypes` and no `transports`, so its queries have no part. A question
+  build counted has no `qtypes`, no `rcodes` and no `transports`, so its queries have no part. A question
   written with `store_clients` off has no transport either, so the transports of an hour can sum
   to less than its queries. Those queries are `missing`, and a gray line under the legend says how
   many: "120 queries have no record type." Where no part has a count, the line takes the place of
   "No queries in this range". `CountedDonut` holds the parts, the hole and `missing`.
-- The colors use the neutral gray ramp of ADR-060, in the same fixed order for both donuts.
+- The colors use the neutral gray ramp of ADR-060, in the same fixed order for the three donuts.
   The tokens are `category-1` to `category-5` and `category-other`.
   Each swatch is written out in full in `donuts.ts`, because Tailwind finds only a whole class name.
   A part of 0 leaves the ring, and its neighbors meet. Gray shades can be close.
@@ -647,6 +662,7 @@ log uses it for its filters. The probes of the panels are data, in `features/ove
 | Top blocked names       | `hasRoute("GET", "/api/stats/top-blocked")` | D7      |
 | Active devices per hour | `hasField("Hour", "devices")`               | D8      |
 | Record types            | `hasField("Hour", "qtypes")`                | D9      |
+| Response codes          | `hasField("Hour", "rcodes")`                | none    |
 | Transports              | `hasField("Hour", "transports")`            | none    |
 | Parts of How answered   | `hasField("Hour", "forwarded")`             | none    |
 | Response time           | `hasRoute("GET", "/api/stats/latency")`     | none    |
@@ -664,7 +680,7 @@ waiting line. The filters of the query log use the same function. A document tha
 cannot read keeps the panel waiting. A panel that the console draws gives its content as the
 children of `WaitingPanel`, which shows them in place of the waiting line where the probe is
 ready. A panel without children keeps its waiting line, also with a ready probe. The top blocked
-names, the active devices per hour, the record types and the transports draw. The parts of "How
+names, the active devices per hour, the record types, the response codes and the transports draw. The parts of "How
 answered" wait for their task.
 
 ### Deferred
@@ -902,6 +918,26 @@ lists:
 | `overview.waiting`                             | Arrives with a later Tadoru release                                                                                                                                              |
 | `overview.noQueries`                           | No queries in this range                                                                                                                                                         |
 
+The words of the donut of response codes:
+
+| Key                                  | Text                                                                                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `overview.rcodes`                    | Response codes                                                                                                                                                                                    |
+| `overview.codeParts.other`           | Other                                                                                                                                                                                             |
+| `overview.codeParts.otherMeaning`    | Every other response code                                                                                                                                                                         |
+| `overview.codeParts.otherExample`    | For example, NOTIMP answers a kind of request that this server does not take.                                                                                                                     |
+| `overview.codeParts.missing_one`     | {{count, number}} query has no response code. An older Tadoru release counted it, but not by response code.                                                                                       |
+| `overview.codeParts.missing`         | {{count, number}} queries have no response code. An older Tadoru release counted them, but not by response code.                                                                                  |
+| `overview.codeParts.facts.NOERROR`   | Most answers carry it, also an empty one, where the name exists but has no record of the type asked. A blocked name carries it too, because blocking answers with the address 0.0.0.0 by default. |
+| `overview.codeParts.facts.NXDOMAIN`  | A blocked name counts here only where blocking is set to answer that the name does not exist. That is not the default.                                                                            |
+| `overview.codeParts.facts.SERVFAIL`  | The chart of queries shows these queries as Failed.                                                                                                                                               |
+| `overview.codeParts.numbered`        | A code with no name, by its number                                                                                                                                                                |
+| `overview.codeParts.unknown`         | A code that this console does not describe                                                                                                                                                        |
+| `overview.codeParts.more_one`        | {{count, number}} more code                                                                                                                                                                       |
+| `overview.codeParts.more`            | {{count, number}} more codes                                                                                                                                                                      |
+| `overview.codeParts.serverOther`     | Rarer codes                                                                                                                                                                                       |
+| `overview.codeParts.serverOtherInfo` | Past the 16 most frequent codes of an hour, which the server does not name                                                                                                                        |
+
 The lines of the popovers of the donuts, under the meaning of a part (decisions 216 and 241):
 
 | Key                                       | Text                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1075,6 +1111,15 @@ The second line of each problem of the status icon, in the muted color under it 
 - [x] Give each problem of the status icon a second line that says what it means and what to do,
       and give the three response times, the meanings of the chart and the line of the failed
       queries more context (the maintainer, 2026-11-06, decision 241).
+- [x] Draw the response codes as a donut from `rcodes` of `GET /api/stats/hourly`, beside the
+      donut of record types and in the same form, where the probe of its panel is ready (issue #346
+      of the server). As built: the docs did not name the parts, so the five codes of the ring are
+      the five that a home network sees most, NOERROR, NXDOMAIN, SERVFAIL, REFUSED and FORMERR,
+      with Other last. The parts take the gray ramp of the record types (ADR-060), not crimson for
+      a failed code: a state color marks a state of a query, and the chart already marks SERVFAIL
+      as Failed. The four donuts stand two to a row on a wide screen, in place of three to a row,
+      so no row holds one donut alone. The new donut comes right after the record types in the
+      order of the page, so in a row of two it sits under "How answered".
 
 ## Testing
 
@@ -1134,6 +1179,11 @@ The second line of each problem of the status icon, in the muted color under it 
   entry of a null hour, both charts take `timeAxis` and `Y_AXIS_WIDTH`, the bars take
   `series-devices`, the legend, the bands, the name and the line for a screen reader, and the page
   gives the chart to its `WaitingPanel`.
+- `tests/features/overview/donuts.test.ts`: `codesDonut` sums the codes in their order with Other
+  last, counts the hours with no `rcodes` apart, and gives the rows of Other. Each code has its
+  words, its meaning, its facts and the shade of its place, and `codeInfo` gives a plain line for a
+  code that it does not know. `tests/lib/query-rows.test.ts`: `responseCodeInfoKey` describes each
+  code that `rcodeName` names.
 - `tests/features/overview/donuts.test.ts`: the six parts by source in the order of the ring add
   up to the queries of the card, Failed is no part and gives its line, an hour of an older build
   gives its cached and blocked queries and the rest as missing, Written by this server never goes

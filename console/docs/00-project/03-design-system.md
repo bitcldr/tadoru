@@ -48,8 +48,8 @@ and an hour that was not counted has a band in `muted`.
 | `series-failed`   | `crimson`          | `crimson`          | Failed                 |
 | `series-devices`  | `#525252`          | `#d4d4d4`          | Devices (ADR-057)      |
 
-The donuts use a neutral gray ramp for categories (ADR-060). Record types and transports keep
-one order on the ring, with the tokens below. Each theme has its own ramp.
+The donuts use a neutral gray ramp for categories (ADR-060). Record types, response codes and
+transports each keep one order on the ring, with the tokens below. Each theme has its own ramp.
 
 | Token            | Light     | Dark      |
 | ---------------- | --------- | --------- |

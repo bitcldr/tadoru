@@ -11,6 +11,7 @@ import {
   rcodeName,
   RESULT_WORDS,
   resultInfoKey,
+  responseCodeInfoKey,
   resultOf,
   timeOf,
   typeName,
@@ -222,4 +223,19 @@ test("each result word has its description, and the tip lists every word", () =>
   }
   assert.equal(typeof english("queries.resultTip"), "string")
   assert.equal(typeof english("queries.resultTipFailed"), "string")
+})
+
+// The query log and the donut of response codes of the overview describe a code with one table.
+test("responseCodeInfoKey gives a description for each code that rcodeName names", () => {
+  for (let rcode = 0; rcode < 4096; rcode += 1) {
+    const name = rcodeName(rcode)
+    const key = responseCodeInfoKey(name)
+    if (name.startsWith("RCODE")) assert.equal(key, null, name)
+    else assert.equal(typeof english(key ?? ""), "string", name)
+  }
+  assert.equal(rcodeName(16), "BADVERS")
+  assert.equal(responseCodeInfoKey("BADVERS"), "queries.path.rcodeInfo.BADVERS")
+  // The server writes 23 as RCODE23, so a name for it can come only from a later server.
+  assert.equal(rcodeName(23), "RCODE23")
+  assert.equal(responseCodeInfoKey("BADCOOKIE"), null)
 })
