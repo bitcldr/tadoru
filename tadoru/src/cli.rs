@@ -6258,6 +6258,7 @@ fn pass_over_offline(
             blocklist::record::Records::new(),
         )),
         std::sync::Arc::new(blocklist_sources::Passing::new()),
+        blocklist_sources::Way::direct(),
     ));
 
     let accepting = accept.and_then(blocklist::Checksum::parse);

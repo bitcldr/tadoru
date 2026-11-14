@@ -247,6 +247,7 @@ running, and the log line says which source and why:
 | `is not https`, `carries a user`        | A redirect named another scheme, or a user and a password. The line shows its scheme and host alone                 |
 | `an encoding other than gzip`           | The publisher sent the body in an encoding that the server does not read                                            |
 | `the TLS handshake failed`              | A few words follow, such as `the certificate does not name the host`. No name of the certificate shows              |
+| `under onion`                           | The URL or a redirect names a host under `.onion`. Only Tor reaches it, through a SOCKS5 proxy, never direct        |
 
 A pass reads the list file of a `path` source from the running revision, so a link or a pipe in the
 config root is a hand edit that the watcher refuses, and the pass keeps the file of the revision.

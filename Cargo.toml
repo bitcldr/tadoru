@@ -179,6 +179,7 @@ dns-proto = { path = "crates/dns-proto" }
 tadoru-core = { path = "crates/core" }
 blocklist = { path = "crates/blocklist" }
 blocklist-sources = { path = "crates/blocklist-sources" }
+outbound = { path = "crates/outbound" }
 cache = { path = "crates/cache" }
 config = { path = "crates/config" }
 pipeline = { path = "crates/pipeline" }

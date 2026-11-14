@@ -3012,6 +3012,8 @@ async fn run(
         Arc::clone(compiled),
         Arc::clone(&records),
         Arc::clone(&passing),
+        // No proxy until task 15 of `11-console-parity/08-outbound-proxy.md`.
+        blocklist_sources::Way::direct(),
     ));
 
     // What the expiry sweep last knew of each zone, which its task publishes and the API reads
