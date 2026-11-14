@@ -832,7 +832,7 @@ brackets.
       - a revision that names other files serves what its preflight read from them
       - a file with the same content builds nothing
       - the task reads the content once an hour [about 350]
-- [ ] 4. `server`, `config` and `tadoru`: the help page, its place before the check of `Accept`, its
+- [x] 4. `server`, `config` and `tadoru`: the help page, its place before the check of `Accept`, its
       choice of `Accept`, one page for each listener, its headers, and `http_help_page`.
       `manual/encrypted-dns.md`. Tests:
       - a `GET` with a browser `Accept` and no `dns`: 200 and the page, with its headers
@@ -853,7 +853,7 @@ brackets.
       the admission of a page, and the second reader of the `doh_request` fuzz target, dormant
       until 4c. Tests: the tests of task 4 on the reader and over each transport, a revoked claim
       and a closed gate, and the page of a proxy door with no port and no `Alt-Svc`. [about 500]
-- [ ] 4c. `config`, `api` and `tadoru`: `http_help_page`, its schema, the pages of each revision,
+- [x] 4c. `config`, `api` and `tadoru`: `http_help_page`, its schema, the pages of each revision,
       and the manual. Tests: the setting, its schema, and the pages of a revision. [about 120]
 - [ ] 5. `config`, `server` and `tadoru`: the shared mode of one address. The sender of
       `Peer::sender`, the lookup of tokens that the binary hands `server`, the trusted and the
@@ -1035,7 +1035,7 @@ Notes for Zeus:
   of ADR-089, and advertises it only where a browser can reach it.
 - **Controls.** With the new settings at their defaults, each listener and certificate behaves as
   today, with two changes. The watch reads the metadata of each named file every 30 seconds. And a
-  browser that opens the path of DoH gets the help page, where today it gets 406.
+  browser that opens the path of DoH gets the help page, where today it gets 400.
 
 Two new fuzz targets, `pkcs12_read` and `pkcs12_inside`, hold the reader of a PKCS #12 file. A
 random change of a file fails its MAC, so the second target starts after the MAC, to reach the bags.

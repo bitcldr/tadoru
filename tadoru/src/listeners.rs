@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::certificates;
 
+mod help;
 mod watch;
 
 pub(crate) use watch::watch_certificates;
@@ -952,9 +953,15 @@ impl Listeners {
             snapshot.node.http_client_header(),
             snapshot.node.http_trust().clone(),
         ) {
-            Ok(http) => self.http.store(Arc::new(
-                http.with_http3(addresses(snapshot.node.http3_listen()).collect()),
-            )),
+            Ok(http) => {
+                let http = http.with_http3(addresses(snapshot.node.http3_listen()).collect());
+                // The help pages of this revision, or none where `http_help_page` is off.
+                let http = match help::pages(&snapshot.node) {
+                    Some(pages) => http.with_help(pages),
+                    None => http,
+                };
+                self.http.store(Arc::new(http));
+            }
             Err(error) => {
                 tracing::error!(%error, "the HTTP settings of this revision did not apply")
             }

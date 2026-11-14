@@ -142,6 +142,11 @@
 
 # http_client_header = "X-Forwarded-For"
 
+#: Whether a browser that opens the path of DNS over HTTPS gets a page that
+#: says how to use the address, rather than an error.
+
+# http_help_page = true
+
 #: Where to answer DNS over QUIC, on UDP for every entry, with the certificate
 #: above. An address with a port after it, or without one to use 853. QUIC
 #: carries each query on its own stream, so one lost packet delays one answer

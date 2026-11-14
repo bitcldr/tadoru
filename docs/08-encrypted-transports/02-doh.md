@@ -256,6 +256,7 @@ The handler checks a request in this order, and the first failure answers:
 | The path equals `http_path`                                   | 404    |
 | The method is GET or POST                                     | 405    |
 | A trusted peer names the client in one address                | 400    |
+| The help page: a GET, no variable `dns`, `Accept` prefers HTML | 200    |
 | `Accept` is absent or allows `application/dns-message`        | 406    |
 | A POST has `Content-Type: application/dns-message`            | 415    |
 | A POST body is at most 65535 octets                           | 413    |
@@ -263,6 +264,8 @@ The handler checks a request in this order, and the first failure answers:
 | The decoded query is at least 12 octets, one DNS header       | 400    |
 
 A 405 carries `Allow: GET, POST`. An `Accept` of `*/*` or `application/*` allows the media type.
+The row of the help page answers with the page and not a refusal, and `http_help_page = false`
+leaves it out (`11-console-parity/07-web-service.md`, "The help page of DoH").
 Other query parameters of a GET are ignored, because a client can add one to defeat a cache.
 
 The base64url decoder is in `request.rs`, about 40 lines. It refuses padding, a character

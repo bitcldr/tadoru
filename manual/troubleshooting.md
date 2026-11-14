@@ -2327,6 +2327,13 @@ table, and the first failure answers. A GET skips the row of 408, because it has
 | 415    | A POST has another `Content-Type` than `application/dns-message`             |
 | 413    | A POST body is longer than 65535 octets                                      |
 
+A browser that opens the URL with no variable `dns` gets a help page with 200 instead, where
+`http_help_page` is on, the default. A URL with a variable `dns` takes the path of DoH, so a browser
+gets a DNS answer or one of the statuses above. A browser also gets one of these statuses where its
+`Accept` asks for `application/dns-message` at a higher weight than `text/html`, or where
+`http_help_page` is off.
+[The page in a browser](encrypted-dns.md#the-page-in-a-browser) says what the page holds.
+
 403 on every request means that the proxy is not in `http_trust`, or that a deny entry of that
 list holds its address. Check the entries that start with `!`, because the entry with the longest
 prefix that holds the proxy decides. The address in that list must be the address that the server
