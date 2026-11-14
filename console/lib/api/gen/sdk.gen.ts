@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckServerData, CheckServerErrors, CheckServerResponses, ClientsData, ClientsErrors, ClientsResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportErrors, ExportResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -291,6 +291,51 @@ export const acceptBlocklistSource = <ThrowOnError extends boolean = false>(opti
         'Content-Type': 'application/json',
         ...options.headers
     }
+});
+
+/**
+ * Delete the list file of source `id`, and the source where it reads it, in one revision.
+ *
+ * The source must read `blocklists/<id>.txt`, the place of an upload, and no other source may read
+ * it. A file at that place that no source reads, which a `PATCH` that removed its source left, goes
+ * alone. A source whose file the revision does not hold goes alone. A group of `clients.toml` that
+ * names the source refuses the delete with the words of the check of the configuration. The
+ * command is named by the id alone, so a repeat of its key gets the first answer, whatever the
+ * revision holds by then. A revision that moved between the read of the route and the write is
+ * `409`, and nothing is deleted.
+ *
+ * Role: `operator` or `admin`. No socket.
+ */
+export const deleteListFile = <ThrowOnError extends boolean = false>(options: Options<DeleteListFileData, ThrowOnError>): RequestResult<DeleteListFileResponses, DeleteListFileErrors, ThrowOnError> => (options.client ?? client).delete<DeleteListFileResponses, DeleteListFileErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: 'tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/blocking/sources/{id}/list',
+    ...options
+});
+
+/**
+ * Give the list file of source `id`, as the running revision holds it.
+ *
+ * A source with a `path` gives the bytes of its file in the generation of the running revision,
+ * at its path with each `./` step taken out. They are `text/plain; charset=utf-8` where they are
+ * UTF-8 and `application/octet-stream` where they are not, and never converted. The `ETag` names
+ * the revision, so the answer can go back as the `If-Match` of the delete. A file larger than 1 MiB
+ * takes the one place of the large bodies while its bytes are in flight. The body has 120 seconds
+ * to reach the client from the moment it is ready, and ends with an error after them.
+ *
+ * Role: any role. No socket.
+ */
+export const readListFile = <ThrowOnError extends boolean = false>(options: Options<ReadListFileData, ThrowOnError>): RequestResult<ReadListFileResponses, ReadListFileErrors, ThrowOnError> => (options.client ?? client).get<ReadListFileResponses, ReadListFileErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: 'tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/blocking/sources/{id}/list',
+    ...options
 });
 
 /**

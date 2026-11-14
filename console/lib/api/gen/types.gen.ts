@@ -264,6 +264,11 @@ export type BlockedRank = {
 };
 
 /**
+ * Why a group of records that is past its expiry time is still in its zone.
+ */
+export type BlockedReason = 'gate' | 'clock' | 'outage' | 'state' | 'rule' | 'cross-file' | 'failed';
+
+/**
  * `blocking.toml`: the lists this server blocks from, and the names an operator decided
  * about.
  *
@@ -1603,6 +1608,49 @@ export type EmptySource = {
 export type EntryKind = 'records' | 'no-records' | 'failed' | 'no-name';
 
 /**
+ * What blocks the expiry sweep, for the full health report: the zone clock and the gate once,
+ * and each zone whose sweep a check refused or a write failed. Absent where nothing blocks a record
+ * past its time.
+ */
+export type ExpiryHealth = {
+    /**
+     * When the server last looked, in seconds since 1970.
+     */
+    checked_at?: number;
+    /**
+     * The zone clock, where it holds a zone past its time, where it or the task of the sweep
+     * broke, or where a write of `aging.clock` failed.
+     */
+    clock?: ZoneClockHealth;
+    /**
+     * The verdict of the clock gate, `wrong` or `unconfirmed`, where it lets no record leave.
+     */
+    gate?: GateWord;
+    /**
+     * Each zone whose last sweep a rule or a check across files refused, or that failed.
+     */
+    zones?: Array<ExpiryZoneHealth>;
+};
+
+/**
+ * A zone whose expiry sweep a check refused, or that failed.
+ */
+export type ExpiryZoneHealth = {
+    /**
+     * `rule`, `cross-file` or `failed`.
+     */
+    blocked: BlockedReason;
+    /**
+     * When the server tries the zone again, in seconds since 1970, an estimate.
+     */
+    retry_at?: number;
+    /**
+     * The id of the zone.
+     */
+    zone: string;
+};
+
+/**
  * A change the server refused.
  */
 export type Failure = {
@@ -1782,6 +1830,11 @@ export type Frozen = {
 };
 
 /**
+ * The verdict of the clock gate.
+ */
+export type GateWord = 'wrong' | 'unconfirmed';
+
+/**
  * What the `sources` of a client group wrote: every enabled source, or a list of ids.
  */
 export type GroupSources = 'all' | 'named';
@@ -1801,6 +1854,12 @@ export type Health = {
     clock?: null | ClockHealth;
     discovery?: null | DiscoveryHealth;
     dnssec?: null | DnssecHealth;
+    /**
+     * What blocks the removal of records at their expiry times: the zone clock and the clock
+     * gate once, and each zone whose last sweep a check refused or that failed. Absent where
+     * nothing blocks, and on the answer that needs no credential.
+     */
+    expiry?: ExpiryHealth;
     last_failure?: null | Failure;
     /**
      * The addresses this node answers DNS on.
@@ -1836,6 +1895,11 @@ export type Health = {
      */
     zones?: Array<ZoneHealth>;
 };
+
+/**
+ * How a hold of the zone clock ends.
+ */
+export type HoldEndWord = 'quiet' | 'resume';
 
 /**
  * One hour of the aggregates.
@@ -2881,6 +2945,17 @@ export type Node = {
      */
     listen?: Array<string> | null;
     /**
+     * How many days of log files the server keeps in `logs/` of the state root, one file for
+     * each day. The default is 0, which writes no file. A new value takes effect at once, and a
+     * lower one deletes the older files at once.
+     */
+    log_file_days?: number | null;
+    /**
+     * The most room that the log files take in all, in MiB. The default is 256. Past it, the
+     * server deletes the oldest file other than that of the day. A new value takes effect at once.
+     */
+    log_file_mib?: number | null;
+    /**
      * How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object
      * to a line, for a log collector. The default is `"text"`. The environment variable
      * `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
@@ -3214,6 +3289,17 @@ export type NodePatch = {
      */
     listen?: Array<string> | null;
     /**
+     * How many days of log files the server keeps in `logs/` of the state root, one file for
+     * each day. The default is 0, which writes no file. A new value takes effect at once, and a
+     * lower one deletes the older files at once.
+     */
+    log_file_days?: number | null;
+    /**
+     * The most room that the log files take in all, in MiB. The default is 256. Past it, the
+     * server deletes the oldest file other than that of the day. A new value takes effect at once.
+     */
+    log_file_mib?: number | null;
+    /**
      * How the server writes a log line: `"text"` for a person, or `"json"` for one JSON object
      * to a line, for a log collector. The default is `"text"`. The environment variable
      * `TADORU_LOG_FORMAT` wins where it is set. A new value takes effect at once.
@@ -3395,6 +3481,11 @@ export type NsTtlRow = {
      */
     set: number | null;
 };
+
+/**
+ * A state of a zone that the expiry sweep passes over.
+ */
+export type PassedState = 'frozen' | 'off' | 'stopped' | 'at-files' | 'unsettled' | 'listed' | 'received';
 
 /**
  * One new root key that waits out its 30 days.
@@ -4546,8 +4637,10 @@ export type Server = {
     forwarders?: Array<string> | null;
     /**
      * Whether the recursive mode asks a second name server where the first takes three times
-     * its own average to reply. On by default. The first reply that is of use wins. Off, every
-     * zone gets one query at a time.
+     * its own average to reply. On by default. The first reply that is of use wins. Off, a walk
+     * that asks one server sends no second query. It acts on a walk that `recursion_parallel`
+     * leaves at 1: where that setting is 1, and for background work, such as a prefetch. Off
+     * leaves the groups of `recursion_parallel` on.
      */
     hedge?: boolean | null;
     /**
@@ -4679,6 +4772,17 @@ export type Server = {
      * default. It is what stops a name on the internet becoming a way to reach the router.
      */
     rebind_protection?: boolean | null;
+    /**
+     * How many addresses of the name servers of a zone the walk asks at once at its first
+     * exchange with the zone, for a question that a client waits for. The first reply of use
+     * wins. 1 to 3, and 1 by default, the walk of before with its hedge. With 2 or 3 the walk asks
+     * up to that many: fewer where fewer addresses are known or the budget of the walk is short,
+     * and one alone on a turn of exploration or where the query carries part of a client's
+     * address. The name servers get up to that many times the queries of a first exchange.
+     * Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge`
+     * is on.
+     */
+    recursion_parallel?: number | null;
     /**
      * How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
      * `forwarders`, and `recurse` walks from the root down to the servers that hold the name.
@@ -4883,8 +4987,10 @@ export type ServerPatch = {
     forwarders?: Array<string> | null;
     /**
      * Whether the recursive mode asks a second name server where the first takes three times
-     * its own average to reply. On by default. The first reply that is of use wins. Off, every
-     * zone gets one query at a time.
+     * its own average to reply. On by default. The first reply that is of use wins. Off, a walk
+     * that asks one server sends no second query. It acts on a walk that `recursion_parallel`
+     * leaves at 1: where that setting is 1, and for background work, such as a prefetch. Off
+     * leaves the groups of `recursion_parallel` on.
      */
     hedge?: boolean | null;
     /**
@@ -5016,6 +5122,17 @@ export type ServerPatch = {
      * default. It is what stops a name on the internet becoming a way to reach the router.
      */
     rebind_protection?: boolean | null;
+    /**
+     * How many addresses of the name servers of a zone the walk asks at once at its first
+     * exchange with the zone, for a question that a client waits for. The first reply of use
+     * wins. 1 to 3, and 1 by default, the walk of before with its hedge. With 2 or 3 the walk asks
+     * up to that many: fewer where fewer addresses are known or the budget of the walk is short,
+     * and one alone on a turn of exploration or where the query carries part of a client's
+     * address. The name servers get up to that many times the queries of a first exchange.
+     * Background work, such as a prefetch, walks as with 1: no group, and its hedge where `hedge`
+     * is on.
+     */
+    recursion_parallel?: number | null;
     /**
      * How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
      * `forwarders`, and `recurse` walks from the root down to the servers that hold the name.
@@ -5803,6 +5920,11 @@ export type UnreadCounts = {
 export type UnusableGate = 'too_large' | 'not_a_list' | 'too_few' | 'too_big' | 'drifted';
 
 /**
+ * The step of a write of `aging.clock` that failed.
+ */
+export type UnwrittenStep = 'before-rename' | 'directory-sync' | 'aside-rename' | 'aside-sync';
+
+/**
  * What the rules of the list do, as the query names it.
  */
 export type UploadAction = 'block' | 'allow';
@@ -5813,6 +5935,34 @@ export type UploadAction = 'block' | 'allow';
  * `bogus`: a chain has to, and it is broken. `indeterminate`: the server cannot decide now.
  */
 export type ValidationState = 'unchecked' | 'secure' | 'insecure' | 'bogus' | 'indeterminate';
+
+/**
+ * The zone clock, for the health report.
+ */
+export type ZoneClockHealth = {
+    /**
+     * How a hold ends: `quiet`, after one quiet hour with the gate `Synchronized`, or `resume`,
+     * with `tadoru zone clock resume` alone.
+     */
+    ends?: HoldEndWord;
+    /**
+     * `broken` after a panic of the zone clock, `ended` where the task of the sweep ended,
+     * `stopped` once the server stops, `held` after a step or at a start, `outage` while a record
+     * whose time fell while the server was stopped waits, `unsampled` where the clocks of the
+     * host gave no coherent reading, and `running` where only a failed write is to say. The first
+     * that holds wins.
+     */
+    state: ZoneClockState;
+    /**
+     * The step of the last write of `aging.clock` that failed: `before-rename`,
+     * `directory-sync`, `aside-rename` or `aside-sync`.
+     */
+    unwritten?: UnwrittenStep;
+    /**
+     * What to do, in the words of this server.
+     */
+    way_out: string;
+};
 
 /**
  * What a resume answers.
@@ -5828,6 +5978,11 @@ export type ZoneClockResumed = {
      */
     resumed_at: number;
 };
+
+/**
+ * Where the zone clock is.
+ */
+export type ZoneClockState = 'broken' | 'ended' | 'stopped' | 'held' | 'outage' | 'unsampled' | 'running';
 
 /**
  * `[zones]` of `server.toml`: the defaults of a zone (`09-authoritative-zones/08-zone-defaults.md`).
@@ -5912,6 +6067,37 @@ export type ZoneDefaults = {
 export type ZoneEdits = 'dynamic' | 'frozen' | 'static';
 
 /**
+ * What blocks the expiry sweep of one zone. Present for a primary zone with `record_expiry` on
+ * `GET /api/zones/{id}` alone.
+ */
+export type ZoneExpiryRow = {
+    /**
+     * Why a group that is past its time is still in the zone, the first reason that holds:
+     * `gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed`. Absent where no
+     * group is past its time, where the zone is due and its sweep is still to come, and where
+     * the server has not yet looked at the zone as it is now, which it does after each change
+     * and at least once a minute.
+     */
+    blocked?: BlockedReason;
+    /**
+     * The earliest due time of a group of the zone, in seconds since 1970: a record alone at its
+     * expiry time, and the timed records of a delegation together at the latest of their times.
+     * `null` where no record of the zone has an expiry time.
+     */
+    next_at: number | null;
+    /**
+     * When the server tries the zone again, with `blocked` `rule`, `cross-file` or `failed`
+     * alone, in seconds since 1970: an estimate, from the wall clock of the last look and the
+     * time that the wait had left.
+     */
+    retry_at?: number;
+    /**
+     * The state of the zone that the sweep passes over, with `blocked` `state` alone.
+     */
+    state?: PassedState;
+};
+
+/**
  * A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
  */
 export type ZoneHealth = {
@@ -5962,6 +6148,12 @@ export type ZoneRow = {
      * Whether `zone.toml` turns the zone on. A zone turned off answers no name.
      */
     enabled: boolean;
+    /**
+     * What blocks the removal of the records of the zone at their expiry times: the next due
+     * time, and why a group past its time is still there. Present for a primary zone with
+     * `record_expiry` on `GET /api/zones/{id}` alone.
+     */
+    expiry?: ZoneExpiryRow;
     /**
      * The first serial of the history of the apex in the serial witness: every serial that the
      * apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
@@ -7034,6 +7226,144 @@ export type AcceptBlocklistSourceResponses = {
 
 export type AcceptBlocklistSourceResponse = AcceptBlocklistSourceResponses[keyof AcceptBlocklistSourceResponses];
 
+export type DeleteListFileData = {
+    body?: never;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration or of the list, as the read gave it, or a list of such tags. It names the revision and its record. A delete written against a tag that does not run is refused with 409
+         */
+        'if-match'?: string | null;
+        /**
+         * Names this delete, so sending it again answers with the first outcome rather than deleting twice
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the source: lower case letters, digits and hyphens, 40 bytes at most
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/blocking/sources/{id}/list';
+};
+
+export type DeleteListFileErrors = {
+    /**
+     * An `If-Match` or an `Idempotency-Key` that this cannot read. Nothing is recorded. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The id is not an id a source can have, or the revision names no source with it and holds no file at `blocklists/<id>.txt` (`not-found`)
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`). A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources`
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command, its outcome is not known: send it again with the same key
+     */
+    500: Problem;
+    /**
+     * The delete did not settle inside the write timeout (`still-writing`), with its command, the server is stopping, too many changes wait (`too-many-changes`), the delete ran out of time with nothing of it recorded (`out-of-time`), or the ledger did not answer for its key in time (`ledger-unread`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type DeleteListFileError = DeleteListFileErrors[keyof DeleteListFileErrors];
+
+export type DeleteListFileResponses = {
+    /**
+     * Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try
+     */
+    200: Applied;
+};
+
+export type DeleteListFileResponse = DeleteListFileResponses[keyof DeleteListFileResponses];
+
+export type ReadListFileData = {
+    body?: never;
+    path: {
+        /**
+         * The id of the source: lower case letters, digits and hyphens, 40 bytes at most
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/blocking/sources/{id}/list';
+};
+
+export type ReadListFileErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * The id is not an id a source can have, the running revision names no source with it, or the revision holds no file at the path of the source (`not-found`). The detail says which
+     */
+    404: Problem;
+    /**
+     * The source reads a URL, so it has no list file (`no-list-file`). Or the revision that the read named stopped running and its files went before they were read (`stale-revision`): read again
+     */
+    409: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`)
+     */
+    500: Problem;
+    /**
+     * Another large body or answer held the one place of the large bodies for 1 second (`busy`), which a file larger than 1 MiB takes, or the read did not end within 10 seconds (`out-of-time`). Send it again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ReadListFileError = ReadListFileErrors[keyof ReadListFileErrors];
+
+export type ReadListFileResponses = {
+    /**
+     * The list file, byte for byte as the running revision holds it: `text/plain; charset=utf-8` where it is UTF-8, and `application/octet-stream` where it is not
+     */
+    200: string;
+};
+
+export type ReadListFileResponse = ReadListFileResponses[keyof ReadListFileResponses];
+
 export type UploadData = {
     /**
      * The text of the list, up to 16 MiB: names, hosts lines or Adblock rules, one a line. It is read as UTF-8 text, whatever the `Content-Type` says, so `curl --data-binary @list.txt` works. The body has to arrive within 10 seconds of the head, and the whole upload answers within 20 seconds of it
@@ -7117,7 +7447,7 @@ export type UploadErrors = {
      */
     500: Problem;
     /**
-     * The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The upload ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. The change did not settle in time (`still-writing`), so send it again with the same key. The ledger did not answer for the key in time (`ledger-unread`). Or too many changes wait (`too-many-changes`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -10211,7 +10541,7 @@ export type ImportErrors = {
      */
     500: Problem;
     /**
-     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body, an upload of a list or the import of a zone, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout (`still-writing`), the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: Another large body or answer, an upload of a list, the import of a zone or the read of a list file, held the one place of the large bodies for 1 second, and nothing of this one was read (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };

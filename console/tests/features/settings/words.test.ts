@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 64, node: 50, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 65, node: 50, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -217,6 +217,7 @@ const LANDED_FIELDS = [
   "server.forwarder_timeout_ms",
   "server.forwarder_retries",
   "server.forwarder_concurrency",
+  "server.recursion_parallel",
   "server.edns_answer_payload",
   "server.edns_upstream_payload",
   "node.tcp_idle_timeout_seconds",
@@ -292,6 +293,15 @@ test("each landed key of the new settings has the text of the table", () => {
     assert.equal(english(`settingsFields.${key}.label`), row[0], `${key}.label`)
     assert.equal(english(`settingsFields.${key}.short`), row[1], `${key}.short`)
   }
+})
+
+// 07.01 task 5: with 2 or 3 parallel queries, the hedge of a walk that a
+// client waits for does nothing, so each help names the other by its label.
+test("the help of hedge and of recursion_parallel each quote the label of the other", () => {
+  const hedge = english("settingsFields.server.hedge.label")
+  const parallel = english("settingsFields.server.recursion_parallel.label")
+  assert.ok(String(english("settingsFields.server.hedge.help")).includes(`"${parallel}"`))
+  assert.ok(String(english("settingsFields.server.recursion_parallel.help")).includes(`"${hedge}"`))
 })
 
 // The setting Blocking of the Blocking page (07.01 task 0) takes its words from

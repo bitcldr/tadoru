@@ -162,6 +162,9 @@ export const FIELDS: readonly Field[] = [
     whole("resolution_deadline_ms", "milliseconds"),
     whole("latency_alpha"),
     flag("hedge"),
+    // A count of 1 to 3, after hedge, because 2 or 3 turn off the hedge of a
+    // walk that a client waits for. The range comes from the schema.
+    whole("recursion_parallel"),
     flag("case_randomization"),
     whole("max_concurrent_resolutions"),
     whole("lame_interval_minutes", "minutes"),
