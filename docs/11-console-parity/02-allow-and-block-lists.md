@@ -1615,8 +1615,14 @@ AB-A-021).
       the name of the file, so the command line adds it. `Which` and `normalized` moved with
       `with_names`. `Written` and `parsed` moved too, because `with_rules` in `tadoru/src/cli.rs`
       uses them until tasks 22 to 24. `tadoru` keeps its `Which` for `clap`, and maps it to `list_import::Which`.
-- [ ] 22. `config` and `tadoru`: the read of patterns moves: `Pattern`, `rules_in` with the typed
+- [x] 22. `config` and `tadoru`: the read of patterns moves: `Pattern`, `rules_in` with the typed
       `Refused`, and `types_in`. Tests: every test of the import of patterns passes unchanged.
+      As built: `Pattern` is public with public fields, because `with_rules` in `tadoru/src/cli.rs`
+      reads them, and it stays in `tadoru` for now. `rules_in(body)` and `types_in(value, at)` answer `Refused`
+      and no longer take the name of the file, so the command line adds it with `said_of`. The
+      reason of a refused line ends in `, so nothing was imported`, and `holds no rules` has no
+      line. New tests pin the text of each refusal. The refusal of a pattern that does not compile is
+      pinned by its start and its end, because the middle is the message of `blocklist`.
 - [ ] 23. `config` and `tadoru`: the writer of patterns moves, 1 of 2: `fields`, `Same` and the
       texts of a type and an address. Tests: as today.
 - [ ] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as

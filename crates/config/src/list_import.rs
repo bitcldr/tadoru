@@ -1,9 +1,10 @@
-//! The import of names into the manual lists of `blocking.toml`, and the export of them.
+//! The import of names into the manual lists of `blocking.toml`, the import of patterns into its
+//! `[[regex]]` entries, and the export of the names.
 //!
 //! The code of `tadoru blocklist import` and `export` that does not touch a file, a lock or the
 //! server. It reads bytes and text and answers text, so the command line and a route share it.
-//! The command line reads the file and prints. This module only decides what the names are and
-//! what the new text of `blocking.toml` is.
+//! The command line reads the file and prints. This module only decides what the names and the
+//! patterns are, and what the new text of `blocking.toml` is.
 //!
 //! See `docs/11-console-parity/02-allow-and-block-lists.md`, "The import and the export of the
 //! entries".
@@ -38,7 +39,8 @@ pub struct Refused {
     /// The line of the file, counting from one. `None` where the whole file is at fault.
     pub line: Option<usize>,
     /// What is wrong, as a clause that follows the name of the file and the line: `is not a name,
-    /// so nothing was imported: ...`, or `holds no names`.
+    /// so nothing was imported: ...`, `holds no names`, or, for a pattern, `names \`querytype\`
+    /// twice, and this cannot tell which one you mean, so nothing was imported`.
     pub reason: String,
 }
 
@@ -280,6 +282,213 @@ pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result
     })
 }
 
+/// One line of a blocker regex list, as one `[[regex]]` entry.
+#[derive(Debug)]
+pub struct Pattern {
+    /// Which line of the file this came from, counting from one.
+    ///
+    /// Kept past the reader, because the refusal for a `reply=IP` rule with no address in
+    /// `blocking.toml` happens after the whole file is read. Without this the one refusal that
+    /// leaves the reader names no line, and every other one does.
+    pub at: usize,
+    /// The rule, checked as far as one rule can be checked on its own.
+    pub rule: blocklist::RegexRule,
+    /// Whether the line asked for an address answer.
+    ///
+    /// A common blocker's `;reply=IP` means the address that server answers with, and a rule here names
+    /// its own address. So the line says it wants one and the file says which
+    /// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+    pub address: bool,
+}
+
+/// A line of patterns that this cannot take: the line, and why, as the clause that ends with
+/// what was not done.
+fn unread(at: usize, why: impl std::fmt::Display) -> Refused {
+    Refused::of_line(at, format!("{why}, so nothing was imported"))
+}
+
+/// The rules a blocker regex list holds, or the first line this cannot take.
+///
+/// One line is one rule: the pattern, then the `;querytype=`, `;reply=` and `;invert`
+/// modifiers. A blank line and a `#` comment are skipped. Anything else refuses the whole
+/// file and names the line, because a rule that means less than it did on the old server is
+/// worse than an import that did not happen.
+///
+/// A line the file already held is skipped as well, and the count of rules is bounded here. Both
+/// keep the work down: the reader compiles one pattern per rule, and the bound on the body is two
+/// million lines.
+///
+/// Bytes rather than text, for the reason `names_in` reads bytes: a line that is not UTF-8
+/// names itself here, where reading the file as text refuses the file with no line number.
+///
+/// # Errors
+///
+/// [`Refused`] with the line, for a line that is not a rule this takes, and with no line for a
+/// file that holds no rule.
+pub fn rules_in(body: &[u8]) -> Result<Vec<Pattern>, Refused> {
+    let mut rules = Vec::new();
+    let mut seen = BTreeSet::new();
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    for (at, line) in body.split(|byte| *byte == b'\n').enumerate() {
+        let at = at + 1;
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = std::str::from_utf8(line)
+            .map_err(|_| unread(at, "is not text, and a pattern is text"))?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // Split on `;`, which is what a common blocker itself does. So a rule whose pattern needs a
+        // literal semicolon cannot be written in this format at all, and reading it any other
+        // way would take a line the old server read as two things and read it as one.
+        let mut pieces = line.split(';');
+        let pattern = pieces.next().unwrap_or_default().trim();
+
+        // Zero for every rule. An order decides which of two matching rules is reported, and
+        // the configuration reader gives each entry the position the file wrote it at when it
+        // reads this file back. Nothing between here and there reads it.
+        let mut rule = blocklist::RegexRule::new(0, pattern.to_owned(), blocklist::Action::Block);
+        let mut address = false;
+        let mut said_type = false;
+        let mut said_reply = false;
+        for piece in pieces {
+            let piece = piece.trim();
+            // A trailing `;` writes an empty modifier. Skipping it approximates nothing,
+            // because there is no construct there to approximate.
+            if piece.is_empty() {
+                continue;
+            }
+            match piece.split_once('=') {
+                None if piece == "invert" => rule.invert = true,
+                Some(("querytype", value)) => {
+                    if said_type {
+                        return Err(unread(
+                            at,
+                            "names `querytype` twice, and this cannot tell which one you mean",
+                        ));
+                    }
+                    said_type = true;
+                    rule.qtype = Some(types_in(value, at)?);
+                }
+                Some(("reply", value)) => {
+                    if said_reply {
+                        return Err(unread(
+                            at,
+                            "names `reply` twice, and this cannot tell which one you mean",
+                        ));
+                    }
+                    said_reply = true;
+                    // The three blocker answers this server has a mode for. `NODATA` is not
+                    // `zero`: `zero` answers the null address for A and AAAA, and NODATA
+                    // answers no records at all (`04-blocking-responses.md`).
+                    if value.eq_ignore_ascii_case("NXDOMAIN") {
+                        rule.mode = Some(tadoru_core::Blocked::NxDomain);
+                    } else if value.eq_ignore_ascii_case("NODATA") {
+                        rule.mode = Some(tadoru_core::Blocked::NoData);
+                    } else if value.eq_ignore_ascii_case("IP") {
+                        address = true;
+                    } else {
+                        return Err(unread(
+                            at,
+                            format!(
+                                "asks for `reply={value}`, and this reads `NXDOMAIN`, `NODATA` and \
+                                 `IP`. Write the rule yourself to answer anything else"
+                            ),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(unread(
+                        at,
+                        format!(
+                            "carries `{piece}`, which is not a modifier this reads. It reads \
+                             `querytype=`, `reply=` and `invert`"
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // A line this file already held is this rule again, so it is skipped before anything
+        // compiles it. That keeps the work of a file of repeats down to the rules it names.
+        if !seen.insert(line.to_owned()) {
+            continue;
+        }
+
+        // Refused on the count of rules read, before the pattern compiles. The bound on the body
+        // is 4 mebibytes, which is two million lines of `a`, and compiling two million patterns
+        // under the state root's lock is a long wait for a refusal that was certain from the
+        // first bound. The count is of rules the file names, so repeats do not reach it.
+        if rules.len() == blocklist::pattern::MAX_PATTERNS {
+            return Err(unread(
+                at,
+                format!(
+                    "is rule {} of the file, and one revision carries {}",
+                    blocklist::pattern::MAX_PATTERNS + 1,
+                    blocklist::pattern::MAX_PATTERNS
+                ),
+            ));
+        }
+
+        // Every check `blocklist` can make on one rule, which includes compiling the pattern.
+        // So a blocker pattern using a construct this engine has none of, such as a
+        // backreference, names its own line here rather than failing the whole file later
+        // with no line number (`07-regex-rules.md`).
+        rule.check()
+            .map_err(|error| unread(at, format!("is not a rule this server can use: {error}")))?;
+        rules.push(Pattern { at, rule, address });
+    }
+    if rules.is_empty() {
+        return Err(Refused {
+            line: None,
+            reason: "holds no rules".to_string(),
+        });
+    }
+    Ok(rules)
+}
+
+/// The query types one `;querytype=` names, which is a comma separated list.
+///
+/// A negated type, which a common blocker writes as `!A`, is refused rather than approximated. There is
+/// no field here for "every type but this one", and reading it as "this one" inverts what the
+/// rule did (`07-regex-rules.md`).
+fn types_in(value: &str, at: usize) -> Result<Vec<blocklist::RecordType>, Refused> {
+    if value.trim().is_empty() {
+        return Err(unread(at, "names `querytype` with no type after it"));
+    }
+    let mut types = Vec::new();
+    for word in value.split(',') {
+        let word = word.trim();
+        if let Some(negated) = word.strip_prefix('!') {
+            return Err(unread(
+                at,
+                format!(
+                    "asks for every query type except {negated}, and no rule here writes that. \
+                     Name the types the rule is for instead"
+                ),
+            ));
+        }
+        match blocklist::RecordType::parse(word) {
+            Some(qtype) => types.push(qtype),
+            // Two different words land here. `AFSDB` is a query type this build does not name,
+            // and the number form takes it. `OTHER` is a blocker class rather than a type, and
+            // nothing here writes it. The message covers both, because the line cannot say which.
+            None => {
+                return Err(unread(
+                    at,
+                    format!(
+                        "names {word} as a query type, and this build does not read that word. \
+                         Write a type it names, or the number form such as `TYPE18`. A common \
+                         blocker's `OTHER` is not a query type, so nothing here writes it"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(types)
+}
+
 /// `blocking.toml` as a document to edit, or what is wrong with it.
 ///
 /// Through the strict read of `crate::toml_text`: with no revision running, the text is the
@@ -429,6 +638,99 @@ mod tests {
 
         let error = with_names("==\n.=", Which::Allow, &names).unwrap_err();
         assert!(error.starts_with("blocking.toml: "), "{error}");
+    }
+
+    /// The exact text of each refusal of a line of patterns, as the command printed it.
+    #[test]
+    fn each_refusal_of_a_pattern_line_keeps_its_text() {
+        let said = |body: &[u8]| rules_in(body).unwrap_err().said_of("p.txt");
+        assert_eq!(
+            said(b"ok\n\xff\n"),
+            "p.txt line 2 is not text, and a pattern is text, so nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;querytype=A;querytype=AAAA\n"),
+            "p.txt line 1 names `querytype` twice, and this cannot tell which one you mean, so \
+             nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;reply=NXDOMAIN;reply=NODATA\n"),
+            "p.txt line 1 names `reply` twice, and this cannot tell which one you mean, so \
+             nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;reply=REFUSED\n"),
+            "p.txt line 1 asks for `reply=REFUSED`, and this reads `NXDOMAIN`, `NODATA` and \
+             `IP`. Write the rule yourself to answer anything else, so nothing was imported"
+        );
+        assert_eq!(
+            said(b"\nok;bogus\n"),
+            "p.txt line 2 carries `bogus`, which is not a modifier this reads. It reads \
+             `querytype=`, `reply=` and `invert`, so nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;querytype=\n"),
+            "p.txt line 1 names `querytype` with no type after it, so nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;querytype=A,!AAAA\n"),
+            "p.txt line 1 asks for every query type except AAAA, and no rule here writes that. \
+             Name the types the rule is for instead, so nothing was imported"
+        );
+        assert_eq!(
+            said(b"ok;querytype=OTHER\n"),
+            "p.txt line 1 names OTHER as a query type, and this build does not read that word. \
+             Write a type it names, or the number form such as `TYPE18`. A common blocker's \
+             `OTHER` is not a query type, so nothing here writes it, so nothing was imported"
+        );
+        let said_check = said(b"ok\n(a)\\1\n");
+        assert!(
+            said_check.starts_with("p.txt line 2 is not a rule this server can use: ")
+                && said_check.ends_with(", so nothing was imported"),
+            "{said_check}"
+        );
+    }
+
+    /// The bound of rules names the line of the rule one past it, and repeats do not count.
+    #[test]
+    fn the_bound_of_patterns_names_its_line() {
+        let max = blocklist::pattern::MAX_PATTERNS;
+        let body =
+            |count: usize| -> String { (0..count).map(|at| format!("^a{at}\\.\n")).collect() };
+        assert_eq!(rules_in(body(max).as_bytes()).unwrap().len(), max);
+        let refused = rules_in(body(max + 1).as_bytes()).unwrap_err();
+        assert_eq!(refused.line, Some(max + 1));
+        assert_eq!(
+            refused.said_of("p.txt"),
+            format!(
+                "p.txt line {} is rule {} of the file, and one revision carries {max}, so \
+                 nothing was imported",
+                max + 1,
+                max + 1
+            )
+        );
+        // A repeat of a line is one rule, so it does not reach the bound.
+        let repeated = format!("{}^a0\\.\n", body(max));
+        assert_eq!(rules_in(repeated.as_bytes()).unwrap().len(), max);
+    }
+
+    /// A file with no rule is refused as a whole, and a rule keeps its line and its modifiers.
+    #[test]
+    fn rules_keep_their_lines_and_modifiers() {
+        for body in [&b""[..], b"\n", b"# only a comment\n"] {
+            let refused = rules_in(body).unwrap_err();
+            assert_eq!(refused.line, None, "{body:?}");
+            assert_eq!(refused.said_of("-"), "- holds no rules");
+        }
+        let rules = rules_in(b"# c\n^ads\\.;querytype=A,AAAA;reply=IP;invert\n\n^ads\\.;querytype=A,AAAA;reply=IP;invert\n^b\\.;reply=nodata\r\n").unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            (rules[0].at, rules[0].address, rules[0].rule.invert),
+            (2, true, true)
+        );
+        assert_eq!(rules[0].rule.qtype.as_ref().map(Vec::len), Some(2));
+        assert_eq!((rules[1].at, rules[1].address), (5, false));
+        assert_eq!(rules[1].rule.mode, Some(tadoru_core::Blocked::NoData));
     }
 
     /// An export is sorted, and writes a note as a comment above its name.
