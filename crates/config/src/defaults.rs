@@ -170,7 +170,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 #: Where to answer the http-01 challenge, on TCP for every entry. An address
 #: with a port after it, or without one to use 80. The rules of tls_listen
-#: apply, and an address and port another listener names is refused.
+#: apply, and an address and port another listener names is refused. One of
+#: http_listen can be here too, and then answers both.
 
 # acme_http_listen = []
 
@@ -194,7 +195,8 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 #: Where to answer plain HTTP from a reverse proxy, such as Caddy or nginx, that
 #: holds the TLS session with the client. An address with a port after it, or
 #: without one to use 8053. It answers only the proxies in http_trust, and 403
-#: to anybody else. Empty by default.
+#: to anybody else. An address that acme_http_listen names too answers the
+#: http-01 challenge to anybody as well. Empty by default.
 
 # http_listen = []
 
@@ -205,7 +207,7 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 # http_socket = false
 
 #: The URL path of every HTTP listener. It starts with / and holds no ?, # or
-#: space.
+#: space, and is not under /.well-known/acme-challenge/.
 
 # http_path = "/dns-query"
 

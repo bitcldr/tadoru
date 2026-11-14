@@ -46,12 +46,13 @@ enum Kind {
     Plain,
     Tls,
     Https,
+    /// Plain HTTP on an address of `http_listen`, of `acme_http_listen`, or of both. One socket
+    /// serves the address in each of the three modes, so a revision that moves it between them
+    /// binds nothing (`11-console-parity/07-web-service.md`).
     Http,
     Socket,
     Quic,
     Http3,
-    /// The HTTP-01 responder of ACME.
-    Acme,
     /// A door of `api_listen`.
     Api,
     /// A door of `console_listen`, which serves the console files beside the API in a build with
@@ -78,7 +79,6 @@ enum Sockets {
     Socket(server::https::SocketBound),
     Quic(server::quic::Bound),
     Http3(server::quic::Bound),
-    Acme(acme::responder::Bound),
     /// A door of the API.
     Door(TcpDoor, api::tcp::Bound),
 }
@@ -136,7 +136,6 @@ impl Prepared {
             Sockets::Socket(_) => Kind::Socket,
             Sockets::Quic(_) => Kind::Quic,
             Sockets::Http3(_) => Kind::Http3,
-            Sockets::Acme(_) => Kind::Acme,
             Sockets::Door(door, _) => door.kind(),
         }
     }
@@ -449,7 +448,7 @@ impl Handles {
                 udp: vec![udp.handle().downgrade()],
                 tcp: None,
             },
-            Sockets::Socket(_) | Sockets::Acme(_) | Sockets::Door(..) => Self::default(),
+            Sockets::Socket(_) | Sockets::Door(..) => Self::default(),
         }
     }
 }
@@ -615,6 +614,9 @@ pub struct Listeners {
             Option<tadoru_core::Device>,
         >,
     >,
+    /// What each plain HTTP address served after the last commit, which the next one compares
+    /// with its own to say which served address changed its mode.
+    modes: Mutex<std::collections::BTreeMap<SocketAddr, server::https::plain::Mode>>,
     /// The runtime root, where `doh.sock` is.
     runtime_dir: std::path::PathBuf,
     /// Where listener tasks are started.
@@ -665,6 +667,7 @@ impl Listeners {
                 waits: Arc::new(ArcSwap::from_pointee(server::tcp::Waits::DEFAULT)),
                 options: Mutex::new(None),
                 asked: Mutex::new(std::collections::BTreeMap::new()),
+                modes: Mutex::new(std::collections::BTreeMap::new()),
                 runtime_dir,
                 runtime,
                 stopped,
@@ -754,6 +757,10 @@ impl Listeners {
                 device: entry.device().cloned(),
             });
         }
+        // One socket for each address of `http_listen` and of the HTTP-01 responder, which serves
+        // the address in its mode. An entry of `http_listen` gives the socket its device, and an
+        // address of the responder alone has none. A port another program holds is a refused
+        // revision now, rather than a failed renewal two months later.
         for entry in snapshot.node.http_listen() {
             let address = entry.address();
             if served.contains(&(Kind::Http, address)) {
@@ -765,6 +772,22 @@ impl Listeners {
                 address,
                 sockets: Sockets::Http(tcp),
                 device: entry.device().cloned(),
+            });
+        }
+        for address in http01_listen(&snapshot.node) {
+            if served.contains(&(Kind::Http, *address))
+                || holds(snapshot.node.http_listen(), *address)
+            {
+                continue;
+            }
+            let entry = tadoru_core::ListenEntry::new(*address, None);
+            let tcp = server::tcp::bind_with(&entry, options.backlog).map_err(|error| {
+                format!("cannot listen on {address} for the ACME http-01 challenge: {error}")
+            })?;
+            prepared.push(Prepared {
+                address: *address,
+                sockets: Sockets::Http(tcp),
+                device: None,
             });
         }
         // UDP, so an address and port here can also be in a TCP list. The configuration refuses one
@@ -789,21 +812,6 @@ impl Listeners {
                     device: entry.device().cloned(),
                 });
             }
-        }
-        // The HTTP-01 responder, bound for the life of the revision. A port another program holds
-        // is a refused revision now, rather than a failed renewal two months later.
-        for address in http01_listen(&snapshot.node) {
-            if served.contains(&(Kind::Acme, *address)) {
-                continue;
-            }
-            let bound = acme::responder::bind(*address).map_err(|error| {
-                format!("cannot listen on {address} for the ACME http-01 challenge: {error}")
-            })?;
-            prepared.push(Prepared {
-                address: *address,
-                sockets: Sockets::Acme(bound),
-                device: None,
-            });
         }
         // The doors of the API. A move between the two lists in one revision is refused like the
         // move from `listen` to `tls_listen` above.
@@ -984,7 +992,15 @@ impl Listeners {
             snapshot.node.http_trust().clone(),
         ) {
             Ok(http) => {
-                let http = http.with_http3(addresses(snapshot.node.http3_listen()).collect());
+                let modes = plain_modes(&snapshot.node);
+                self.note_modes(&modes);
+                let tokens = {
+                    let http01 = self.http01.clone();
+                    server::https::challenge::Tokens::new(move |token| http01.get(token))
+                };
+                let http = http
+                    .with_http3(addresses(snapshot.node.http3_listen()).collect())
+                    .with_modes(modes, tokens);
                 // The help pages of this revision, or none where `http_help_page` is off.
                 let http = match help::pages(&snapshot.node) {
                     Some(pages) => http.with_help(pages),
@@ -1058,12 +1074,12 @@ impl Listeners {
                     vec![self.spawn_https(address, tcp, lives.doh, service.clone())]
                 }
                 Sockets::Http(tcp) => {
-                    tracing::info!(%address, transport = "HTTP", "listening");
+                    let transport = match holds(snapshot.node.http_listen(), address) {
+                        true => "HTTP",
+                        false => "ACME http-01",
+                    };
+                    tracing::info!(%address, transport, "listening");
                     vec![self.spawn_http(address, tcp, service.clone())]
-                }
-                Sockets::Acme(bound) => {
-                    tracing::info!(%address, transport = "ACME http-01", "listening");
-                    vec![self.spawn_acme(address, bound)]
                 }
                 Sockets::Socket(socket) => {
                     tracing::info!(
@@ -1142,11 +1158,12 @@ impl Listeners {
                 Kind::Plain => !holds(node.listen(), *address),
                 Kind::Tls => !holds(node.tls_listen(), *address),
                 Kind::Https => !holds(node.https_listen(), *address),
-                Kind::Http => !holds(node.http_listen(), *address),
+                Kind::Http => {
+                    !holds(node.http_listen(), *address) && !http01_listen(node).contains(address)
+                }
                 Kind::Socket => !node.http_socket(),
                 Kind::Quic => !holds(node.quic_listen(), *address),
                 Kind::Http3 => !holds(node.http3_listen(), *address),
-                Kind::Acme => !http01_listen(node).contains(address),
                 Kind::Api => !node.api_listen().contains(address),
                 Kind::Console => !node.console_listen().contains(address),
             })
@@ -1193,6 +1210,25 @@ impl Listeners {
                 served.handles.apply(key.1, now, before);
             }
         }
+    }
+
+    /// Keep `modes`, the modes of the plain HTTP addresses of the revision this commit puts in
+    /// force, and say which address that served before serves another mode now. A new address says
+    /// so in its "listening" line.
+    fn note_modes(
+        &self,
+        modes: &std::collections::BTreeMap<SocketAddr, server::https::plain::Mode>,
+    ) {
+        let mut before = match self.modes.lock() {
+            Ok(before) => before,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for (address, mode) in modes {
+            if before.get(address).is_some_and(|was| was != mode) {
+                tracing::info!(%address, serves = serves(*mode), "a served address changed what it serves");
+            }
+        }
+        before.clone_from(modes);
     }
 
     /// Put `tuning` on every QUIC endpoint that runs on another. The three numbers apply to every
@@ -1777,18 +1813,6 @@ impl Listeners {
         (task, stop)
     }
 
-    fn spawn_acme(&self, address: SocketAddr, bound: acme::responder::Bound) -> JoinHandle<()> {
-        let stopped = self.stopped.clone();
-        let tokens = self.http01.clone();
-        self.runtime.spawn(async move {
-            let outcome = acme::responder::serve(bound, tokens).await;
-            let _ = stopped.send(match outcome {
-                Ok(()) => format!("the ACME http-01 listener on {address} stopped"),
-                Err(error) => format!("the ACME http-01 listener on {address} failed: {error}"),
-            });
-        })
-    }
-
     fn spawn_udp(
         &self,
         address: SocketAddr,
@@ -2015,6 +2039,33 @@ fn addresses(entries: &[tadoru_core::ListenEntry]) -> impl Iterator<Item = Socke
 /// Whether an entry of a DNS listen list is on `address`.
 fn holds(entries: &[tadoru_core::ListenEntry], address: SocketAddr) -> bool {
     addresses(entries).any(|held| held == address)
+}
+
+/// What each plain HTTP address of `node` serves: DoH where `http_listen` holds it, the challenge
+/// where the HTTP-01 responder answers on it, and both where both hold it.
+fn plain_modes(
+    node: &config::Node,
+) -> std::collections::BTreeMap<SocketAddr, server::https::plain::Mode> {
+    let http01 = http01_listen(node);
+    addresses(node.http_listen())
+        .chain(http01.iter().copied())
+        .filter_map(|address| {
+            let mode = server::https::plain::Mode::of(
+                holds(node.http_listen(), address),
+                http01.contains(&address),
+            )?;
+            Some((address, mode))
+        })
+        .collect()
+}
+
+/// The words of the log for `mode`.
+fn serves(mode: server::https::plain::Mode) -> &'static str {
+    match mode {
+        server::https::plain::Mode::Doh => "DoH from a proxy",
+        server::https::plain::Mode::Challenge => "the ACME http-01 challenge",
+        server::https::plain::Mode::Shared => "DoH from a proxy and the ACME http-01 challenge",
+    }
 }
 
 /// The addresses of the HTTP-01 responder that `node` names: those of `acme_http_listen` where
@@ -4344,6 +4395,216 @@ pub(crate) mod tests {
         let refused = listeners.bind_for(&blocked, None).unwrap_err();
         assert!(refused.contains("http-01"), "{refused}");
         assert!(refused.contains(&taken.to_string()), "{refused}");
+    }
+
+    /// The three modes of one plain HTTP address, in TOML, with a proxy of `http_trust` on
+    /// 127.0.0.2. `Doh` takes its certificate by TLS-ALPN-01, so no responder of HTTP-01 runs.
+    fn plain_mode(address: SocketAddr, mode: server::https::plain::Mode) -> String {
+        use server::https::plain::Mode;
+        let names = "acme_names = [\"dns.example.test\"]\nacme_terms_agreed = true\n\
+                     http_trust = [\"127.0.0.2\"]\n";
+        match mode {
+            Mode::Doh => {
+                format!("{names}acme_challenge = \"tls-alpn-01\"\nhttp_listen = [\"{address}\"]\n")
+            }
+            Mode::Challenge => format!("{names}acme_http_listen = [\"{address}\"]\n"),
+            Mode::Shared => format!(
+                "{names}http_listen = [\"{address}\"]\nacme_http_listen = [\"{address}\"]\n"
+            ),
+        }
+    }
+
+    /// Send `request` to `address` from `from`, and read until the server closes the connection,
+    /// inside five seconds.
+    async fn plain_exchange(address: SocketAddr, from: &str, request: &[u8]) -> Vec<u8> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(format!("{from}:0").parse().unwrap()).unwrap();
+        let mut reply = Vec::new();
+        // The connect, the write and the read share one deadline.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut stream = socket.connect(address).await.unwrap();
+            if !request.is_empty() {
+                stream.write_all(request).await.unwrap();
+            }
+            let _ = stream.read_to_end(&mut reply).await;
+        })
+        .await
+        .expect("the server closed the connection");
+        reply
+    }
+
+    /// The status of an HTTP/1.1 reply, or 0 for none.
+    fn plain_status(reply: &[u8]) -> u16 {
+        reply
+            .strip_prefix(b"HTTP/1.1 ")
+            .and_then(|rest| std::str::from_utf8(rest.get(..3)?).ok())
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A GET of DoH from a proxy that names its client, and asks to close after the answer.
+    fn plain_doh() -> Vec<u8> {
+        // A query for `example.test A` with ID 0, in base64url.
+        b"GET /dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUEdGVzdAAAAQAB HTTP/1.1\r\nHost: dns\r\n\
+          X-Forwarded-For: 198.51.100.7\r\nConnection: close\r\n\r\n"
+            .to_vec()
+    }
+
+    /// What the address answers in `mode`, checked from a stranger on 127.0.0.1 and from the
+    /// proxy on 127.0.0.2.
+    async fn answers_in(address: SocketAddr, mode: server::https::plain::Mode) {
+        use server::https::plain::Mode;
+        let token = b"GET /.well-known/acme-challenge/tok_1 HTTP/1.1\r\nHost: a\r\n\r\n";
+        let stranger_token = plain_status(&plain_exchange(address, "127.0.0.1", token).await);
+        let stranger_doh = plain_exchange(address, "127.0.0.1", &plain_doh()).await;
+        let proxy_doh = plain_status(&plain_exchange(address, "127.0.0.2", &plain_doh()).await);
+        match mode {
+            Mode::Doh => {
+                // The fixed 403, written before the stranger sends a byte.
+                let before = plain_exchange(address, "127.0.0.1", b"").await;
+                assert!(before.starts_with(b"HTTP/1.1 403"), "{before:?}");
+                assert_eq!(stranger_token, 403, "{mode:?}");
+                assert_eq!(proxy_doh, 200, "{mode:?}");
+            }
+            Mode::Challenge => {
+                assert_eq!(stranger_token, 200, "{mode:?}");
+                assert_eq!(plain_status(&stranger_doh), 404, "{mode:?}");
+                assert_eq!(proxy_doh, 404, "{mode:?}");
+            }
+            Mode::Shared => {
+                assert_eq!(stranger_token, 200, "{mode:?}");
+                assert_eq!(plain_status(&stranger_doh), 403, "{mode:?}");
+                assert_eq!(proxy_doh, 200, "{mode:?}");
+            }
+        }
+    }
+
+    /// A revision between each two of the three modes, on one served address on a fixed port.
+    /// Each revision is accepted, which a new bind on the port that the first socket holds would
+    /// refuse, and the socket of the first bind serves throughout. The first revision binds the
+    /// shared address once, from absent.
+    #[tokio::test]
+    async fn a_revision_moves_a_served_address_between_the_three_modes_with_no_new_bind() {
+        use server::https::plain::Mode;
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let address = free_address();
+        listeners.http01.insert("tok_1", "tok_1.thumbprint");
+        let mut first = None;
+        let moves = [
+            Mode::Shared,
+            Mode::Doh,
+            Mode::Challenge,
+            Mode::Shared,
+            Mode::Doh,
+            Mode::Shared,
+            Mode::Challenge,
+            Mode::Doh,
+        ];
+        for (revision, mode) in (1..).zip(moves) {
+            let snapshot = serving_all(revision, plain, &encrypted, &plain_mode(address, mode));
+            trust_as(&service, &snapshot);
+            listeners
+                .bind_for(&snapshot, None)
+                .unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+            listeners.commit(&snapshot, &service);
+            let handles = listeners.handle_addresses();
+            let keys: Vec<_> = handles
+                .keys()
+                .filter(|(_, served)| *served == address)
+                .collect();
+            assert_eq!(keys, [&(Kind::Http, address)], "{mode:?}");
+            let weak = {
+                let running = listeners.running.lock().unwrap();
+                running[&(Kind::Http, address)].handles.tcp.clone().unwrap()
+            };
+            let first = first.get_or_insert(weak.clone());
+            assert!(
+                first.upgrade().is_some(),
+                "the first socket closed at {mode:?}"
+            );
+            answers_in(address, mode).await;
+        }
+    }
+
+    /// A revision that removes the proxy from `http_trust` on a shared address: the next request
+    /// on its open connection gets no answer and the connection ends, and the DoH of its next
+    /// connection gets 403 before its body, as a stranger's.
+    #[tokio::test]
+    async fn a_proxy_removed_from_a_shared_address_is_refused() {
+        use server::https::plain::Mode;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let encrypted = Encrypted::free();
+        let plain = free_address();
+        let address = free_address();
+        let shared = serving_all(1, plain, &encrypted, &plain_mode(address, Mode::Shared));
+        trust_as(&service, &shared);
+        listeners.bind_for(&shared, None).unwrap();
+        listeners.commit(&shared, &service);
+
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        let mut proxy = socket.connect(address).await.unwrap();
+        let kept = b"GET /dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUEdGVzdAAAAQAB HTTP/1.1\r\n\
+                     Host: dns\r\nX-Forwarded-For: 198.51.100.7\r\n\r\n";
+        proxy.write_all(kept).await.unwrap();
+        let mut first = [0u8; 12];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            proxy.read_exact(&mut first),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&first, b"HTTP/1.1 200");
+
+        let removed = serving_all(
+            2,
+            plain,
+            &encrypted,
+            &plain_mode(address, Mode::Shared).replace("127.0.0.2", "10.0.0.1"),
+        );
+        trust_as(&service, &removed);
+        listeners.bind_for(&removed, None).unwrap();
+        listeners.commit(&removed, &service);
+        // What is left of the first answer, then nothing for the second request: the end.
+        let _ = proxy.write_all(kept).await;
+        let mut rest = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            proxy.read_to_end(&mut rest),
+        )
+        .await
+        .expect("the connection ended")
+        .ok();
+        let rest = String::from_utf8_lossy(&rest);
+        assert_eq!(
+            rest.matches("HTTP/1.1 ").count(),
+            0,
+            "a second answer: {rest}"
+        );
+
+        let next = plain_exchange(
+            address,
+            "127.0.0.2",
+            b"POST /dns-query HTTP/1.1\r\nHost: dns\r\nContent-Type: application/dns-message\r\n\
+              Content-Length: 100\r\n\r\n",
+        )
+        .await;
+        assert_eq!(plain_status(&next), 403, "{next:?}");
     }
 
     /// An order that started under ACME and finishes after a revision changed the source to files

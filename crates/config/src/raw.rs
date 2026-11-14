@@ -80,8 +80,8 @@ pub struct Node {
     pub acme_challenge: Option<String>,
     /// Where to answer the HTTP-01 challenge, on TCP for every entry. An address with a port after
     /// it, or without one to default to 80. The rules of `tls_listen` apply, but an entry takes no
-    /// device, and an address and port of another TCP listener cannot also be here. Empty by
-    /// default, and `"http-01"` needs one.
+    /// device, and an address and port of another TCP listener cannot also be here. One of
+    /// `http_listen` can, and then answers both. Empty by default, and `"http-01"` needs one.
     pub acme_http_listen: Option<Vec<String>>,
     /// The addresses that the wait of dns-01 does not ask, such as the public address of a router
     /// with no NAT loopback, which drops a query from inside to its own public address. IP
@@ -97,15 +97,17 @@ pub struct Node {
     /// Where to answer plain HTTP from a reverse proxy that holds the TLS session with the client.
     /// An address with a port after it, or without one to default to 8053. The rules of `listen`
     /// apply, the device included, and an address and port of another listener cannot also be
-    /// here. It answers only
-    /// the proxies in `http_trust`, and 403 to anybody else. Empty by default.
+    /// here, except one of `acme_http_listen`. It answers only the proxies in `http_trust`, and
+    /// 403 to anybody else. An address that `acme_http_listen` names too also answers the HTTP-01
+    /// challenge, to anybody. Empty by default.
     pub http_listen: Option<Vec<String>>,
     /// Whether to answer plain HTTP from a reverse proxy on `doh.sock`, a Unix socket in the
     /// runtime directory. The file mode of the socket, 0660, decides who connects. `false` by
     /// default.
     pub http_socket: Option<bool>,
-    /// The URL path of every HTTP listener. It starts with `/` and holds no `?`, `#` or space.
-    /// The default is `"/dns-query"`.
+    /// The URL path of every HTTP listener. It starts with `/`, holds no `?`, `#` or space, and is
+    /// not under `/.well-known/acme-challenge/`, the path of the HTTP-01 challenge. The default is
+    /// `"/dns-query"`.
     pub http_path: Option<String>,
     /// The reverse proxies whose client header this server believes, on `https_listen` and
     /// `http_listen`. An address or a subnet per entry, up to 64, and empty by default. An entry

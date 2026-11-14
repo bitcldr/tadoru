@@ -667,7 +667,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 
 | Metric                                | Type    | Labels              | What it counts                                                |
 | ------------------------------------- | ------- | ------------------- | ------------------------------------------------------------- |
-| `dns_tcp_connections_open`            | gauge   | `transport`         | TCP connections open now: `tcp`, or `tls` for DNS over TLS    |
+| `dns_tcp_connections_open`            | gauge   | `transport`         | TCP connections open now: `tcp`, `tls` for DNS over TLS, or `https` for DNS over HTTPS and the plain HTTP listeners, the challenge of ACME on `acme_http_listen` included |
 | `dns_tcp_connections_refused_total`   | counter |                     | TCP connections refused because the server was at its limit   |
 | `dns_tcp_timeouts_total`              | counter | `transport`, `kind` | Connections a timeout ended: `idle` for one that sent no query within `tcp_idle_timeout_seconds` (30 seconds for DNS over TLS), `read` for a message whose body did not arrive within `tcp_read_timeout_seconds`, and `write` for a peer that stopped reading, so an answer could not leave within `tcp_write_timeout_seconds`. Each is 10 seconds by default. A peer that closes its side counts nowhere |
 | `dns_tls_handshake_failures_total`    | counter | `reason`            | DNS over TLS handshakes that did not finish: `timeout`, `protocol`, `eof` or `no_certificate` |
