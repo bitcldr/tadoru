@@ -89,12 +89,8 @@ test("each key of the table has the text of the table", () => {
   }
 })
 
-// The keys of "Import records from a file" come with the task that shows the
-// import on the page, so the table names them before common.json holds them.
-const IMPORT_RECORDS = "zones.importRecords."
-
 test("each key of the table of zone files and stubs has the text of the table", () => {
-  const rows = wordsTable(FILES_FEATURE).filter(([key]) => !key.startsWith(IMPORT_RECORDS))
+  const rows = wordsTable(FILES_FEATURE)
   assert.ok(rows.length >= 30, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)

@@ -19,11 +19,14 @@ import { NsTtlPanel } from "@/features/zones/ns-ttl-panel"
 import { StubPanel } from "@/features/zones/stub-panel"
 import { TransfersPanel } from "@/features/zones/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/replace-dialog"
+import { RecordsImportDrawer } from "@/features/zones/records-import-form"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
 import { ZoneMenu } from "@/features/zones/zone-menu"
 import { useCrumb } from "@/contexts/crumb"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
+import { importOpen } from "@/features/zones/records-import"
+import { useRecordsImport } from "@/features/zones/use-records-import"
 import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
 import { exportChange, loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
@@ -124,7 +127,17 @@ function ZoneBody({ id }: { id: string }) {
   const [size, setSize] = useState(RECORDS_SHOWN)
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: recordsTag, reload })
   const { draft, setDraft } = save
+  // "Import records from a file" of the menu (ADR-075).
+  const imports = useRecordsImport({
+    id,
+    name: withoutFinalDot(zone?.data.name ?? id),
+    serial: zone?.data.serial,
+    onRecordsReset: () => setRecordsNotice(null),
+  })
   const editable = zone !== null && canChangeRecords(zone.data, role)
+  // A zone that froze or went off closes the import, so the drawer does not
+  // open by itself after a later Thaw or Turn on (importOpen).
+  if (zone !== null && imports.open && !importOpen(imports.open, zone.data, role)) imports.setOpen(false)
   // The shell asks before it leaves a page with changes, also while the zone
   // cannot take them, so the draft is not lost.
   useUnsaved(changeCount(draft))
@@ -214,12 +227,13 @@ function ZoneBody({ id }: { id: string }) {
           </Button>
           <ZoneMenu
             items={menu}
-            disabled={change.busy || reading}
+            disabled={change.busy || reading || imports.sending}
             name={header.name}
             onAsk={change.ask}
             onTurnOn={change.turnOn}
             onThaw={() => change.thaw.setOpen(true)}
             onReplace={() => change.replace.setOpen(true)}
+            onImportRecords={() => imports.setOpen(true)}
           />
         </div>
       </header>
@@ -372,6 +386,19 @@ function ZoneBody({ id }: { id: string }) {
             onReplace={change.replace.submit}
             download={<Download id={id} name={zone.data.name} variant="outline" />}
           />
+          {editable ? (
+            <RecordsImportDrawer
+              open={importOpen(imports.open, zone.data, role)}
+              onOpenChange={imports.setOpen}
+              zone={zone.data}
+              count={count}
+              saving={save.saving}
+              sending={imports.sending}
+              onSend={imports.send}
+              onReadAgain={reload}
+              download={<Download id={id} name={zone.data.name} variant="outline" />}
+            />
+          ) : null}
           <ThawDialog
             open={change.thaw.open}
             onOpenChange={change.thaw.setOpen}

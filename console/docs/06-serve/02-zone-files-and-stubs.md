@@ -799,7 +799,7 @@ ends with an example where that helps (decision 241).
       `importPhrase` and `fileLine`. Give `fileProblem`
       its bound and its key, and `recordsPendingAfter` the type of its pending send. Write their
       tests. About 250 lines.
-- [ ] Add "Import records from a file" to the page of one zone: `importRecords` in `zoneMenu` and
+- [x] Add "Import records from a file" to the page of one zone: `importRecords` in `zoneMenu` and
       the menu, the mutation `recordsImport`, and the form and its review in
       `features/zones/records-import-form.tsx`. Add the words, the words test, and the item to the
       order of the menu in `01-zones.md`. Update `manual/zones.md` ("Change a zone"). Remove the row

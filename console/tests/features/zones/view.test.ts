@@ -258,16 +258,19 @@ test("the menu of a row follows the role, the kind and the freeze", () => {
   assert.equal(rowMenu(frozen, "viewer"), "none")
 })
 
-test("zoneMenu offers turn, freeze, replace and remove to a writer on a static primary zone", () => {
+test("zoneMenu offers turn, freeze, import, replace and remove to a writer on a static primary zone", () => {
   const on = { kind: "primary", state: "static", enabled: true } as const
   const off = { ...on, enabled: false } as const
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "replace", "remove"])
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "replace", "remove"])
+  assert.deepEqual(zoneMenu(on, "admin"), ["turnOff", "freeze", "importRecords", "replace", "remove"])
+  // A zone that is off refuses a change of its records, so it has no import.
   assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "replace", "remove"])
 })
 
 test("zoneMenu gives the line to replace on the server for a dynamic zone, on or off", () => {
   const on = { kind: "primary", state: "dynamic", enabled: true } as const
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "updatesOnServer", "remove"])
+  // The import goes through the journal, so a zone that takes updates has it.
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "updatesOnServer", "remove"])
   assert.deepEqual(zoneMenu({ ...on, enabled: false }, "admin"), ["turnOn", "freeze", "updatesOnServer", "remove"])
 })
 

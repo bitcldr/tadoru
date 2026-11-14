@@ -80,8 +80,9 @@ These functions have no route yet. Each stays out of the pages until its route l
 - A filter of the records by name and by type. ADR-015.2 forbids a filter of the loaded rows in
   the browser. Such a filter gives an answer that looks complete, and it is not.
 
-A new stub zone, a new zone from a zone file and the import of a zone file into a zone have their
-routes now. `02-zone-files-and-stubs.md` designs them. The replace of the records of a name and
+A new stub zone, a new zone from a zone file, the replace of the records of a zone from a zone file
+and the import of the records of a zone file into a zone have their routes now.
+`02-zone-files-and-stubs.md` designs them. The replace of the records of a name and
 type has its route too, and so do the comment and the expiry time of a record.
 `05-replace-and-notes.md` designs them, with the field that sets an expiry time.
 
@@ -457,8 +458,8 @@ The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/
   it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
   "Freeze" and "Thaw" send a key and no tag.
 - `zoneMenu` gives the items by `enabled` and `state`, in this order: "Turn off" or "Turn on",
-  "Freeze", "Remove zone". "Replace records from a file" comes after "Freeze". See
-  `02-zone-files-and-stubs.md`. A frozen zone gets "Thaw" and the disabled line "Thaw the zone first."
+  "Freeze", "Remove zone". "Import records from a file", for a zone that is on, and "Replace
+  records from a file" come after "Freeze". See `02-zone-files-and-stubs.md`. A frozen zone gets "Thaw" and the disabled line "Thaw the zone first."
   in place of
   the turn and the removal. The server refuses both for a frozen zone. A
   `viewer` and a stub get no items, so the page shows no menu.
