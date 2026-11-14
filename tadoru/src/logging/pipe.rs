@@ -47,6 +47,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use api::logs;
+
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -62,6 +63,13 @@ const OUT_LINES: usize = 16_384;
 
 /// The bytes that the lines of the queue of `log-out` and the line being written take together.
 const OUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// The lines that the queue of `log-file` holds (`11-console-parity/04-logs-and-stats.md`, the
+/// table of the bytes).
+const FILE_LINES: usize = 4_096;
+
+/// The bytes that the lines of the queue of `log-file` take together.
+const FILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The barriers that can be alive at once. Each queue keeps this many slots for them, beside its
 /// lines, so a queue full of lines still takes a barrier.
@@ -105,19 +113,31 @@ pub(crate) enum Loss {
     /// A read of the ring held its lock, and the backlog of the ring had no room, so the line is
     /// lost for the ring alone. Standard output still gets it, so no warning there names it.
     RingBusy,
+    /// The log file took no line: a stop of its cap, of the floor of free room or of unknown
+    /// sizes, or a line larger than the room above the floor (task 10, decision 540). The file
+    /// alone loses it.
+    FileFull,
+    /// A write to the log file failed, or the file of the day was refused (decision 546).
+    FileWriteFailed,
+    /// The queue of `log-file` had no room, its lines or its bytes, so the line is lost for the
+    /// file alone (decisions 531 and 546).
+    FileQueueFull,
 }
 
 /// The number of reasons of a loss.
 const LOSSES: usize = Loss::ALL.len();
 
 impl Loss {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 9] = [
         Self::QueueFull,
         Self::TooLarge,
         Self::WriteFailed,
         Self::WriterGone,
         Self::StdoutFull,
         Self::RingBusy,
+        Self::FileFull,
+        Self::FileWriteFailed,
+        Self::FileQueueFull,
     ];
 
     /// The word of the label `reason`.
@@ -129,6 +149,9 @@ impl Loss {
             Self::WriterGone => "writer_gone",
             Self::StdoutFull => "stdout_full",
             Self::RingBusy => "ring_busy",
+            Self::FileFull => "file_full",
+            Self::FileWriteFailed => "file_write_failed",
+            Self::FileQueueFull => "file_queue_full",
         }
     }
 
@@ -180,7 +203,7 @@ enum SinkItem {
 /// The barrier of one drain: where each sink answers, and the control slot that it holds in each
 /// queue that it passes. A sink answers, then lets go of it. A thread that ends in a panic lets go
 /// of it with no answer, so the drain hears that each holder is gone and does not wait for it.
-struct Barrier {
+pub(super) struct Barrier {
     /// Held for its drop alone, which gives the slot back. Declared before `answer`, so the slot
     /// is back before the drain sees the end of the channel of answers (review LS-A-002).
     _slot: Slot,
@@ -189,7 +212,7 @@ struct Barrier {
 
 impl Barrier {
     /// Say whether every line before the barrier was written, and let go of it.
-    fn answer(self, written: bool) {
+    pub(super) fn answer(self, written: bool) {
         let _ = self.answer.send(written);
     }
 }
@@ -343,25 +366,30 @@ impl Budget {
     }
 }
 
-/// One of the two queues: the pipe, or the queue of `log-out`.
+/// One of the three queues: the pipe, the queue of `log-out`, or the queue of `log-file`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "task 11b2 wires the pipe to the file")
+)]
 pub(super) enum Side {
     Pipe,
     Out,
+    File,
 }
 
 /// One line counted in the bound of the lines of a queue. The count goes back once, when this
 /// drops: at the receipt of the line, after a failed send, or where the channel throws its items
 /// away because the thread that read it ended in a panic. So a queue whose reader is gone holds no
 /// count, and a later line is lost as `writer_gone` (review LS-C-001).
-struct Permit {
+pub(super) struct Permit {
     side: Side,
     shared: Arc<Shared>,
 }
 
 impl Permit {
     /// Count one more line in the queue `side`, where it has a line free.
-    fn admit(shared: &Arc<Shared>, side: Side) -> Option<Self> {
+    pub(super) fn admit(shared: &Arc<Shared>, side: Side) -> Option<Self> {
         shared.budget(side).admit().then(|| Self {
             side,
             shared: Arc::clone(shared),
@@ -428,6 +456,8 @@ pub(super) struct Shared {
     pub(super) pipe: Budget,
     /// The budget of the queue of `log-out`.
     pub(super) out: Budget,
+    /// The budget of the queue of `log-file`.
+    pub(super) file: Budget,
     /// The lines lost since the last warning that was written, for each [`Loss`].
     pending: [AtomicU64; LOSSES],
     /// The lines lost since the start, for each [`Loss`]. Never reset.
@@ -474,10 +504,11 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    fn new(pipe: Bounds, out: Bounds, ring_lost: logs::Lost) -> Self {
+    fn new(pipe: Bounds, out: Bounds, file: Bounds, ring_lost: logs::Lost) -> Self {
         Self {
             pipe: Budget::new(pipe),
             out: Budget::new(out),
+            file: Budget::new(file),
             pending: Default::default(),
             total: Default::default(),
             control: AtomicUsize::new(0),
@@ -511,6 +542,7 @@ impl Shared {
         match side {
             Side::Pipe => &self.pipe,
             Side::Out => &self.out,
+            Side::File => &self.file,
         }
     }
 
@@ -545,8 +577,16 @@ impl Shared {
     fn lose(&self, loss: Loss) {
         self.total[loss.index()].fetch_add(1, Ordering::Relaxed);
         // No thread is left to write the warning of a gone writer, and a line lost for the ring
-        // reached standard output, where the warning goes (decision 459).
-        if !matches!(loss, Loss::WriterGone | Loss::RingBusy) {
+        // reached standard output, where the warning goes (decision 459). A line lost for the file
+        // reached standard output too, and the file has warnings of its own (task 11).
+        if !matches!(
+            loss,
+            Loss::WriterGone
+                | Loss::RingBusy
+                | Loss::FileFull
+                | Loss::FileWriteFailed
+                | Loss::FileQueueFull
+        ) {
             self.pending[loss.index()].fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -691,10 +731,10 @@ impl Drop for Held {
     }
 }
 
-/// A line in the queue of `log-out`, and its reservation in the budget of that queue. The bytes
-/// are shared, so a later sink can hold the same line with no copy. The handle of the line is
-/// declared first, so it drops before the claim gives back its bytes.
-struct Share {
+/// A line in the queue of `log-out` or of `log-file`, and its reservation in the budget of that
+/// queue. The bytes are shared, so each sink holds the same line with no copy. The handle of the
+/// line is declared first, so it drops before the claim gives back its bytes.
+pub(super) struct Share {
     line: Arc<Vec<u8>>,
     claim: Claim,
     /// The count of the line in the queue of `log-out`, until its receipt.
@@ -702,9 +742,19 @@ struct Share {
 }
 
 impl Share {
-    /// The line is lost for `loss` before its receipt: it leaves the count of the queue, its handle
+    /// The bytes of the line.
+    pub(super) fn line(&self) -> &[u8] {
+        &self.line
+    }
+
+    /// The line leaves the count of its queue at its receipt, before its write.
+    pub(super) fn received(&mut self) {
+        drop(self.permit.take());
+    }
+
+    /// The line is written, or lost for `loss`: it leaves the count of the queue, its handle
     /// drops, then it is counted once and its bytes go back.
-    fn settle(self, loss: Option<Loss>) {
+    pub(super) fn settle(self, loss: Option<Loss>) {
         let Self {
             line,
             claim,
@@ -716,9 +766,10 @@ impl Share {
     }
 }
 
-/// The bytes that a line holds in the budget of the queue of `log-out`, which go back when this
-/// drops: after the write, after a refused send, and on an unwind of `log-out`.
+/// The bytes that a line holds in the budget of its queue, which go back when this drops: after
+/// the write, after a refused send, and on an unwind of the thread of the sink.
 struct Claim {
+    side: Side,
     bytes: usize,
     /// Whether the line was written or counted as lost. A line that drops unsettled was in the
     /// queue or in a write when `log-out` ended in a panic.
@@ -741,9 +792,9 @@ impl Drop for Claim {
         if !self.settled {
             self.shared.lose(Loss::WriterGone);
         }
-        self.shared.out.release(self.bytes);
+        self.shared.budget(self.side).release(self.bytes);
         #[cfg(test)]
-        self.shared.pause.hold(Side::Out, self.bytes);
+        self.shared.pause.hold(self.side, self.bytes);
     }
 }
 
@@ -841,8 +892,23 @@ impl Pipe {
     /// The pipe with no thread to take its items yet, the end that [`Pipe::spawn`] reads, and the
     /// writer of the ring, which the thread `log` holds.
     fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>, logs::Writer) {
+        Self::unstarted_with(
+            pipe,
+            out,
+            Bounds {
+                lines: FILE_LINES,
+                bytes: FILE_BYTES,
+            },
+        )
+    }
+
+    fn unstarted_with(
+        pipe: Bounds,
+        out: Bounds,
+        file: Bounds,
+    ) -> (Self, Receiver<Piece>, logs::Writer) {
         let (ring, logs) = logs::Ring::open(epoch());
-        let shared = Arc::new(Shared::new(pipe, out, ring.lost()));
+        let shared = Arc::new(Shared::new(pipe, out, file, ring.lost()));
         let (sender, receiver) = mpsc::sync_channel(shared.pipe.capacity());
         (
             Self {
@@ -1460,6 +1526,7 @@ fn hand(
             let share = Share {
                 line,
                 claim: Claim {
+                    side: Side::Out,
                     bytes: size,
                     settled: false,
                     shared: Arc::clone(shared),
@@ -1578,6 +1645,54 @@ fn report<W: Write>(shared: &Shared, out: &mut Out<W>) {
     }
     for (loss, count) in named.into_iter().zip(counts) {
         shared.pending[loss.index()].fetch_sub(count, Ordering::Relaxed);
+    }
+}
+
+/// A budget of the queue of `log-file` with nothing else around it, for a test of the worker that
+/// sends it lines with their claims and reads the reasons that they settle with.
+#[cfg(test)]
+pub(super) struct Counted(Arc<Shared>);
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+impl Counted {
+    pub(super) fn new() -> Self {
+        let (ring, _reader) = logs::Ring::open(epoch());
+        let bounds = Bounds {
+            lines: FILE_LINES,
+            bytes: FILE_BYTES,
+        };
+        Self(Arc::new(Shared::new(bounds, bounds, bounds, ring.lost())))
+    }
+
+    /// `text` as a line of the queue of `log-file`, with its claim.
+    pub(super) fn share(&self, text: &str) -> Share {
+        let line = Arc::new(text.as_bytes().to_vec());
+        let size = line.capacity();
+        let permit = Permit::admit(&self.0, Side::File).expect("the budget has room");
+        self.0.file.reserve(size, 0).expect("the budget has room");
+        Share {
+            line,
+            claim: Claim {
+                side: Side::File,
+                bytes: size,
+                settled: false,
+                shared: Arc::clone(&self.0),
+            },
+            permit: Some(permit),
+        }
+    }
+
+    pub(super) fn lost(&self, loss: Loss) -> u64 {
+        self.0.total[loss.index()].load(Ordering::Relaxed)
+    }
+
+    pub(super) fn reserved(&self) -> usize {
+        self.0.file.reserved()
+    }
+
+    pub(super) fn queued(&self) -> usize {
+        self.0.file.queued.load(Ordering::SeqCst)
     }
 }
 

@@ -1,11 +1,11 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
 //! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
-//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days to
-//! keep and the floor of free room (task 10).
+//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days
+//! to keep and the floor of free room (task 10). Task 11 wires the thread to each revision: the
+//! applier starts it (`logging::FileSwitch`) and the pipe hands each line (task 11b2).
 //!
-//! Nothing turns the sink on yet: task 11 adds the settings, the wiring to each revision, the
-//! budget of the queue and the public reasons of the metric. So the items of this module have no
-//! caller in production.
+//! Task 11b1 adds the queue and the worker (this module). Nothing in production builds the queue
+//! or sends to it yet: task 11b2 does.
 //!
 //! The trust boundary (review LF9-P-006). The state root has the owner and the mode that the start
 //! of the binary checked. One worker of the process writes the log files. Root and each process of
@@ -13,20 +13,22 @@
 //! from being followed or written, and do not keep the same uid from changing the files. A mode that
 //! the worker narrows does not take back a descriptor that another process opened before.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "task 11 turns the file on"))]
+#![allow(dead_code)]
 
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+#[cfg(test)]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::pipe::Out;
+use super::pipe::{Barrier, Loss, Out, Share};
 pub(super) use room::Limits;
 
 /// The days since 1970-01-01 of 9999-12-31, the last day whose name has four digits of year.
@@ -43,6 +45,12 @@ impl Day {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         Self(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX))
+    }
+
+    /// The day before, for a test that runs across midnight.
+    #[cfg(test)]
+    pub(super) fn before(self) -> Self {
+        Self(self.0 - 1)
     }
 
     /// The name of the file of this day, `tadoru-YYYY-MM-DD.log`, where the day is from 1970-01-01
@@ -397,16 +405,124 @@ impl Write for DayFile {
     }
 }
 
-/// One item of the queue of the thread `log-file`. It is its own and not a `SinkItem`, because a
-/// `Share` gives its bytes back to the budget of `log-out`. Task 11 adds the budget of this queue,
-/// whose claim settles once on each outcome (review LF9-P-001).
+/// One item of the queue of the thread `log-file`. Each line holds its claim in the budget of this
+/// queue, which the worker settles once, with the outcome of its write (review LF9-P-001, task 11).
 pub(super) enum FileItem {
-    /// The bytes of a line of the log, with its line end.
-    Line(Arc<Vec<u8>>),
+    /// A line of the log, with its line end.
+    Line(Lined),
     /// Answer whether every line since the last barrier was written.
-    Barrier(Sender<bool>),
-    /// New limits of the files, which apply at once (task 10).
-    Limits(Limits),
+    Barrier(Answer),
+    /// Read the latest command in the cell, which the distributor wrote in the order of the lines
+    /// (review LF11-P-002). At most one waits in the queue, in a slot of its own.
+    Command(Arc<Commands>),
+}
+
+/// A line of the queue of `log-file`.
+pub(super) enum Lined {
+    /// A line of the pipe, with its claim in the budget of the queue.
+    Shared(Share),
+    /// The bytes of a line alone, which a test of the worker sends.
+    #[cfg(test)]
+    Bare(Arc<Vec<u8>>),
+}
+
+impl Lined {
+    fn line(&self) -> &[u8] {
+        match self {
+            Self::Shared(share) => share.line(),
+            #[cfg(test)]
+            Self::Bare(line) => line,
+        }
+    }
+}
+
+/// Where the worker answers a barrier.
+pub(super) enum Answer {
+    /// A copy of the barrier of a drain of the pipe.
+    Barrier(Barrier),
+    /// The answer of a test of the worker.
+    #[cfg(test)]
+    Bare(Sender<bool>),
+}
+
+impl Answer {
+    pub(super) fn send(self, written: bool) {
+        match self {
+            Self::Barrier(barrier) => barrier.answer(written),
+            #[cfg(test)]
+            Self::Bare(answer) => {
+                let _ = answer.send(written);
+            }
+        }
+    }
+}
+
+/// What a revision wants of the worker. The latest one wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wish {
+    /// Write the files with these limits. A revision with the same limits still clears a refusal
+    /// of the day, so a repaired file opens again (review LF11-P-007).
+    Open(Limits),
+    /// Write no file: close the file of the day and the directory, and wait (decision 546).
+    /// `kept` carries the limits of an Open that this Closed coalesced with, so the queued lines
+    /// before the close see them (decision 550, review LF11-002).
+    Closed { kept: Option<Limits> },
+}
+
+/// One command of the worker, with the revision that wants it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Command {
+    pub(super) revision: u64,
+    pub(super) wish: Wish,
+}
+
+/// The cell of the commands of the worker: the latest command, and whether a
+/// [`FileItem::Command`] waits in the queue to read it (review LF11-P-003).
+#[derive(Debug, Default)]
+pub(super) struct Commands {
+    wanted: arc_swap::ArcSwapOption<Command>,
+    queued: std::sync::atomic::AtomicBool,
+}
+
+impl Commands {
+    /// Put `command` in the cell, and say whether a [`FileItem::Command`] must go into the queue,
+    /// because none waits there.
+    pub(super) fn want(&self, command: Command) -> bool {
+        let Command { revision, wish } = command;
+        let wish = match (wish, self.wanted.load_full().as_deref()) {
+            (
+                Wish::Closed { kept: None },
+                Some(Command {
+                    wish: Wish::Open(limits),
+                    ..
+                }),
+            ) => Wish::Closed {
+                kept: Some(*limits),
+            },
+            (wish, _) => wish,
+        };
+        self.wanted
+            .store(Some(Arc::new(Command { revision, wish })));
+        !self.queued.swap(true, Ordering::SeqCst)
+    }
+
+    /// The latest command, with no change to the flag, for a test.
+    #[cfg(test)]
+    pub(super) fn latest(&self) -> Option<Command> {
+        self.wanted.load_full().map(|command| *command)
+    }
+
+    /// Say that no [`FileItem::Command`] waits, after a send that failed.
+    pub(super) fn unqueue(&self) {
+        self.queued.store(false, Ordering::SeqCst);
+    }
+
+    /// The latest command, as the worker takes its item. The flag goes first, so a command that a
+    /// later revision writes after this read sends an item of its own.
+    pub(super) fn take(&self) -> Option<Command> {
+        self.queued.store(false, Ordering::SeqCst);
+        self.wanted.load_full().map(|command| *command)
+    }
 }
 
 /// What the worker did with each line, each line once. Task 11 turns them into reasons of the
@@ -477,6 +593,8 @@ fn spawn(
         refused: None,
         failed_since: false,
         room: room::Room::new(limits),
+        applied: 0,
+        closed: false,
         counts: Arc::clone(&counts),
         #[cfg(test)]
         hooks,
@@ -519,6 +637,12 @@ struct Worker {
     failed_since: bool,
     /// The cap, the prune and the floor of free room (task 10).
     room: room::Room,
+    /// The revision of the last command that the worker applied.
+    applied: u64,
+    /// The last command said `Closed`. A line queued before the close is still written, and the
+    /// descriptors go once the queue is empty, since the latest command can be read ahead of the
+    /// lines before it (review LF11-P-002).
+    closed: bool,
     counts: Arc<Counts>,
     #[cfg(test)]
     hooks: Arc<tests::Hooks>,
@@ -531,28 +655,39 @@ impl Worker {
         #[cfg(test)]
         let _trace = self.hooks.capture();
         loop {
-            #[cfg(test)]
-            self.hooks.idle();
-            // A warning that waits for its minute goes out when the minute passes, also in a
-            // quiet log (review LC10-P-011).
-            let item = match self.notice_due() {
-                Some(wait) => match receiver.recv_timeout(wait) {
-                    Ok(item) => item,
-                    Err(RecvTimeoutError::Timeout) => {
-                        self.flush_notice();
-                        continue;
+            let item = match receiver.try_recv() {
+                Ok(item) => item,
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {
+                    // Closed, and the lines before the close are written: the descriptors go now,
+                    // so none stays open on a file that nothing writes (decision 546).
+                    if self.closed && (self.held.is_some() || self.dir.is_some()) {
+                        self.close();
                     }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                },
-                None => match receiver.recv() {
-                    Ok(item) => item,
-                    Err(_) => break,
-                },
+                    #[cfg(test)]
+                    self.hooks.idle();
+                    // A warning that waits for its minute goes out when the minute passes, also
+                    // in a quiet log (review LC10-P-011).
+                    match self.notice_due() {
+                        Some(wait) => match receiver.recv_timeout(wait) {
+                            Ok(item) => item,
+                            Err(RecvTimeoutError::Timeout) => {
+                                self.flush_notice();
+                                continue;
+                            }
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match receiver.recv() {
+                            Ok(item) => item,
+                            Err(_) => break,
+                        },
+                    }
+                }
             };
             self.flush_notice();
             match item {
-                FileItem::Line(line) => self.write(&line),
-                FileItem::Limits(limits) => self.set_limits(limits),
+                FileItem::Line(line) => self.take(line),
+                FileItem::Command(commands) => self.obey(&commands),
                 FileItem::Barrier(answer) => {
                     let failed = std::mem::take(&mut self.failed_since)
                         | self
@@ -562,7 +697,7 @@ impl Worker {
                     #[cfg(test)]
                     self.hooks
                         .total(self.room.files.as_ref().map(room::Files::total));
-                    let _ = answer.send(!failed);
+                    answer.send(!failed);
                 }
             }
             self.flush_notice();
@@ -571,13 +706,30 @@ impl Worker {
         }
     }
 
-    fn write(&mut self, line: &[u8]) {
+    /// Write one line of the queue, and settle its claim once with the outcome: the one place
+    /// where a line of the file is counted in the metric (review LF11-P-008).
+    fn take(&mut self, mut line: Lined) {
+        match &mut line {
+            Lined::Shared(share) => share.received(),
+            #[cfg(test)]
+            Lined::Bare(_) => {}
+        }
+        let loss = self.write(line.line());
+        match line {
+            Lined::Shared(share) => share.settle(loss),
+            #[cfg(test)]
+            Lined::Bare(_) => {}
+        }
+    }
+
+    /// Write one line, and give the reason where it is lost (decision 546).
+    fn write(&mut self, line: &[u8]) -> Option<Loss> {
         let day = self.today.day();
         self.turn_to(day);
         let Some(cut) = self.held.as_ref().map(|(_, out)| out.cut) else {
             self.counts.refused.fetch_add(1, Ordering::Relaxed);
             self.failed_since = true;
-            return;
+            return Some(Loss::FileWriteFailed);
         };
         // The octets of the write: a pending line end, then the line with its own.
         let needed = u64::try_from(line.len())
@@ -585,10 +737,10 @@ impl Worker {
             .saturating_add(u64::from(cut));
         if !self.admit(day, needed) {
             self.failed_since = true;
-            return;
+            return Some(Loss::FileFull);
         }
         let Some((_, out)) = self.held.as_mut() else {
-            return;
+            return Some(Loss::FileWriteFailed);
         };
         let written = out.write(line).is_ok();
         match written {
@@ -596,6 +748,50 @@ impl Worker {
             false => self.counts.failed.fetch_add(1, Ordering::Relaxed),
         };
         self.account(day, written);
+        (!written).then_some(Loss::FileWriteFailed)
+    }
+
+    /// Apply the latest command of the cell, where it is newer than the last one applied.
+    fn obey(&mut self, commands: &Commands) {
+        let Some(command) = commands.take() else {
+            return;
+        };
+        if command.revision <= self.applied {
+            return;
+        }
+        self.applied = command.revision;
+        match command.wish {
+            Wish::Open(limits) => {
+                self.closed = false;
+                self.refused = None;
+                self.set_limits(limits);
+            }
+            Wish::Closed { kept } => {
+                if let Some(limits) = kept {
+                    // Apply the limits of the Open that this Closed coalesced with, so the queued
+                    // lines before the close see them (decision 550, review LF11-002). The close
+                    // after drops the file, and a later Open opens it again with these limits.
+                    self.closed = false;
+                    self.refused = None;
+                    self.set_limits(limits);
+                }
+                self.closed = true;
+                self.close();
+            }
+        }
+    }
+
+    /// Close the file of the day and the directory. A write that failed before still fails the
+    /// next barrier, and the state of the room, the days of this run with it, stays, so an Off and
+    /// an On cannot get round decision 542 (review LF11-P-007).
+    fn close(&mut self) {
+        #[cfg(test)]
+        self.hooks.closed(self.held.is_some() || self.dir.is_some());
+        if let Some((_, out)) = self.held.take() {
+            self.failed_since |= out.failed;
+        }
+        self.dir = None;
+        self.refused = None;
     }
 
     /// Hold the file of `day`: keep the one that is open where it is that day, or close it, keep

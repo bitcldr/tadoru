@@ -59,10 +59,6 @@ impl Sink {
             .sum()
     }
 
-    fn limits(&self, limits: Limits) {
-        self.sender.send(FileItem::Limits(limits)).unwrap();
-    }
-
     fn ms(&self, ms: u64) {
         self.clock.ms.store(ms, Ordering::SeqCst);
     }
