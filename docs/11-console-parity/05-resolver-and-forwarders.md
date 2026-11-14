@@ -701,6 +701,24 @@ the name of the entry as its authority.
   The driver lives as long as the connection in the pool. When the pool drops the connection, at
   idle or when its upstream leaves the configuration, the driver ends with it.
 - The framing of DoQ and its rules of cancellation stay apart from those of HTTP/3.
+- As built in task 22: a QUIC handshake that this client refuses with TLS alert 51
+  (`decrypt_error`) fails as `certificate`, with the reason "another certificate failure". A QUIC
+  close carries only the alert, so the reason cannot be finer. In rustls 0.23.46, the client sends
+  alert 51 for these refusals:
+  - a signature of the chain that does not check (`BadSignature`), such as a root with the name of
+    the issuer that did not sign the certificate;
+  - a signature algorithm of the chain that the client does not take
+    (`UnsupportedSignatureAlgorithm`, `UnsupportedSignatureAlgorithmContext`), or one that does not
+    fit the key of the issuer (`UnsupportedSignatureAlgorithmForPublicKeyContext`);
+  - a signature of the handshake (CertificateVerify) that does not check under the key of the
+    certificate, or whose scheme does not fit that key;
+  - a server Finished that does not check. This one is no fault of the certificate, but it reads as
+    one, because the alert is all that quinn reports. Only a broken server sends one, because the
+    packets of the handshake already decrypted under the same keys.
+
+  The same refusals over TLS 1.2 send alert 51 too, but QUIC carries TLS 1.3 alone. A scheme of the
+  handshake that the client did not offer sends alert 47 (`illegal_parameter`), and it stays
+  `handshake`.
 
 The client configuration of HTTP/3 names each bound:
 
@@ -1434,7 +1452,7 @@ top. The estimate of each is in brackets.
 - [ ] 21. `resolver` and `tadoru`: the DNS client of feature 03 takes `tcp://` and `h3://` as forms
       of its target, and `tcp` and `h3` as transports. `manual/dns-client.md` and `manual/cli.md`.
       Tests: a query over each, and `tadoru dig --transport h3`. [about 250]
-- [ ] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
+- [x] 22. `resolver`, a follow-up of task 15: a QUIC handshake that the client refuses with TLS
       alert 51 (`decrypt_error`) is a failure of the certificate, not of the handshake. rustls sends
       that alert where a root has the name of the issuer but did not sign the certificate
       (`BadSignature`), and `CERTIFICATE_ALERTS` of `quic.rs` leaves it out, so the attempt reads

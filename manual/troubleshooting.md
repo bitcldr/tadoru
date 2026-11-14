@@ -4277,12 +4277,13 @@ presents, because that is text that the upstream sent:
 A `quic://` forwarder gives fewer reasons, because a QUIC connection carries only the alert of TLS
 that this server sent:
 
-| The reason says                                       | What to change                                                    |
-| ----------------------------------------------------- | ----------------------------------------------------------------- |
-| `a bad certificate, such as one for another name`     | The name before the parentheses, or the certificate               |
-| `expired or not valid yet`                            | The certificate of the upstream, or the clock of this machine     |
-| `an unknown authority`                                | The trust store, as for `an unknown authority` above              |
-| `revoked`                                             | The certificate of the upstream                                   |
+| The reason says                                   | What to change                                                                                                        |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `a bad certificate, such as one for another name` | The name before the parentheses, or the certificate                                                                   |
+| `expired or not valid yet`                        | The certificate of the upstream, or the clock of this machine                                                         |
+| `an unknown authority`                            | The trust store, as for `an unknown authority` above                                                                  |
+| `revoked`                                         | The certificate of the upstream                                                                                       |
+| `another certificate failure`                     | The trust store, for a root with the name of the authority and another key, such as an old root. Else the certificate |
 
 `openssl s_client` speaks TCP, so it does not reach a `quic://` upstream. Where the upstream also
 serves DNS over TLS on port 853, the same command reads the certificate there, which is most often

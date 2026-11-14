@@ -32,8 +32,17 @@ use crate::client::{bind_ephemeral, socket_error};
 use crate::connections::{Outbound, Pool};
 
 /// The TLS alerts that a refused certificate raises: bad, unsupported, revoked, expired or unknown
-/// certificate, and unknown CA. quinn reports the alert, not the error of rustls.
-const CERTIFICATE_ALERTS: [u8; 6] = [42, 43, 44, 45, 46, 48];
+/// certificate, unknown CA, and a signature that does not check. quinn reports the alert, not the
+/// error of rustls.
+///
+/// rustls sends 51 (`decrypt_error`) for a signature of the chain that does not check or whose
+/// algorithm it does not take, such as a root with the name of the issuer that did not sign the
+/// certificate, or a signature of the handshake that does not check or does not fit the key. A
+/// signature of the handshake with a scheme that the client does not take sends 47, which stays a
+/// failure of the handshake. It sends 51 too for a server Finished that does not check, which is no
+/// refusal of the certificate but reads as one here, because the alert is all that quinn reports
+/// (11.05 task 22).
+const CERTIFICATE_ALERTS: [u8; 7] = [42, 43, 44, 45, 46, 48, 51];
 
 /// The endpoint of each address family, made by the first connection of the family. A clone
 /// shares the endpoints.
@@ -370,6 +379,102 @@ mod tests {
 
     use super::*;
 
+    /// The longest that a test here waits for a step that must come.
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// A server of QUIC on loopback that offers `doq` with `chain` and `key`, and does nothing
+    /// past the handshake. It takes no connection once the handle is aborted.
+    fn quic_server(
+        chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+        key: &rcgen::KeyPair,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let mut tls = rustls::ServerConfig::builder_with_provider(crate::crypto::tls_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                chain,
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap();
+        let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+        let server = Endpoint::server(config, SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let socket = server.local_addr().unwrap();
+        let accepting = tokio::spawn(async move {
+            while let Some(incoming) = server.accept().await {
+                let _ = incoming.await;
+            }
+        });
+        (socket, accepting)
+    }
+
+    /// A root that has the name of the issuer of the server's certificate, and another key, so it
+    /// did not sign that certificate. rustls refuses it with `BadSignature` and alert 51, and the
+    /// connect fails as a certificate, not as a handshake (11.05 task 22). Control: the root that
+    /// did sign it connects, so the chain of the test is sound. Break: leave 51 out of
+    /// `CERTIFICATE_ALERTS`, and the refusal reads `handshake`.
+    #[tokio::test]
+    async fn a_root_with_the_name_of_the_issuer_that_did_not_sign_is_a_certificate_failure() {
+        const NAME: &str = "doq.example.test";
+        let authority = || {
+            let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "Test Issuer");
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params
+        };
+        let signing = rcgen::KeyPair::generate().unwrap();
+        let issuer = rcgen::CertifiedIssuer::self_signed(authority(), signing).unwrap();
+        let impostor = authority()
+            .self_signed(&rcgen::KeyPair::generate().unwrap())
+            .unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(vec![NAME.to_owned()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let (socket, accepting) = quic_server(vec![certificate.der().clone()], &key);
+        let name = ServerName::try_from(NAME).unwrap();
+        for (root, refused) in [(impostor.der(), true), (issuer.der(), false)] {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(root.clone()).unwrap();
+            let crypto = Arc::clone(crate::TlsClients::new(roots).unwrap().quic());
+            let client = ClientConfig::new(crypto);
+            let (endpoints, pool, budget) = (
+                Endpoints::default(),
+                Pool::<()>::default(),
+                SocketBudget::default(),
+            );
+            let connected = tokio::time::timeout(
+                LIMIT,
+                endpoints.connect(&client, socket, &name, &budget, &pool),
+            )
+            .await
+            .expect("the connect ends within its limit");
+            match (connected, refused) {
+                (Err(error), true) => {
+                    assert_eq!(error.label(), "certificate", "{error}");
+                    assert!(
+                        matches!(
+                            error,
+                            UpstreamError::Certificate {
+                                category: "another certificate failure",
+                                ..
+                            }
+                        ),
+                        "{error:?}"
+                    );
+                }
+                (Ok((connection, _)), false) => connection.close(VarInt::from_u32(0), b""),
+                (connected, _) => panic!("refused {refused}: {:?}", connected.map(|_| ())),
+            }
+        }
+        accepting.abort();
+    }
+
     /// An address of the IPv4 family. No test here sends to it.
     fn target() -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], 853))
@@ -453,7 +558,6 @@ mod tests {
     /// picks an endpoint. Once they hold the rules, the connect gets an endpoint that fits them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_connect_waits_while_the_pools_take_new_rules() {
-        const LIMIT: Duration = Duration::from_secs(10);
         let (endpoints, pool, budget) = (
             Endpoints::default(),
             Pool::<()>::default(),
