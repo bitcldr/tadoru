@@ -2275,6 +2275,7 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "base64 0.22.1",
  "bytes",
  "dns-proto",
  "h2",
@@ -2290,6 +2291,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "sha2",
  "socket2",
  "state",
  "tadoru-core",

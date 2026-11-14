@@ -7,6 +7,7 @@
 //!
 //! See `docs/08-encrypted-transports/02-doh.md`.
 
+pub mod help;
 pub mod request;
 
 use std::io;
@@ -38,7 +39,7 @@ use tracing::debug;
 
 use crate::tcp::{Admission, Bound};
 use crate::tls::Live;
-use request::{LARGEST, MEDIA_TYPE, Refusal};
+use request::{LARGEST, MEDIA_TYPE, Refusal, Wanted};
 
 /// The application protocols the HTTPS listener offers, HTTP/2 first. A client that offers no
 /// protocol gets HTTP/1.1. A client that offers only `dot` fails the handshake.
@@ -79,6 +80,8 @@ pub struct Http {
     /// The addresses of `http3_listen`, which an Alt-Svc header names to a client of HTTP/1.1 or
     /// HTTP/2 (RFC 7838).
     http3: Vec<SocketAddr>,
+    /// The help pages of the revision, or `None` where `http_help_page` is off.
+    pub(crate) help: Option<help::Pages>,
 }
 
 impl Http {
@@ -96,7 +99,21 @@ impl Http {
             client_header: HeaderName::from_bytes(client_header.as_bytes())?,
             trust,
             http3: Vec::new(),
+            help: None,
         })
+    }
+
+    /// The same settings, with the help pages of the revision
+    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    #[must_use]
+    pub fn with_help(mut self, pages: help::Pages) -> Self {
+        self.help = Some(pages);
+        self
+    }
+
+    /// The help page of `door`, where the revision has one.
+    pub(crate) fn page(&self, door: help::Door) -> Option<&help::Page> {
+        self.help.as_ref().and_then(|pages| pages.of(door))
     }
 
     /// The same settings, with the addresses that answer DNS over HTTPS on HTTP/3.
@@ -822,14 +839,21 @@ async fn answer(
         },
         false => Vec::new(),
     };
+    // The page of a door that something in front of this server serves names no port: the
+    // plain doors of a proxy, a connection that a PROXY header opened, and a trusted proxy.
+    let door = match peer.proxy_only || peer.relay.is_some() || trusted {
+        true => help::Door::Proxy,
+        false => help::Door::Direct(peer.arrived_on.port()),
+    };
     let rules = request::Rules {
         path: &http.path,
         client_header: &http.client_header,
         trusted,
         proxy_only: peer.proxy_only,
+        help: http.page(door),
     };
-    let query = match request::read(&parts.method, &parts.uri, &parts.headers, &body, &rules) {
-        Ok(query) => query,
+    let wanted = match request::read(&parts.method, &parts.uri, &parts.headers, &body, &rules) {
+        Ok(wanted) => wanted,
         Err(refusal) => return Ok(refused(refusal)),
     };
 
@@ -858,7 +882,11 @@ async fn answer(
     // the source the PROXY header named where that source is not in `http_trust`. That source is
     // the client, and `https_listen` ignores an HTTP header it sends, so a forged
     // `X-Forwarded-For` through the load balancer names nobody (`07-proxy-protocol.md`).
-    let named = match (query.client, peer.relay) {
+    let claimed = match &wanted {
+        Wanted::Query(query) => query.client,
+        Wanted::Page(_) => None,
+    };
+    let named = match (claimed, peer.relay) {
         (Some(client), _) => Some(client),
         (None, Some(relay)) if !trusted => relay.named,
         (None, _) => None,
@@ -882,6 +910,20 @@ async fn answer(
             .insert(CONNECTION, HeaderValue::from_static("close"));
         return Ok(response);
     }
+    let query = match wanted {
+        Wanted::Query(query) => query,
+        // The page passes the admission of a query, with no query: the claims against the running
+        // policy, and the gate. Where `handle` would answer `Close`, so does the page.
+        Wanted::Page(page) => {
+            return match service.admit_request(&context) {
+                Some(_) => Ok(page.response()),
+                None => {
+                    activity.closing.notify_one();
+                    Err(Closed::new())
+                }
+            };
+        }
+    };
     let mut out = Vec::new();
     Ok(
         match service.handle(&query.message, context, &mut out).await {
@@ -954,13 +996,17 @@ pub(crate) fn count(status: StatusCode, version: Version) {
 
 /// The response, with an Alt-Svc header that names the HTTP/3 listener on the IP address the
 /// request reached. Only `https_listen` advertises it. A plain listener serves a proxy, and the
-/// proxy rather than this server decides what its clients are told.
+/// proxy rather than this server decides what its clients are told. The help page of a proxy door
+/// gets none for the same reason.
 fn advertised(
     mut response: Response<Full<Bytes>>,
     peer: Peer,
     http: &Http,
 ) -> Response<Full<Bytes>> {
-    if peer.proxy_only || peer.on_socket {
+    if peer.proxy_only
+        || peer.on_socket
+        || response.extensions().get::<help::Unadvertised>().is_some()
+    {
         return response;
     }
     if let Some(value) = http.alt_svc(peer.arrived_on.ip()) {
@@ -3138,6 +3184,414 @@ mod tests {
                 .await;
                 assert!(reset, "the request was answered, header {extra:?}");
             }
+        }
+    }
+
+    /// The help page of DoH on each door (`11-console-parity/07-web-service.md`, task 4).
+    mod help_page {
+        use super::*;
+        use help::{Door, Pages, Site};
+
+        /// The `Accept` of the three browsers.
+        const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+        /// The policy of every page, written out from the design.
+        const POLICY: &str = "default-src 'none'; \
+            style-src 'sha256-gNfnczNl8Rgsy/Z7/EXX8dU5tdgLpYI5EYPRo3cSGHE='; \
+            frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+        fn pages(name: Option<&str>, ports: &[u16]) -> Pages {
+            let site = Site {
+                name,
+                path: "/dns-query",
+                tls_ports: &[853],
+                quic_ports: &[],
+            };
+            Pages::new(&site, ports.iter().copied())
+        }
+
+        /// Put `pages` and the HTTP/3 address `127.0.0.1:8443` into the settings of `http`, as a
+        /// revision with `http_help_page` on does.
+        fn with_pages(http: &LiveHttp, pages: &Pages) {
+            let settings = (*http.load_full())
+                .clone()
+                .with_http3(vec!["127.0.0.1:8443".parse().unwrap()])
+                .with_help(pages.clone());
+            http.store(Arc::new(settings));
+        }
+
+        fn browsing(target: &str, extra: &[(&str, &str)]) -> Request<Empty<Bytes>> {
+            let mut request = Request::get(target).header("accept", BROWSER);
+            for (name, value) in extra {
+                request = request.header(*name, *value);
+            }
+            request.body(Empty::new()).unwrap()
+        }
+
+        /// Send `requests` in order on one in-memory connection, over HTTP/2 or HTTP/1.1.
+        async fn send(
+            client: tokio::io::DuplexStream,
+            http2: bool,
+            requests: Vec<Request<Empty<Bytes>>>,
+        ) -> Vec<Response<Incoming>> {
+            let mut out = Vec::new();
+            if http2 {
+                let (mut sender, connection) = hyper::client::conn::http2::handshake(
+                    TokioExecutor::new(),
+                    TokioIo::new(client),
+                )
+                .await
+                .unwrap();
+                tokio::spawn(connection);
+                for request in requests {
+                    out.push(sender.send_request(request).await.unwrap());
+                }
+            } else {
+                let (mut sender, connection) =
+                    hyper::client::conn::http1::handshake(TokioIo::new(client))
+                        .await
+                        .unwrap();
+                tokio::spawn(connection);
+                for request in requests {
+                    out.push(sender.send_request(request).await.unwrap());
+                }
+            }
+            out
+        }
+
+        async fn body(response: Response<Incoming>) -> Vec<u8> {
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec()
+        }
+
+        /// A browser on a TLS door gets 200 and the page of its port, with the four headers of the
+        /// design and the `Alt-Svc` of its address, over HTTP/1.1 and HTTP/2. A resolver on the
+        /// same connection still gets its answer. Break: the page read before the check of the
+        /// path, or a header dropped.
+        #[tokio::test]
+        async fn a_browser_gets_the_page_with_its_headers() {
+            let pages = pages(Some("dns.example.net"), &[443, 8443]);
+            for http2 in [false, true] {
+                let (client, http, _, _) = serve_with(service(), &[], false, None);
+                with_pages(&http, &pages);
+                let mut answers = send(
+                    client,
+                    http2,
+                    vec![browsing("https://example.test/dns-query", &[]), get()],
+                )
+                .await
+                .into_iter();
+                let page = answers.next().unwrap();
+                assert_eq!(page.status(), StatusCode::OK, "http2 {http2}");
+                let headers = page.headers();
+                assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+                assert_eq!(headers["content-security-policy"], POLICY);
+                assert_eq!(headers["x-content-type-options"], "nosniff");
+                assert_eq!(headers["cache-control"], "no-store");
+                assert_eq!(headers[ALT_SVC], "h3=\":8443\"; ma=86400");
+                assert_eq!(
+                    body(page).await,
+                    pages.of(Door::Direct(443)).unwrap().body(),
+                    "http2 {http2}"
+                );
+                let (status, kind, _) = read(answers.next().unwrap()).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(kind.as_deref(), Some(MEDIA_TYPE), "the resolver got DNS");
+            }
+        }
+
+        /// Two TLS listeners on two ports, and a plain listener of a proxy, which share the
+        /// settings of one revision. Each TLS page names its own port, and the plain one names
+        /// none. A stranger on the plain listener still gets its 403 at the accept. Break: the
+        /// page chosen by the first port of the revision.
+        #[tokio::test]
+        async fn each_listener_shows_its_own_port() {
+            let first = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let second = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let plain_bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addresses = [first.address(), second.address()];
+            let plain_address = plain_bound.address();
+            // The proxy comes from 127.0.0.2, so the TLS clients of 127.0.0.1 are no proxy.
+            let trust = crate::testing::access_list(&["127.0.0.2"]);
+            let service = trusting(service(), &trust);
+            let pages = pages(
+                Some("dns.example.net"),
+                &addresses.map(|address| address.port()),
+            );
+            let http = Arc::new(ArcSwap::from_pointee(
+                Http::new(String::from("/dns-query"), "X-Forwarded-For", trust)
+                    .unwrap()
+                    .with_help(pages.clone()),
+            ));
+            for bound in [first, second] {
+                let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
+                    server_config(certified()).unwrap(),
+                ));
+                tokio::spawn(serve_bound(
+                    bound,
+                    certificate,
+                    crate::tls::Challenges::default(),
+                    Arc::clone(&http),
+                    service.clone(),
+                    1232,
+                ));
+            }
+            tokio::spawn(serve_plain_bound(
+                plain_bound,
+                Arc::clone(&http),
+                service.clone(),
+                1232,
+            ));
+
+            for address in addresses {
+                let stream = tls(address, &[b"h2"]).await;
+                let (mut sender, connection) = hyper::client::conn::http2::handshake(
+                    TokioExecutor::new(),
+                    TokioIo::new(stream),
+                )
+                .await
+                .unwrap();
+                tokio::spawn(connection);
+                let page = sender
+                    .send_request(browsing("https://example.test/dns-query", &[]))
+                    .await
+                    .unwrap();
+                assert_eq!(page.status(), StatusCode::OK);
+                let text = String::from_utf8(body(page).await).unwrap();
+                let url = format!("https://dns.example.net:{}/dns-query", address.port());
+                assert!(text.contains(&url), "{url} in {text}");
+            }
+
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+            let proxy = socket.connect(plain_address).await.unwrap();
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(proxy))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            let page = sender
+                .send_request(browsing(
+                    "/dns-query",
+                    &[("host", "dns"), ("x-forwarded-for", "198.51.100.7")],
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            assert!(page.headers().get(ALT_SVC).is_none());
+            assert_eq!(body(page).await, pages.of(Door::Proxy).unwrap().body());
+
+            let mut stranger = plain(plain_address).await;
+            let refused = stranger
+                .send_request(browsing("/dns-query", &[("host", "dns")]))
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        }
+
+        /// A request that came through something in front of this server gets the page of a
+        /// proxy door, with no port and no `Alt-Svc`: a connection that a PROXY header opened,
+        /// and a trusted proxy on `https_listen`. A DNS answer on the same connection keeps its
+        /// `Alt-Svc`. Break: the door read from `proxy_only` alone.
+        #[tokio::test]
+        async fn a_proxied_request_gets_the_page_of_a_proxy_door() {
+            let pages = pages(Some("dns.example.net"), &[443]);
+            let relayed = || {
+                let service = service();
+                let running = service.settings();
+                service.reload(
+                    1,
+                    pipeline::Settings {
+                        proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
+                        ..running
+                    },
+                );
+                let relay = Relay {
+                    sender: "192.0.2.9".parse().unwrap(),
+                    named: Some("192.0.2.9".parse().unwrap()),
+                };
+                let (client, http, _, _) = serve_relayed(service, &[], relay);
+                (client, http, &[][..])
+            };
+            let proxied = || {
+                let (client, http, _, _) = serve_with(service(), &["127.0.0.1"], false, None);
+                (client, http, &[("x-forwarded-for", "192.0.2.9")][..])
+            };
+            for (case, (client, http, extra)) in [("relayed", relayed()), ("proxied", proxied())] {
+                with_pages(&http, &pages);
+                let mut answers = send(
+                    client,
+                    true,
+                    vec![browsing("https://example.test/dns-query", extra), {
+                        let mut request = get();
+                        for (name, value) in extra {
+                            request
+                                .headers_mut()
+                                .insert(*name, HeaderValue::from_static(value));
+                        }
+                        request
+                    }],
+                )
+                .await
+                .into_iter();
+                let page = answers.next().unwrap();
+                assert_eq!(page.status(), StatusCode::OK, "{case}");
+                assert!(page.headers().get(ALT_SVC).is_none(), "{case}");
+                assert_eq!(
+                    body(page).await,
+                    pages.of(Door::Proxy).unwrap().body(),
+                    "{case}"
+                );
+                let answer = answers.next().unwrap();
+                assert_eq!(answer.status(), StatusCode::OK, "{case}");
+                assert_eq!(
+                    answer.headers()[ALT_SVC],
+                    "h3=\":8443\"; ma=86400",
+                    "{case}"
+                );
+            }
+        }
+
+        /// With no `tls_server_name`, the page names no host, whatever the `Host` or the
+        /// `:authority` of the request says. Break: a page built from the request.
+        #[tokio::test]
+        async fn the_page_names_no_host_from_the_request() {
+            let pages = pages(None, &[443]);
+            for http2 in [false, true] {
+                let (client, http, _, _) = serve_with(service(), &[], false, None);
+                with_pages(&http, &pages);
+                let request = match http2 {
+                    true => browsing("https://evil.example/dns-query", &[]),
+                    false => browsing("/dns-query", &[("host", "evil.example")]),
+                };
+                let page = send(client, http2, vec![request]).await.remove(0);
+                assert_eq!(page.status(), StatusCode::OK);
+                let text = body(page).await;
+                assert_eq!(text, pages.of(Door::Direct(443)).unwrap().body());
+                assert!(!String::from_utf8(text).unwrap().contains("evil"));
+            }
+        }
+
+        /// With the page off, a browser gets the 400 of today. With it on, a client that names no
+        /// type gets the same 400. Break: a page served with no pages in the settings.
+        #[tokio::test]
+        async fn with_the_page_off_a_browser_gets_the_answer_of_today() {
+            for http2 in [false, true] {
+                let (client, _, _, _) = serve_with(service(), &[], false, None);
+                let answer = send(
+                    client,
+                    http2,
+                    vec![browsing("https://example.test/dns-query", &[])],
+                )
+                .await
+                .remove(0);
+                assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "http2 {http2}");
+                let (client, http, _, _) = serve_with(service(), &[], false, None);
+                with_pages(&http, &pages(Some("dns.example.net"), &[443]));
+                let any = Request::get("https://example.test/dns-query")
+                    .header("accept", "*/*")
+                    .body(Empty::new())
+                    .unwrap();
+                let answer = send(client, http2, vec![any]).await.remove(0);
+                assert_eq!(
+                    answer.status(),
+                    StatusCode::BAD_REQUEST,
+                    "*/*, http2 {http2}"
+                );
+            }
+        }
+
+        /// A page GET on `stream`, with `extra` fields, which ends the stream.
+        fn raw_page(stream: u32, extra: &[(&str, &str)]) -> Vec<u8> {
+            let mut fields = vec![("accept", "text/html")];
+            fields.extend_from_slice(extra);
+            raw_headers(stream, "GET", "/dns-query", &fields, true)
+        }
+
+        /// A revision that withdraws the trust of a connection while it stays open: the next page
+        /// gets a reset with no answer, as a query does. The listener settings keep the old trust,
+        /// as for a request that read them before the revision, so the running policy alone
+        /// refuses it. A PROXY connection whose load balancer leaves `proxy_protocol_from`, and a
+        /// trusted proxy that leaves `http_trust`. Break: a page that skips `admit_request`.
+        #[tokio::test]
+        async fn a_page_on_a_revoked_claim_gets_a_reset() {
+            let pages = pages(Some("dns.example.net"), &[443]);
+            let balanced = || {
+                let service = service();
+                let running = service.settings();
+                service.reload(
+                    1,
+                    pipeline::Settings {
+                        proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
+                        ..running
+                    },
+                );
+                let relay = Relay {
+                    sender: "192.0.2.9".parse().unwrap(),
+                    named: Some("192.0.2.9".parse().unwrap()),
+                };
+                let (client, http, _, _) = serve_relayed(service.clone(), &[], relay);
+                (client, http, service, &[][..])
+            };
+            let proxied = || {
+                let service = service();
+                let (client, http, _, _) = serve_with(service.clone(), &["127.0.0.1"], false, None);
+                (
+                    client,
+                    http,
+                    service,
+                    &[("x-forwarded-for", "192.0.2.9")][..],
+                )
+            };
+            for (case, (client, http, service, extra)) in
+                [("balanced", balanced()), ("proxied", proxied())]
+            {
+                with_pages(&http, &pages);
+                let mut peer = RawPeer::open(client).await;
+                peer.send(&raw_page(1, extra)).await;
+                assert_eq!(outcome(&mut peer, 1).await, Got::Answered, "{case} before");
+                let running = service.settings();
+                service.reload(
+                    2,
+                    pipeline::Settings {
+                        proxy_protocol_from: Vec::new(),
+                        http_trust: tadoru_core::AccessList::default(),
+                        ..running
+                    },
+                );
+                peer.send(&raw_page(3, extra)).await;
+                assert_eq!(outcome(&mut peer, 3).await, Got::Refused, "{case} after");
+            }
+        }
+
+        /// A page asked after the gate of its connection closed, 9 seconds into an idle shutdown
+        /// that the peer never acknowledges, gets a reset rather than the page. Break: the page
+        /// answered before the check of the gate.
+        #[tokio::test(start_paused = true)]
+        async fn a_page_after_the_gate_closed_gets_a_reset() {
+            let (client, http, _, served) = serve_with(service(), &[], false, None);
+            with_pages(&http, &pages(Some("dns.example.net"), &[443]));
+            let mut peer = RawPeer::open(client).await;
+            peer.send(&raw_page(1, &[])).await;
+            peer.until(0, 1, 1).await;
+            peer.until(7, 0, 0).await;
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            peer.send(&raw_page(3, &[])).await;
+            let (frames, _) = tokio::time::timeout(IDLE_TIMEOUT, peer.rest())
+                .await
+                .expect("the server never closed");
+            assert!(frames.contains(&(3, 3)), "stream 3 was reset: {frames:?}");
+            assert_eq!(peer.1, Some(REFUSED_STREAM));
+            assert!(
+                !frames.contains(&(0, 3)) && !frames.contains(&(1, 3)),
+                "stream 3 got an answer: {frames:?}"
+            );
+            served.await.unwrap();
         }
     }
 }

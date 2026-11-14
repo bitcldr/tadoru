@@ -1,0 +1,3 @@
+@/dns-query
+accept: text/html;q=0.5, application/dns-message
+

@@ -15,7 +15,8 @@ use http_body_util::{BodyExt, Full};
 use pipeline::{DnsService, QueryContext, Transport};
 use tracing::debug;
 
-use crate::https::request::{self, LARGEST};
+use crate::https::help::Door;
+use crate::https::request::{self, LARGEST, Wanted};
 use crate::https::{BODY_TIMEOUT, HEADER_LIST, LiveHttp, count, message, refused, status};
 use crate::quic::{Admission, Protocol};
 use crate::tcp::QUIC_WRITE_TIMEOUT;
@@ -141,14 +142,29 @@ async fn answer(
         },
         false => Vec::new(),
     };
+    // A trusted proxy that speaks HTTP/3 to this server gets the page of a proxy door, with no
+    // port, as on the other versions.
+    let door = match trusted {
+        true => Door::Proxy,
+        false => Door::Direct(context.arrived_on.port()),
+    };
     let rules = request::Rules {
         path: &http.path,
         client_header: &http.client_header,
         trusted,
         proxy_only: false,
+        help: http.page(door),
     };
     let query = match request::read(&parts.method, &parts.uri, &parts.headers, &body, &rules) {
-        Ok(query) => query,
+        Ok(Wanted::Query(query)) => query,
+        // The page passes the admission of a query, with no query, and where `handle` would answer
+        // `Close`, the page gets the answer of `Close` here.
+        Ok(Wanted::Page(page)) => {
+            return match service.admit_request(&context) {
+                Some(_) => (page.response(), false),
+                None => (status(StatusCode::SERVICE_UNAVAILABLE), false),
+            };
+        }
         Err(refusal) => return (refused(refusal), false),
     };
     if let Some(client) = query.client {
@@ -290,11 +306,21 @@ mod tests {
         service: DnsService,
         trust: tadoru_core::AccessList,
     ) -> SocketAddr {
+        serving_settings(bound, config, service, |_| {
+            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap()
+        })
+    }
+
+    /// [`serving_bound`], with the listener settings that `settings` makes for the address.
+    fn serving_settings(
+        bound: quic::Bound,
+        config: quinn::ServerConfig,
+        service: DnsService,
+        settings: impl FnOnce(SocketAddr) -> crate::https::Http,
+    ) -> SocketAddr {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
-        let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
-            crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust).unwrap(),
-        ));
+        let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(settings(address)));
         let serving = service.clone();
         tokio::spawn(quic::accept(
             endpoint,
@@ -496,6 +522,75 @@ mod tests {
                 .unwrap();
             let (response, body) = ask(&mut send, named, None).await;
             holds_the_answer(&response, &body);
+        }
+    }
+
+    /// A browser gets the page over HTTP/3 too: the page of the port of the endpoint, with its
+    /// headers, from a client, and the page of a proxy door, with no port, from a proxy in
+    /// `http_trust` (`11-console-parity/07-web-service.md`, task 4). Break: HTTP/3 that passes no
+    /// page to the reader, or the door of a direct client for a proxy.
+    #[tokio::test]
+    async fn a_browser_gets_the_page_over_http3() {
+        use crate::https::help::{Door, Pages, Site};
+        let site = Site {
+            name: Some("dns.example.net"),
+            path: "/dns-query",
+            tls_ports: &[],
+            quic_ports: &[853],
+        };
+        for (trusted, extra) in [(false, None), (true, Some("198.51.100.7"))] {
+            let trust = match trusted {
+                true => testing::access_list(&["127.0.0.1"]),
+                false => tadoru_core::AccessList::default(),
+            };
+            let service = DnsService::new().with_zones(testing::zones());
+            let running = service.settings();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    http_trust: trust.clone(),
+                    ..running
+                },
+            );
+            let (certified, root) = testing::another_certified();
+            let tuning = quic::Tuning {
+                idle_timeout: Duration::from_secs(30),
+                max_streams: 100,
+                backlog: 256,
+            };
+            let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
+            let config = quic::server_config(crypto, tuning, Protocol::Http3);
+            let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let pages = std::sync::Mutex::new(None);
+            let address = serving_settings(bound, config, service, |address| {
+                let built = Pages::new(&site, [address.port()]);
+                *pages.lock().unwrap() = Some(built.clone());
+                crate::https::Http::new(String::from("/dns-query"), "X-Forwarded-For", trust)
+                    .unwrap()
+                    .with_help(built)
+            });
+            let pages = pages.lock().unwrap().take().unwrap();
+            let mut send = client(address, root).await;
+            let mut request = Request::get("https://example.test/dns-query")
+                .header("accept", "text/html,*/*;q=0.8");
+            if let Some(client) = extra {
+                request = request.header("x-forwarded-for", client);
+            }
+            let (response, body) = ask(&mut send, request.body(()).unwrap(), None).await;
+            assert_eq!(response.status(), StatusCode::OK, "trusted {trusted}");
+            assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+            let door = match trusted {
+                true => Door::Proxy,
+                false => Door::Direct(address.port()),
+            };
+            assert_eq!(body, pages.of(door).unwrap().body(), "trusted {trusted}");
+            let text = String::from_utf8(body).unwrap();
+            assert_eq!(
+                text.contains(&format!(":{}/dns-query", address.port())),
+                !trusted,
+                "{text}"
+            );
         }
     }
 

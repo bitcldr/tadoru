@@ -178,11 +178,33 @@ each revision, the binary builds one page for each listener of `https_listen`, `
 - So the page holds nothing of the request.
 
 **Its headers.** `Content-Type: text/html; charset=utf-8`,
-`Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash>'` for its one inline style,
-`X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`. It holds no script and no form.
-Each name and path on the page is escaped for HTML.
+`Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash>'; frame-ancestors 'none';
+base-uri 'none'; form-action 'none'` for its one inline style, `X-Content-Type-Options: nosniff`, and
+`Cache-Control: no-store`. It holds no script and no form. Each name and path on the page is escaped
+for HTML.
 
 `http_help_page` in `node.toml`, `true` by default, turns it off.
+
+**As built (task 4, after the plan pass of decision 561).**
+
+- The page comes after the check of the client that a trusted proxy names, so a proxy with no
+  client header keeps its 400. It sits right before the check of `Accept`.
+- A variable keeps the DoH path where its name, decoded once, is exactly `dns`. `DNS` and `dN%73`
+  are other names.
+- `Accept` is read once for both answers. `text/*` and `application/*` count, and `*/*` counts for
+  neither. A range of HTML counts only where each of its parameters but the weight is
+  `charset=utf-8`, which the page has, so `text/html;level=1` chooses no page. The ranges of a DNS
+  message keep the rule of before, which reads no parameter. Equal weights give the page.
+- The page passes the admission of a query, with no query: the claims of the connection against the
+  running policy, and its gate (`DnsService::admit_request`, which `handle` shares). So a revoked
+  PROXY connection or proxy, or a gate that drains, gets the reset or the close of a query, not 200.
+- The page of a proxy door has no port and no `Alt-Svc`. It answers the plain listener, `doh.sock`,
+  a connection that a PROXY header opened, and a proxy of `http_trust` on any listener, HTTP/3 too.
+  The URL there assumes that the public port is 443.
+- The policy adds `frame-ancestors`, `base-uri` and `form-action`, which `default-src` does not cover.
+- The page shows the name of `tls_server_name` and the ports of DoT and DoQ to anybody who reaches
+  the listener, on purpose. It holds nothing of the request.
+- A page view counts as a 200 in `dns_https_responses_total`.
 
 ### One port for plain DoH and HTTP-01 (decision 326)
 
@@ -827,7 +849,7 @@ brackets.
 - [x] 4a. `pipeline`: `DnsService::admit_request`, the claims and the gate of `handle` for a request
       with no query, with `handle` on the same helper. Tests: a revoked claim drains the gate, and a
       drained gate admits nothing. [about 50]
-- [ ] 4b. `server`: the page and its doors, the reader with the page before the check of `Accept`,
+- [x] 4b. `server`: the page and its doors, the reader with the page before the check of `Accept`,
       the admission of a page, and the second reader of the `doh_request` fuzz target, dormant
       until 4c. Tests: the tests of task 4 on the reader and over each transport, a revoked claim
       and a closed gate, and the page of a proxy door with no port and no `Alt-Svc`. [about 500]
