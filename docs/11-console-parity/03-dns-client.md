@@ -323,7 +323,10 @@ order (review DC-A-016):
    `Retry-After: 1`, and charges nothing.
 3. It looks at the window. A query past it is `429 dns-client-rate`, with `Retry-After` in seconds
    until the window has room. The permit goes back at once.
-4. It sends the query, the permit and a handle of the window to the task.
+4. It sends the query, the permit and a handle of the window to the task. It waits one second for
+   the task to decide (review CC-P-003). A task that does not decide by then gives
+   `503 dns-client-unavailable`. The task charges nothing for an ask that it comes to after that
+   second, and the permit goes back.
 5. The task runs the rule of the target on the addresses of the request. Where none passes, it
    answers `Refused`, the handler answers `422 target-refused`, and the window is not charged.
 6. Otherwise the task accepts. It charges the window itself, through the handle, before any lookup
@@ -381,12 +384,13 @@ own allowance and the time left:
 - the network part, the lookup and the attempts, ends one second before the deadline. That second
   is kept for the conversion (review DC-C-003).
 
-So a query does three steps of 5 seconds at most, inside 15 seconds. The task hands the absolute
-deadline back with the octets of the reply, and the handler converts by it. The route's budget has
-four parts, 29 seconds in all, inside the 35 seconds of a request:
+So a query does three steps of 5 seconds at most, inside 15 seconds. The task tells the handler
+the absolute deadline as it accepts, and the handler converts by it. The route's budget has five
+parts, 30 seconds in all, inside the 35 seconds of a request:
 
 - 3 seconds for the read of the accounts (ADR-336)
 - 10 seconds for the body
+- one second for the task to decide (review CC-P-003)
 - 15 seconds for the query
 - one second of the wait for the task
 
@@ -801,6 +805,46 @@ refusal and no `Debug` shows it as the caller wrote it (reviews CC-P-001 and CC-
 - No refusal of `transport`, `name`, `type` or `class` repeats the text either, and the `Debug` of
   the body shows no text of it. The `Debug` of `DnsClientRequest` shows no name of the question and
   no host name of the target (ADR-338 point 5, review CC-A-004).
+
+**As built in task 13b.** `api::dns_client::DnsClientControl` holds one permit and one window for
+every clone. So each listener holds a clone of the one control that the binary makes, and task 14
+puts it in `ApiState`. `ask` takes the permit, or answers `Busy`. Under the permit it looks at the
+window, or answers `Rate` with the wait until the oldest charge frees its place.
+`NotAsked::retry_after` gives 1 second for `Busy`, and that wait rounded up for `Rate`. The window
+keeps the moment of each charge of the last 60 seconds on the monotonic clock. So it slides, and a
+charge frees its place 60 seconds after it. A restart empties it.
+
+The task receives a `DnsClientAsk`. It holds the request, the actor, and the permit as an
+`Admitted`, whose window is not charged:
+
+- `refuse` frees the permit and answers `Refused` with each address and its rule. Nothing is
+  charged.
+- `accept` charges the window, sets the deadline 15 seconds later, and tells the handler. It gives
+  an `Accepted`: the request, the deadline, and the share of the permit of the cleanup task, an
+  `Arc<Charged>`. Its `Reply` carries the share of the handler back with the `Unconverted`.
+- A charge consumes the `Admitted`. So a refused ask cannot be charged, and an accepted one always
+  is.
+
+The handler waits one second for the decision (`NotAccepted`). Then it waits for the reply until
+the deadline and one second more (`Late`). The ask and the handler share the permit in one claim,
+and whoever takes it first owns it (reviews CC-A-002 and CC-A-003):
+
+- The task takes it to refuse or to accept, and sends its decision while it holds the claim. The
+  claim also holds the end of the second, and `accept` reads the clock under the lock. So an ask
+  that is overdue is `Expired` and charges nothing, even where the handler has not yet run its own
+  timer (review CC-C-001, Zeus decision 585).
+- The handler takes it when its second ends, or when its future goes away before the decision,
+  and drops it. So the permit is free at once, and the task finds the ask `Expired` and charges
+  nothing.
+- So a query that the handler answered `NotAccepted` never runs. A task that stalls and never reads
+  its asks holds no permit: each later ask gives `NotAccepted` after its second, not `Busy` for
+  good.
+
+A handler that goes away after the acceptance leaves the query to the task, which charged it. A
+task that drops an ask or a reply, as a panic does, gives `Failed`. A
+closed channel gives `Gone`. The actor is the account name, or `token:` and the identifier of the
+token. It is cut to 64 octets at the boundary of a character. Task 16 carries the identifier of the
+token through `auth::Caller`.
 
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
@@ -1327,7 +1371,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             (Zeus decision 558)
       - [x] 12b. `api`: `DnsClientReply`, its server, its attempts and the words of the outcomes,
             `Unconverted`, and the blocking thread with its flag, its deadline and the permit
-- [ ] 13. `api`: the checks of the request through `ClientTarget::parse`, and `DnsClientControl`
+- [x] 13. `api`: the checks of the request through `ClientTarget::parse`, and `DnsClientControl`
       with its permit, its window and the handle that the task charges. The types of the channel,
       with the actor and the permit inside. No route and no task yet (review DC-A-013). Tests:
       - each refusal of each field, and each refused type
@@ -1339,12 +1383,13 @@ route, so the route lands with its whole behavior (review DC-P-014).
             a `422 unusable-query` that names its field in `setting`. No refusal and no `Debug`
             shows the text of `server`: `ClientTargetError` withholds the text that it refused,
             and `UrlPath` its path in `Debug` (reviews CC-P-001 and CC-P-002, Zeus decision 578)
-      - [ ] 13b. `api`: `DnsClientControl`, with its permit, its window, the ask and the decision of
+      - [x] 13b. `api`: `DnsClientControl`, with its permit, its window, the ask and the decision of
             the task, which sets the deadline as it accepts (review CC-P-003, Zeus decision 578)
 - [ ] 14. `tadoru`: the task of the binary that answers the channel. It spawns a task for each
       query. That task runs the rule on the addresses of the request, against the listeners that the
-      binary holds bound. It answers `Refused`, or it accepts and charges the window. Then it calls
-      `ask` with `Gate::Route` and one deadline, and hands the deadline back with the reply. The
+      binary holds bound. It answers `Refused`, or it accepts and charges the window, which sets
+      the deadline and tells it to the handler (review CC-A-005). Then it calls `ask` with
+      `Gate::Route` and that deadline, and answers with the reply. The
       listener reconciler publishes the `DnsListener` list on its watch. It owns the log line and
       `dns_client_attempts_total`. `manual/observability.md`. Tests:
       - a refused target: `Refused`, the window not charged, and the `warn` line written
