@@ -1863,7 +1863,8 @@ impl Listeners {
         let http = Arc::clone(&self.http);
         self.runtime.spawn(async move {
             let outcome =
-                server::https::serve_plain_bound(bound, http, service, max_udp_payload).await;
+                server::https::serve_plain_bound(bound, address, http, service, max_udp_payload)
+                    .await;
             let _ = stopped.send(match outcome {
                 Ok(()) => format!("the HTTP listener on {address} stopped"),
                 Err(error) => format!("the HTTP listener on {address} failed: {error}"),

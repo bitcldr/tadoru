@@ -38,3 +38,10 @@ path = "fuzz_targets/proxy_header.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "plain_route"
+path = "fuzz_targets/plain_route.rs"
+test = false
+doc = false
+bench = false
