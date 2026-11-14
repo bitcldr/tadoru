@@ -383,6 +383,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "metrics",
+ "outbound",
  "rcgen",
  "rustix",
  "rustls-native-certs",

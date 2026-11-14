@@ -1389,6 +1389,7 @@ async fn with_nothing_serving_the_copy_on_disk_is_the_baseline() {
         std::sync::Arc::clone(&held),
         std::sync::Arc::clone(&records),
         std::sync::Arc::new(blocklist_sources::Passing::new()),
+        blocklist_sources::Way::direct(),
     ));
     let mut state = server.state.clone();
     state.blocking = Some(crate::Blocking {

@@ -65,6 +65,7 @@ fn served(
         Arc::clone(&held),
         Arc::clone(&records),
         Arc::clone(&passing),
+        blocklist_sources::Way::direct(),
     ));
     state.blocking = Some(crate::Blocking {
         held,

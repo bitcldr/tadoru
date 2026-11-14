@@ -570,6 +570,34 @@ name the new host as the source.
 A list is HTTPS alone, as today. Neither the check of `blocking.toml` nor the fetcher reads a plain
 `http://` list, and a redirect from HTTPS to HTTP stays refused.
 
+What task 8 built (`blocklist-sources/src/fetch.rs`, plan review SP-P-001 to SP-P-006):
+
+- `Way` is the routes of a revision and a `Password`, a handle that its clones share.
+  `Refresher::new` takes the way, and the binary passes `Way::direct()`. The routes stay fixed for
+  one fetch. The password is read again before each new tunnel, so a write or a clear between two
+  hops reaches the next one (review SP-P-002).
+- Each hop is a target of its own: `Target::host` of the host and the port of its URL, and one call
+  of `Routes::select`. A host that `PeerName` does not read, such as one with `_`, has no target.
+  It is refused where the routes send a list through a proxy, and it goes direct where they do not,
+  as before this task. A host under `onion` is refused where its route is direct, in every form and
+  before any lookup, so with no proxy too (RFC 7686, review SP-P-001). It is refused where its route
+  is an HTTP proxy, because `CONNECT` to it can make the proxy ask the public DNS for it (decision
+  581). A SOCKS5 proxy gets it as a name.
+- Another host or port is the host as the URL writes it, in any case of letters, and the port. A
+  final dot or another spelling of one IPv6 address counts as another host, so through the proxy
+  such a redirect is refused, which fails safe.
+- A hop through the proxy goes through `outbound::connect`, with its name, and this machine looks up
+  nothing for it. A hop that goes direct keeps its lookup and its public rule, and calls `connect`
+  once for each address that passed, with no credential. Every step counts in the one timeout of
+  the fetch.
+- A refusal of the proxy is the `Refusal` of `outbound`, which names the proxy and the destination.
+  The source keeps its body and its set, and its next read is the retry of an unreachable source,
+  30 seconds and a tenth of jitter at most. A direct connection that fails names the kind and the
+  code of the error, and no longer the words of the system for it (Q3 of the plan pass).
+- Task 15 must give each pass the routes of the snapshot that the pass runs under, and give the
+  `Password` the password of now, from the secret store, at each write and clear. Until then the
+  binary passes `Way::direct()`, so every fetch goes direct.
+
 ### Forwarders through a proxy
 
 - An encrypted forwarder through the proxy connects to each destination of its entry through the
@@ -789,7 +817,7 @@ changed lines of code and docs, with its tests on top. The estimate of each is i
 - [x] 7. `outbound` and docs: the fuzz target `proxy_reply` of the codec, its seeds, a bounded run
       of 60 seconds, and its name in `ci.yml`, `nightly-fuzz.yml`, `08-fuzzing.md`, the regressions
       of the crate and the lists of `AGENTS.md`. [about 200]
-- [ ] 8. `blocklist-sources`: the fetch takes the `Routes` and a credential, selects for each hop,
+- [x] 8. `blocklist-sources`: the fetch takes the `Routes` and a credential, selects for each hop,
       and connects through `outbound`. The refusal of a hop to another host or port through a proxy,
       and the rule of today for one that goes direct. The binary passes `Routes` with no proxy until
       task 15. Tests, with each proxied target a name under `.invalid` that the fake proxy maps to

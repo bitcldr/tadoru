@@ -25,7 +25,7 @@ use config::blocking::{Origin, Source};
 use config::{Live, Roots};
 use sha2::Digest as _;
 
-use crate::fetch::{Asking, Fetched, Fetcher, Problem};
+use crate::fetch::{Asking, Fetched, Fetcher, Problem, Way};
 use crate::store;
 
 /// How long to wait before trying a source that did not arrive.
@@ -641,6 +641,10 @@ pub struct Refresher {
     manager: Arc<config::ConfigManager>,
     /// The HTTPS client, where this machine has a certificate store this build can read.
     fetcher: Option<Fetcher>,
+    /// How each hop of a fetch leaves this machine: the routes and the password of the proxy. The
+    /// binary passes no proxy until task 15 of `11-console-parity/08-outbound-proxy.md`, which
+    /// takes the routes from the snapshot of each pass.
+    way: Way,
     /// The compiled sets the query path reads.
     held: Arc<ArcSwap<Sources>>,
     /// What the last pass over each source did, in memory.
@@ -802,7 +806,7 @@ async fn owning<T: Send + 'static>(
 }
 
 impl Refresher {
-    /// A handle over the state one pass needs.
+    /// A handle over the state one pass needs, whose fetches leave this machine by `way`.
     #[must_use]
     pub fn new(
         live: Arc<Live>,
@@ -811,11 +815,13 @@ impl Refresher {
         held: Arc<ArcSwap<Sources>>,
         reported: Arc<ArcSwap<record::Records>>,
         passing: Arc<Passing>,
+        way: Way,
     ) -> Self {
         Self {
             live,
             manager,
             fetcher,
+            way,
             held,
             reported,
             next_reads: ArcSwap::from_pointee(NextReads::default()),
@@ -1178,6 +1184,7 @@ impl Refresher {
         let mut prepared = None;
         let passed = pass_over(
             self.fetcher.as_ref(),
+            &self.way,
             source,
             Revision {
                 manager: &self.manager,
@@ -1448,6 +1455,7 @@ pub async fn keep_current(
         live,
         manager,
         fetcher,
+        way,
         held,
         reported,
         next_reads,
@@ -1619,6 +1627,7 @@ pub async fn keep_current(
             let serving = held.load().get(&key).map(|set| set.rules.clone());
             let passed = pass_over(
                 fetcher.as_ref(),
+                way,
                 source,
                 Revision {
                     manager,
@@ -2109,8 +2118,12 @@ fn names_as_read(snapshot: &config::Snapshot, source: &Source, limits: gate::Lim
 /// A list file is read from the generation of `revision`, never from the checkout, so the bytes are
 /// the bytes of the revision whatever the projection did (review AB-A-001). `Err` where that read
 /// fails, which only the caller can judge ([`kept`]).
+///
+/// `way` is how a fetch leaves this machine: each hop takes its route of it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn pass_over(
     fetcher: Option<&Fetcher>,
+    way: &Way,
     source: &Source,
     revision: Revision<'_>,
     serving: Option<&Rules>,
@@ -2233,7 +2246,7 @@ pub(crate) async fn pass_over(
                 limit: limits.bytes,
                 timeout: FETCH_TIMEOUT,
             };
-            match fetcher.fetch(&asking).await {
+            match fetcher.fetch(&asking, way).await {
                 Ok(Fetched::Body {
                     bytes,
                     etag,
@@ -3059,9 +3072,18 @@ mod tests {
             manager,
             number: current(manager),
         };
-        pass_over(fetcher, source, revision, serving, limits, None, None)
-            .await
-            .expect("the list file of the revision reads")
+        pass_over(
+            fetcher,
+            &Way::direct(),
+            source,
+            revision,
+            serving,
+            limits,
+            None,
+            None,
+        )
+        .await
+        .expect("the list file of the revision reads")
     }
 
     /// A source whose publisher answers with outside text cannot be reached, and the line that
@@ -4582,6 +4604,7 @@ mod tests {
             Arc::clone(&held),
             Arc::clone(&reported),
             Arc::clone(&passing),
+            Way::direct(),
         ));
 
         // A source nobody configured.
@@ -4719,6 +4742,11 @@ mod tests {
 
     impl Bench {
         fn new(text: &str, fetcher: Option<Fetcher>) -> Self {
+            Self::with_way(text, fetcher, Way::direct())
+        }
+
+        /// A bench whose fetches leave by `way`.
+        fn with_way(text: &str, fetcher: Option<Fetcher>, way: Way) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("config");
             std::fs::create_dir_all(root.join("blocklists")).unwrap();
@@ -4743,6 +4771,7 @@ mod tests {
                 Arc::clone(&held),
                 Arc::clone(&reported),
                 Arc::clone(&passing),
+                way,
             ));
             Self {
                 _dir: dir,
@@ -5462,6 +5491,7 @@ mod tests {
             Arc::clone(&restarted.held),
             Arc::clone(&restarted.reported),
             Arc::new(Passing::new()),
+            Way::direct(),
         ));
         let sweeping = tokio::spawn(keep_current(refresher, loaded));
         // The record of the pass before the restart is on disk, so the set itself says when the
@@ -5590,6 +5620,163 @@ mod tests {
             "{again} for the retry from {before}..{after}"
         );
         sweeping.abort();
+    }
+
+    /// A proxy that is down: the source keeps its body on disk and its set, its record names the
+    /// proxy and holds no byte of the credential, the sweep makes one attempt and sets the retry
+    /// of half a minute, with no socket before it and one when it is due, under a paused clock, and
+    /// nothing goes direct. Then a password cleared under a user: the pass
+    /// opens no socket, and the source keeps its body again (`08-outbound-proxy.md`, task 8,
+    /// reviews SP-P-003 and SP-P-005). Break: fall back to a direct fetch, or drop the proxy from the
+    /// refusal.
+    #[tokio::test]
+    async fn a_proxy_that_is_down_keeps_the_body_and_names_the_proxy() {
+        use crate::fetch::tests::fakes::{Act, Lookups, Proxy};
+        let origin = crate::fetch::tests::Origin::start_named(
+            "list.invalid",
+            vec![crate::fetch::tests::Canned::ok(&names("a", 200))],
+        )
+        .await;
+        let map = [("list.invalid", origin.address())];
+        let mut proxy = Proxy::socks5(&map, Act::Tunnel, Some(("MARKERUSER", "MARKERPASS"))).await;
+        let fixture = Lookups::new(&[]);
+        let routes = tadoru_core::Routes::new(
+            tadoru_core::Proxy::new(tadoru_core::ProxyKind::Socks5, proxy.address()),
+            vec![tadoru_core::RequestKind::Blocklists],
+            Vec::new(),
+            Some(String::from("MARKERUSER")),
+        )
+        .unwrap();
+        let password = crate::Password::new(Some(outbound::Credential::Password(
+            tadoru_core::Secret::new("MARKERPASS"),
+        )));
+        let text = format!(
+            "[[source]]\nid = \"ours\"\nurl = \"{}\"\n",
+            origin.url_at("list.invalid", "/l")
+        );
+        let bench = Bench::with_way(
+            &text,
+            Some(origin.strict().with_net(fixture.net())),
+            Way::new(routes, password.clone()),
+        );
+        let id = Bench::id("ours");
+        assert!(matches!(
+            bench.refresher.one(&id, None).await,
+            Refreshed::Ran(_)
+        ));
+        assert_eq!(bench.recorded("ours").await.state, record::State::Read);
+        assert!(bench.blocks("ours", "a7.example.com"));
+        let state = bench.manager.roots().state.path.clone();
+        let body = crate::store::stored_with_body(&state, &id).and_then(|held| held.body);
+        assert!(body.is_some(), "no body on disk");
+
+        proxy.stop().await;
+        // The proxy is down, and its sockets are refused with no IO, so the paused clock of the
+        // sweep outruns nothing (review SP-001).
+        fixture.refuse(proxy.address());
+        let opened = fixture.opened().len();
+        tokio::time::pause();
+        let before = unix_time();
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        fixture.sockets(opened + 1, Duration::from_secs(10)).await;
+        let failed = async {
+            loop {
+                if let Some(attempt) = bench.reported.load().get(&id)
+                    && attempt.state == record::State::Unreachable
+                {
+                    return attempt.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let failed = tokio::time::timeout(Duration::from_secs(10), failed)
+            .await
+            .expect("no pass recorded the proxy that is down");
+        let after = unix_time();
+        let why = failed.unreachable.clone().unwrap_or_default();
+        assert!(
+            why.contains(&format!("through the proxy socks5://{}", proxy.address())),
+            "{why}"
+        );
+        for marker in ["MARKERUSER", "MARKERPASS", "TUFSS0VSVVNFUjpNQVJLRVJQQVNT"] {
+            assert!(!why.contains(marker), "{why}");
+            assert!(!format!("{failed:?}").contains(marker), "{failed:?}");
+        }
+        let source = bench.live.snapshot().blocking.sources()[0].clone();
+        for json in [false, true] {
+            let logged = crate::store::tests::logged_as(json, || {
+                say(
+                    &source,
+                    &Outcome::Unreachable(why.clone()),
+                    &Warned::default(),
+                )
+            });
+            assert!(logged.contains("socks5://"), "{json}: {logged}");
+            assert!(!logged.contains("MARKER"), "{json}: {logged}");
+        }
+        let retry = i64::try_from(RETRY.as_secs()).unwrap();
+        let again = bench.next_at("ours").expect("a retry");
+        assert!(
+            again >= before + retry && again <= after + retry + retry / 10 + 1,
+            "{again} for the retry from {before}..{after}"
+        );
+        // One attempt of the pass, to the proxy alone, and none direct.
+        assert_eq!(fixture.opened()[opened..], [proxy.address()]);
+        assert!(fixture.asked().is_empty(), "{:?}", fixture.asked());
+
+        // The sweep runs on under the paused clock: no socket before the retry is due, then one
+        // when it is, half a minute later and a tenth of jitter at most.
+        fixture.sockets(opened + 2, RETRY * 4).await;
+        let at = fixture.opened_at();
+        let waited = at[opened + 1] - at[opened];
+        assert!(
+            waited >= RETRY && waited <= RETRY + RETRY / 10 + Duration::from_secs(1),
+            "the retry came after {waited:?}"
+        );
+        assert_eq!(
+            fixture.opened()[opened..],
+            [proxy.address(), proxy.address()]
+        );
+        // The sweep can hold the pass a moment after its record, so it ends before the pass below.
+        sweeping.abort();
+        let _ = sweeping.await;
+        tokio::time::resume();
+        assert_eq!(origin.requests().len(), 1);
+        assert!(
+            bench.blocks("ours", "a7.example.com"),
+            "the set was dropped"
+        );
+        assert_eq!(
+            crate::store::stored_with_body(&state, &id).and_then(|held| held.body),
+            body,
+            "the body on disk changed"
+        );
+
+        // A user with its password cleared: refused before any socket, and the body stays.
+        password.set(None);
+        let opened = fixture.opened().len();
+        let Refreshed::Ran(attempt) = bench.refresher.one(&id, None).await else {
+            panic!("the pass did not run");
+        };
+        assert_eq!(attempt.state, record::State::Unreachable);
+        let why = attempt.unreachable.clone().unwrap_or_default();
+        assert!(
+            why.contains("the proxy needs a password, and none is set"),
+            "{why}"
+        );
+        assert_eq!(
+            fixture.opened().len(),
+            opened,
+            "a socket for a refused credential"
+        );
+        assert!(bench.blocks("ours", "a7.example.com"));
+        assert_eq!(
+            crate::store::stored_with_body(&state, &id).and_then(|held| held.body),
+            body
+        );
     }
 
     /// A revision that changes the list file or the place of a source hides its next read at once,
@@ -5765,6 +5952,7 @@ mod tests {
             Arc::clone(&held),
             Arc::clone(&reported),
             Arc::clone(&passing),
+            Way::direct(),
         ));
         Accepts {
             _dir: dir,
@@ -5912,6 +6100,7 @@ mod tests {
             Arc::clone(&held),
             Arc::new(ArcSwap::from_pointee(record::Records::new())),
             Arc::new(Passing::new()),
+            Way::direct(),
         ));
         bench.list(30);
         let Refreshed::Ran(attempt) = bounded(restarted.one(&bench.id(), None)).await else {

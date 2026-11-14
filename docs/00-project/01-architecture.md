@@ -132,8 +132,8 @@ Dependency rules that prevent cycles (from external review):
   no file, and the caller opens each socket. Its codec of SOCKS5 has no IO.
 - `blocklist-sources` is the impure half: the HTTPS client, the file reader and the refresh
   timer. It reads a list file through the config manager, from the generation of a revision
-  (ADR-337). It depends on `blocklist` and on `config`, and nothing on the query path depends on
-  it. The binary spawns its task and hands the query path the pointer that task writes to
+  (ADR-337). It depends on `blocklist`, on `config`, and on `outbound` for each hop of a fetch,
+  and nothing on the query path depends on it. The binary spawns its task and hands the query path the pointer that task writes to
   (ADR-029). One crate for both halves is a cycle, because the task reads a checked source out
   of `config` and `config` reads the checked types out of `blocklist`. "They change together" is not a reason to put a socket in the request path's
   dependencies (`04-blocking-and-first-deploy/01-blocklist-engine.md`).

@@ -23,6 +23,12 @@
 //! - One timeout over the whole thing: the connection, the handshake, the request and the
 //!   body. A host that accepts a connection and then says nothing is the case a per-read
 //!   timeout misses.
+//! - Each hop takes the route of its own host, from the routes of the revision
+//!   (`11-console-parity/08-outbound-proxy.md`, "The redirect of a list", decision 333). A hop
+//!   through the proxy sends the name to the proxy, and this machine looks up nothing for it. A
+//!   hop through the proxy to another host or port than the first URL is refused, because no
+//!   lookup here can check where the proxy connects. A hop that goes direct keeps the lookup and
+//!   the public rule above. A request that the proxy cannot carry fails, and never goes direct.
 //!
 //! The trust roots are the platform's own store. A homelab often has a proxy with a private
 //! root, and a server carrying its own root list cannot see it.
@@ -34,11 +40,16 @@
 //! content until it changes.
 
 use std::io::Write as _;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
+use outbound::{Credential, Refusal};
+use tadoru_core::{Destination, PeerName, ProxyKind, RequestKind, Route, Routes, Target};
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 
@@ -108,6 +119,203 @@ pub enum Problem {
     Unreachable(String),
 }
 
+/// How the hops of a fetch leave this machine: the routes of the revision, and the password of
+/// the proxy.
+///
+/// The routes are a fact of the revision, so one fetch keeps them for all of its hops. The password
+/// is read again before each new tunnel, so a write or a clear between two hops reaches the next
+/// one (review SP-P-002).
+#[derive(Debug, Clone, Default)]
+pub struct Way {
+    routes: Routes,
+    password: Password,
+}
+
+impl Way {
+    /// The routes of a revision, and the handle of the password of the proxy.
+    #[must_use]
+    pub fn new(routes: Routes, password: Password) -> Self {
+        Self { routes, password }
+    }
+
+    /// No proxy: every hop goes direct, as before the outbound proxy.
+    #[must_use]
+    pub fn direct() -> Self {
+        Self::default()
+    }
+}
+
+/// The password of `outbound_proxy_password`, as the secret store holds it now.
+///
+/// A handle that its clones share: [`Password::set`] reaches every fetch that holds a clone, at its
+/// next tunnel. `None` is no password stored. Its `Debug` says which of the three it holds, and
+/// never the password.
+#[derive(Clone, Default)]
+pub struct Password(Arc<ArcSwapOption<Credential>>);
+
+impl Password {
+    /// A handle that holds `credential`.
+    #[must_use]
+    pub fn new(credential: Option<Credential>) -> Self {
+        let handle = Self::default();
+        handle.set(credential);
+        handle
+    }
+
+    /// Hold `credential` from now on. A tunnel that is open keeps the one it was opened with.
+    pub fn set(&self, credential: Option<Credential>) {
+        self.0.store(credential.map(Arc::new));
+    }
+
+    /// The password of now.
+    fn now(&self) -> Option<Arc<Credential>> {
+        self.0.load_full()
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self.now().as_deref() {
+            None => "Password(none)",
+            Some(Credential::Password(_)) => "Password(set)",
+            Some(Credential::Unreadable) => "Password(unreadable)",
+        })
+    }
+}
+
+/// Where a lookup and a socket of a fetch come from: this machine, or the fixture of a test.
+///
+/// Every lookup and every socket of a fetch goes through here, so a test that counts them counts
+/// them all (review SP-P-004).
+#[derive(Clone)]
+pub(crate) enum Net {
+    /// The resolver and the sockets of this machine.
+    System,
+    /// A table of names, and sockets that a test counts.
+    #[cfg(test)]
+    Fixture(Arc<tests::fakes::Lookups>),
+}
+
+impl Net {
+    /// The addresses of `host` at `port`.
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        match self {
+            Self::System => Ok(tokio::net::lookup_host((host, port)).await?.collect()),
+            #[cfg(test)]
+            Self::Fixture(fixture) => fixture.lookup(host, port),
+        }
+    }
+
+    /// A socket to `address`: a direct one, or the one to the proxy.
+    async fn open(&self, address: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
+        match self {
+            Self::System => tokio::net::TcpStream::connect(address).await,
+            #[cfg(test)]
+            Self::Fixture(fixture) => fixture.open(address).await,
+        }
+    }
+}
+
+/// How one hop leaves this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Leg {
+    /// Direct: a lookup of this machine, and the public rule where `elsewhere`.
+    Direct {
+        /// A hop after the first to another host or port than the first URL.
+        elsewhere: bool,
+    },
+    /// Through the proxy of `route`, to `destination`, which the proxy resolves where it is a name.
+    Proxied {
+        route: Route,
+        destination: Destination,
+    },
+}
+
+/// The leg of hop `index` to `hop`, where the first URL was `first`.
+///
+/// The one selector on the hop's own target, with the host and the port of its URL
+/// (`Routes::select`). A host that `PeerName` does not read, such as one with `_`, has no target:
+/// it is refused where the routes send a list through a proxy, and it goes direct, as before the
+/// proxy, where they do not. A host under `onion` is refused where its route is direct, in every
+/// form and before any lookup (RFC 7686, review SP-P-001), and where its route is an HTTP proxy,
+/// because `CONNECT` to it can make the proxy ask the public DNS for it (decision 581). A SOCKS5
+/// proxy takes it as a name.
+///
+/// Another host or port is the host as written and the port: a case of letters is the same host,
+/// and a final dot or another spelling of one address is another, which fails safe.
+fn leg(routes: &Routes, first: &Address, hop: &Address, index: usize) -> Result<Leg, Problem> {
+    let elsewhere =
+        index > 0 && !(hop.host.eq_ignore_ascii_case(&first.host) && hop.port == first.port);
+    let Some(peer) = PeerName::parse(&hop.host) else {
+        if routes.proxy().is_some() && routes.kinds().contains(&RequestKind::Blocklists) {
+            return Err(Problem::Unreachable(format!(
+                "{} names a host that does not read as a name or an address, so its route \
+                 through the proxy cannot be chosen, and the fetch goes nowhere",
+                hop.shown()
+            )));
+        }
+        if under_onion(&hop.host) {
+            return Err(Problem::Unreachable(format!(
+                "{} names a host under onion, which is reached through Tor alone, so it cannot go \
+                 direct",
+                hop.shown()
+            )));
+        }
+        return Ok(Leg::Direct { elsewhere });
+    };
+    let destination = Destination::of(&peer, hop.port);
+    let route = routes
+        .select(RequestKind::Blocklists, &Target::host(peer, hop.port))
+        .map_err(|problem| Problem::Unreachable(problem.to_string()))?;
+    // A refusal of the hop's own target comes before the refusal of a redirect, so it does not
+    // depend on the first URL.
+    match route {
+        Route::Direct => Ok(Leg::Direct { elsewhere }),
+        Route::Proxy { proxy, .. } if proxy.kind() == ProxyKind::Http && under_onion(&hop.host) => {
+            Err(Problem::Unreachable(format!(
+                "{} names a host under onion, which is reached through Tor alone, and the proxy \
+                 {proxy} is an HTTP proxy, which can ask the public DNS for it. A name under onion \
+                 goes through a SOCKS5 proxy of Tor",
+                hop.shown()
+            )))
+        }
+        Route::Proxy { proxy, .. } if elsewhere => Err(Problem::Unreachable(format!(
+            "the fetch was redirected to {}, and a redirect through the proxy {proxy} stays on \
+             the host and the port that the operator named. Name that host as the source to \
+             fetch it from there",
+            hop.shown()
+        ))),
+        route @ Route::Proxy { .. } => Ok(Leg::Proxied { route, destination }),
+    }
+}
+
+/// Whether a host is `onion` or under it, in any case and with any final dots.
+fn under_onion(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "onion" || host.ends_with(".onion")
+}
+
+/// The status of a hop through the proxy that `outbound` refused: the proxy, the destination and
+/// the reason, and nothing of the credential. A deadline reads as the timeout of the fetch, with the
+/// step and the proxy.
+fn proxied_refusal(refusal: &Refusal, timeout: Duration) -> Problem {
+    match (refusal.problem(), refusal.proxy()) {
+        (outbound::Problem::Deadline { stage }, Some(proxy)) => Problem::Unreachable(format!(
+            "the fetch took longer than {} seconds, during {stage} through the proxy {proxy}",
+            timeout.as_secs()
+        )),
+        _ => Problem::Unreachable(refusal.to_string()),
+    }
+}
+
+/// The refusal of a fetch that ran out of its time.
+fn too_long(timeout: Duration) -> Problem {
+    Problem::Unreachable(format!(
+        "the fetch took longer than {} seconds",
+        timeout.as_secs()
+    ))
+}
+
 /// A client with its trust roots and its crypto, made once and used for every fetch.
 ///
 /// Making one per fetch reads the platform's certificate store per fetch, which is a file
@@ -120,6 +328,8 @@ pub struct Fetcher {
     agent: String,
     /// Where a redirect can send this fetch.
     redirects: Redirects,
+    /// Where its lookups and its sockets come from.
+    net: Net,
 }
 
 /// Which addresses a redirect can name.
@@ -267,22 +477,37 @@ impl Fetcher {
             tls: TlsConnector::from(Arc::new(config)),
             agent: format!("tadoru/{version}"),
             redirects,
+            net: Net::System,
         }
     }
 
-    /// Fetch one source, following redirects, inside one timeout.
-    pub(crate) async fn fetch(&self, asking: &Asking) -> Result<Fetched, Problem> {
-        match tokio::time::timeout(asking.timeout, self.following(asking)).await {
+    /// This fetcher with its lookups and its sockets from `net`, which only a test wants.
+    #[cfg(test)]
+    pub(crate) fn with_net(mut self, net: Net) -> Self {
+        self.net = net;
+        self
+    }
+
+    /// Fetch one source, following redirects, inside one timeout, each hop on its route of `way`.
+    pub(crate) async fn fetch(&self, asking: &Asking, way: &Way) -> Result<Fetched, Problem> {
+        // The deadline of every step of a connection, so a proxy that answers slowly counts in
+        // the one timeout of the fetch.
+        let deadline = Instant::now()
+            .checked_add(asking.timeout)
+            .ok_or_else(|| too_long(asking.timeout))?;
+        match tokio::time::timeout_at(deadline, self.following(asking, way, deadline)).await {
             Ok(answer) => answer,
-            Err(_) => Err(Problem::Unreachable(format!(
-                "the fetch took longer than {} seconds",
-                asking.timeout.as_secs()
-            ))),
+            Err(_) => Err(too_long(asking.timeout)),
         }
     }
 
     /// The redirect loop. Every hop is checked the same way the first URL was.
-    async fn following(&self, asking: &Asking) -> Result<Fetched, Problem> {
+    async fn following(
+        &self,
+        asking: &Asking,
+        way: &Way,
+        deadline: Instant,
+    ) -> Result<Fetched, Problem> {
         let mut url = asking.url.clone();
         let first = Address::of(&url)?;
         for hop in 0..=MAX_REDIRECTS {
@@ -291,8 +516,8 @@ impl Fetcher {
             // from `/list` to `/list/` on the same host grants nothing the operator did not
             // give already, so the address rule does not apply to it. A redirect to another
             // host is the publisher choosing where this server connects. Found by review.
-            let elsewhere = hop > 0
-                && !(address.host.eq_ignore_ascii_case(&first.host) && address.port == first.port);
+            // Through a proxy, such a redirect is refused here, before anything connects.
+            let leg = leg(&way.routes, &first, &address, hop)?;
             // The validators go to the resource that gave them and to nothing else. A
             // redirect target answering 304 to somebody else's entity tag would say "what you
             // have is current" about a body it has never seen. Found by review.
@@ -304,7 +529,10 @@ impl Fetcher {
                     ..asking.clone()
                 },
             };
-            match self.once(&address, &asking, &url, elsewhere).await? {
+            match self
+                .once(&address, &asking, &url, &leg, way, deadline)
+                .await?
+            {
                 Answer::Done(fetched) => return Ok(fetched),
                 Answer::Elsewhere(next) => {
                     if hop == MAX_REDIRECTS {
@@ -328,23 +556,43 @@ impl Fetcher {
         )))
     }
 
-    /// A connection to this address, with the redirect rule applied to where it goes.
+    /// A connection to this address on its leg: direct, with the redirect rule applied to where
+    /// it goes, or through the proxy.
     ///
-    /// The name is resolved here rather than inside `connect`, for two reasons. The rule needs
+    /// A direct name is resolved here rather than inside `connect`, for two reasons. The rule needs
     /// the addresses a name gave, and connecting to the address that was checked leaves no
-    /// second lookup for an origin to answer differently.
+    /// second lookup for an origin to answer differently. Through the proxy nothing is looked up:
+    /// the proxy gets the name, and the password of now (review SP-P-002).
     async fn connect(
         &self,
         address: &Address,
-        elsewhere: bool,
-    ) -> Result<tokio::net::TcpStream, Problem> {
-        let found: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((address.host.as_str(), address.port))
+        leg: &Leg,
+        way: &Way,
+        deadline: Instant,
+        timeout: Duration,
+    ) -> Result<outbound::Stream, Problem> {
+        let elsewhere = match leg {
+            Leg::Direct { elsewhere } => *elsewhere,
+            Leg::Proxied { route, destination } => {
+                let credential = way.password.now();
+                return outbound::connect(
+                    destination,
+                    route,
+                    credential.as_deref(),
+                    |at| self.net.open(at),
+                    deadline,
+                )
                 .await
-                .map_err(|error| {
-                    Problem::Unreachable(format!("{} did not resolve: {error}", address.shown()))
-                })?
-                .collect();
+                .map_err(|refusal| proxied_refusal(&refusal, timeout));
+            }
+        };
+        let found = self
+            .net
+            .lookup(&address.host, address.port)
+            .await
+            .map_err(|error| {
+                Problem::Unreachable(format!("{} did not resolve: {error}", address.shown()))
+            })?;
         if found.is_empty() {
             return Err(Problem::Unreachable(format!(
                 "{} resolved to no address",
@@ -360,7 +608,7 @@ impl Fetcher {
         let found = match elsewhere && self.redirects == Redirects::PublicOnly {
             false => found,
             true => {
-                let public: Vec<std::net::SocketAddr> = found
+                let public: Vec<SocketAddr> = found
                     .iter()
                     .copied()
                     .filter(|at| public(&at.ip()))
@@ -381,9 +629,19 @@ impl Fetcher {
 
         let mut refused = None;
         for at in found {
-            match tokio::net::TcpStream::connect(at).await {
+            let destination = Destination::Address(at);
+            let open = |at| self.net.open(at);
+            match outbound::connect(&destination, &Route::Direct, None, open, deadline).await {
                 Ok(stream) => return Ok(stream),
-                Err(error) => refused = Some(format!("{at} did not accept a connection: {error}")),
+                Err(refusal) => match refusal.problem() {
+                    outbound::Problem::Deadline { .. } => return Err(too_long(timeout)),
+                    outbound::Problem::Io { fact, .. } => {
+                        refused = Some(format!("{at} did not accept a connection: {fact}"));
+                    }
+                    problem => {
+                        refused = Some(format!("{at} did not accept a connection: {problem}"))
+                    }
+                },
             }
         }
         Err(Problem::Unreachable(refused.unwrap_or_else(|| {
@@ -397,9 +655,13 @@ impl Fetcher {
         address: &Address,
         asking: &Asking,
         url: &str,
-        elsewhere: bool,
+        leg: &Leg,
+        way: &Way,
+        deadline: Instant,
     ) -> Result<Answer, Problem> {
-        let stream = self.connect(address, elsewhere).await?;
+        let stream = self
+            .connect(address, leg, way, deadline, asking.timeout)
+            .await?;
         // Nagle off. A request is one small write, and waiting to coalesce it with nothing
         // adds a round trip to every fetch.
         let _ = stream.set_nodelay(true);
@@ -831,6 +1093,9 @@ fn too_large(bytes: u64, limit: u64) -> Problem {
 pub(crate) mod tests {
     use super::*;
 
+    pub(crate) mod fakes;
+    mod proxied;
+
     /// A canned answer for one request.
     pub(crate) struct Canned {
         status: u16,
@@ -889,6 +1154,8 @@ pub(crate) mod tests {
         seen: Arc<std::sync::Mutex<Vec<Seen>>>,
         /// How many requests arrived, so a test can wait for one rather than guess.
         arrived: tokio::sync::watch::Sender<usize>,
+        /// The answers not given yet, in order.
+        answers: Arc<std::sync::Mutex<Vec<Canned>>>,
     }
 
     impl Origin {
@@ -899,8 +1166,15 @@ pub(crate) mod tests {
         /// An origin whose certificate names `name` alone, for a test of a certificate for
         /// another name.
         pub(crate) async fn start_named(name: &str, answers: Vec<Canned>) -> Self {
+            Self::start_for(&[name], answers).await
+        }
+
+        /// An origin whose certificate names each of `names`, for a fetch that reaches it by
+        /// several hosts.
+        pub(crate) async fn start_for(names: &[&str], answers: Vec<Canned>) -> Self {
             let key = rcgen::KeyPair::generate().unwrap();
-            let mut params = rcgen::CertificateParams::new(vec![String::from(name)]).unwrap();
+            let names: Vec<String> = names.iter().map(|name| String::from(*name)).collect();
+            let mut params = rcgen::CertificateParams::new(names).unwrap();
             params.distinguished_name = rcgen::DistinguishedName::new();
             let certificate = params.self_signed(&key).unwrap();
             let der = certificate.der().to_vec();
@@ -926,6 +1200,7 @@ pub(crate) mod tests {
             let answers = Arc::new(std::sync::Mutex::new(
                 answers.into_iter().collect::<Vec<_>>(),
             ));
+            let queued = Arc::clone(&answers);
             let recorded = Arc::clone(&seen);
             let arrived = tokio::sync::watch::Sender::new(0);
             let arriving = arrived.clone();
@@ -1000,7 +1275,14 @@ pub(crate) mod tests {
                 certificate: der,
                 seen,
                 arrived,
+                answers: queued,
             }
+        }
+
+        /// Add `canned` after the answers queued so far, such as a redirect that names the port of
+        /// this origin.
+        pub(crate) fn then(&self, canned: Canned) {
+            self.answers.lock().unwrap().push(canned);
         }
 
         /// Wait until `count` requests have arrived.
@@ -1019,7 +1301,7 @@ pub(crate) mod tests {
         }
 
         /// A fetcher with the rule every caller outside a test gets.
-        fn strict(&self) -> Fetcher {
+        pub(crate) fn strict(&self) -> Fetcher {
             Fetcher::with_roots(self.roots(), "test")
         }
 
@@ -1036,6 +1318,21 @@ pub(crate) mod tests {
 
         pub(crate) fn url(&self, path: &str) -> String {
             format!("https://localhost:{}{path}", self.port)
+        }
+
+        /// The URL of `path` on this origin by the name `host`.
+        pub(crate) fn url_at(&self, host: &str, path: &str) -> String {
+            format!("https://{host}:{}{path}", self.port)
+        }
+
+        /// The address the origin listens on.
+        pub(crate) fn address(&self) -> std::net::SocketAddr {
+            std::net::SocketAddr::from(([127, 0, 0, 1], self.port))
+        }
+
+        /// The port the origin listens on.
+        pub(crate) fn port(&self) -> u16 {
+            self.port
         }
 
         fn asking(&self, path: &str) -> Asking {
@@ -1075,7 +1372,7 @@ pub(crate) mod tests {
 
         let fetched = origin
             .fetcher()
-            .fetch(&origin.asking("/list.txt"))
+            .fetch(&origin.asking("/list.txt"), &Way::direct())
             .await
             .expect("a body");
         let Fetched::Body {
@@ -1130,7 +1427,7 @@ pub(crate) mod tests {
 
         let fetched = origin
             .fetcher()
-            .fetch(&origin.asking("/l.gz"))
+            .fetch(&origin.asking("/l.gz"), &Way::direct())
             .await
             .expect("a body");
         let Fetched::Body { bytes, .. } = fetched else {
@@ -1150,7 +1447,7 @@ pub(crate) mod tests {
 
         let fetched = origin
             .fetcher()
-            .fetch(&origin.asking("/l.gz"))
+            .fetch(&origin.asking("/l.gz"), &Way::direct())
             .await
             .expect("a body");
         let Fetched::Body { bytes, .. } = fetched else {
@@ -1165,7 +1462,7 @@ pub(crate) mod tests {
         let origin = Origin::start(vec![Canned::status(304)]).await;
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("304 answers nothing here");
         assert!(problem.to_string().contains("304"), "{problem}");
@@ -1179,7 +1476,11 @@ pub(crate) mod tests {
         asking.etag = Some(String::from("\"abc\""));
         asking.modified = Some(String::from("Sun, 14 Sep 2026 08:15:00 GMT"));
 
-        let fetched = origin.fetcher().fetch(&asking).await.expect("an answer");
+        let fetched = origin
+            .fetcher()
+            .fetch(&asking, &Way::direct())
+            .await
+            .expect("an answer");
         assert_eq!(fetched, Fetched::NotModified);
 
         let seen = origin.requests();
@@ -1208,7 +1509,11 @@ pub(crate) mod tests {
         asking.etag = Some(String::from("\"abc\""));
         asking.modified = Some(String::from("Sun, 14 Sep 2026 08:15:00 GMT"));
 
-        let fetched = origin.fetcher().fetch(&asking).await.expect("a body");
+        let fetched = origin
+            .fetcher()
+            .fetch(&asking, &Way::direct())
+            .await
+            .expect("a body");
         let Fetched::Body { from, .. } = &fetched else {
             panic!("{fetched:?}");
         };
@@ -1241,7 +1546,7 @@ pub(crate) mod tests {
 
         let fetched = origin
             .fetcher()
-            .fetch(&origin.asking("/l.txt"))
+            .fetch(&origin.asking("/l.txt"), &Way::direct())
             .await
             .expect("a body");
         assert!(matches!(fetched, Fetched::Body { .. }));
@@ -1266,7 +1571,7 @@ pub(crate) mod tests {
 
         let problem = origin
             .strict()
-            .fetch(&origin.asking("/l.txt"))
+            .fetch(&origin.asking("/l.txt"), &Way::direct())
             .await
             .expect_err("a redirect to another host on loopback is refused");
         let said = problem.to_string();
@@ -1286,7 +1591,7 @@ pub(crate) mod tests {
         let plain = Origin::start(vec![Canned::ok(b"ads.example.com\n")]).await;
         plain
             .strict()
-            .fetch(&plain.asking("/l.txt"))
+            .fetch(&plain.asking("/l.txt"), &Way::direct())
             .await
             .expect("the address the operator named is fetched");
     }
@@ -1306,7 +1611,7 @@ pub(crate) mod tests {
 
         let fetched = origin
             .strict()
-            .fetch(&origin.asking("/l.txt"))
+            .fetch(&origin.asking("/l.txt"), &Way::direct())
             .await
             .expect("a redirect on the same host is followed");
         assert!(matches!(fetched, Fetched::Body { .. }));
@@ -1390,7 +1695,7 @@ pub(crate) mod tests {
 
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("a loop is not a body");
         let said = problem.to_string();
@@ -1412,7 +1717,7 @@ pub(crate) mod tests {
 
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("http is not followed");
         let said = problem.to_string();
@@ -1429,7 +1734,7 @@ pub(crate) mod tests {
 
         let problem = origin
             .fetcher()
-            .fetch(&asking)
+            .fetch(&asking, &Way::direct())
             .await
             .expect_err("past the limit");
         assert!(
@@ -1451,7 +1756,7 @@ pub(crate) mod tests {
 
         let problem = origin
             .fetcher()
-            .fetch(&asking)
+            .fetch(&asking, &Way::direct())
             .await
             .expect_err("past the limit");
         assert!(matches!(problem, Problem::TooLarge { .. }), "{problem:?}");
@@ -1466,7 +1771,11 @@ pub(crate) mod tests {
         let mut asking = origin.asking("/l");
         asking.limit = 1024;
 
-        let fetched = origin.fetcher().fetch(&asking).await.expect("a body");
+        let fetched = origin
+            .fetcher()
+            .fetch(&asking, &Way::direct())
+            .await
+            .expect("a body");
         let Fetched::Body { bytes, .. } = fetched else {
             panic!("{fetched:?}");
         };
@@ -1479,7 +1788,7 @@ pub(crate) mod tests {
         let origin = Origin::start(vec![Canned::status(404)]).await;
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/gone"))
+            .fetch(&origin.asking("/gone"), &Way::direct())
             .await
             .expect_err("404 is not a list");
         assert!(problem.to_string().contains("404"), "{problem}");
@@ -1492,7 +1801,7 @@ pub(crate) mod tests {
             Origin::start(vec![Canned::ok(b"whatever").with("content-encoding", "br")]).await;
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("brotli is not read");
         assert!(
@@ -1512,7 +1821,7 @@ pub(crate) mod tests {
             return;
         };
         let problem = fetcher
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("a self-signed certificate is not trusted");
         assert!(problem.to_string().contains("handshake"), "{problem}");
@@ -1536,7 +1845,7 @@ pub(crate) mod tests {
         .await;
         let problem = origin
             .fetcher()
-            .fetch(&origin.asking("/l"))
+            .fetch(&origin.asking("/l"), &Way::direct())
             .await
             .expect_err("a certificate for another name is refused");
         let said = problem.to_string();
@@ -1596,7 +1905,10 @@ pub(crate) mod tests {
             timeout: Duration::from_secs(60),
         };
 
-        let fetched = fetcher.fetch(&asking).await.expect("the list");
+        let fetched = fetcher
+            .fetch(&asking, &Way::direct())
+            .await
+            .expect("the list");
         let Fetched::Body { bytes, etag, .. } = fetched else {
             panic!("a first fetch is not a 304");
         };
@@ -1654,7 +1966,10 @@ pub(crate) mod tests {
         let mut again = asking.clone();
         again.etag = etag;
         assert_eq!(
-            fetcher.fetch(&again).await.expect("an answer"),
+            fetcher
+                .fetch(&again, &Way::direct())
+                .await
+                .expect("an answer"),
             Fetched::NotModified,
             "the origin did not honor the entity tag it gave"
         );
@@ -1687,7 +2002,7 @@ pub(crate) mod tests {
             timeout: Duration::from_millis(300),
         };
         let problem = Fetcher::with_roots(roots, "test")
-            .fetch(&asking)
+            .fetch(&asking, &Way::direct())
             .await
             .expect_err("nothing was said");
         assert!(problem.to_string().contains("longer than"), "{problem}");
