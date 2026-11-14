@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 65, node: 51, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 65, node: 55, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -211,6 +211,7 @@ const LANDED_FRAME = [
   "settings.access.line.deny",
   "settingsSections.server.payload",
   "settingsSections.node.sockets",
+  "settingsSections.node.logFile",
   "settings.unit.KiB",
 ]
 const LANDED_FIELDS = [
@@ -227,6 +228,10 @@ const LANDED_FIELDS = [
   "node.udp_receive_buffer_kib",
   "node.udp_send_buffer_kib",
   "node.http_help_page",
+  "node.log_resolution_errors",
+  "node.log_local_time",
+  "node.log_file_days",
+  "node.log_file_mib",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -329,6 +334,28 @@ test("the help of http_help_page quotes the labels of the settings that it uses"
   for (const key of ["https_listen", "http3_listen", "http_listen", "http_socket", "tls_server_name", "http_path"]) {
     assert.ok(help.includes(`"${english(`settingsFields.node.${key}.label`)}"`), key)
   }
+})
+
+// 07.01 task 1: the help of each log setting holds the facts of "Words on the
+// screen" of docs/07-parity/01-new-settings.md. TADORU_LOG wins over the
+// lines of a failed answer. A machine with no time zone keeps UTC with a
+// warning, and a new zone shows after a restart. The Server log page keeps
+// the time zone of the browser, because it reads at_ms. A day count of 0
+// writes no file, and the day of a file follows "Local time in the log", so
+// the help of the days quotes that label, and the help of the room quotes the
+// label of the days.
+test("the help of each log setting holds the facts of its row", () => {
+  const help = (key: string) => String(english(`settingsFields.node.${key}.help`))
+  const label = (key: string) => `"${english(`settingsFields.node.${key}.label`)}"`
+  assert.ok(help("log_resolution_errors").includes("TADORU_LOG"))
+  assert.ok(help("log_local_time").includes("no time zone keeps UTC"))
+  assert.ok(help("log_local_time").includes("warning"))
+  assert.ok(help("log_local_time").includes("after a restart"))
+  assert.ok(help("log_local_time").includes("time zone of the browser"))
+  assert.ok(help("log_file_days").includes("0 writes no file"))
+  assert.ok(help("log_file_days").includes("logs"))
+  assert.ok(help("log_file_days").includes(label("log_local_time")))
+  assert.ok(help("log_file_mib").includes(label("log_file_days")))
 })
 
 // 07.01 task 5: with 2 or 3 parallel queries, the hedge of a walk that a

@@ -381,6 +381,7 @@
       "encrypted": "Encrypted DNS",
       "acme": "Certificates (ACME)",
       "logging": "Logging and metrics",
+      "logFile": "Log file",
       "clock": "Clock",
       "diskAndApi": "Disk and API"
     },
@@ -955,10 +956,30 @@
         "short": "How the server writes each log line: text for a person, or json for a collector.",
         "help": "How the server writes each log line: text for a person to read, or json for a log collector. The environment variable TADORU_LOG_FORMAT wins when it is set. A change applies at once."
       },
+      "log_resolution_errors": {
+        "label": "Log failed answers",
+        "short": "The server writes a line for an answer that fails, such as a long alias chain.",
+        "help": "The server writes a line for an answer that fails, such as a long alias chain. An alias is a CNAME record, which points one name to another name. Four lines report such a fault: an alias chain that is too long, two aliases for one name, an alias with other records beside it, and a reply that changed the case of the question. Off drops these four lines. The other lines stay, such as a forwarder that stays down, an answer that failed the DNSSEC check, and a refusal of rebinding protection. On by default. The environment variable TADORU_LOG wins when it is set. A change applies at once. For example, turn it off when a device asks for one broken name again and again, and the same line fills the log."
+      },
+      "log_local_time": {
+        "label": "Local time in the log",
+        "short": "Write the time of each line in the time zone of this machine.",
+        "help": "Write the time of each line in the time zone of this machine, with its offset, such as 2026-11-06T17:02:03.123456+01:00, in place of UTC with a Z. The day of a log file follows the same zone. Off by default, and the log then writes UTC. A change applies at once. A new time zone of the machine shows only after a restart of the server. A machine with no time zone keeps UTC, and the server writes a warning. The Server log page of the console still shows each time in the time zone of the browser. For example, turn it on to compare the log with the times that a router or a camera shows in local time."
+      },
       "metrics_listen": {
         "label": "Metrics address",
         "short": "The address where Prometheus reads the metrics, such as 127.0.0.1:9153.",
         "help": "The address where Prometheus reads the metrics, such as 127.0.0.1:9153. Leave it empty to turn the metrics off. Turning the metrics on applies at once. A new address, or turning them off, applies only after a restart of the server."
+      },
+      "log_file_days": {
+        "label": "Days of log files",
+        "short": "How many days of log files to keep, where 0 writes no file.",
+        "help": "How many days of log files to keep, where 0 writes no file. The server writes one file for each day in the directory logs of the state root, such as /var/lib/tadoru/logs/tadoru-2026-11-14.log. The day is in UTC, or in the time zone of this machine where \"Local time in the log\" is on. The state root is the directory where the server keeps its data. Only the account of the server can read the files. A file holds the same lines as the log that the server writes to its journal or its container. With 0, only the journal or the container keeps the log, and the old files stay. A lower number deletes the older files at once. 0 by default. A change applies at once. For example, keep 14 days on a machine whose journal does not keep the log after a reboot."
+      },
+      "log_file_mib": {
+        "label": "Room for log files",
+        "short": "The most room that all the log files take together.",
+        "help": "The most room that all the log files take together, in MiB (1 MiB is 1,048,576 bytes). Past it, the server deletes the oldest file, but never the file of the day. When the file of the day alone fills the room, it takes no more lines that day, and the older files stay. The journal or the container still gets each line. It counts only while \"Days of log files\" is more than 0. 256 by default. A change applies at once."
       },
       "clock_grace_minutes": {
         "label": "Clock wait after a start",

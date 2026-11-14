@@ -176,7 +176,8 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "acme_http_listen",
       "acme_dns01_skip",
     ],
-    logging: ["log_level", "log_format", "metrics_listen"],
+    logging: ["log_level", "log_format", "log_resolution_errors", "log_local_time", "metrics_listen"],
+    logFile: ["log_file_days", "log_file_mib"],
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
@@ -204,11 +205,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
   server: {},
-  node: {
-    log_file_days: "07.01 task 1",
-    log_file_mib: "07.01 task 1",
-    log_local_time: "07.01 task 1",
-  },
+  node: {},
   blocking: {},
 }
 
@@ -613,6 +610,41 @@ test("http_help_page is a switch that is on by default, right after advertise_en
   assert.equal(field.onIsDefault, undefined)
   const keys = fieldsOf("node").map((entry) => entry.key)
   assert.equal(keys.indexOf("http_help_page"), keys.indexOf("advertise_encrypted") + 1)
+})
+
+// 07.01 task 1: the two switches of the log of server 11.04 tasks 12 and 13
+// sit after "Log format", and the section "Log file" of task 11 follows
+// "Logging and metrics" on the tab Logging and clock. No setting of the log
+// has the restart mark, because a revision applies each one at once.
+test("the log switches follow log_format, and the section logFile follows logging on the tab Logging and clock", () => {
+  const logging = TABS.node.find((group) => group.id === "loggingAndClock")
+  assert.deepEqual(logging?.sections, ["logging", "logFile", "clock"])
+  const keys = fieldsOf("node").map((entry) => entry.key)
+  assert.equal(keys.indexOf("log_resolution_errors"), keys.indexOf("log_format") + 1)
+  assert.equal(keys.indexOf("log_local_time"), keys.indexOf("log_resolution_errors") + 1)
+  const fields = ["log_resolution_errors", "log_local_time", "log_file_days", "log_file_mib"].map(fieldOf)
+  assert.deepEqual(
+    fields.map((field) => [field.key, field.section, field.kind, field.unit, field.restart, field.initial]),
+    [
+      ["log_resolution_errors", "logging", "switch", undefined, false, true],
+      ["log_local_time", "logging", "switch", undefined, false, false],
+      ["log_file_days", "logFile", "whole", "days", false, 0],
+      ["log_file_mib", "logFile", "whole", "MiB", false, 256],
+    ],
+  )
+  for (const field of fields) assert.equal(field.onIsDefault, undefined, field.key)
+})
+
+// 0 days writes no file, so the range starts at 0.
+test("limitsPhrase gives the days of log files 0 to 365, and their room 16 to 65536 MiB, each with its default", () => {
+  assert.deepEqual(limitsPhrase(fieldOf("log_file_days")), [
+    { key: "settings.limits.rangeUnit", values: { least: 0, most: 365, unit: "days" } },
+    { key: "settings.limits.fallback", values: { value: 0 } },
+  ])
+  assert.deepEqual(limitsPhrase(fieldOf("log_file_mib")), [
+    { key: "settings.limits.rangeUnit", values: { least: 16, most: 65536, unit: "MiB" } },
+    { key: "settings.limits.fallback", values: { value: 256 } },
+  ])
 })
 
 test("limitsPhrase gives each EDNS size the range of the server in bytes, then the default", () => {

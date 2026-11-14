@@ -13632,6 +13632,11 @@
             "description": "Whether a log line carries the time in the time zone of the machine, with its offset, such\nas `2026-11-06T17:02:03.123456+01:00`. The default is `false`, which writes UTC with a `Z`.\nThe day of a log file follows the same zone. A new value takes effect at once. A change of\nthe zone of the machine shows after a restart.",
             "default": false
           },
+          "log_resolution_errors": {
+            "type": ["boolean", "null"],
+            "description": "Whether the log keeps the four lines that report a fault of one resolution: three about an\nalias chain, and one about a reply that changed the case of the question. The default is\n`true`. With `false` they are dropped, and the lines about the server itself stay. The\nenvironment variable `TADORU_LOG` wins where it is set. A new value takes effect at once.",
+            "default": true
+          },
           "metrics_listen": {
             "type": ["string", "null"],
             "description": "Where Prometheus reads, as one address, or an empty string to turn it off. The\ndefault is `127.0.0.1:9153`. Turning it on takes effect at once, and an address\nthat cannot be bound is logged rather than refused: the revision still stands.\nMoving it and turning it off take effect at the next start, because the exporter\ninstalls a process-wide recorder that keeps one address for the life of the\nprocess.",
@@ -14003,6 +14008,10 @@
           "log_local_time": {
             "type": ["boolean", "null"],
             "description": "Whether a log line carries the time in the time zone of the machine, with its offset, such\nas `2026-11-06T17:02:03.123456+01:00`. The default is `false`, which writes UTC with a `Z`.\nThe day of a log file follows the same zone. A new value takes effect at once. A change of\nthe zone of the machine shows after a restart."
+          },
+          "log_resolution_errors": {
+            "type": ["boolean", "null"],
+            "description": "Whether the log keeps the four lines that report a fault of one resolution: three about an\nalias chain, and one about a reply that changed the case of the question. The default is\n`true`. With `false` they are dropped, and the lines about the server itself stay. The\nenvironment variable `TADORU_LOG` wins where it is set. A new value takes effect at once."
           },
           "metrics_listen": {
             "type": ["string", "null"],
