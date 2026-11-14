@@ -1,7 +1,8 @@
 // The filters of the query log and their place in the query string. The
 // server filters the rows, never the browser (ADR-015).
 import { DAY_MS, floorToUtcHour, HOUR_MS } from "../hours.ts"
-import { QUERY_TYPES } from "../query-rows.ts"
+import type { QueryPolicy } from "../api/queries.ts"
+import { QUERY_TYPES, rcodeName, RESPONSE_CODES } from "../query-rows.ts"
 
 export type LogRange = "1h" | "24h" | "7d" | "30d" | "all"
 
@@ -36,12 +37,22 @@ const DEFAULT_SIZE: PageSize = 100
 export const LOG_RESULTS = ["answered", "cached", "local", "blocked", "failed", "stale"] as const
 export type LogResult = (typeof LOG_RESULTS)[number]
 
+// The policies of the blocking filter, as the server names them: blocking
+// ran, the device skips it, it was off, or the group blocks nothing.
+export const LOG_POLICIES: readonly QueryPolicy[] = ["applied", "bypassed", "disabled", "group-off"]
+
+// The names of the response codes that the code filter offers, such as
+// NXDOMAIN.
+export const LOG_CODES: readonly string[] = RESPONSE_CODES.map(rcodeName)
+
 // The filters of the page. `device` is the text of `?device=`, or `null` for
 // any device. The page checks it with `isAddress` of lib/address-form.ts
 // before a read. `name` is the text of `?name=`, or `null` for any name, and
 // the page checks it with `isLogName`. `subtree` adds the names under it.
-// `type` is a name of QUERY_TYPES, and `result` a word of LOG_RESULTS, or
-// `null` for any. `size` is the count of rows on one page.
+// `type` is a name of QUERY_TYPES, `result` a word of LOG_RESULTS, `code` a
+// name of LOG_CODES and `policy` one of LOG_POLICIES, or `null` for any.
+// `group` is one group of clients.toml, or `null` for any. `size` is the
+// count of rows on one page.
 export type LogFilters = {
   range: LogRange
   device: string | null
@@ -49,14 +60,17 @@ export type LogFilters = {
   subtree: boolean
   type: string | null
   result: LogResult | null
+  code: string | null
+  policy: QueryPolicy | null
+  group: string | null
   sort: LogSort
   order: LogOrder
   size: PageSize
 }
 
 // The search of the query log, for its route: `?range=`, `?device=`,
-// `?name=`, `?subtree=`, `?type=`, `?result=`, `?sort=`, `?order=` and
-// `?size=`. A key that the address does not hold, a value that the page does
+// `?name=`, `?subtree=`, `?type=`, `?result=`, `?code=`, `?policy=`,
+// `?group=`, `?sort=`, `?order=` and `?size=`. A key that the address does not hold, a value that the page does
 // not know and an empty text stay out, so the page applies its default. The
 // router keeps each value as text, so the size is text too.
 export type LogSearch = {
@@ -66,6 +80,9 @@ export type LogSearch = {
   subtree?: "true"
   type?: string
   result?: LogResult
+  code?: string
+  policy?: QueryPolicy
+  group?: string
   sort?: LogSort
   order?: LogOrder
   size?: `${PageSize}`
@@ -82,6 +99,11 @@ export function logSearch(search: Record<string, unknown>): LogSearch {
   if (type !== undefined) kept.type = type
   const result = LOG_RESULTS.find((each) => each === search.result)
   if (result !== undefined) kept.result = result
+  const code = LOG_CODES.find((each) => each === search.code)
+  if (code !== undefined) kept.code = code
+  const policy = LOG_POLICIES.find((each) => each === search.policy)
+  if (policy !== undefined) kept.policy = policy
+  if (typeof search.group === "string" && search.group !== "") kept.group = search.group
   const sort = LOG_SORTS.find((each) => each === search.sort)
   if (sort !== undefined) kept.sort = sort
   const order = LOG_ORDERS.find((each) => each === search.order)
@@ -91,10 +113,11 @@ export function logSearch(search: Record<string, unknown>): LogSearch {
   return kept
 }
 
-// The filters of the page. No range gives the last hour, no device, name,
-// type or result gives any, the rows come newest first, and a page holds 100
-// rows. `subtree` holds only with a name.
-export function parseFilters({ range, device, name, subtree, type, result, sort, order, size }: LogSearch): LogFilters {
+// The filters of the page. No range gives the last hour, no other filter
+// gives any, the rows come newest first, and a page holds 100 rows. `subtree`
+// holds only with a name.
+export function parseFilters(search: LogSearch): LogFilters {
+  const { range, device, name, subtree, type, result, code, policy, group, sort, order, size } = search
   return {
     range: range ?? "1h",
     device: device ?? null,
@@ -102,6 +125,9 @@ export function parseFilters({ range, device, name, subtree, type, result, sort,
     subtree: name !== undefined && subtree === "true",
     type: type ?? null,
     result: result ?? null,
+    code: code ?? null,
+    policy: policy ?? null,
+    group: group ?? null,
     sort: sort ?? "time",
     order: order ?? "desc",
     size: PAGE_SIZES.find((each) => `${each}` === size) ?? DEFAULT_SIZE,
@@ -152,8 +178,8 @@ export function logSpan(range: LogRange, now: number): { from: number; to: numbe
 }
 
 // The link target of the query log with these filters. The defaults, the
-// last hour, any device, name, type and result, newest first and 100 rows a
-// page, stay out of the query string. A link that names no sort gives newest
+// last hour, any device and any filter, newest first and 100 rows a page,
+// stay out of the query string. A link that names no sort gives newest
 // first.
 export function logHref({
   range,
@@ -162,6 +188,9 @@ export function logHref({
   subtree,
   type,
   result,
+  code,
+  policy,
+  group,
   sort,
   order,
   size,
@@ -175,6 +204,9 @@ export function logHref({
   }
   if (type !== undefined && type !== null) search.type = type
   if (result !== undefined && result !== null) search.result = result
+  if (code !== undefined && code !== null) search.code = code
+  if (policy !== undefined && policy !== null) search.policy = policy
+  if (group !== undefined && group !== null) search.group = group
   if (sort !== undefined && sort !== "time") search.sort = sort
   if (order !== undefined && order !== "desc") search.order = order
   if (size !== undefined && size !== DEFAULT_SIZE) search.size = `${size}`

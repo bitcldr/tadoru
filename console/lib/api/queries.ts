@@ -12,6 +12,7 @@ export type Cleared = Gen.Redacted
 export type QuerySort = Gen.QuerySort
 export type QueryOrder = Gen.QueryOrder
 export type QuerySource = Gen.QuerySource
+export type QueryPolicy = Gen.QueryPolicy
 // The names or the devices. The server calls the device `client`.
 export type ClearColumn = "name" | "client"
 
@@ -21,8 +22,9 @@ export type ClearColumn = "name" | "client"
 // order than newest first, and `before` is the cursor of the next page in
 // that order. `after` reads the rows written since an answer. `name` is one
 // name, and `subtree` adds the names under it. The server calls the types
-// `qtype`, and `sources` `source`: any value of a list matches. `failure`
-// true finds the failed answers, and false every other row.
+// `qtype`, the codes `rcode`, the sources `source` and the policies `policy`:
+// any value of a list matches. `failure` true finds the failed answers, and
+// false every other row. `group` is one group of clients.toml.
 export type QueryFilter = {
   from?: number
   to?: number
@@ -30,8 +32,11 @@ export type QueryFilter = {
   name?: string
   subtree?: boolean
   types?: string[]
+  codes?: string[]
   failure?: boolean
   sources?: QuerySource[]
+  policies?: QueryPolicy[]
+  group?: string
   limit?: number
   sort?: QuerySort
   order?: QueryOrder
@@ -40,12 +45,15 @@ export type QueryFilter = {
 }
 
 export function readQueries(
-  { from, to, device, name, subtree, types, failure, sources, limit, sort, order, before, after }: QueryFilter,
+  { from, to, device, name, subtree, types, codes, failure, sources, policies, group, ...page }: QueryFilter,
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Queries>> {
-  const query = { from, to, client: device, name, subtree, qtype: types, failure, source: sources }
-  return call(queries({ query: { ...query, limit, sort, order, before, after }, signal, fetch: send }))
+  const query = { from, to, client: device, name, subtree, qtype: types, rcode: codes, failure, source: sources }
+  const { limit, sort, order, before, after } = page
+  return call(
+    queries({ query: { ...query, policy: policies, group, limit, sort, order, before, after }, signal, fetch: send }),
+  )
 }
 
 // The server takes no Idempotency-Key here, because a second clear of a

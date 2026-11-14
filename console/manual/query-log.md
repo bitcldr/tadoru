@@ -57,7 +57,7 @@ applies the address of that device, and the field shows the address. If two devi
 have that name, or none has, the field takes the text as an address.
 
 The address of the page keeps the filters, for example `/queries/?range=24h&device=192.168.1.20`
-or `/queries/?name=example.com&type=AAAA`.
+or `/queries/?name=example.com&type=AAAA&group=kids`.
 A link or a bookmark to that address opens the same filters. If your session ended, a link or a
 bookmark first asks you to log in. After the login, the page opens with the same filters. On the overview, a click on a device
 in "Top devices" opens the query log with that device.
@@ -82,18 +82,28 @@ of the server in the place of the rows.
 A privacy setting of the server can stop it from keeping the names. A query that the server
 wrote while that setting was on has no name, so the field does not find it.
 
-## Show one type or one result
+## Show one type, result, code, blocking or group
 
-Under the fields are two lists. A pick shows its queries at once, with no "Apply".
+Under the fields are five lists. A pick shows its queries at once, with no "Apply".
 
 - "Type": the type of the question, such as A, AAAA or HTTPS. Under the list, a gray line says
   what the type holds, for example "IPv6 address" for AAAA.
 - "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or
   Stale. See "The result words" below. "Failed" shows every failed query, whatever its code.
+- "Response code": the code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. Under the
+  list, a gray line says what the code means, for example "The name does not exist." for
+  NXDOMAIN.
+- "Blocking": what blocking did for the query. "Blocking ran", "The device skips blocking"
+  (the device is in "Clients that are never blocked"), "Blocking was off", or "The group blocks
+  nothing". These are the words of the path of one answer below.
+- "Group": a group of devices from the Devices page, such as `default` or `kids`. A query that
+  the server wrote while "Store the clients" was off has no group, so the list does not find it.
+  Neither has a query that an older Tadoru release wrote, before the log kept the group of each
+  query.
 
-"Local" also shows the dynamic updates, because the server keeps them as answers from this
-server. Their rows say "Update". To show every type or every result again, pick "Any type" or
-"Any result".
+"Local" and "Blocking ran" also show the dynamic updates, because the server keeps them as
+answers from this server, with blocking that ran. Their rows say "Update". To show every value
+again, pick the first item of the list, such as "Any type" or "Any group".
 
 The filters work together. For example, the device `192.168.1.20`, the name `example.com` with
 the names under it, and "Blocked" show the names under `example.com` that the server blocked for
