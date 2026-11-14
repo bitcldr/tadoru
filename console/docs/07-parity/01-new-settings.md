@@ -106,7 +106,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.05          | `forwarder_timeout_ms`, `forwarder_retries`                                                                                      | 3            | Yes            |
 | 11.05          | `forwarder_concurrency`                                                                                                          | 8            | Yes            |
 | 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | Yes            |
-| 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | No             |
+| 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | Yes            |
 | 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
@@ -792,9 +792,19 @@ Server feature 11.05:
     walk of a stub zone. The fixture of server e73276cd4 also holds `log_file_days` and
     `log_file_mib` of 11.04 task 11, so `WAITING` of `tests/lib/drafts/fields.test.ts` names them
     for task 1.
-- [ ] 5b. `denial_without_soa_ttl` in "Cache", after `failure_ttl`, after 11.05 task 13. It lands
+- [x] 5b. `denial_without_soa_ttl` in "Cache", after `failure_ttl`, after 11.05 task 13. It lands
       with its server task where they do not land together. About 40 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` stay those of server b817a03ff, which hold the
+    setting, and `WAITING` of `tests/lib/drafts/fields.test.ts` no longer names it. The field has
+    the unit seconds and no `inherits`, and the limits line takes the range 0 to 300 and the
+    default 0 from the schema, with no restart mark. The help quotes the labels of `maximum_ttl`,
+    `minimum_ttl`, `failure_ttl` and `dnssec_validation`, and
+    `tests/features/settings/words.test.ts` holds that. The help says that with
+    `dnssec_validation` on, a denial with no proof from a forwarder makes the server ask for the
+    SOA of the name first, and that the client gets SERVFAIL where none comes.
+    `manual/settings.md` alone gives the rule of which denial counts, the end by a DNSSEC proof,
+    and what a lower value drops.
 - [ ] 5c. `ecs_network` in "Client subnet", after `ecs_send`, after 11.05 task 18. It lands with
       its server task where they do not land together. About 40 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys

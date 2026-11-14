@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 65, node: 55, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 66, node: 55, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -221,6 +221,7 @@ const LANDED_FIELDS = [
   "server.recursion_parallel",
   "server.edns_answer_payload",
   "server.edns_upstream_payload",
+  "server.denial_without_soa_ttl",
   "node.tcp_idle_timeout_seconds",
   "node.tcp_read_timeout_seconds",
   "node.tcp_write_timeout_seconds",
@@ -378,6 +379,18 @@ test("the help of hedge and of recursion_parallel each quote the label of the ot
   const parallel = english("settingsFields.server.recursion_parallel.label")
   assert.ok(String(english("settingsFields.server.hedge.help")).includes(`"${parallel}"`))
   assert.ok(String(english("settingsFields.server.recursion_parallel.help")).includes(`"${hedge}"`))
+})
+
+// 07.01 task 5b: a bare denial is a denial with no SOA record. Its help says
+// that the cap of "Longest time to keep an answer" holds it, that "Shortest
+// time to keep an answer" does not raise it, that a denial whose DNSSEC proof
+// fails is kept for "Time to remember a failure", and that with "Check DNSSEC
+// signatures" on, a forwarded denial with no proof needs the SOA of the name.
+test("the help of denial_without_soa_ttl quotes the labels of the settings that act on it", () => {
+  const help = String(english("settingsFields.server.denial_without_soa_ttl.help"))
+  for (const key of ["maximum_ttl", "minimum_ttl", "failure_ttl", "dnssec_validation"]) {
+    assert.ok(help.includes(`"${english(`settingsFields.server.${key}.label`)}"`), key)
+  }
 })
 
 // The setting Blocking of the Blocking page (07.01 task 0) takes its words from

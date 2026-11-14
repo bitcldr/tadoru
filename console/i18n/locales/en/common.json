@@ -545,6 +545,11 @@
         "short": "How long the cache remembers that a name failed to resolve.",
         "help": "How long the cache remembers that a name failed to resolve, such as when its servers did not reply, or its answer failed the DNSSEC check. In that time, the server does not ask again for that name. For example, an app asks every second for a name whose servers are down. With 60, the server asks for it once a minute, not every second."
       },
+      "denial_without_soa_ttl": {
+        "label": "Time to remember a bare denial",
+        "short": "How long the cache keeps a denial that comes with no SOA record.",
+        "help": "How long the cache keeps a denial that comes with no SOA record. A denial says that a name does not exist, or that it has no record of the type asked. A server normally sends the SOA record of its zone with it, and the SOA says how long the denial holds. Some servers and forwarders send a bare denial, with no SOA. 0, the default, keeps none, so each question for that name goes upstream again. The time never passes \"Longest time to keep an answer\", and \"Shortest time to keep an answer\" does not raise it. A denial whose DNSSEC proof fails is kept for \"Time to remember a failure\". With \"Check DNSSEC signatures\" on, a denial with no proof from a forwarder makes the server ask for the SOA of the name first, and where none comes, the client gets SERVFAIL. Such a denial never goes out as an old answer. Two resolvers that forward to each other can pass one denial back and forth with no end, so such a pair keeps 0. For example, with 30, an app that asks every second for a name that a forwarder denies with no SOA sends one question upstream every 30 seconds."
+      },
       "prefetch_minimum_ttl": {
         "label": "Shortest time for a refresh",
         "short": "The shortest time to live that an answer needs to get an early refresh.",
