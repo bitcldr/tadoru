@@ -24,6 +24,7 @@ mod metric_descriptions;
 mod negative;
 mod notify;
 mod record_prune;
+mod release_check;
 mod renewal;
 mod search_route;
 mod snapshots;
