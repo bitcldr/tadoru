@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use config::list_import::{self, Written, parsed};
 use config::{ConfigManager, Owner, Payload, Roots};
 
 pub use rewrite::{RewriteStore, rewrite};
@@ -141,11 +142,11 @@ pub enum Which {
 }
 
 impl Which {
-    /// The key in `blocking.toml`, which is also the word on the command line.
-    fn key(self) -> &'static str {
+    /// The same list, as `config::list_import` names it.
+    fn listed(self) -> list_import::Which {
         match self {
-            Self::Allow => "allow",
-            Self::Block => "block",
+            Self::Allow => list_import::Which::Allow,
+            Self::Block => list_import::Which::Block,
         }
     }
 }
@@ -6442,7 +6443,7 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
 
     let place = which.named();
     let written = match &read {
-        Lines::Names(which, names) => with_names(&current, *which, names)?,
+        Lines::Names(which, names) => list_import::with_names(&current, which.listed(), names)?,
         Lines::Rules(rules) => with_rules(&current, rules)?,
     };
     if written.added == 0 {
@@ -6534,19 +6535,6 @@ impl Lines {
     }
 }
 
-/// What an import will write, and the counts the report needs.
-#[derive(Debug)]
-struct Written {
-    /// The whole file, as the revision will hold it.
-    content: String,
-    /// How many entries this adds.
-    added: usize,
-    /// How many of what was read are there already.
-    already: usize,
-    /// The address the added rules answer with, where any of them asked for one.
-    address: Option<String>,
-}
-
 /// Say what happened, without a broken pipe deciding the outcome.
 ///
 /// `println!` panics where standard output is gone, and this runs after the revision landed.
@@ -6634,211 +6622,18 @@ fn export(roots: &Roots, which: Which) -> Result<(), String> {
     }
 }
 
-/// What `export` writes.
-///
-/// A function of the configuration and nothing else, so a test reads the text rather than
-/// capturing standard output.
+/// What `export` writes: the entries of the config root, as `config::list_import` writes them.
 fn exported(roots: &Roots, which: Which) -> Result<String, String> {
     let blocking =
         config::blocking::Blocking::read(&roots.config.path.join(config::blocking::FILE))
             .map_err(|error| error.to_string())?;
-
-    let entries = match which {
-        Which::Allow => blocking.allows(),
-        Which::Block => blocking.blocks(),
-    };
-    let mut lines: Vec<(String, Option<String>)> = entries
-        .iter()
-        .map(|entry| {
-            (
-                blocklist::text_of(entry.name().encoded()),
-                entry.note().map(ToString::to_string),
-            )
-        })
-        .collect();
-    lines.sort();
-
-    let mut out = String::new();
-    for (name, note) in lines {
-        // A note is what somebody wrote for the next reader, so it goes where a reader sees
-        // it. It is a comment, so reading this file back does not carry it into the
-        // configuration. `manual/blocking.md` says so.
-        if let Some(note) = note {
-            for piece in note.lines() {
-                out.push_str("# ");
-                out.push_str(piece);
-                out.push('\n');
-            }
-        }
-        out.push_str(&name);
-        out.push('\n');
-    }
-    Ok(out)
+    Ok(list_import::exported(&blocking, which.listed()))
 }
 
-/// The names a file of names holds, or the first line that is not one.
-///
-/// Every format the reader takes: a plain name, a `*.name` line, and a hosts line to one of
-/// the addresses that mean "block". A comment and a blank line are skipped. Anything else
-/// refuses the whole file, and the message names the line and says what is wrong with it,
-/// which is what `Invalid` carries the reason for.
-///
-/// Bytes rather than text, and `read_each` rather than `read_line`. A line that is not UTF-8
-/// is a line the reader calls invalid with a reason, and reading the file as text refused it
-/// earlier with a worse message. A hosts line holds one address and one or more names, and
-/// `read_line` gives back only the first of them, so `0.0.0.0 a.example b.example` imported
-/// half of itself. Found by review.
+/// The names a file of names holds, or the first line that is not one, as the message the
+/// command prints.
 fn names_in(body: &[u8], from: &str) -> Result<Vec<blocklist::Name>, String> {
-    let reading = blocklist::Reading::default();
-    let mut names = Vec::new();
-    let body = body.strip_suffix(b"\n").unwrap_or(body);
-    for (at, line) in body.split(|byte| *byte == b'\n').enumerate() {
-        let at = at + 1;
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let mut refused = None;
-        blocklist::read_each(line, reading, |read| match read {
-            blocklist::Line::Block { name, .. } | blocklist::Line::Allow { name, .. } => {
-                names.push(name);
-            }
-            blocklist::Line::Ignored => {}
-            blocklist::Line::Unsupported(_) if refused.is_none() => {
-                refused = Some(format!(
-                    "{from} line {at} is a rule this build does not read, so nothing was imported"
-                ));
-            }
-            // A `$badfilter` line cancels a rule in the list it came from. An import has no list to
-            // cancel in, so it is a line this cannot take rather than a rule to add.
-            blocklist::Line::Cancel { .. } if refused.is_none() => {
-                refused = Some(format!(
-                    "{from} line {at} cancels a rule in the list it came from, which your own \
-                     entries have none of, so nothing was imported"
-                ));
-            }
-            blocklist::Line::Invalid(why) if refused.is_none() => {
-                refused = Some(format!(
-                    "{from} line {at} is not a name, so nothing was imported: {why}"
-                ));
-            }
-            _ => {}
-        });
-        if let Some(refused) = refused {
-            return Err(refused);
-        }
-    }
-    if names.is_empty() {
-        return Err(format!("{from} holds no names"));
-    }
-    Ok(names)
-}
-
-/// `blocking.toml` with these names added to one of its lists.
-///
-/// Through `toml_edit`, so the comments and the layout somebody wrote survive an import. The
-/// count of what was added and what was already there is what the command prints.
-///
-/// Both ways a file can write the list are read and kept: `[[allow]]` tables, and an
-/// `allow = [{ name = "..." }]` array. Writing an array of tables over an inline array threw
-/// the inline entries away. Found by review.
-fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Written, String> {
-    let mut document = parsed(text)?;
-
-    let key = which.key();
-    let held: std::collections::BTreeSet<String> = match document.get(key) {
-        // `[[allow]]`, one table per entry.
-        Some(toml_edit::Item::ArrayOfTables(tables)) => tables
-            .iter()
-            .filter_map(|table| table.get("name")?.as_str().map(normalized))
-            .collect(),
-        // `allow = [{ name = "..." }]`, which is the same thing written inline.
-        Some(item) => item
-            .as_array()
-            .map(|array| {
-                array
-                    .iter()
-                    .filter_map(|value| value.as_inline_table()?.get("name")?.as_str())
-                    .map(normalized)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        None => std::collections::BTreeSet::new(),
-    };
-
-    // A name is compared the way the reader gives it back, which is lower case and without a
-    // trailing dot. So a file naming `ADS.Example.COM.` does not gain a second entry for a
-    // name the configuration already holds. Comparing the raw text missed that. Found by
-    // review.
-    let mut adding: Vec<String> = Vec::new();
-    let mut already = 0;
-    let mut seen = std::collections::BTreeSet::new();
-    for name in names {
-        let text = blocklist::text_of(name.encoded());
-        if held.contains(&text) || !seen.insert(text.clone()) {
-            already += 1;
-            continue;
-        }
-        adding.push(text);
-    }
-    let total = held.len() + adding.len();
-    if total > config::blocking::MAX_ENTRIES {
-        return Err(format!(
-            "this would make {total} entries in the {key} list, and the file carries {}. \
-             Nothing was imported",
-            config::blocking::MAX_ENTRIES
-        ));
-    }
-
-    // Added in the shape the file already uses, so an import does not rewrite how somebody
-    // chose to write their own file.
-    match document.get_mut(key) {
-        Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
-            let array = value.as_array_mut().ok_or("an array")?;
-            for name in &adding {
-                let mut entry = toml_edit::InlineTable::new();
-                entry.insert("name", name.as_str().into());
-                array.push(toml_edit::Value::InlineTable(entry));
-            }
-        }
-        _ => {
-            let mut tables = document
-                .get(key)
-                .and_then(toml_edit::Item::as_array_of_tables)
-                .cloned()
-                .unwrap_or_default();
-            for name in &adding {
-                let mut table = toml_edit::Table::new();
-                table.insert("name", toml_edit::value(name.as_str()));
-                tables.push(table);
-            }
-            document.insert(key, toml_edit::Item::ArrayOfTables(tables));
-        }
-    }
-
-    Ok(Written {
-        content: document.to_string(),
-        added: adding.len(),
-        already,
-        address: None,
-    })
-}
-
-/// `blocking.toml` as a document to edit, or what is wrong with it.
-///
-/// Through the strict read of `config::toml_text`: with no revision running, the text is the
-/// checkout as somebody wrote it, and a broken one such as `==\n.=` panicked `toml_edit` 0.23.10.
-fn parsed(text: &str) -> Result<toml_edit::DocumentMut, String> {
-    config::toml_text::editable(text)
-        .map_err(|error| format!("{}: {error}", config::blocking::FILE))
-}
-
-/// One name as the reader gives it back: lower case, and no trailing dot.
-///
-/// A name this server cannot read at all keeps its own text, because the configuration check
-/// refuses that file anyway and this is only deciding whether a name is already there.
-fn normalized(text: &str) -> String {
-    match blocklist::Name::new(text.as_bytes()) {
-        Ok(name) => blocklist::text_of(name.encoded()),
-        Err(_) => text.to_string(),
-    }
+    list_import::names_in(body).map_err(|refused| refused.said_of(from))
 }
 
 /// One line of a blocker regex list, as one `[[regex]]` entry.
