@@ -347,7 +347,8 @@ fn the_worker_writes_the_lines_of_the_pipe() {
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
     say(&dispatch, &sink, &["from the ring"]);
     handed(&pipe, &sink);
-    let (link, _worker) = start_file(root.path().to_path_buf(), wide()).unwrap();
+    let (link, _worker) =
+        start_file(root.path().to_path_buf(), wide(), Default::default()).unwrap();
     on(&pipe, 1, &link, wide());
     say(&dispatch, &sink, &["one"]);
     say(&dispatch, &sink, &["two"]);
@@ -366,6 +367,64 @@ fn the_worker_writes_the_lines_of_the_pipe() {
     );
     assert_eq!(pipe.shared().file.reserved(), 0);
     assert_eq!(lost_in_all(&pipe), 0);
+}
+
+/// The text of the file named for `days` ahead of the day in UTC, under `root`, across midnight
+/// too, and whether a file of a day in UTC itself exists.
+fn text_of_the_zone_day(root: &Path, before: SystemTime, after: SystemTime) -> (String, bool) {
+    let ahead = |at| file::Day::in_zone(at, Some(86_400));
+    let text = [ahead(before), ahead(after)]
+        .into_iter()
+        .filter_map(|day| std::fs::read_to_string(root.join("logs").join(day.name()?)).ok())
+        .collect();
+    let utc = file::Day::of(before);
+    let in_utc = utc == file::Day::of(after)
+        && root
+            .join("logs")
+            .join(utc.name().unwrap_or_default())
+            .exists();
+    (text, in_utc)
+}
+
+/// The worker names its file by the day of the zone that it is given: a zone a day east of UTC
+/// writes the file of the next day in UTC (review LT-A-004). Break: `Today::system()` at the start
+/// of the worker in place of `Today::in_zone(zone)`.
+#[test]
+fn the_worker_names_its_file_by_the_day_of_the_zone() {
+    let root = tempfile::tempdir().unwrap();
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let zone = crate::logging::Zone::default();
+    zone.set(Some(86_400));
+    let (link, _worker) = start_file(root.path().to_path_buf(), wide(), zone).unwrap();
+    on(&pipe, 1, &link, wide());
+    let before = SystemTime::now();
+    say(&dispatch, &sink, &["in the zone"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let (text, in_utc) = text_of_the_zone_day(root.path(), before, SystemTime::now());
+    assert!(text.contains("in the zone"), "{text}");
+    assert!(!in_utc, "no file of the day in UTC");
+}
+
+/// The switch of the applier gives its zone to the worker that it starts, so the file follows the
+/// zone of the log (review LT-A-004). Break: `FileSwitch::start` with a zone of its own.
+#[test]
+fn the_switch_gives_its_zone_to_the_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    log.zone().set(Some(86_400));
+    let switch = crate::logging::FileSwitch::new(pipe.clone(), root.path().to_path_buf())
+        .in_zone(log.zone());
+    switch.apply(&node_of("log_file_days = 1\nlog_file_mib = 16\n"));
+    let before = SystemTime::now();
+    say(&dispatch, &sink, &["through the switch"]);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let (text, in_utc) = text_of_the_zone_day(root.path(), before, SystemTime::now());
+    assert!(text.contains("through the switch"), "{text}");
+    assert!(!in_utc, "no file of the day in UTC");
 }
 
 /// Log `message` through `dispatch` with the target `target`, on a thread of its own.

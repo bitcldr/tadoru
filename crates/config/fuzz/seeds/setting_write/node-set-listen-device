@@ -440,5 +440,12 @@
 
 # log_file_mib = 256
 
+#: Write the time of each log line in the time zone of this machine, with its
+#: offset, in place of UTC. The day of a log file follows the same zone. A new
+#: value takes effect at once. A change of the zone of the machine shows after a
+#: restart.
+
+# log_local_time = false
+
 #: }}}
  listen ["127.0.0.1:53@lo", "[::1]:53"]

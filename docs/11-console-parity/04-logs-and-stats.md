@@ -719,6 +719,41 @@ of the machine, with its offset: `2026-11-06T17:02:03.123456+01:00`. A revision 
   that it writes.
 - The ring keeps `at_ms` in UTC whatever the setting. Only `line` shows the local time. So the
   filters of the route never depend on a time zone.
+
+As built in task 12 (`tadoru/src/logging/zone.rs`, `config` `node.rs`):
+
+- `log_local_time` is a bool of `node.toml`, with no limit and no restart. The `time` crate comes
+  into the workspace as a direct dependency with `default-features = false` and the feature
+  `local-offset`. The lock held `time` already, but the feature also adds the crate `num_threads`,
+  which `time` uses to decide whether `tzset` is safe. `UtcOffset::local_offset_at` itself refuses
+  nothing for a process with several threads, which the test of eight threads holds.
+- One `Zone` is a cell of the offset in seconds, or "UTC with a `Z`" for off. `Log` makes it, and
+  `Log::zone()` hands it to `FileSwitch::in_zone` (two lines of `main.rs`), and so to the thread
+  `log-file`. The timer `Stamp` of both forms reads it for each line, and `Day::in_zone` reads it
+  for each line of the file. The ring takes `at_ms` from the clock as before, and the test
+  `the_ring_keeps_at_ms_in_utc_under_a_local_zone` holds it.
+- The offset is in the cell as soon as a revision turns the setting on, and the thread `log-zone`
+  finds it again every 10 seconds, only where the cell is still on (`try_update`, so a find that a
+  revision overtook cannot turn the setting on again). The thread starts once, and ends when the
+  last copy of the cell is gone.
+- The finder asks first whether the machine has a zone, by the rules of the library for `TZ`: unset
+  gives the file `/etc/localtime`, empty is UTC on purpose, otherwise a file by an absolute path or by
+  a name under `TZDIR` or the usual directories, and where no file exists a value with no colon that
+  starts as a rule of POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`, `UTC0`) still counts. A value that is none
+  of these gives UTC in the library, and no zone here, with one warning. The warning never names the
+  value of `TZ` (task 8s).
+- A line writes `+hh:mm`, and `+hh:mm:ss` for an offset with seconds, so the time still names the
+  right moment. No zone writes `+00:00`, and off writes `Z`.
+- The day of the file follows the cell, so the file of a day ends at local midnight. A revision that
+  changes the setting can move the day of the file by one. While the setting is on, the prune by
+  days and the cap keep the file of the day in UTC as well as the file of the local day (review
+  LT-A-003), so the change never deletes the file of a day that still runs in UTC. They also keep
+  the held file and the files of this run, as before.
+- The offset in the cell is always what the library gives. The finder asks whether the machine has
+  a zone only for the warning, at the revision that turns the setting on. So a zone file that goes
+  away later changes nothing until a restart (review LT-A-002). The rules of `TZ` are those of the
+  C library: a leading `:` is dropped and the rest is a file or a rule, and a `TZDIR` that is set
+  is the only place of the zone files (review LT-A-001).
 - `jiff` was the first plan. ADR-339 records that the `time` crate does the work with a dependency
   that exists, and that `jiff` comes in only where a test shows that `time` cannot do it.
 
@@ -1399,7 +1434,7 @@ top. The estimate of each is in brackets.
         files, and an entry with the name of a day that is not one is left out with a warning; the
         cap can delete the earlier days of this run, but never the file of the day; and the check
         of free room reserves nothing against other writers of the file system [about 300]
-- [ ] 12. `config` and `tadoru`: `log_local_time` and the timer of the two forms. A task finds the
+- [x] 12. `config` and `tadoru`: `log_local_time` and the timer of the two forms. A task finds the
       offset with the `time` crate. The day of the file follows the local zone. A machine with no
       zone gives UTC with a warning. `manual/configuration.md` and `manual/observability.md` (review
       LG-A-023). Tests (review LG-A-014):

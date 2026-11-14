@@ -23,9 +23,11 @@ use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
 mod errors;
 mod file;
 mod pipe;
+mod zone;
 
 pub(crate) use errors::Errors;
 pub(crate) use pipe::{DRAIN, DRAIN_AGAIN, Pipe};
+pub(crate) use zone::Zone;
 
 /// The log file of each revision (`11-console-parity/04-logs-and-stats.md`, "The log file", task
 /// 11): it starts the thread `log-file` once, at the first revision that turns the file on, and
@@ -35,6 +37,8 @@ pub(crate) struct FileSwitch {
     /// The pipe, or none for a test of the applier that runs no log.
     pipe: Option<Pipe>,
     state_root: std::path::PathBuf,
+    /// The zone whose day names the files (`log_local_time`).
+    zone: zone::Zone,
     /// The revision of the last call, which only grows.
     revision: std::sync::atomic::AtomicU64,
     /// The worker and the way to it, once it started. A worker that ends in a panic stays gone
@@ -50,11 +54,19 @@ impl FileSwitch {
         Self {
             pipe: Some(pipe),
             state_root,
+            zone: zone::Zone::default(),
             revision: std::sync::atomic::AtomicU64::new(0),
             worker: Mutex::new(None),
             #[cfg(test)]
             fail_start: AtomicBool::new(false),
         }
+    }
+
+    /// The same switch, with the day of its files in `zone`, which is the zone of the log lines
+    /// (`Log::zone`). Without it the day is the day in UTC.
+    pub(crate) fn in_zone(mut self, zone: Zone) -> Self {
+        self.zone = zone;
+        self
     }
 
     /// A switch that does nothing, for a test of the applier.
@@ -63,6 +75,7 @@ impl FileSwitch {
         Self {
             pipe: None,
             state_root: std::path::PathBuf::new(),
+            zone: zone::Zone::default(),
             revision: std::sync::atomic::AtomicU64::new(0),
             worker: Mutex::new(None),
             fail_start: AtomicBool::new(false),
@@ -75,7 +88,7 @@ impl FileSwitch {
         if self.fail_start.swap(false, Ordering::SeqCst) {
             return Err(std::io::Error::other("a test made the start fail"));
         }
-        pipe::start_file(self.state_root.clone(), limits)
+        pipe::start_file(self.state_root.clone(), limits, self.zone.clone())
     }
 
     /// Say what the log file of `node` wants: no file where `log_file_days` is 0, and otherwise the
@@ -499,6 +512,11 @@ pub(crate) struct Log {
     /// What the last revision asked for, so that a revision that changes neither does not rebuild
     /// the log.
     applied: Mutex<(LogLevel, LogFormat)>,
+    /// The zone of the time of each line, shared with the timer of both forms and with the day of
+    /// the log file (`log_local_time`).
+    zone: Zone,
+    /// Whether the last revision turned `log_local_time` on.
+    local: AtomicBool,
 }
 
 /// The level and the format that the start finds on disk, before the log is up.
@@ -591,14 +609,18 @@ where
     let json_on = Arc::new(AtomicBool::new(
         format.unwrap_or(found.1) == LogFormat::Json,
     ));
+    let zone = Zone::default();
     let forms = Forms {
-        // No colour codes in either form: the journal and `docker logs` keep them as text.
+        // No colour codes in either form: the journal and `docker logs` keep them as text. Both
+        // take the timer of the zone, which writes UTC with a `Z` until `log_local_time` is on.
         text: tracing_subscriber::fmt::layer()
             .with_ansi(false)
+            .with_timer(zone::Stamp(zone.clone()))
             .with_writer(writer.clone()),
         json: tracing_subscriber::fmt::layer()
             .json()
             .flatten_event(true)
+            .with_timer(zone::Stamp(zone.clone()))
             .with_writer(writer),
         json_on: Arc::clone(&json_on),
     };
@@ -615,6 +637,8 @@ where
         json_on,
         level_fixed,
         format_fixed,
+        zone,
+        local: AtomicBool::new(false),
         // What the log runs on. A value that the environment fixed starts from the default, so
         // that the first revision that names another value says that it changes nothing.
         applied: Mutex::new((
@@ -634,6 +658,11 @@ where
 }
 
 impl Log {
+    /// The zone of the time of each line, for the log file to take its day from.
+    pub(crate) fn zone(&self) -> Zone {
+        self.zone.clone()
+    }
+
     /// Set the filter and, with it, the cap that its level allows. The cap follows the filter, so
     /// a filter is never set without it.
     pub(crate) fn reload(&self, filter: EnvFilter) -> Result<(), reload::Error> {
@@ -642,9 +671,18 @@ impl Log {
         self.cap.reload(held)
     }
 
-    /// Take the level and the format that a revision names. A value that the environment fixed is
+    /// Take the level, the format and the zone of the time that a revision names. A value that the environment fixed is
     /// left alone, and the log says so, as a warning, once for each change of the file.
     pub(crate) fn apply(&self, node: &config::Node) {
+        // The zone first, so a line about the other changes already has its time in it.
+        match (
+            node.log_local_time(),
+            self.local.swap(node.log_local_time(), Ordering::SeqCst),
+        ) {
+            (true, false) => self.zone.turn_on(),
+            (false, true) => self.zone.turn_off(),
+            _ => {}
+        }
         let (level, format) = (node.log_level(), node.log_format());
         let mut applied = match self.applied.lock() {
             Ok(applied) => applied,

@@ -109,7 +109,9 @@ of files.
 ## The log file
 
 Set `log_file_days` in `node.toml` to a number of days, from 1 to 365, and the server writes the
-log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC.
+log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC,
+or the day in the time zone of the machine where `log_local_time` is on (see
+[Write the time in the zone of the machine](#write-the-time-in-the-zone-of-the-machine)).
 `log_file_mib`, 256 MiB by default, is the most room that the files take in all. A revision applies
 both at once, with no restart.
 
@@ -155,7 +157,7 @@ has the warnings and what to do.
 
 ## What a line looks like
 
-Each line holds five parts: the time in UTC, the level, the part of the server that wrote it, the
+Each line holds five parts: the time in UTC (or in the zone of the machine, see below), the level, the part of the server that wrote it, the
 message, and the fields of the event:
 
 ```
@@ -198,7 +200,7 @@ variable that is neither `text` nor `json` is ignored, and the server logs one `
 start that names the value and the two choices. Then the file chooses.
 
 With `json` each line is one JSON object. The message and each field of the event are keys of the
-object, beside `timestamp` (UTC), `level` and `target`:
+object, beside `timestamp` (UTC, or the zone of the machine where `log_local_time` is on), `level` and `target`:
 
 ```json
 {"timestamp":"2026-10-17T03:04:05.123456Z","level":"INFO","message":"storage roots","config":"/etc/tadoru","state":"/var/lib/tadoru","runtime":"/run/tadoru","target":"tadoru"}
@@ -246,6 +248,37 @@ The journal stores a JSON line as text, as it stores any other line. `journalctl
 the object whole, and it does not split the keys into fields of its own. A collector that reads the
 journal or `docker logs` and parses each line as JSON, such as Vector, Promtail or Fluent Bit, is
 what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them by hand.
+
+## Write the time in the zone of the machine
+
+By default each line carries the time in UTC, with a `Z`. Set `log_local_time = true` in `node.toml`
+and each line carries the time in the time zone of the machine, with its offset, in both forms:
+
+```
+2026-11-06T17:02:03.123456+01:00  INFO tadoru: storage roots config=/etc/tadoru state=/var/lib/tadoru runtime=/run/tadoru
+```
+
+A revision applies the setting at once, with no restart.
+
+- The offset is the one that the machine has at that moment. The server looks it up every 10 seconds
+  and at each revision that turns the setting on. So across the change of the clock for summer, a
+  line can carry the old offset for up to 10 seconds. The time of such a line and its offset still
+  name the right moment.
+- The server reads the zone once, from `TZ` or from `/etc/localtime`. A change of the zone of the
+  machine, to another place, shows after a restart. The change of the clock for summer does not need
+  one.
+- The day of a log file follows the same zone, so the file of a day ends at local midnight. With the
+  setting changed, the file of the day can change at once, to the day in the other zone. While the
+  setting is on, the cap and the removal of old files keep the file of the day in UTC as well as the
+  file of the local day, so the change deletes no file of a day that still runs in UTC.
+- A machine with no zone gives UTC. The server finds it by `TZ` unset and no `/etc/localtime`, or by
+  a `TZ` that names a file that is not there and is no rule of POSIX. `TZ` follows the rules of the
+  C library: a leading `:` is dropped, and `TZDIR`, where it is set, is the only place of the zone
+  files. With no zone the lines carry `+00:00`, and one `WARN` line says that the machine has no zone
+  that the server can read. A revision that turns the setting on says it again. The server asks only
+  at that revision, so a zone file that goes away later changes nothing until a restart.
+- `GET /api/logs` is not changed. Its `at_ms` and its filters stay in UTC whatever the setting. Only
+  the text of a line shows the local time.
 
 ## Choose what is logged
 

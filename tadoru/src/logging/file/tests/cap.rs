@@ -1063,3 +1063,56 @@ fn a_failed_rescan_keeps_the_details_of_the_deletion() {
         "{last}"
     );
 }
+
+/// With the files on the day of a zone (`log_local_time`), the prune keeps the file of the day in
+/// UTC too, while that day still runs: files of an earlier run on day 100, the clock of the files
+/// at day 101 and UTC at day 100, with 1 day to keep. The file of day 100 stays through the next
+/// local day and goes once UTC has left it (review LT-A-003). Break: a prune that keeps the day of
+/// the clock alone.
+#[test]
+fn the_prune_keeps_the_file_of_the_utc_day() {
+    let sink = sink_at(
+        |root| old(root, 100, 10),
+        Hooks::default(),
+        101,
+        limits(1 << 30, 1),
+    );
+    sink.utc_day(100);
+    sink.line("first");
+    assert!(sink.barrier());
+    assert_eq!(sink.days_on_disk(), [100, 101]);
+    sink.day(102);
+    sink.line("second");
+    assert!(sink.barrier());
+    assert_eq!(sink.days_on_disk(), [100, 101, 102], "UTC is still on 100");
+    sink.day(103);
+    sink.utc_day(103);
+    sink.line("third");
+    assert!(sink.barrier());
+    assert!(!sink.exists(100), "UTC left day 100");
+    assert_eq!(sink.days_on_disk(), [101, 102, 103]);
+}
+
+/// The cap does not delete the file of the day in UTC to make room for the day of the zone: the
+/// files of days 99 and 101 under a cap of 100 octets, the clock of the files at day 100 and UTC at
+/// day 101. A line that cannot fit beside the file of 101 is lost, and no file goes (review
+/// LT-A-003). Break: a cap that keeps the day of the clock alone, and the file of day 101, the
+/// newest, is deleted.
+#[test]
+fn the_cap_keeps_the_file_of_the_utc_day() {
+    let sink = sink_at(
+        |root| {
+            old(root, 99, 30);
+            old(root, 101, 80);
+        },
+        Hooks::default(),
+        100,
+        limits(100, 3650),
+    );
+    sink.utc_day(101);
+    sink.line(&"y".repeat(30));
+    assert!(!sink.barrier(), "the line does not fit");
+    assert!(sink.exists(101), "the newest file stays");
+    assert!(sink.exists(99), "no deletion would make room");
+    assert_eq!(sink.count(|counts| &counts.deleted), 0);
+}

@@ -32,17 +32,27 @@ pub(super) use room::Limits;
 /// The days since 1970-01-01 of 9999-12-31, the last day whose name has four digits of year.
 const LAST_DAY: i64 = 2_932_896;
 
-/// A day in UTC, as the days since 1970-01-01.
+/// A day in UTC, or in the zone of the log lines, as the days since 1970-01-01.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Day(i64);
 
 impl Day {
-    /// The day of `at`. A moment before 1970 is day 0.
+    /// The day of `at` in UTC. A moment before 1970 is day 0.
+    #[cfg(test)]
     pub(super) fn of(at: SystemTime) -> Self {
+        Self::in_zone(at, None)
+    }
+
+    /// The day of `at` in the zone that is `offset` seconds east of UTC, or in UTC for `None`. A
+    /// moment before 1970 is day 0.
+    pub(super) fn in_zone(at: SystemTime, offset: Option<i32>) -> Self {
         let seconds = at
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        Self(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX))
+        let seconds = i64::try_from(seconds)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(offset.unwrap_or(0)));
+        Self(seconds.max(0) / 86_400)
     }
 
     /// The day before, for a test that runs across midnight.
@@ -68,7 +78,8 @@ impl Day {
 /// step of the wall clock does not move them (review LC10-P-004). An enum, and no trait, because
 /// only a test has a second source (ADR-006).
 pub(super) enum Today {
-    System(std::time::Instant),
+    /// The monotonic start of the worker, and the zone whose day the files follow.
+    System(std::time::Instant, super::zone::Zone),
     #[cfg(test)]
     Test(Arc<TestClock>),
 }
@@ -77,30 +88,53 @@ pub(super) enum Today {
 #[cfg(test)]
 pub(super) struct TestClock {
     pub(super) days: std::sync::atomic::AtomicI64,
+    /// The day in UTC where it differs from `days`, as a setting of `log_local_time` makes it.
+    /// `i64::MIN` is the same day as `days`.
+    pub(super) utc: std::sync::atomic::AtomicI64,
     pub(super) ms: AtomicU64,
 }
 
 impl Today {
-    /// The clocks of the system, with the time that passed counted from now.
+    /// The clocks of the system, with the time that passed counted from now, and the day in UTC.
+    #[cfg(test)]
     pub(super) fn system() -> Self {
-        Self::System(std::time::Instant::now())
+        Self::in_zone(super::zone::Zone::default())
+    }
+
+    /// The same, with the day in the zone of the log lines (`log_local_time`).
+    pub(super) fn in_zone(zone: super::zone::Zone) -> Self {
+        Self::System(std::time::Instant::now(), zone)
     }
 
     /// The time that passed since the worker started, by the monotonic clock.
     fn since(&self) -> std::time::Duration {
         match self {
-            Self::System(start) => start.elapsed(),
+            Self::System(start, _) => start.elapsed(),
             #[cfg(test)]
             Self::Test(clock) => std::time::Duration::from_millis(clock.ms.load(Ordering::SeqCst)),
         }
     }
 
-    /// The day of the moment at which the worker takes a line: the time of the write, and not of
-    /// the event, so a line of an event just before midnight can land in the next day's file
+    /// The day in UTC now, which is the day of the clock unless the setting `log_local_time` moved
+    /// the files to the day of the zone. The cap and the prune keep the file of this day too, so a
+    /// change of the setting never deletes the file of a day that still runs in UTC.
+    pub(super) fn utc_day(&self) -> Day {
+        match self {
+            Self::System(..) => Day::in_zone(SystemTime::now(), None),
+            #[cfg(test)]
+            Self::Test(clock) => match clock.utc.load(Ordering::SeqCst) {
+                i64::MIN => Day(clock.days.load(Ordering::SeqCst)),
+                days => Day(days),
+            },
+        }
+    }
+
+    /// The day of the moment at which the worker takes a line, in UTC or in the zone of the log
+    /// lines: the time of the write, and not of the event, so a line of an event just before midnight can land in the next day's file
     /// (review LF9-P-008).
     fn day(&self) -> Day {
         match self {
-            Self::System(_) => Day::of(SystemTime::now()),
+            Self::System(_, zone) => Day::in_zone(SystemTime::now(), zone.offset()),
             #[cfg(test)]
             Self::Test(clock) => Day(clock.days.load(Ordering::SeqCst)),
         }

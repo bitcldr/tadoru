@@ -789,3 +789,30 @@ fn the_crates_of_the_server_are_the_members_of_the_workspace() {
     listed.sort();
     assert_eq!(listed, members);
 }
+
+/// The ring keeps `at_ms` in UTC whatever the zone of the lines, so the filters of the route never
+/// depend on a time zone. Only the text of the line shows the local time (`log_local_time`,
+/// task 12). Break: the offset added to `at_ms`, and it is 11 hours early.
+#[test]
+fn the_ring_keeps_at_ms_in_utc_under_a_local_zone() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    log.zone().set(Some(-11 * 3600));
+    let before = now_ms();
+    log_at(&dispatch, &sink, tracing::Level::INFO);
+    assert_eq!(pipe.drain(DEADLINE), Drained::Written);
+    let after = now_ms();
+    let snapshot = newest(&pipe.logs());
+    let [entry] = snapshot.lines() else {
+        panic!("one line in the ring")
+    };
+    assert!(
+        (before..=after).contains(&entry.at_ms()),
+        "{}",
+        entry.at_ms()
+    );
+    let text = String::from_utf8_lossy(entry.line());
+    let stamp = text.split(' ').next().unwrap();
+    assert!(stamp.ends_with("-11:00"), "{stamp}");
+}

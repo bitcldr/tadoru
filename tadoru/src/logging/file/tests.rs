@@ -275,6 +275,7 @@ fn sink_at(prepare: impl FnOnce(&Path), hooks: Hooks, days: i64, limits: Limits)
     prepare(root.path());
     let clock = Arc::new(TestClock {
         days: AtomicI64::new(days),
+        utc: AtomicI64::new(i64::MIN),
         ms: AtomicU64::new(0),
     });
     let hooks = Arc::new(hooks);
@@ -345,6 +346,11 @@ impl Sink {
 
     fn day(&self, days: i64) {
         self.clock.days.store(days, Ordering::SeqCst);
+    }
+
+    /// The day in UTC, apart from the day of the files, as `log_local_time` makes it.
+    fn utc_day(&self, days: i64) {
+        self.clock.utc.store(days, Ordering::SeqCst);
     }
 
     fn read(&self, days: i64) -> String {

@@ -549,6 +549,22 @@ mod tests {
         }
     }
 
+    /// `log_local_time` is off by default in the schema that the console reads, and it does not wait
+    /// for a restart (11.04 task 12). Break: a default of `true`, or an `x-restart`.
+    #[test]
+    fn the_schema_of_the_local_time_setting() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "log_local_time")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Node", "default"), Some(json!(false)));
+        assert_eq!(at("Node", "x-restart"), None);
+        assert_eq!(at("NodePatch", "default"), None);
+        assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]

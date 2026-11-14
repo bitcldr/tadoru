@@ -141,6 +141,11 @@ ring = { version = "0.17", default-features = false, features = ["alloc"] }
 # no DER itself, and rcgen already brings this reader into the lock (ADR-061,
 # `08-encrypted-transports/01-dot.md`). No feature: the server reads a field and verifies nothing.
 x509-parser = { version = "0.18", default-features = false }
+# The offset of the time zone of the machine, for `log_local_time` (ADR-339, "Local time" of
+# `11-console-parity/04-logs-and-stats.md`). `time` is in the lock already, through `x509-parser`.
+# The feature `local-offset` reads the zone through `localtime_r` and adds one small crate,
+# `num_threads`. No formatting feature: the log writes the time itself.
+time = { version = "0.3", default-features = false, features = ["local-offset"] }
 # Whether the DoT certificate holds the host name and each address that discovery names
 # (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). The version `rustls` locks,
 # so the build holds one. No crypto feature: the report reads names and verifies no signature.

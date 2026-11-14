@@ -964,8 +964,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         signatures: Arc::clone(&signatures),
         runtime: runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
+        file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()).in_zone(log.zone()),
         log,
-        file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()),
         serving: nothing_served(&clock),
         auth: Some(Arc::clone(&auth)),
     });

@@ -520,6 +520,13 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # log_file_mib = 256
 
+#: Write the time of each log line in the time zone of this machine, with its
+#: offset, in place of UTC. The day of a log file follows the same zone. A new
+#: value takes effect at once. A change of the zone of the machine shows after a
+#: restart.
+
+# log_local_time = false
+
 #: }}}
 "#;
 
@@ -1805,9 +1812,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_server_name` and the two UDP
-        // buffers are not among the 46, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 47, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 46);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 47);
         // `root_hints` is not among the 48. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

@@ -306,11 +306,13 @@ impl Worker {
 
     /// Delete each managed file of a day before the anchor less `days - 1`, but for the file of the
     /// day, the held file, and each file of this run written within the last `days` times 24 hours
-    /// of the monotonic clock. The anchor is the newest managed file or `today`, whichever is
+    /// of the monotonic clock, and for the file of the day in UTC where the files follow a zone
+    /// (`log_local_time`). The anchor is the newest managed file or `today`, whichever is
     /// earlier, so a file named in the future does not prune the real history (LG-A-022, reviews
     /// LC10-P-008 and LC10-P-009, decision 542). Say whether it ran.
     fn prune(&mut self, today: Day) -> bool {
         let held = self.held.as_ref().map(|(day, _)| *day);
+        let utc = self.today.utc_day();
         let Some(files) = self.room.files.as_ref() else {
             return false;
         };
@@ -330,7 +332,9 @@ impl Worker {
         let old: Vec<(Day, Entry)> = files
             .by_day
             .range(..keep_from)
-            .filter(|(day, _)| **day != today && Some(**day) != held && !recent(day))
+            .filter(|(day, _)| {
+                **day != today && **day != utc && Some(**day) != held && !recent(day)
+            })
             .map(|(day, entry)| (*day, *entry))
             .collect();
         let mut again = false;
@@ -392,10 +396,12 @@ impl Worker {
     /// day until `needed` more octets fit the cap, or say why they cannot. The order of age is the
     /// order of the names. Where the kept files and `needed` alone are past the cap, nothing is
     /// deleted, because no deletion would make room (decision 540). The clock's day is kept too,
-    /// for new limits after the clock stepped back (review LC10-002).
+    /// for new limits after the clock stepped back (review LC10-002), and so is the day in UTC
+    /// where the files follow a zone (`log_local_time`).
     fn make_room(&mut self, day: Day, needed: u64) -> Option<Stop> {
         let today = self.today.day();
-        let kept = |old: Day| old == day || old == today;
+        let utc = self.today.utc_day();
+        let kept = |old: Day| old == day || old == today || old == utc;
         let mut looked_again = false;
         loop {
             let files = self.room.files.as_ref()?;

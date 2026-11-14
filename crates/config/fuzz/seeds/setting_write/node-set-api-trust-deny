@@ -440,5 +440,12 @@
 
 # log_file_mib = 256
 
+#: Write the time of each log line in the time zone of this machine, with its
+#: offset, in place of UTC. The day of a log file follows the same zone. A new
+#: value takes effect at once. A change of the zone of the machine shows after a
+#: restart.
+
+# log_local_time = false
+
 #: }}}
  api_trust ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"]

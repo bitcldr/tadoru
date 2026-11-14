@@ -305,10 +305,11 @@ impl FileLink {
 pub(super) fn start_file(
     state_root: std::path::PathBuf,
     limits: file::Limits,
+    zone: super::zone::Zone,
 ) -> io::Result<(FileLink, file::FileWorker)> {
     // The lines, the barriers, one command and one replay.
     let (sender, receiver) = mpsc::sync_channel(FILE_LINES + CONTROL + 2);
-    let worker = file::spawn_file(state_root, receiver, file::Today::system(), limits)?;
+    let worker = file::spawn_file(state_root, receiver, file::Today::in_zone(zone), limits)?;
     Ok((
         FileLink {
             sender,
