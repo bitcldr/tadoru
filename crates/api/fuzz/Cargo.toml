@@ -25,9 +25,24 @@ path = ".."
 [dependencies.config]
 path = "../../config"
 
+# The reader of a reply and the reader of a zone line, which the oracle of `dns_client_reply` runs
+# again.
+[dependencies.dns-proto]
+path = "../../dns-proto"
+
+[dependencies.zone]
+path = "../../zone"
+
 [[bin]]
 name = "settings_body"
 path = "fuzz_targets/settings_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_client_reply"
+path = "fuzz_targets/dns_client_reply.rs"
 test = false
 doc = false
 bench = false

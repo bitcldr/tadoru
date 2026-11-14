@@ -107,8 +107,8 @@ impl InfoCode {
         self.0
     }
 
-    /// The name the registry gives the code, where this build knows it.
-    fn name(self) -> Option<&'static str> {
+    /// The name the registry gives the code, where this build knows it, such as `DNSSEC Bogus`.
+    pub fn name(self) -> Option<&'static str> {
         NAMES.get(usize::from(self.0)).copied()
     }
 }

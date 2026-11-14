@@ -27,6 +27,7 @@ pub mod catalog;
 #[cfg(any(feature = "console", test))]
 pub mod console;
 pub mod difference;
+pub mod dns_client;
 pub mod dry_run;
 mod entity_tag;
 pub mod expiry;

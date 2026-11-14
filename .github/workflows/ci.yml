@@ -153,7 +153,7 @@ jobs:
               setting_write blocking_read clients_read
           - crate: api
             targets: >-
-              settings_body
+              settings_body dns_client_reply
     steps:
       - uses: actions/checkout@v5
 
