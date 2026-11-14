@@ -111,6 +111,10 @@ pub struct Node {
     /// The header a trusted proxy names the client in. The server reads the last address of the
     /// last such header. The default is `"X-Forwarded-For"`.
     pub http_client_header: Option<String>,
+    /// Whether a browser that opens the path of DNS over HTTPS gets a page that says how to use the
+    /// address, rather than an error. A `GET` with no variable `dns`, whose `Accept` prefers
+    /// `text/html`, gets it. `true` by default.
+    pub http_help_page: Option<bool>,
     /// Where to answer DNS over QUIC, on UDP for every entry, with the certificate of DNS over TLS.
     /// An address with a port after it, or without one to default to 853. The rules of `listen`
     /// apply, and port 53 is refused as well. An address and port in `listen` cannot also be here,

@@ -370,7 +370,7 @@ The server checks every entry even while `acme_names` is empty, so a typo shows 
 
 ### DNS over HTTPS
 
-Six settings turn on DNS over HTTPS, which browsers and the Apple platforms speak. They ask for a
+Seven settings set DNS over HTTPS, which browsers and the Apple platforms speak. They ask for a
 URL rather than a host name. A listener starts when the revision that names it is applied, and
 stops when a revision removes it. No restart is needed.
 
@@ -382,6 +382,7 @@ stops when a revision removes it. No restart is needed.
 | `http_path`          | `"/dns-query"`      | A URL path      | The path of every HTTP listener                             |
 | `http_trust`         | `[]`                | Up to 64 entries | The proxies whose client header the server believes        |
 | `http_client_header` | `"X-Forwarded-For"` | A header name   | The header a trusted proxy names the client in              |
+| `http_help_page`     | `true`              | `true`, `false` | Whether a browser at `http_path` gets a page that says how to use it |
 
 An entry of `https_listen` follows the rules of `listen`, and a port left out defaults to 443. An
 entry of `http_listen` does too, with 8053. One address and port serves one protocol, so it cannot

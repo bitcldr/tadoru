@@ -222,6 +222,11 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # http_client_header = "X-Forwarded-For"
 
+#: Whether a browser that opens the path of DNS over HTTPS gets a page that
+#: says how to use the address, rather than an error.
+
+# http_help_page = true
+
 #: Where to answer DNS over QUIC, on UDP for every entry, with the certificate
 #: above. An address with a port after it, or without one to use 853. QUIC
 #: carries each query on its own stream, so one lost packet delays one answer
@@ -1812,9 +1817,9 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_server_name` and the two UDP
-        // buffers are not among the 47, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 48, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 47);
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 48);
         // `root_hints` is not among the 48. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by

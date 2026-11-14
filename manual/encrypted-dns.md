@@ -649,6 +649,29 @@ A status other than 200 carries no DNS answer. Add `-i` to curl to see the statu
 [An HTTP error from DNS over HTTPS](troubleshooting.md#an-http-error-from-dns-over-https) says what
 each status means. The counter `dns_https_responses_total` counts the answers by status.
 
+### The page in a browser
+
+Open the URL of DoH in a browser, such as `https://dns.example.net/dns-query`. The server answers
+with a short page. It says that the address is a DNS over HTTPS endpoint, and it gives the URL to
+set in a browser or a device:
+
+- The URL comes from `tls_server_name` and `http_path`. It has the port of the listener where that
+  port is not 443.
+- The page also names DNS over TLS and DNS over QUIC, with the host name and their ports, where this
+  node serves them.
+- With no `tls_server_name`, the page gives the path alone. Use it with the host in the address bar.
+- Behind a reverse proxy or a load balancer, the server does not know the public port. The page then
+  gives the URL with no port, and says that it assumes port 443.
+
+The page holds nothing of the request. A browser gets it for a GET with no variable `dns`, whose
+`Accept` asks for `text/html` at a weight above zero and at least that of `application/dns-message`.
+curl, with its `Accept: */*`, still gets 400, and a DoH client still gets its answer. A page counts as
+a 200 in `dns_https_responses_total`.
+
+The page shows the host name and the ports of `node.toml` to anybody who reaches the listener. To
+turn it off, set `http_help_page = false`. A browser then gets the 400 or 406 of a DoH request with
+no query.
+
 ## DNS over QUIC and HTTP/3
 
 DoQ carries each query on its own QUIC stream, on UDP port 853. DoH3 carries the requests of DoH

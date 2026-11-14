@@ -147,6 +147,7 @@ pub struct Node {
     http_path: String,
     http_trust: tadoru_core::AccessList,
     http_client_header: String,
+    http_help_page: bool,
     quic_listen: Vec<ListenEntry>,
     http3_listen: Vec<ListenEntry>,
     quic_idle_timeout_seconds: u32,
@@ -332,6 +333,12 @@ impl Node {
     /// The header a trusted proxy names the client in, as the file writes it.
     pub fn http_client_header(&self) -> &str {
         &self.http_client_header
+    }
+
+    /// Whether a browser that opens the path of DoH gets the help page
+    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    pub fn http_help_page(&self) -> bool {
+        self.http_help_page
     }
 
     /// The addresses that answer DNS over QUIC (`08-encrypted-transports/03-doq.md`). UDP alone,
@@ -641,6 +648,7 @@ impl Node {
         Rule::of("http_path", &[]),
         Rule::of("http_trust", &[Limit::MostItems(MAX_ALLOW_RECURSION)]),
         Rule::of("http_client_header", &[]),
+        Rule::of("http_help_page", &[]),
         Rule::of("quic_listen", &[]),
         Rule::of("http3_listen", &[]),
         Rule::of(
@@ -965,6 +973,7 @@ impl Node {
             None => defaults.http_client_header,
             Some(name) => header_name(file, "http_client_header", name)?,
         };
+        let http_help_page = raw.http_help_page.unwrap_or(defaults.http_help_page);
         let tls_files = match (raw.tls_certificate_file, raw.tls_private_key_file) {
             (None, None) => None,
             (Some(certificate), Some(private_key)) => Some(TlsFiles {
@@ -1257,6 +1266,7 @@ impl Node {
             http_path,
             http_trust,
             http_client_header,
+            http_help_page,
             quic_listen,
             http3_listen,
             quic_idle_timeout_seconds,
@@ -1322,6 +1332,7 @@ impl Default for Node {
             http_path: String::from(HTTP_PATH),
             http_trust: tadoru_core::AccessList::default(),
             http_client_header: String::from(HTTP_CLIENT_HEADER),
+            http_help_page: true,
             quic_listen: Vec::new(),
             http3_listen: Vec::new(),
             // The DoT value, for the same reason: a phone asks again a few seconds later, and a
@@ -2302,6 +2313,7 @@ impl From<&Node> for raw::Node {
                     .collect(),
             ),
             http_client_header: Some(node.http_client_header.clone()),
+            http_help_page: Some(node.http_help_page),
             quic_listen: Some(written(&node.quic_listen)),
             http3_listen: Some(written(&node.http3_listen)),
             quic_idle_timeout_seconds: Some(node.quic_idle_timeout_seconds),
@@ -3229,6 +3241,7 @@ mod tests {
             http_path = "/resolve"
             http_trust = ["127.0.0.1", "10.0.0.0/8"]
             http_client_header = "X-Real-IP"
+            http_help_page = false
             {CERTIFICATE}"#
         ))
         .unwrap();
@@ -3238,6 +3251,10 @@ mod tests {
         assert_eq!(node.http_path(), "/resolve");
         assert_eq!(node.http_trust().entries().len(), 2);
         assert_eq!(node.http_client_header(), "X-Real-IP");
+        assert!(!node.http_help_page());
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(text.contains("http_help_page = false"), "{text}");
+        assert_eq!(parse(&text).unwrap(), node);
 
         let defaults = parse("").unwrap();
         assert!(defaults.https_listen().is_empty());
@@ -3246,6 +3263,7 @@ mod tests {
         assert_eq!(defaults.http_path(), "/dns-query");
         assert!(defaults.http_trust().entries().is_empty());
         assert_eq!(defaults.http_client_header(), "X-Forwarded-For");
+        assert!(defaults.http_help_page());
     }
 
     /// Each refusal of the Configuration section of `08-encrypted-transports/02-doh.md`, by the
@@ -4730,6 +4748,7 @@ mod tests {
         "http_path = \"/query\"",
         "http_trust = [\"10.0.0.0/8\"]",
         "http_client_header = \"X-Real-IP\"",
+        "http_help_page = false",
         "quic_listen = [\"127.0.0.1:853\"]",
         "http3_listen = [\"127.0.0.1:443\"]",
         "quic_idle_timeout_seconds = 60",
