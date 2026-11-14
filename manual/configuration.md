@@ -50,6 +50,8 @@ because every setting in it is about this machine's own network.
 | `clock_synchronized_file` | `"/run/systemd/timesync/synchronized"` | An absolute path, or empty | The file that says a time client set the clock |
 | `log_level`         | `"info"`             | `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"` | How much the server logs. A new value takes effect at once. `TADORU_LOG` wins where it is set |
 | `log_format`        | `"text"`             | `"text"`, `"json"` | How the server writes a log line. A new value takes effect at once. `TADORU_LOG_FORMAT` wins where it is set |
+| `log_file_days`     | `0`                  | 0 to 365 days      | How many days of log files to keep in `logs/` of the state root, one file for each day. `0` writes no file. A new value takes effect at once, and a lower one deletes the older files at once. [Logs and metrics](observability.md) says what the file holds |
+| `log_file_mib`      | `256`                | 16 to 65536 MiB    | The most room that the log files take in all. Past it, the server deletes the oldest file other than that of the day. A new value takes effect at once |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
 level for every part of the server, and the HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of

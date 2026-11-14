@@ -430,5 +430,15 @@
 
 # log_format = "text"
 
+#: How many days of log files to keep in logs/ of the state root, one file for
+#: each day, from 0 to 365. 0 writes no file. A new value takes effect at once,
+#: and a lower one deletes the older files at once.
+
+# log_file_days = 0
+
+#: The most room that the log files take in all, in MiB, from 16 to 65536.
+
+# log_file_mib = 256
+
 #: }}}
  api_trust ["192.168.1.0/28", "!192.168.1.6", "fd00::/64", "!fd00::66"]
