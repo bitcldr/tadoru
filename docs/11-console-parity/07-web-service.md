@@ -822,6 +822,17 @@ brackets.
       - no `tls_server_name`: no host on the page, whatever the `Host` of the request
       - the checks of trust, path and method keep their answers
       - off: the answer of today [about 350]
+
+      It lands in three parts (decision 561):
+- [x] 4a. `pipeline`: `DnsService::admit_request`, the claims and the gate of `handle` for a request
+      with no query, with `handle` on the same helper. Tests: a revoked claim drains the gate, and a
+      drained gate admits nothing. [about 50]
+- [ ] 4b. `server`: the page and its doors, the reader with the page before the check of `Accept`,
+      the admission of a page, and the second reader of the `doh_request` fuzz target, dormant
+      until 4c. Tests: the tests of task 4 on the reader and over each transport, a revoked claim
+      and a closed gate, and the page of a proxy door with no port and no `Alt-Svc`. [about 500]
+- [ ] 4c. `config`, `api` and `tadoru`: `http_help_page`, its schema, the pages of each revision,
+      and the manual. Tests: the setting, its schema, and the pages of a revision. [about 120]
 - [ ] 5. `config`, `server` and `tadoru`: the shared mode of one address. The sender of
       `Peer::sender`, the lookup of tokens that the binary hands `server`, the trusted and the
       untrusted sender, and the reserved path. `manual/configuration.md`, `manual/encrypted-dns.md`

@@ -187,6 +187,35 @@ impl Relays {
     }
 }
 
+/// Admit one request of `ctx` under `settings`, and give its deadline. `None` where the request
+/// gets [`Response::Close`].
+///
+/// First the claims the transport acted on, against the policy that admits this request, before
+/// anything reads a claim (`08-encrypted-transports/07-proxy-protocol.md`). A revision between the
+/// transport's read of the lists and this one would otherwise let a revoked claim pass under the
+/// new policy. The connection stops admitting, and the queries it admitted before finish under the
+/// policy they started with.
+///
+/// Then the deadline, from the same policy. A connection admits the request through its gate,
+/// which keeps the latest deadline it gave, so the drain of the connection knows when the last
+/// admitted query can still answer. A gate that drains admits nothing.
+fn admit_under(ctx: &QueryContext, settings: &Settings) -> Option<tokio::time::Instant> {
+    if !ctx.relays.trusted_by(ctx.client.ip(), settings) {
+        if let Some(gate) = &ctx.gate {
+            gate.close();
+        }
+        tracing::debug!(
+            client = %ctx.client,
+            "refused a request: its transport acted on a claim the policy no longer trusts"
+        );
+        return None;
+    }
+    match &ctx.gate {
+        Some(gate) => gate.admit(settings.deadline),
+        None => Some(tokio::time::Instant::now() + settings.deadline),
+    }
+}
+
 impl QueryContext {
     /// The same, with the client that a trusted proxy or a load balancer named, or `None` where
     /// no client rule can name that address.
@@ -4339,6 +4368,16 @@ impl DnsService {
             .any(|range| range.contains(peer))
     }
 
+    /// Admit one request of a connection that asks no query, such as the help page of DoH, by the
+    /// two checks that [`DnsService::handle`] makes first, under one load of the policy: the claims
+    /// that the transport acted on, and the gate of the connection ([`admit_under`]). `None` where
+    /// `handle` would answer [`Response::Close`], and then a claim that the policy no longer trusts
+    /// has closed the gate. Nothing is parsed and nothing is counted
+    /// (`11-console-parity/07-web-service.md`, "The help page of DoH").
+    pub fn admit_request(&self, ctx: &QueryContext) -> Option<tokio::time::Instant> {
+        admit_under(ctx, &self.policy.load().settings)
+    }
+
     /// Admit one connection that the load balancer at `peer` relays for `client`, from one load of
     /// the policy: `None` where `peer` is no longer in `proxy_protocol_from`, or `client` is at its
     /// connection cap (`08-encrypted-transports/07-proxy-protocol.md`).
@@ -5604,34 +5643,12 @@ impl DnsService {
         // (`11-console-parity/06-transport-settings.md`).
         ctx.max_udp_payload = ctx.max_udp_payload.min(policy.settings.edns_answer_payload);
 
-        // The claims the transport acted on, against the policy that admits this query, before
-        // anything reads a claim (`08-encrypted-transports/07-proxy-protocol.md`). A revision
-        // between the transport's read of the lists and this one would otherwise let a revoked
-        // claim pass under the new policy. The connection stops admitting, and the queries it
-        // admitted before finish under the policy they started with.
-        if !ctx.relays.trusted_by(ctx.client.ip(), &policy.settings) {
-            if let Some(gate) = &ctx.gate {
-                gate.close();
-            }
-            tracing::debug!(
-                client = %ctx.client,
-                "refused a query: its transport acted on a claim the policy no longer trusts"
-            );
+        // The claims and the gate, under the policy captured above ([`admit_under`]). The
+        // deadline starts before the parse, which the parse spends from it. It is fixed before
+        // `decide` runs too, so the time `decide` spends leaves the resolution less of the budget
+        // rather than adding to it. Found by review.
+        let Some(deadline) = admit_under(&ctx, &policy.settings) else {
             return Streamed::Once(Response::Close);
-        }
-
-        // The deadline of this query, from the policy captured above. A connection admits it
-        // through its gate, which keeps the latest deadline it gave, so the drain of the
-        // connection knows when the last admitted query can still answer. A gate that drains
-        // admits nothing. The deadline starts before the parse, which the parse spends from it.
-        // It is fixed before `decide` runs too, so the time `decide` spends leaves the resolution
-        // less of the budget rather than adding to it. Found by review.
-        let deadline = match &ctx.gate {
-            Some(gate) => match gate.admit(policy.settings.deadline) {
-                Some(deadline) => deadline,
-                None => return Streamed::Once(Response::Close),
-            },
-            None => tokio::time::Instant::now() + policy.settings.deadline,
         };
 
         if let Some(response) = self.limited(query, &ctx, &policy, out) {
@@ -36886,6 +36903,54 @@ mod tests {
                 Response::Close,
                 "a drained gate admitted a query"
             );
+        }
+
+        /// `admit_request` makes the two checks of `handle` with no query: a claim that the
+        /// running policy trusts is admitted with a deadline, a revoked one is refused and drains
+        /// the gate, and a drained gate admits nothing, even under the policy of before. A request
+        /// with no gate is admitted. Break: `admit_request` that skips the claims, or the gate.
+        #[tokio::test]
+        async fn a_request_with_no_query_is_admitted_as_a_query_is() {
+            let service = DnsService::new().built_with(Settings {
+                proxy_protocol_from: trust("203.0.113.0/24"),
+                ..zoned_settings()
+            });
+            let gate = Arc::new(ConnectionGate::default());
+            let relayed = || QueryContext {
+                client: crate::tests::peer(SocketAddr::new(
+                    BALANCER.parse().expect("an address"),
+                    40000,
+                )),
+                relays: Relays::Ip {
+                    proxy_header: true,
+                    http: None,
+                },
+                gate: Some(Arc::clone(&gate)),
+                ..context(Transport::Https)
+            };
+            let before = tokio::time::Instant::now();
+            let admitted = service.admit_request(&relayed()).expect("admitted");
+            assert!(admitted >= before + zoned_settings().deadline);
+            assert!(!gate.is_draining());
+
+            let running = service.settings();
+            service.reload(
+                2,
+                Settings {
+                    proxy_protocol_from: Vec::new(),
+                    ..running.clone()
+                },
+            );
+            assert_eq!(service.admit_request(&relayed()), None, "a revoked claim");
+            assert!(gate.is_draining(), "the revoked claim drained the gate");
+
+            service.reload(3, running);
+            assert_eq!(service.admit_request(&relayed()), None, "a drained gate");
+            let gateless = QueryContext {
+                gate: None,
+                ..relayed()
+            };
+            assert!(service.admit_request(&gateless).is_some());
         }
     }
 
