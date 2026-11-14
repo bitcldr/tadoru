@@ -162,6 +162,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "tls_private_key_file",
       "tls_server_name",
       "advertise_encrypted",
+      "http_help_page",
       "quic_backlog",
       "quic_idle_timeout_seconds",
       "quic_max_streams",
@@ -207,7 +208,6 @@ const WAITING: Record<SettingsFile, Record<string, string>> = {
     log_file_days: "07.01 task 1",
     log_file_mib: "07.01 task 1",
     log_local_time: "07.01 task 1",
-    http_help_page: "07.01 task 11",
   },
   blocking: {},
 }
@@ -599,6 +599,20 @@ test("limitsPhrase gives recursion_parallel the range 1 to 3 of the server, then
     { key: "settings.limits.range", values: { least: 1, most: 3 } },
     { key: "settings.limits.fallback", values: { value: 1 } },
   ])
+})
+
+// 07.01 task 11: http_help_page is a switch of the server 11.07 task 4, on by
+// default, with no restart, after "Tell clients about encrypted DNS".
+test("http_help_page is a switch that is on by default, right after advertise_encrypted", () => {
+  const field = fieldOf("http_help_page")
+  assert.equal(field.file, "node")
+  assert.equal(field.section, "encrypted")
+  assert.equal(field.kind, "switch")
+  assert.equal(field.initial, true)
+  assert.equal(field.restart, false)
+  assert.equal(field.onIsDefault, undefined)
+  const keys = fieldsOf("node").map((entry) => entry.key)
+  assert.equal(keys.indexOf("http_help_page"), keys.indexOf("advertise_encrypted") + 1)
 })
 
 test("limitsPhrase gives each EDNS size the range of the server in bytes, then the default", () => {

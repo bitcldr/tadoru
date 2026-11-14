@@ -662,7 +662,8 @@ the setting in `tadoru/manual/configuration.md`. Each help holds at least these 
 - `tls_self_signed`: one source at a time. Each client needs the certificate set by hand.
   `tadoru health` on the machine gives its fingerprint, for a compare with what the browser shows.
 - `http_help_page`: it serves on the DoH addresses of `https_listen`, `http3_listen` and
-  `http_listen`. A DNS client never gets it.
+  `http_listen`, and on the Unix socket of `http_socket`. It names DNS over TLS and DNS over QUIC
+  only where `tls_server_name` is set. A DNS client never gets it.
 - `log_resolution_errors`: `TADORU_LOG` wins where it is set.
 - `log_local_time`: a machine with no time zone keeps UTC, and the server warns. A new zone of the
   machine shows after a restart.
@@ -959,10 +960,21 @@ Server feature 11.06:
 
 Server feature 11.07:
 
-- [ ] 11. `http_help_page` after 11.07 task 4, and the new help of `http_listen` and
-      `acme_http_listen` after task 5. About 60 lines. Tests:
+- [x] 11a. `http_help_page` in "Encrypted DNS", after `advertise_encrypted`, after 11.07 task 4.
+      About 40 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
   - `tests/features/settings/words.test.ts`: the words
+  - As built: the fixture and `lib/api/gen/` are those of server a57bb2e6f, from task 9. The field
+    is a switch, on by default, with no restart mark. The help defines DoH, gives an example
+    address, says what the page holds and where it comes from, names the three lists and the
+    socket that show it by their labels, and says that anybody who reaches them can read the
+    server name and the ports, and what a browser gets while it is off. The page names DNS over
+    TLS and DNS over QUIC only where "Server name" is set. `tests/features/settings/words.test.ts` holds the
+    labels in the help. `manual/settings.md` alone says what the page gives with no "Server name".
+- [ ] 11b. The new help of `http_listen` and `acme_http_listen`, after 11.07 task 5: one address
+      can be in both, and it then serves plain DoH and the http-01 check. It lands with its server
+      task where they do not land together. About 20 lines. No words table holds a help, so the
+      test of the words stays as it is.
 - [ ] 12. The secret, after 11.07 tasks 8 and 15. About 400 lines. Where it passes 400 lines, the
       route functions and `secretOutcome` land first, and the row second, with
       `tests/features/settings/secret.test.tsx`. The parts:

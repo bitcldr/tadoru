@@ -890,6 +890,11 @@
         "short": "Tell devices that this node also answers encrypted DNS.",
         "help": "Tell devices that this node also answers encrypted DNS. A device asks plain DNS for the name _dns.resolver.arpa, gets the encrypted addresses of this node, and can move to them by itself. It needs \"Server name\", a record in one of your zones that gives that name one address of this node, and a certificate. Without them, the answer names no address. On by default. For example, some phones and computers move to DNS over TLS or HTTPS this way, with no setting on the device."
       },
+      "http_help_page": {
+        "label": "DoH help page",
+        "short": "A browser that opens the DoH address gets a page that says what it is.",
+        "help": "A browser that opens the DNS over HTTPS (DoH) address, such as https://dns.example.net/dns-query, gets a short page. The page says that the address is a DNS over HTTPS endpoint, and gives the URL to set in a browser or a device, from \"Server name\" and \"URL path\". Where \"Server name\" is set, it also names DNS over TLS and DNS over QUIC where this node serves them. The server shows it on \"DNS over HTTPS addresses\", \"DNS over HTTP/3 addresses\", \"Plain HTTP addresses\" and \"HTTP on a Unix socket\". A DNS client never gets it, and still gets its answer. Anybody who reaches those addresses can read the server name and the ports on the page. Off gives a browser the error of a DoH request with no query. On by default. For example, a person who types the DoH address of this node into a browser learns what to set on a phone."
+      },
       "quic_backlog": {
         "label": "QUIC waiting connections",
         "short": "How many new QUIC connections can wait for the server.",
