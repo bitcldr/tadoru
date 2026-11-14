@@ -4750,7 +4750,8 @@ fn cache_online(server: &crate::socket::Running, command: CacheCommand) -> Resul
                 println!("{}", answer.body);
                 return Ok(());
             }
-            say_cache(&answer.body)
+            print_lines(&cache_lines(&answer.body)?);
+            Ok(())
         }
         CacheCommand::Flush { name, below, all } => {
             let body = match (all, name) {
@@ -4801,14 +4802,16 @@ fn query_value(text: &str) -> String {
     out
 }
 
-/// Print a browse the way a person reads it: the name, each entry, the cut, and the labels below.
-fn say_cache(body: &str) -> Result<(), String> {
+/// A browse the way a person reads it, one line each: the name, each entry, the cut, and the labels
+/// below.
+fn cache_lines(body: &str) -> Result<Vec<String>, String> {
     let answered: serde_json::Value = serde_json::from_str(body)
         .map_err(|error| format!("the server's answer is not a browse of the cache: {error}"))?;
+    let mut lines = Vec::new();
     let text = |value: &serde_json::Value| value.as_str().unwrap_or("").to_string();
     let empty = Vec::new();
     let list = |value: &serde_json::Value| value.as_array().unwrap_or(&empty).clone();
-    println!("{}", text(&answered["name"]));
+    lines.push(text(&answered["name"]));
     let stale = |entry: &serde_json::Value| match entry["stale"].as_bool() {
         Some(true) => " stale",
         _ => "",
@@ -4819,41 +4822,48 @@ fn say_cache(body: &str) -> Result<(), String> {
         Some(other) => format!(" {other}"),
     };
     for entry in list(&answered["entries"]) {
-        println!(
+        lines.push(format!(
             "  {:<6} {:<10} {}s{}{}",
             text(&entry["type"]),
             text(&entry["kind"]),
             entry["ttl"],
             stale(&entry),
             checked(&entry)
-        );
+        ));
         for record in list(&entry["records"]) {
-            println!("    {}", text(&record));
+            lines.push(format!("    {}", text(&record)));
         }
         if entry["soa"].is_string() {
-            println!("    {}", text(&entry["soa"]));
+            lines.push(format!("    {}", text(&entry["soa"])));
         }
     }
     if answered["does_not_exist"].is_object() {
         let denied = &answered["does_not_exist"];
-        println!("  does not exist, {}s{}", denied["ttl"], stale(denied));
-        println!("    {}", text(&denied["soa"]));
+        lines.push(format!(
+            "  does not exist, {}s{}",
+            denied["ttl"],
+            stale(denied)
+        ));
+        // A bare denial came with no SOA, so it has no line of one.
+        if denied["soa"].is_string() {
+            lines.push(format!("    {}", text(&denied["soa"])));
+        }
     }
     if answered["denied_by"].is_string() {
-        println!("  denied by {}", text(&answered["denied_by"]));
+        lines.push(format!("  denied by {}", text(&answered["denied_by"])));
     }
     for tailored in list(&answered["tailored"]) {
         let network = match tailored["network"].as_str() {
             Some(network) => format!(" for {network}"),
             None => String::new(),
         };
-        println!(
+        lines.push(format!(
             "  {} tailored{network}, {}s",
             text(&tailored["type"]),
             tailored["ttl"]
-        );
+        ));
         for record in list(&tailored["records"]) {
-            println!("    {}", text(&record));
+            lines.push(format!("    {}", text(&record)));
         }
     }
     if answered["delegation"].is_object() {
@@ -4862,29 +4872,39 @@ fn say_cache(body: &str) -> Result<(), String> {
             Some(true) => ", failing",
             _ => "",
         };
-        println!("  zone cut, {}s{failing}", cut["ttl"]);
+        lines.push(format!("  zone cut, {}s{failing}", cut["ttl"]));
         for server in list(&cut["servers"]) {
             let addresses: Vec<String> = list(&server["addresses"]).iter().map(text).collect();
-            println!("    {} {}", text(&server["name"]), addresses.join(" "));
+            lines.push(format!(
+                "    {} {}",
+                text(&server["name"]),
+                addresses.join(" ")
+            ));
         }
     }
     match answered["names_hidden"].as_bool() {
-        Some(true) => println!("  names below are hidden, because store_names is off"),
+        Some(true) => lines.push(String::from(
+            "  names below are hidden, because store_names is off",
+        )),
         _ => {
             let below = list(&answered["below"]);
             if !below.is_empty() {
-                println!("  below:");
+                lines.push(String::from("  below:"));
             }
             for label in below {
-                println!("    {:<24} {}", text(&label["label"]), label["names"]);
+                lines.push(format!(
+                    "    {:<24} {}",
+                    text(&label["label"]),
+                    label["names"]
+                ));
             }
             if answered["more"].is_string() {
-                println!("  more: --after {}", text(&answered["more"]));
+                lines.push(format!("  more: --after {}", text(&answered["more"])));
             }
         }
     }
     let totals = &answered["totals"];
-    println!(
+    lines.push(format!(
         "  in all: {} names ({} older) in {} bytes, {} tailored answers in {} bytes, {} zone cuts \
          in {} bytes",
         totals["answers"]["names"],
@@ -4894,8 +4914,8 @@ fn say_cache(body: &str) -> Result<(), String> {
         totals["tailored"]["bytes"],
         totals["delegations"]["cuts"],
         totals["delegations"]["bytes"]
-    );
-    Ok(())
+    ));
+    Ok(lines)
 }
 
 /// Say what one pattern does to the names after it, reading no file.
@@ -8928,6 +8948,66 @@ mod tests {
         });
         assert!(other.contains("not one this build can read"), "{other}");
         assert!(!other.contains("staging directory"), "{other}");
+    }
+
+    /// The browse prints the SOA of each denial that has one, and no line for a denial that
+    /// came with none. The rest of the output is the same either way.
+    #[test]
+    fn the_cache_lines_print_no_soa_line_for_a_bare_denial() {
+        let soa = "example.com. 60 IN SOA ns1.example.com. hostmaster.example.com. 1 7200 3600 \
+                   604800 60";
+        let body = |soa: Option<&str>| {
+            let mut entry = serde_json::json!({
+                "type": "MX", "kind": "no-records", "ttl": 50, "stale": false,
+                "validation": "unchecked",
+            });
+            let mut denied = serde_json::json!({
+                "ttl": 40, "stale": true, "validation": "unchecked",
+            });
+            if let Some(soa) = soa {
+                entry["soa"] = soa.into();
+                denied["soa"] = soa.into();
+            }
+            serde_json::json!({
+                "name": "gone.example.com.",
+                "entries": [entry],
+                "does_not_exist": denied,
+                "tailored": [],
+                "names_hidden": true,
+                "totals": {
+                    "answers": { "names": 2, "older": 0, "bytes": 900 },
+                    "tailored": { "answers": 0, "bytes": 0 },
+                    "delegations": { "cuts": 0, "bytes": 0 },
+                },
+            })
+            .to_string()
+        };
+        let totals = "  in all: 2 names (0 older) in 900 bytes, 0 tailored answers in 0 bytes, 0 \
+                      zone cuts in 0 bytes";
+        let hidden = "  names below are hidden, because store_names is off";
+        let shown = format!("    {soa}");
+        assert_eq!(
+            super::cache_lines(&body(Some(soa))).unwrap(),
+            [
+                "gone.example.com.",
+                "  MX     no-records 50s",
+                shown.as_str(),
+                "  does not exist, 40s stale",
+                shown.as_str(),
+                hidden,
+                totals,
+            ]
+        );
+        assert_eq!(
+            super::cache_lines(&body(None)).unwrap(),
+            [
+                "gone.example.com.",
+                "  MX     no-records 50s",
+                "  does not exist, 40s stale",
+                hidden,
+                totals,
+            ]
+        );
     }
 
     /// The line names the clock only where the grace policy applies, and in the place the manual

@@ -750,7 +750,7 @@ impl NameEntry {
             let kind = match &entry.value {
                 Value::Positive(set) => Kind::Records(set.to_records(ttl)),
                 Value::NoRecordsOfThisType(denial) => Kind::NoRecords {
-                    soa: with_ttl(&denial.soa, ttl),
+                    soa: denial.soa.as_ref().map(|soa| with_ttl(soa, ttl)),
                 },
                 // None of them is stored under a type, so none is shown as one.
                 Value::NameDoesNotExist(_) | Value::Failed | Value::Bogus(_) => continue,
@@ -786,7 +786,7 @@ impl NameEntry {
                 return None;
             };
             Some(NameDenied {
-                soa: with_ttl(&denial.soa, ttl),
+                soa: denial.soa.as_ref().map(|soa| with_ttl(soa, ttl)),
                 ttl,
                 stale,
                 validation: entry.validation,
@@ -1281,14 +1281,16 @@ impl Cache {
                     {
                         return None;
                     }
+                    // Kinds 2 and 3 carry the SOA of a denial, and the format has no kind without
+                    // one. So a bare denial stays out, and a restart loses it.
                     let held = match &entry.value {
                         Value::Positive(set) => snapshot::Held::Records(set.clone()),
                         Value::NoRecordsOfThisType(denial) => snapshot::Held::NoRecords {
                             rtype: slot?,
-                            soa: denial.soa.clone(),
+                            soa: denial.soa.clone()?,
                         },
                         Value::NameDoesNotExist(denial) => snapshot::Held::NoName {
-                            soa: denial.soa.clone(),
+                            soa: denial.soa.clone()?,
                         },
                         Value::Failed | Value::Bogus(_) => return None,
                     };
@@ -1602,6 +1604,8 @@ impl Cache {
     ///
     /// `kept` is its DNSSEC state, with the lifetime its proof allows, which caps the TTL after the
     /// clamp as it does for [`Cache::insert`].
+    ///
+    /// A bare denial, with no SOA, is refused: `false`, and nothing is stored.
     pub fn deny(
         &self,
         partition: impl Into<Partition>,
@@ -1610,7 +1614,9 @@ impl Cache {
         now: Instant,
     ) -> bool {
         let partition = partition.into();
-        if answer.ttl == Ttl::ZERO {
+        // A bare denial has no SOA to give it a lifetime (RFC 2308 section 5), so this call stores
+        // none (`11-console-parity/05-resolver-and-forwarders.md`).
+        if answer.ttl == Ttl::ZERO || answer.denial.soa.is_none() {
             return false;
         }
         let ttl = kept_ttl(self.limits().clamp(answer.ttl), kept);
@@ -4247,6 +4253,64 @@ mod tests {
         )
     }
 
+    /// Store a bare denial through the shard, because `Cache::deny` refuses one.
+    fn deny_bare(
+        cache: &Cache,
+        wire: &[u8],
+        rtype: Option<RecordType>,
+        ttl: u32,
+        now: Instant,
+    ) -> bool {
+        let key = key(wire);
+        let ttl = Ttl::new(ttl).unwrap();
+        let hash = cache.counted(&key);
+        let moment = Moment {
+            now,
+            window: cache.stale_limits().span(),
+            tick: cache.tick(now),
+        };
+        let mut shard = cache.shard_for(&key).write().unwrap();
+        shard.deny(
+            Denied {
+                key,
+                hash,
+                rtype,
+                denial: Denial::bare(),
+                ttl,
+                expires_at: now + Duration::from_secs(u64::from(ttl.seconds())),
+                validation: Validation::Unchecked,
+            },
+            moment,
+        )
+    }
+
+    /// `Cache::deny` stores no bare denial, of a name or of a type, because no SOA gives it a
+    /// lifetime. The same answers with their SOA are stored.
+    #[test]
+    fn deny_refuses_a_denial_with_no_soa() {
+        let cache = cache();
+        let now = Instant::now();
+        for rtype in [None, Some(RecordType::MX)] {
+            let bare = NegativeAnswer {
+                denial: Denial::bare(),
+                ..negative(EXAMPLE, rtype, 300)
+            };
+            assert!(
+                !cache.deny(Generation::INITIAL, &bare, Kept::UNCHECKED, now),
+                "{rtype:?}"
+            );
+            assert!(
+                cache.get(&key(EXAMPLE), RecordType::MX, now).is_none(),
+                "{rtype:?}"
+            );
+            assert!(cache.denial(&key(EXAMPLE), now).is_none(), "{rtype:?}");
+        }
+        assert!(deny_type(&cache, EXAMPLE, RecordType::MX, 300, now));
+        assert!(cache.get(&key(EXAMPLE), RecordType::MX, now).is_some());
+        assert!(deny_name(&cache, EXAMPLE, 300, now));
+        assert!(cache.denial(&key(EXAMPLE), now).is_some());
+    }
+
     /// An NXDOMAIN says the name does not exist at all, so it answers a later
     /// question about any type there. Keying by name alone gives that for free.
     #[test]
@@ -5938,6 +6002,94 @@ mod tests {
         assert_eq!(restored.not_admitted, 1, "{restored:?}");
     }
 
+    /// The snapshot skips a denial with no SOA, and writes the rest as before. The denials with
+    /// their SOA come back with it, with their state and their lifetime, and a set beside a bare
+    /// NODATA comes back alone.
+    #[test]
+    fn the_snapshot_skips_a_denial_with_no_soa() {
+        let cache = snapshot_cache();
+        let now = Instant::now();
+        let (nodata, gone, lost, beside) = (host(50), host(51), host(52), host(53));
+        let insecure = Validation::Insecure(tadoru_core::Unsigned::Proved);
+        assert!(cache.deny(
+            Generation::INITIAL,
+            &negative(&nodata, Some(RecordType::MX), 120),
+            insecure.kept().unwrap(),
+            now,
+        ));
+        assert!(deny_name(&cache, &gone, 200, now));
+        assert!(deny_bare(&cache, &lost, None, 200, now));
+        assert!(miss_then_insert(&cache, addresses(&beside, 300, 1), now));
+        assert!(deny_bare(&cache, &beside, Some(RecordType::MX), 200, now));
+
+        let bytes = cache.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
+        let read = snapshot::decode(&bytes).expect("a file this build wrote");
+        let held = |wire: &[u8]| -> Vec<snapshot::Held> {
+            read.blocks
+                .iter()
+                .find(|block| block.name == name(wire))
+                .map(|block| {
+                    block
+                        .values
+                        .iter()
+                        .map(|saved| saved.held.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(read.blocks.len(), 3, "{read:?}");
+        assert!(
+            held(&lost).is_empty(),
+            "a bare denial of the name was written"
+        );
+        assert_eq!(
+            held(&beside),
+            [snapshot::Held::Records(addresses(&beside, 300, 1))]
+        );
+        assert_eq!(
+            held(&nodata),
+            [snapshot::Held::NoRecords {
+                rtype: RecordType::MX,
+                soa: soa(),
+            }]
+        );
+        assert_eq!(held(&gone), [snapshot::Held::NoName { soa: soa() }]);
+
+        let (fresh, _) = restore_into(&bytes);
+        let now = Instant::now();
+        let hit = fresh
+            .get(&key(&nodata), RecordType::MX, now)
+            .expect("the NODATA");
+        assert!(
+            matches!(&hit.value, Value::NoRecordsOfThisType(denial) if denial.soa == Some(soa())),
+            "{hit:?}"
+        );
+        assert_eq!(hit.validation, insecure);
+        assert!(
+            hit.stored.seconds() == 120 && hit.ttl.seconds() <= 120,
+            "{hit:?}"
+        );
+        let hit = fresh
+            .denial(&key(&gone), now)
+            .expect("the denial of the name");
+        assert!(
+            matches!(&hit.value, Value::NameDoesNotExist(denial) if denial.soa == Some(soa())),
+            "{hit:?}"
+        );
+        assert_eq!(hit.validation, Validation::Unchecked);
+        assert!(
+            hit.stored.seconds() == 200 && hit.ttl.seconds() <= 200,
+            "{hit:?}"
+        );
+        assert!(fresh.denial(&key(&lost), now).is_none());
+        assert!(fresh.get(&key(&lost), RecordType::A, now).is_none());
+        let hit = fresh
+            .get(&key(&beside), RecordType::A, now)
+            .expect("the set beside");
+        assert_eq!(hit.set(), Some(&addresses(&beside, 300, 1)));
+        assert!(fresh.get(&key(&beside), RecordType::MX, now).is_none());
+    }
+
     /// A flush stops the restore, and the rest is counted as flushed.
     #[test]
     fn a_flush_stops_the_restore() {
@@ -6554,7 +6706,66 @@ mod tests {
             assert!(gone.entries.is_empty());
             let denied = gone.does_not_exist.expect("the denial of the name");
             assert_eq!(denied.ttl.seconds(), 300);
-            assert_eq!(denied.soa.ttl.seconds(), 300);
+            assert_eq!(denied.soa.expect("its SOA").ttl.seconds(), 300);
+        }
+
+        /// A denial with no SOA shows as its kind with no SOA, with the time, the state and the
+        /// staleness of any denial. One with its SOA shows the SOA with the time that is left.
+        #[test]
+        fn the_browse_shows_a_denial_with_no_soa() {
+            let cache = spread();
+            let now = Instant::now();
+            assert!(deny_type(
+                &cache,
+                &wire("soa.example.com"),
+                RecordType::MX,
+                300,
+                now
+            ));
+            assert!(deny_name(&cache, &wire("gone.example.com"), 300, now));
+            assert!(deny_bare(
+                &cache,
+                &wire("bare.example.com"),
+                Some(RecordType::MX),
+                200,
+                now
+            ));
+            assert!(deny_bare(&cache, &wire("lost.example.com"), None, 200, now));
+            let later = now + Duration::from_secs(50);
+            let survey = |text: &str| cache.survey(&at(text), Generation::INITIAL, later, None);
+
+            let with_soa = survey("soa.example.com");
+            let [entry] = with_soa.entries.as_slice() else {
+                panic!("{with_soa:?}");
+            };
+            let Kind::NoRecords { soa: Some(record) } = &entry.kind else {
+                panic!("{entry:?}");
+            };
+            assert_eq!((entry.ttl.seconds(), record.ttl.seconds()), (250, 250));
+            assert_eq!(record.rdata, soa().rdata);
+            let gone = survey("gone.example.com")
+                .does_not_exist
+                .expect("the denial of the name");
+            assert_eq!(gone.soa.map(|record| record.ttl.seconds()), Some(250));
+
+            let bare = survey("bare.example.com");
+            let [entry] = bare.entries.as_slice() else {
+                panic!("{bare:?}");
+            };
+            assert_eq!(entry.rtype, RecordType::MX);
+            assert_eq!(entry.kind, Kind::NoRecords { soa: None });
+            assert_eq!(entry.ttl.seconds(), 150);
+            assert!(!entry.stale);
+            assert_eq!(entry.validation, Validation::Unchecked);
+            assert!(bare.does_not_exist.is_none());
+
+            let lost = survey("lost.example.com");
+            assert!(lost.entries.is_empty(), "{lost:?}");
+            let denied = lost.does_not_exist.expect("the bare denial of the name");
+            assert_eq!(denied.soa, None);
+            assert_eq!(denied.ttl.seconds(), 150);
+            assert!(!denied.stale);
+            assert_eq!(denied.validation, Validation::Unchecked);
         }
 
         /// A denial above answers the name, so the browse names it.

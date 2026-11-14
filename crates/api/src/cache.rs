@@ -162,7 +162,8 @@ pub struct CacheEntry {
     /// `records`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub records: Option<Vec<String>>,
-    /// The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`.
+    /// The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`,
+    /// and absent for a denial that came with no SOA.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soa: Option<String>,
     /// The apex of the stub zone whose part of the cache holds this value, which a query of this
@@ -182,8 +183,11 @@ pub struct NameDenied {
     pub ttl: u32,
     pub stale: bool,
     pub validation: ValidationState,
-    /// The SOA the denial came with, as one master file line.
-    pub soa: String,
+    /// The SOA the denial came with, as one master file line. Absent for a denial that came with no
+    /// SOA.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub soa: Option<String>,
 }
 
 /// One answer stored for one client network.
@@ -672,13 +676,17 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
                     Some(records.iter().map(ToString::to_string).collect()),
                     None,
                 ),
-                tadoru_core::cached::Kind::NoRecords { soa } => {
-                    (EntryKind::NoRecords, None, Some(soa.to_string()))
-                }
+                tadoru_core::cached::Kind::NoRecords { soa } => (
+                    EntryKind::NoRecords,
+                    None,
+                    soa.as_ref().map(ToString::to_string),
+                ),
                 tadoru_core::cached::Kind::Failed => (EntryKind::Failed, None, None),
-                tadoru_core::cached::Kind::NoName { soa } => {
-                    (EntryKind::NoName, None, Some(soa.to_string()))
-                }
+                tadoru_core::cached::Kind::NoName { soa } => (
+                    EntryKind::NoName,
+                    None,
+                    soa.as_ref().map(ToString::to_string),
+                ),
             };
             CacheEntry {
                 stub: entry.stub.filter(|_| names).map(|apex| apex.to_string()),
@@ -700,7 +708,7 @@ fn view_of(survey: Survey, names: bool, clients: bool) -> CacheView {
         ttl: denied.ttl.seconds(),
         stale: denied.stale,
         validation: validation(denied.validation),
-        soa: denied.soa.to_string(),
+        soa: denied.soa.as_ref().map(ToString::to_string),
     });
     let tailored = survey
         .tailored
@@ -1135,5 +1143,87 @@ mod tests {
         shared.stub = None;
         let view = serde_json::to_value(view_of(shared, true, true)).unwrap();
         assert!(view.get("stub").is_none(), "{view}");
+    }
+
+    /// A denial with its SOA shows the SOA as one master file line, and a bare denial has no `soa`
+    /// key, rather than a null: a NODATA, the denial of a name for one type, and the denial of the
+    /// whole name.
+    #[test]
+    fn a_denial_with_no_soa_has_no_soa_key() {
+        let at = Name::from_text("example.com").unwrap();
+        let soa = Record::new(
+            at.clone(),
+            Class::IN,
+            Ttl::new(60).unwrap(),
+            RData::Soa(dns_proto::Soa {
+                mname: Name::from_text("ns1.example.com").unwrap(),
+                rname: Name::from_text("hostmaster.example.com").unwrap(),
+                serial: 1,
+                refresh: 7200,
+                retry: 3600,
+                expire: 604_800,
+                minimum: 60,
+            }),
+        );
+        let line = "example.com. 60 IN SOA ns1.example.com. hostmaster.example.com. 1 7200 3600 \
+                    604800 60";
+        let view = |soa: Option<Record<'static>>| {
+            let entry = |rtype, kind| tadoru_core::cached::Entry {
+                rtype,
+                kind,
+                ttl: Ttl::new(60).unwrap(),
+                stale: false,
+                validation: tadoru_core::Validation::Unchecked,
+                stub: None,
+                forward: None,
+            };
+            let mut survey = canned(&at);
+            survey.entries = vec![
+                entry(RecordType::MX, Kind::NoRecords { soa: soa.clone() }),
+                entry(RecordType::DS, Kind::NoName { soa: soa.clone() }),
+            ];
+            survey.does_not_exist = Some(tadoru_core::cached::NameDenied {
+                soa,
+                ttl: Ttl::new(60).unwrap(),
+                stale: false,
+                validation: tadoru_core::Validation::Unchecked,
+            });
+            serde_json::to_value(view_of(survey, true, true)).unwrap()
+        };
+
+        let with_soa = view(Some(soa));
+        assert_eq!(with_soa["entries"][0]["kind"], "no-records");
+        assert_eq!(with_soa["entries"][0]["soa"], line);
+        assert_eq!(with_soa["entries"][1]["kind"], "no-name");
+        assert_eq!(with_soa["entries"][1]["soa"], line);
+        assert_eq!(with_soa["does_not_exist"]["soa"], line);
+
+        let bare = view(None);
+        assert_eq!(bare["entries"][0]["kind"], "no-records");
+        assert!(bare["entries"][0].get("soa").is_none(), "{bare}");
+        assert_eq!(bare["entries"][1]["kind"], "no-name");
+        assert!(bare["entries"][1].get("soa").is_none(), "{bare}");
+        let denied = &bare["does_not_exist"];
+        assert_eq!(denied["ttl"], 60);
+        assert!(denied.get("soa").is_none(), "{bare}");
+    }
+
+    /// The schema says that `NameDenied.soa` may be absent, and that the rest of it is not. When
+    /// it is there, it is a string and never null, because the field is left out rather than sent
+    /// empty. Break: drop the option, and `soa` is required again; drop `nullable = false`, and
+    /// the schema takes a null.
+    #[test]
+    fn the_schema_of_a_denied_name_does_not_require_its_soa() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let schema = &document["components"]["schemas"]["NameDenied"];
+        assert_eq!(schema["properties"]["soa"]["type"], "string", "{schema}");
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert_eq!(required, ["ttl", "stale", "validation"], "{schema}");
     }
 }

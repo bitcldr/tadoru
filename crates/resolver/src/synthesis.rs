@@ -670,8 +670,9 @@ mod tests {
         assert_eq!(found.rcode, Rcode::NXDOMAIN);
         assert_eq!(owners(&found), ["dname.example.com.", "example.com."]);
         assert_eq!(found.ttl, ttl(120), "the wildcard cover lives 120 seconds");
-        assert_eq!(found.denial.soa.record_type(), RecordType::SOA);
-        assert_eq!(found.denial.soa.ttl, ttl(120));
+        let soa = found.denial.soa.as_ref().expect("the SOA of the zone");
+        assert_eq!(soa.record_type(), RecordType::SOA);
+        assert_eq!(soa.ttl, ttl(120));
         assert_eq!(found.denial.evidence().soa_signatures().len(), 1);
         let every = found.denial.evidence().to_records();
         assert!(every.iter().all(|record| record.ttl == ttl(120)));

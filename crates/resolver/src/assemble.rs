@@ -672,9 +672,14 @@ fn from_spans(
 
 /// The authority section of a cached denial: its SOA, and the proof it arrived with. Every record
 /// carries the lifetime left of the entry, so a downstream cache keeps none of it longer than this
-/// one (`07-dnssec-validation/01-chain-of-trust.md`).
+/// one (`07-dnssec-validation/01-chain-of-trust.md`). A bare denial has no SOA, so its section holds
+/// the proof alone.
 fn proof_of(denial: &tadoru_core::Denial, ttl: Ttl) -> Vec<Record<'static>> {
-    let mut records = vec![with_ttl(denial.soa.clone(), ttl)];
+    let mut records: Vec<Record<'static>> = denial
+        .soa
+        .iter()
+        .map(|soa| with_ttl(soa.clone(), ttl))
+        .collect();
     records.extend(
         denial
             .evidence()
@@ -2211,6 +2216,70 @@ mod tests {
             assert_eq!(answer.rcode, Rcode::NXDOMAIN);
             assert_eq!(answer.validation, Validation::Unchecked);
             assert_eq!(types(&answer.authorities), [RecordType::SOA]);
+        }
+
+        /// The authority section of a cached denial: the SOA where it has one, then the proof
+        /// with the signatures of its sets and of the SOA, each with the time left. A bare denial
+        /// gives its proof alone, and a bare denial with no proof gives nothing.
+        #[test]
+        fn proof_of_writes_an_soa_only_where_a_denial_has_one() {
+            let zone = soa("example.com");
+            let gap = nsec(
+                "example.com",
+                "example.com",
+                "z.example.com",
+                &[RecordType::SOA, RecordType::NS],
+            );
+            let covered = |records: &[Record<'static>]| -> Vec<RecordType> {
+                records
+                    .iter()
+                    .map(|record| match &record.rdata {
+                        RData::Rrsig(rrsig) => rrsig.type_covered(),
+                        _ => record.record_type(),
+                    })
+                    .collect()
+            };
+            let left = ttl(42);
+            let evidence =
+                tadoru_core::Evidence::new(vec![gap.clone()], zone.signature_records(ttl(3600)))
+                    .unwrap();
+            let with_soa = tadoru_core::Denial::new(zone.to_records(ttl(3600)).remove(0))
+                .with_evidence(evidence)
+                .unwrap();
+            let written = proof_of(&with_soa, left);
+            assert_eq!(
+                types(&written),
+                [
+                    RecordType::SOA,
+                    RecordType::NSEC,
+                    RecordType::RRSIG,
+                    RecordType::RRSIG
+                ]
+            );
+            assert_eq!(
+                covered(&written),
+                [
+                    RecordType::SOA,
+                    RecordType::NSEC,
+                    RecordType::NSEC,
+                    RecordType::SOA
+                ]
+            );
+            assert_eq!(
+                written[0],
+                zone.to_records(left).remove(0),
+                "the SOA itself"
+            );
+            assert!(written.iter().all(|record| record.ttl == left));
+
+            let sets = tadoru_core::Evidence::new(vec![gap], Vec::new()).unwrap();
+            let bare = tadoru_core::Denial::bare().with_evidence(sets).unwrap();
+            let written = proof_of(&bare, left);
+            assert_eq!(types(&written), [RecordType::NSEC, RecordType::RRSIG]);
+            assert_eq!(covered(&written), [RecordType::NSEC, RecordType::NSEC]);
+            assert!(written.iter().all(|record| record.ttl == left));
+
+            assert!(proof_of(&tadoru_core::Denial::bare(), left).is_empty());
         }
 
         /// A proven denial of an ancestor answers a longer name with the ancestor's proof and its
