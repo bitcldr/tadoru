@@ -115,25 +115,31 @@ fn refused(name: &'static str, file: u8, text: &str, setting: &str) -> Seed {
 }
 
 /// The seed `node-set-listen-device` writes an entry with a device into `listen`, which the edit
-/// of the text takes, and the read of the `node.toml` that it gives refuses, with the words of a
-/// device (`11-console-parity/06-transport-settings.md`, task 13). Control: `node-set-listen`
-/// reads.
+/// of the text takes. On Linux the read of the `node.toml` that it gives takes the device, and
+/// elsewhere it refuses it, with the words of a device
+/// (`11-console-parity/06-transport-settings.md`, task 14b). Control: `node-set-listen` reads.
 #[test]
-fn a_listen_entry_with_a_device_is_refused_by_the_read_of_the_node() {
+fn a_listen_entry_with_a_device_reads_on_linux_alone() {
     let read = |name: &str| {
         let bytes = std::fs::read(fuzz_dir("seeds").join(name)).expect("the seed");
         let input = setting_write::decode(&bytes).expect("it decodes");
         let written = setting_write::check(&input).expect("the edit gives a text");
         setting_write::read_node(&written).expect("a node.toml in its shape")
     };
-    let error = read("node-set-listen-device").expect_err("a device is refused");
-    assert_eq!(error.setting.as_deref(), Some("listen"));
-    assert_eq!(
-        error.problem,
-        "\"127.0.0.1:53@lo\" names the device \"lo\", and this version of Tadoru refuses an \
-         entry with a device. A later version binds a listener to a device. Remove the device to \
-         listen on 127.0.0.1:53"
-    );
+    let read_device = read("node-set-listen-device");
+    if cfg!(target_os = "linux") {
+        let node = read_device.expect("a device reads on Linux");
+        let written: Vec<String> = node.listen().iter().map(ToString::to_string).collect();
+        assert_eq!(written, ["127.0.0.1:53@lo", "[::1]:53"]);
+    } else {
+        let error = read_device.expect_err("a device is refused");
+        assert_eq!(error.setting.as_deref(), Some("listen"));
+        assert_eq!(
+            error.problem,
+            "\"127.0.0.1:53@lo\" names the device \"lo\", and a listener binds to a device on \
+             Linux alone. Remove the device to listen on 127.0.0.1:53"
+        );
+    }
     let node = read("node-set-listen").expect("an entry with no device reads");
     assert_eq!(node.listen().len(), 1);
     assert_eq!(node.listen()[0].to_string(), "127.0.0.1:53");

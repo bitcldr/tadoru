@@ -11201,6 +11201,14 @@ mod tests {
             tadoru_core::Serving {
                 metrics: node.metrics_listen(),
                 udp_workers: node.listen().iter().map(|at| (at.address(), 1)).collect(),
+                devices: tadoru_core::ListenList::ALL
+                    .into_iter()
+                    .flat_map(|list| {
+                        node.listen_list(list)
+                            .iter()
+                            .map(move |at| ((list, at.address()), at.device().cloned()))
+                    })
+                    .collect(),
                 clock_grace: node.clock_grace(),
             },
         )));
@@ -11356,9 +11364,9 @@ mod tests {
     }
 
     /// The health answer gives each entry of `listen` as `node.toml` writes it back, with the
-    /// port that an entry left out, as before entries took a device. An entry with a device is
-    /// refused, and the answer keeps the list before it (`11-console-parity/06-transport-
-    /// settings.md`, task 13).
+    /// port that an entry left out, and with its device after `@` on Linux, where a device reads.
+    /// Elsewhere the entry with a device is refused with 422 under its setting, and the answer
+    /// keeps the list before it (`11-console-parity/06-transport-settings.md`, task 14b).
     #[tokio::test]
     async fn health_gives_each_listen_entry_as_written() {
         let (_dir, router, _) = served();
@@ -11387,18 +11395,26 @@ mod tests {
         assert_eq!(listen(&written), wanted, "{written}");
 
         let (status, body) = call(&router, node(r#"{"listen": ["192.0.2.1:53@eth0"]}"#)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(problem["setting"], "listen", "{body}");
-        assert_eq!(
-            problem["detail"],
-            "\"192.0.2.1:53@eth0\" names the device \"eth0\", and this version of Tadoru refuses \
-             an entry with a device. A later version binds a listener to a device. Remove the \
-             device to listen on 192.0.2.1:53",
-            "{body}"
-        );
-        let (_, health) = call(&router, get("/api/health")).await;
-        assert_eq!(listen(&health), wanted, "{health}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let wanted = serde_json::json!(["192.0.2.1:53@eth0"]);
+            let (_, health) = call(&router, get("/api/health")).await;
+            assert_eq!(listen(&health), wanted, "{health}");
+            let (_, written) = call(&router, get("/api/node")).await;
+            assert_eq!(listen(&written), wanted, "{written}");
+        } else {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(problem["setting"], "listen", "{body}");
+            assert_eq!(
+                problem["detail"],
+                "\"192.0.2.1:53@eth0\" names the device \"eth0\", and a listener binds to a \
+                 device on Linux alone. Remove the device to listen on 192.0.2.1:53",
+                "{body}"
+            );
+            let (_, health) = call(&router, get("/api/health")).await;
+            assert_eq!(listen(&health), wanted, "{health}");
+        }
     }
 
     /// A zone whose journal does not read is stopped by the replay of the start, and the health

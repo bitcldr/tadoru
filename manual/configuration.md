@@ -5,15 +5,16 @@ revision with an audit trail. There are two ways to make a change and they are t
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
-Most changes take effect with no restart. Four wait for the next start: moving the metrics
-endpoint, turning it off, changing `udp_workers` for an address that is already served, and a
-longer `clock_grace_minutes`. A new address in `listen` takes the new `udp_workers` at once. With
+Most changes take effect with no restart. Five wait for the next start: moving the metrics
+endpoint, turning it off, changing `udp_workers` for an address that is already served, a
+longer `clock_grace_minutes`, and a change of the device of an address that is already served in
+one of the six DNS listen lists, its removal too ([A listener on a device](#a-listener-on-a-device)). A new address in `listen` takes the new `udp_workers` at once. With
 `udp_workers = 0`, a restart starts one worker per core. So once the machine gains or loses cores,
 an address already served waits for a restart too.
 
 The server says when a change waits. The answer of a change through the API names each setting
 that waits in `waits_for_restart`. `GET /api/info` names them for the running revision. The log
-gives one warning for each of the four changes, with the setting named. The commit that makes the
+gives one warning for each of these changes, with the setting named. The commit that makes the
 change gives it, and each later commit gives it again, up to the next start.
 
 A hand edit and an API write can race, and one of the two can be lost. A save that lands
@@ -32,7 +33,7 @@ because every setting in it is about this machine's own network.
 | Setting              | Default              | Range              | What it does                                                   |
 | -------------------- | -------------------- | ------------------ | -------------------------------------------------------------- |
 | `name`               | none                 | 1 to 63 characters | Shown in the console. Without it, the host name of the machine |
-| `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry            |
+| `listen`             | `["127.0.0.1:5300"]` | Addresses          | Where to answer DNS, on UDP and TCP for every entry. On Linux an entry can name a device ([A listener on a device](#a-listener-on-a-device)) |
 | `metrics_listen`     | `"127.0.0.1:9153"`   | One address        | Where Prometheus reads, or an empty string for off             |
 | `console_listen`     | `[]`                 | Addresses          | Where to serve the web console and the API, over TLS. Needs a build with the console |
 | `api_listen`         | `[]`                 | Addresses          | Where to serve the API alone, over TLS                         |
@@ -70,6 +71,58 @@ IPv4 traffic, and it cannot listen on such an address. Write `192.168.1.5`. Port
 knows none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
 
+### A listener on a device
+
+On Linux, an entry of `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` or
+`http3_listen` can end with `@` and the name of a network device or a VRF:
+
+```toml
+listen = ["192.168.1.2:53@eth0", "10.8.0.1:53@wg0"]
+tls_listen = ["10.20.0.1:853@vrf-blue"]
+```
+
+The sockets of the entry then take only the queries that arrive on that device. A socket on a VRF
+takes the queries of that VRF, and its answers leave by the routing table of the VRF. A listener
+with no device takes no query that arrives in a VRF, unless `net.ipv4.udp_l3mdev_accept` and
+`net.ipv4.tcp_l3mdev_accept` are 1.
+
+- The address must still be an address of this host, and a wildcard address stays refused, with
+  or without a device.
+- The kernel looks for the address in the routing table of the device. That is the table of its
+  VRF where the device is a VRF or a member of one, and the main table elsewhere. The kernel does
+  not check that the device holds the address. So `192.168.1.2:53@eth1` binds where
+  `192.168.1.2` is on `eth0`, and it then answers only the queries for that address that arrive on
+  `eth1`. A link-local or a loopback IPv6 address must be on the device itself. Where
+  `net.ipv4.ip_nonlocal_bind` or `net.ipv6.ip_nonlocal_bind` is 1, the kernel takes any address.
+- The name of a device is 1 to 15 bytes, with no `/`, no `:`, no `@`, no white space and no
+  control character, and it is not `.` or `..`. A character whose UTF-8 holds the byte 0xA0, such
+  as `à`, is refused too, because the kernel reads that byte as a space. An alias such as `eth0:1`
+  is a label of an address, and not a device.
+- An IPv6 address with a scope, such as `[fe80::1%2]:53`, takes no device, because the scope names
+  a device too. Write one of them. `[fe80::1]:53@eth0` binds the link-local address of `eth0`.
+  The two forms are two addresses to the server, so a move of a served address from one form to
+  the other takes two revisions: one that removes it, then one that adds it.
+- One address and port is named once in a list, whatever the devices. A TCP list and a UDP list
+  can share one, as before, such as `tls_listen` and `quic_listen`.
+- A device needs Linux 5.7 or later ([Install](install.md#a-listener-on-a-device)).
+- `console_listen`, `api_listen`, `metrics_listen` and `acme_http_listen` take no device. Nor do
+  the queries that this server sends: forwarders and the walk keep the routing of the host.
+
+A revision checks each device before it is applied. For a new entry with a device, and for a
+change of the device of an address that is served, its removal too, the server binds a socket of
+the entry to its device on port 0, and closes it at once. A device that does not exist, or an
+address that its routing table does not hold, refuses the revision. A dry run checks the same,
+and it does not test that the port is free. The check holds at that moment: a device that goes
+away later still stops the next start. A change that waits for a restart is checked once: a later
+revision that asks for the same device, such as an edit of a zone, is not checked again, so it
+is not refused while that device is down.
+
+A change of the device of an address that is already served waits for a restart. The listener
+keeps its socket and its device, the answer of the change names the list in `waits_for_restart`,
+and the log names each address with the device it keeps. A socket cannot take another device
+without `CAP_NET_RAW`, which the service does not hold, and a new socket on the served port would
+collide with the old one.
+
 `name` is a label for a person, such as `dns1` or `dns1.example.net`, and not an identity: a rename
 changes this setting alone. It takes ASCII letters, digits, `-`, `_` and `.`, and refuses anything
 else. Without it, `GET /api/info` names the host name of the machine, where the server can read
@@ -91,7 +144,7 @@ the socket gives its owner, so every route that needs an account wants a token o
 `console_listen` serves the web console and the API, with the same rules. Only a binary built with the console serves
 it, and any other build refuses an address there.
 
-An entry of either list follows the rules of `listen`. A port left out defaults to 5343 for
+An entry of either list follows the rules of `listen`, but takes no device. A port left out defaults to 5343 for
 `console_listen` and to 8453 for `api_listen`. A wildcard address is refused too, so you name the
 network that reaches the API. An address and port of one list cannot be in the other list, or in
 `listen`, `tls_listen`, `https_listen`, `http_listen`, `acme_http_listen` or `metrics_listen`. An

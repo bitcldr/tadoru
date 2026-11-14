@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use crate::{Device, ListenList};
+
 /// What the process serves now, of the settings whose change can wait for a restart.
 ///
 /// In `core` because the binary writes it and `api` reads it, beside the `config` that compares a
@@ -18,6 +20,11 @@ pub struct Serving {
     pub metrics: Option<SocketAddr>,
     /// The worker count of each UDP address that is served.
     pub udp_workers: BTreeMap<SocketAddr, usize>,
+    /// The device that each served DNS listener was bound to, `None` for none, by its list and
+    /// its address. Every listener of the six lists that is served is here, so a new address
+    /// tells apart from one that is served with no device. A socket keeps its device until a
+    /// restart (`11-console-parity/06-transport-settings.md`, decision 316).
+    pub devices: BTreeMap<(ListenList, SocketAddr), Option<Device>>,
     /// The grace window that the clock gate holds, `ClockGate::window`, and not the window that the
     /// running revision asked for. A revision can shorten it and never lengthen it.
     pub clock_grace: Duration,

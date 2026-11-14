@@ -2362,17 +2362,71 @@ count it.
 
 ## A listen entry with a device
 
-This version refuses an entry of a DNS listen list that names a device after `@`. The six lists
-are `listen`, `tls_listen`, `https_listen`, `http_listen`, `quic_listen` and `http3_listen`. The
-message names the setting:
+An entry of a DNS listen list can name a device after `@` on Linux
+([Configuration](configuration.md#a-listener-on-a-device)). The six lists are `listen`,
+`tls_listen`, `https_listen`, `http_listen`, `quic_listen` and `http3_listen`. The check of the file
+refuses an entry for these reasons, and the message names the setting:
 
 ```
-node.toml, setting listen: "192.0.2.1:53@eth0" names the device "eth0", and this version of Tadoru refuses an entry with a device. A later version binds a listener to a device. Remove the device to listen on 192.0.2.1:53
+node.toml, setting listen: "192.0.2.1:53@eth0" names the device "eth0", and a listener binds to a device on Linux alone. Remove the device to listen on 192.0.2.1:53
+node.toml, setting listen: "192.0.2.1:53@eth0:1" names the device "eth0:1", which holds ':'. The name of a device holds no /, no :, no @, no white space, no control character, and no character whose UTF-8 holds the byte 0xA0
+node.toml, setting listen: "192.0.2.1:53@.." names the device "..", and no device is named . or ..
+node.toml, setting listen: "[fe80::1%2]:53@eth0" names the scope %2 and the device "eth0". The scope of an address names a device too, so write one of them
 ```
 
-Remove `@` and the name of the device. The listener then takes queries on its address from every
-interface, as before. A name that cannot be a device, such as an empty one or one past 15 bytes,
-gets a message that says what is wrong with it.
+- A device on a system that is not Linux: remove `@` and the name of the device. The listener then
+  takes queries on its address from every interface.
+- A name that cannot be a device: write the name as `ip link` shows it. An alias such as `eth0:1`
+  is a label of an address, so name its device, `eth0`.
+- A scope and a device: keep one of them. `[fe80::1]:53@eth0` binds the link-local address of
+  `eth0`.
+- A wildcard address with a device, and one address and port named twice whatever the devices,
+  get the messages of an entry with no device.
+
+A revision that passes the check binds or checks each device before it is applied, and refuses
+what the kernel refuses. The message names the entry, the transport, and the error of the kernel:
+
+```
+cannot listen on 10.8.0.1:53@wg0 over UDP: no device named "wg0" exists on this host (No such device (os error 19))
+cannot listen on 10.20.0.1:853@vrf-blue over TLS: 10.20.0.1 is not an address of this host in the routing table of the device "vrf-blue", which is the table of its VRF where it has one (Cannot assign requested address (os error 99))
+cannot listen on 192.0.2.1:53@eth1 over UDP, in place of 192.0.2.1:53 that is served: no device named "eth1" exists on this host (No such device (os error 19))
+cannot listen on [fe80::2]:53 over UDP, in place of [fe80::2]:53@eth0 that is served: fe80::2 is a link-local address, which binds only with a device or a scope (Invalid argument (os error 22))
+cannot listen on [fe80::2]:53@eth1 over UDP: the device "eth1" does not hold fe80::2, and a link-local or a loopback IPv6 address binds only on the device that holds it (Cannot assign requested address (os error 99))
+cannot listen on 10.8.0.1:53@wg0 over UDP: the kernel refused to bind the socket to the device "wg0" (Operation not permitted (os error 1)). One cause is Linux 5.6 or older, which lets only a process with CAP_NET_RAW do it, and the packaged unit grants CAP_NET_BIND_SERVICE alone. A security policy of the host can refuse it too. This kernel is 5.4.0-150-generic
+```
+
+- No device of that name: check the name with `ip link`. A device that a service makes, such as
+  WireGuard, must be up when the revision is applied and when the server starts.
+  [Install](install.md#a-listener-on-a-device) says how to order the server after it.
+- An address outside the routing table of a VRF: add the address to the VRF or to a device of it,
+  or name the device that holds it.
+- A link-local or a loopback IPv6 address that the device does not hold: name the device that
+  holds it. The kernel looks for such an address on the device itself, and not in a table.
+- `in place of ... that is served`: the revision changes the device of an address that is served,
+  and the server checked the new one on port 0. The served listener keeps its socket. A change
+  that passes waits for a restart.
+- A link-local address with no device and no scope binds nowhere. Keep its device, or write its
+  scope. `[fe80::2%3]:53` and `[fe80::2]:53@eth0` are two addresses to the server, even where index
+  3 is `eth0`, so a move of a served address from one form to the other takes two revisions: one
+  that removes it, then one that adds it. In one revision, the new form cannot bind, because the
+  old socket still holds the port.
+- `Operation not permitted`: Linux 5.6 and older give a socket a device only for a process with
+  `CAP_NET_RAW`. The service does not hold it. Run Linux 5.7 or later, or check the security
+  policy of the host where the kernel is newer.
+
+The revision is refused, and the one before it keeps serving. At a start, the same message stops
+the start: `the configuration that is running cannot be served: cannot listen on ...`.
+
+## A listener on a device that answers nothing
+
+A listener with a device answers only the queries that arrive on that device. A query for its
+address that arrives on another device gets no answer: a refusal of the port over UDP, and a
+reset over TCP. Check which device the queries arrive on with `ip route get <client address>`.
+
+A device that was deleted and made again under its name, as `wg-quick down` and `wg-quick up` do,
+is a new device to the kernel. The sockets of the listener keep the device of their bind, which is
+gone, so the listener takes no query, and the log says nothing. Restart the server after the
+device comes back.
 
 ## A QUIC listener the server will not take
 

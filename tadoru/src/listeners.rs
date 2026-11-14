@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::certificates;
 
+mod device;
 mod help;
 mod watch;
 
@@ -120,6 +121,9 @@ impl TcpDoor {
 struct Prepared {
     address: SocketAddr,
     sockets: Sockets,
+    /// The device that the sockets were bound to: that of the entry of a DNS listen list, and
+    /// `None` for no device and for every other listener.
+    device: Option<tadoru_core::Device>,
 }
 
 impl Prepared {
@@ -405,6 +409,9 @@ struct Running {
     /// How many UDP workers a plain listener runs, as its bind took them. `None` for every other
     /// kind. A revision with another `udp_workers` leaves it, so this is what `Serving` reads.
     udp_workers: Option<usize>,
+    /// The device that the sockets were bound to, as the bind took it, `None` for none. A
+    /// revision with another device leaves it, so this is what `Serving` reads too.
+    device: Option<tadoru_core::Device>,
     /// The handles on the sockets of a listener of DNS, which a revision sets options on. Weak,
     /// because a handle keeps its socket open: the task that serves holds the strong one, so the
     /// sockets close when it ends, however it ends.
@@ -599,6 +606,15 @@ pub struct Listeners {
     /// The options of the sockets that the last commit applied, which the next one compares with
     /// its own to know what it changes on the sockets that serve. `None` before the first commit.
     options: Mutex<Option<SocketOptions>>,
+    /// The device that the revision in force asks for each entry of the six DNS listen lists, which
+    /// each commit writes. Its probe passed, so a later revision does not probe it again
+    /// (`11-console-parity/06-transport-settings.md`, review LD-A-004).
+    asked: Mutex<
+        std::collections::BTreeMap<
+            (tadoru_core::ListenList, SocketAddr),
+            Option<tadoru_core::Device>,
+        >,
+    >,
     /// The runtime root, where `doh.sock` is.
     runtime_dir: std::path::PathBuf,
     /// Where listener tasks are started.
@@ -648,6 +664,7 @@ impl Listeners {
                 http: Arc::new(ArcSwap::from_pointee(http)),
                 waits: Arc::new(ArcSwap::from_pointee(server::tcp::Waits::DEFAULT)),
                 options: Mutex::new(None),
+                asked: Mutex::new(std::collections::BTreeMap::new()),
                 runtime_dir,
                 runtime,
                 stopped,
@@ -698,12 +715,13 @@ impl Listeners {
                 continue;
             }
             let udp = server::udp::bind_all_with(entry, workers, options.buffers)
-                .map_err(|error| format!("cannot listen on {address} over UDP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over UDP: {error}"))?;
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over TCP: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Plain { udp, tcp, workers },
+                device: entry.device().cloned(),
             });
         }
         // An address that moves between the two lists in one revision is still held by its old
@@ -716,10 +734,11 @@ impl Listeners {
             }
             // The bind of `tls.rs` is this one, under the name of its transport.
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {address} over TLS: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over TLS: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Tls(tcp),
+                device: entry.device().cloned(),
             });
         }
         for entry in snapshot.node.https_listen() {
@@ -728,10 +747,11 @@ impl Listeners {
                 continue;
             }
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {address} over HTTPS: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over HTTPS: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Https(tcp),
+                device: entry.device().cloned(),
             });
         }
         for entry in snapshot.node.http_listen() {
@@ -740,10 +760,11 @@ impl Listeners {
                 continue;
             }
             let tcp = server::tcp::bind_with(entry, options.backlog)
-                .map_err(|error| format!("cannot listen on {address} over HTTP: {error}"))?;
+                .map_err(|error| format!("cannot listen on {entry} over HTTP: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Http(tcp),
+                device: entry.device().cloned(),
             });
         }
         // UDP, so an address and port here can also be in a TCP list. The configuration refuses one
@@ -758,13 +779,14 @@ impl Listeners {
                     continue;
                 }
                 let udp = server::quic::bind_with(entry, options.buffers)
-                    .map_err(|error| format!("cannot listen on {address} over {name}: {error}"))?;
+                    .map_err(|error| format!("cannot listen on {entry} over {name}: {error}"))?;
                 prepared.push(Prepared {
                     address,
                     sockets: match kind {
                         Kind::Quic => Sockets::Quic(udp),
                         _ => Sockets::Http3(udp),
                     },
+                    device: entry.device().cloned(),
                 });
             }
         }
@@ -780,6 +802,7 @@ impl Listeners {
             prepared.push(Prepared {
                 address: *address,
                 sockets: Sockets::Acme(bound),
+                device: None,
             });
         }
         // The doors of the API. A move between the two lists in one revision is refused like the
@@ -801,6 +824,7 @@ impl Listeners {
                 prepared.push(Prepared {
                     address: *address,
                     sockets: Sockets::Door(door, tcp),
+                    device: None,
                 });
             }
         }
@@ -811,6 +835,7 @@ impl Listeners {
             prepared.push(Prepared {
                 address: SOCKET_KEY,
                 sockets: Sockets::Socket(socket),
+                device: None,
             });
         }
 
@@ -984,6 +1009,7 @@ impl Listeners {
             backlog: snapshot.node.quic_backlog(),
         };
         self.retune(tuning);
+        self.note_asked(&snapshot.node);
 
         let mut running = match self.running.lock() {
             Ok(running) => running,
@@ -999,6 +1025,7 @@ impl Listeners {
             let kind = prepared.kind();
             fresh.insert((kind, address), applied_of(&prepared.sockets));
             let handles = Handles::of(&prepared.sockets);
+            let device = prepared.device;
             let mut udp_workers = None;
             let tasks = match prepared.sockets {
                 Sockets::Plain { udp, tcp, workers } => {
@@ -1063,6 +1090,7 @@ impl Listeners {
                             quic: Some((endpoint, protocol)),
                             stop: None,
                             udp_workers: None,
+                            device,
                             handles,
                         },
                     );
@@ -1083,6 +1111,7 @@ impl Listeners {
                             quic: None,
                             stop: Some(stop),
                             udp_workers: None,
+                            device,
                             handles,
                         },
                     );
@@ -1096,6 +1125,7 @@ impl Listeners {
                     quic: None,
                     stop: None,
                     udp_workers,
+                    device,
                     handles,
                 },
             );
@@ -2000,6 +2030,9 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
 pub(crate) mod tests {
     use super::*;
     use config::{Node, Server, Snapshot};
+
+    #[cfg(target_os = "linux")]
+    pub(crate) use super::device::tests::devices_bind;
 
     impl Listeners {
         /// The two parts of the preflight that this set runs, in the order of `Reload::bind_for`:
