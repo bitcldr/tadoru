@@ -13,8 +13,6 @@
 //! from being followed or written, and do not keep the same uid from changing the files. A mode that
 //! the worker narrows does not take back a descriptor that another process opened before.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
@@ -575,6 +573,10 @@ pub(super) struct Counts {
 /// repair its tail at once (review LF9-P-003).
 pub(super) struct FileWorker {
     /// The counts of the worker, which the tests read. The metric counts come from the claims.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests read the counts of the worker")
+    )]
     pub(super) counts: Arc<Counts>,
     #[cfg(test)]
     pub(super) handle: std::thread::JoinHandle<()>,

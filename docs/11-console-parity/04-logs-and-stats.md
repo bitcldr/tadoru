@@ -487,17 +487,8 @@ writes the lines that the ring holds since the start, oldest first. Then it goes
 A line that left the ring before is not written, and the file says how many in one line.
 
 The boundary of the replay (review LG-C-006). The distributor alone draws the line between the two,
-because it handles every line in order:
-
-1. A revision that turns the file on sends `ActivateFile` to the distributor.
-2. The distributor takes it between two lines. `S` is the `seq` of the last line that it put into
-   the ring.
-3. It hands the queue of `log-file` one `Replay` item: the handles of the lines of the ring up to
-   `S`, within the budget of that queue. Where the budget does not hold them all, the replay keeps
-   the newest, and the file says how many it left out.
-4. Each line after that point goes to the file queue as a live line, so each has a `seq` past `S`.
-
-So no line is in the file twice, and none falls between the replay and the live lines. A start
+because it handles every line in order. "As built in task 11" below spells out the way through
+the `Wanted` cell and `Writer::next_seq`. A start
 that fails before its first revision writes no file. A panic message and the last error line of a
 start that fails go to standard error alone (ADR-327). So they are never in the file, and
 `manual/observability.md` says so.
@@ -637,6 +628,27 @@ As built in task 10 (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with 
   monotonic clock passed since its last write. A failed write whose size cannot be read counts as
   one that appended. The cap can delete the earlier days of this run, but never the held file or
   the file of the clock's day.
+- The log file sits beside the applier as `logging::FileSwitch`, which the applier calls at each
+  commit. The pipe keeps the latest wanted state in a cell, as the pipe `Pipe::want_file` writes
+  it, and the distributor reads it from one `Wake` item. The distributor draws the boundary at
+  `S = Writer::next_seq()` at the On, so each line after that has `seq >= S` and goes live. The
+  replay covers `[from, S)`, where `from` is the first seq that the file never got (`None` at the
+  first On, and the first live seq of the time off at a later On).
+- Where an Off cuts an On short before the ring's lock is free, the distributor keeps the unfinished
+  replay range for a later On. The live lines of the pending time that the Off then sent to the
+  worker go into a set of their exact ring seqs, and a later replay leaves each of those seqs out
+  (decision 550, reviews LF11-001 and LF11-C-001). A barrier takes no seq, and neither does a line
+  that the ring never took or lost as `ring_busy`, so such a line is not in the set and a later
+  replay can still write it. The seqs stay across a second and a third interrupted On, so an
+  earlier one is never replayed again (review LF11-C-002). The set holds at most the lines of the
+  ring, 10 000 seqs. Past that bound the lowest seqs go first, which the ring has almost surely
+  pushed out too. Where the ring still holds such a line, that one line goes into the file twice.
+  A later On replays both: the unfinished range of the earlier On, and the lines of the time off.
+- A `Closed` that coalesces with an unread `Open` keeps the `Open` limits, so the lines queued
+  before the close see them. The worker applies these limits before it closes, and a later `Open`
+  opens the file again with them (decision 550). So a line that the distributor admitted under
+  new limits sees them at the worker, and never fails as `file_full` for the limits of a revision
+  before it.
 - Every warning of the cap, the prune and the floor goes out through one place, which counts it.
   Each kind has its own limit: the stops, the failed prunes and the entries left out at one a
   minute, and a line too large at one an hour. Within its limit, a later warning of a kind takes
@@ -648,6 +660,37 @@ As built in task 10 (`tadoru/src/logging/file/room.rs`, plan pass LC10-P), with 
 - The worker counts, for task 11, each line that a stop kept out as `full`, each line too large
   for the room above the floor as `too_large`, each deleted file, and each warning. Task 11 gives
   both kinds of line the public reason `file_full`.
+
+As built in task 11 (plan pass LF11-P, decisions 546 and 547):
+
+- `logging::FileSwitch` sits beside `logging::Log` in the applier. Each commit writes the wanted
+  state, with a revision that only grows, into a cell of the pipe, and wakes the distributor with
+  one `Wake`. The pipe keeps one slot of its own for it, so a revision never waits, a burst folds
+  into the latest one, and an older revision never replaces a newer one. The worker starts once, at
+  the first revision with days above 0. A start that fails warns, and the next revision tries
+  again.
+- The distributor sends each command to the worker in the order of the lines, through a cell of the
+  worker and one command item, which reads the latest. A `Closed` that the worker reads ahead of a
+  line sent before it still writes the line, and the worker lets go of its file and its directory
+  once its queue is empty. A close keeps a failed write for the next barrier, and keeps the days of
+  this run. Each `Open` clears a refused day, so a repaired file opens at the next revision, also
+  with the same limits.
+- The queue of `log-file` has 4 096 lines and 4 MiB, with slots for the barriers and one for a
+  command. Each line holds a claim in that budget, which the worker settles once: `file_full` for a
+  stop of the cap, the floor or unknown sizes, and for a line too large; `file_write_failed` for a
+  failed write and for a refused day (decision 546); `file_queue_full` for a full queue; and
+  `writer_gone` for a worker that is gone. These losses count in the metric alone, not in the
+  warning of standard output.
+- A barrier passes a copy to the file, so a drain waits for the file too, within its deadline.
+- The switch On draws its boundary at the next seq of the ring, which takes no lock. While the
+  replay waits for the lock of the ring, each live event and barrier waits in a queue of the
+  distributor, inside the budget of the file, and goes to the worker after the replay. So the file
+  gets the lines of the libraries and the lines that the ring lost as `ring_busy`. The replay holds
+  the newest lines that fit the room left in the budget, with no hole, and counts the rest as
+  `file_queue_full`. A later On replays only from the seq at the last Off (decision 546). An Off
+  while the replay waits sends the waiting lines, and the replay of that time is lost for the file.
+- The summary event of the replay has four counts: `written`, `unavailable`, `excluded` and
+  `failed`, at `info` where none is missing and at `warn` otherwise (decision 546).
 
 ### Local time (decision 4, Zeus decision 284)
 
@@ -1342,7 +1385,7 @@ top. The estimate of each is in brackets.
       - a line larger than the room above the floor: not written, and counted as `file_full` (review
         LG-C-004)
       - a change of day, and a file of another name left alone [about 350]
-- [ ] 11. `config` and `tadoru`: `log_file_days` and `log_file_mib`, with their rules, the wiring of
+- [x] 11. `config` and `tadoru`: `log_file_days` and `log_file_mib`, with their rules, the wiring of
       the file sink to each revision, and its warnings through the pipe. `manual/configuration.md`,
       `manual/observability.md`, `manual/install.md` and `manual/troubleshooting.md`. Tests:
       - a revision that turns the file on: the file starts with the lines of the ring since the

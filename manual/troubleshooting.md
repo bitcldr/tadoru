@@ -2486,6 +2486,28 @@ A revision that sets a value which `TADORU_LOG` or `TADORU_LOG_FORMAT` overrides
 The log writes a `WARN` line that says the file changes nothing. [Logs and
 metrics](observability.md) has the line.
 
+## The log file takes no line
+
+With `log_file_days` above 0, the thread of the log file writes a warning when it cannot write the
+file, at most one a minute for each kind, and one an hour for a line too large. Standard output and
+the ring keep every line. Each line that the file does not take counts in `dns_log_dropped_total`.
+
+| The warning | Why | What to do |
+| --- | --- | --- |
+| `the directory logs of the state root cannot be used, so the lines of this day are not written to a file` | `STATE/logs` is a link, not a directory, another user owns it, or its mode could not be narrowed to 0700. The server tries again at the next day | Make `logs` a directory of the user of the server, or delete it while the server is stopped |
+| `the log file of the day cannot be used, so the lines of this day are not written to a file` | The name of the file of the day is a link, a pipe or a directory, another user owns the file, it has more than one link, or its last octet does not read. The lines count as `file_write_failed` | Remove what is at that name. The next revision, or the next day, opens the file again |
+| `the log file of the day has no room left under the cap of the log files, and no deletion of an older file can make room, ...` | The file of the day reached `log_file_mib`, and the older files cannot make room. The lines count as `file_full` until the day ends | Raise `log_file_mib`, or lower the level of the log |
+| `an older log file could not be deleted to keep the cap of the log files, ...` | The deletion of the oldest file failed. The warning names the file and the error | Fix the mode of `logs/`, or delete the file by hand |
+| `the file system of the state root is under its floor of free room, ...` | The free room is under 5% of the file system, or under 256 MiB. The file takes no line for a minute, then looks again | Free room on the disk |
+| `the free room of the file system of the state root could not be read, ...` | The query of the free room failed. The file takes no line for a minute | Look at the disk and the mount of the state root |
+| `the sizes of the log files are not known, ...` | A scan of `logs/` failed. The file takes no line until a scan a minute later reads it | Look at the mode and the disk of `logs/` |
+| `entries of the directory logs have the name of a log file but are not one, ...` | A link or a file of another user has the name of a day. The server leaves it as it is and does not count it in the cap. The warning names the first one and how many | Remove the entry, or leave it |
+| `a log file older than the days to keep could not be deleted` | The prune by days failed. The warning names the file and the error | Fix the mode of `logs/`, or delete the file by hand |
+| `a line is larger than the free room above the floor, so it is not written to a file. ...` | One line did not fit the free room above the floor. The next line can still go in | Free room on the disk |
+| `the thread log-file could not start, so the log writes no file until the next revision` | The system refused a new thread | Look at the limits of the service. The next revision tries again |
+
+A line `lines are written to the log file again` says that the file takes lines again.
+
 ## A read of the recent lines that is refused
 
 `GET /api/logs` reads the ring of recent lines. Each refusal names its reason:

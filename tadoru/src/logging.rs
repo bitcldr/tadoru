@@ -27,6 +27,104 @@ mod pipe;
 pub(crate) use errors::Errors;
 pub(crate) use pipe::{DRAIN, DRAIN_AGAIN, Pipe};
 
+/// The log file of each revision (`11-console-parity/04-logs-and-stats.md`, "The log file", task
+/// 11): it starts the thread `log-file` once, at the first revision that turns the file on, and
+/// tells the distributor what each revision wants. It never waits: the distributor reads the latest
+/// state at its next item.
+pub(crate) struct FileSwitch {
+    /// The pipe, or none for a test of the applier that runs no log.
+    pipe: Option<Pipe>,
+    state_root: std::path::PathBuf,
+    /// The revision of the last call, which only grows.
+    revision: std::sync::atomic::AtomicU64,
+    /// The worker and the way to it, once it started. A worker that ends in a panic stays gone
+    /// until a restart, and its lines count as `writer_gone`.
+    worker: Mutex<Option<(pipe::FileLink, file::FileWorker)>>,
+    /// The next start of the worker fails, as a test asks.
+    #[cfg(test)]
+    fail_start: AtomicBool,
+}
+
+impl FileSwitch {
+    pub(crate) fn new(pipe: Pipe, state_root: std::path::PathBuf) -> Self {
+        Self {
+            pipe: Some(pipe),
+            state_root,
+            revision: std::sync::atomic::AtomicU64::new(0),
+            worker: Mutex::new(None),
+            #[cfg(test)]
+            fail_start: AtomicBool::new(false),
+        }
+    }
+
+    /// A switch that does nothing, for a test of the applier.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        Self {
+            pipe: None,
+            state_root: std::path::PathBuf::new(),
+            revision: std::sync::atomic::AtomicU64::new(0),
+            worker: Mutex::new(None),
+            fail_start: AtomicBool::new(false),
+        }
+    }
+
+    /// Start the worker of the file, unless a test made the start fail.
+    fn start(&self, limits: file::Limits) -> std::io::Result<(pipe::FileLink, file::FileWorker)> {
+        #[cfg(test)]
+        if self.fail_start.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("a test made the start fail"));
+        }
+        pipe::start_file(self.state_root.clone(), limits)
+    }
+
+    /// Say what the log file of `node` wants: no file where `log_file_days` is 0, and otherwise the
+    /// file with its limits. The worker starts at the first revision that wants the file. A start
+    /// that fails warns and leaves the file off, and the next revision tries again.
+    pub(crate) fn apply(&self, node: &config::Node) {
+        let Some(pipe) = &self.pipe else {
+            return;
+        };
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some(days) = node.log_file_days() else {
+            return pipe.want_file(pipe::Wanted {
+                revision,
+                file: pipe::Want::Off,
+            });
+        };
+        let limits = file::Limits {
+            bytes: node.log_file_bytes(),
+            days,
+        };
+        let mut worker = match self.worker.lock() {
+            Ok(worker) => worker,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let link = match worker.as_ref() {
+            Some((link, _)) => link.clone(),
+            None => match self.start(limits) {
+                Ok((link, started)) => {
+                    *worker = Some((link.clone(), started));
+                    link
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "the thread log-file could not start, so the log writes no file until \
+                         the next revision"
+                    );
+                    return;
+                }
+            },
+        };
+        drop(worker);
+        pipe.want_file(pipe::Wanted {
+            revision,
+            file: pipe::Want::On { link, limits },
+        });
+    }
+}
+
 /// The environment variable that chooses what the server logs, in the syntax of `RUST_LOG`. It
 /// carries the name of the product, because many Rust programs of a host or a container read
 /// `RUST_LOG`, and a value meant for another one would change what this server logs.
