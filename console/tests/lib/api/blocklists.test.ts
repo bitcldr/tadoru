@@ -5,12 +5,14 @@ import {
   acceptBlocklist,
   readBlocklists,
   readCatalog,
+  readListFile,
   refreshAllBlocklists,
   refreshBlocklist,
   uploadList,
 } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { uploadProblem } from "../../../features/blocklists/upload.ts"
+import { downloadProblem } from "../../../features/blocklists/view.ts"
 import * as session from "../../../lib/session/store.ts"
 import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
@@ -338,4 +340,40 @@ test("a 422 list-unusable keeps its counts", async () => {
   assert.ok(!result.ok)
   assert.deepEqual(result.problem.counts, counts)
   assert.ok(uploadProblem(result.problem, "ours", "add").lines.length > 0)
+})
+
+// Task 7a: "Download the file" (docs/07-parity/03-blocklists.md, "The row of
+// an uploaded list").
+test("readListFile sends GET to the path with the id encoded, and keeps the bytes of a file that is not UTF-8", async () => {
+  const bytes = new Uint8Array([0x61, 0x2e, 0x65, 0x78, 0xff, 0xfe, 0x0a])
+  const answer = () => new Response(bytes, { headers: { "content-type": "application/octet-stream", etag: '"rev-9"' } })
+  const { calls, send } = stubFetch(answer)
+  const result = await readListFile("our list/2", undefined, send)
+  assert.equal(calls[0]?.url, "/api/blocking/sources/our%20list%2F2/list")
+  assert.equal(calls[0]?.init.method, "GET")
+  assert.equal(new Headers(calls[0]?.init.headers).get("accept"), "text/plain, application/octet-stream")
+  assert.ok(result.ok)
+  assert.deepEqual(new Uint8Array(await result.data.arrayBuffer()), bytes)
+  assert.equal(result.etag, '"rev-9"')
+})
+
+test("readListFile gives an empty file as an empty Blob", async () => {
+  const answer = () =>
+    new Response("", { headers: { "content-type": "text/plain; charset=utf-8", "content-length": "0" } })
+  const result = await readListFile("ours", undefined, stubFetch(answer).send)
+  assert.ok(result.ok)
+  assert.equal(result.data.size, 0)
+})
+
+test("a failed download gives its toast, and a 409 no-list-file reads the page again", async () => {
+  const result = await readListFile(
+    "pro",
+    undefined,
+    stubFetch(() => problem(409, "/problems/no-list-file", "No list file", "the source reads a URL")).send,
+  )
+  assert.ok(!result.ok)
+  assert.deepEqual(downloadProblem(result.problem, "pro"), {
+    phrase: { key: "blocklists.downloadFailed", values: { id: "pro" } },
+    readAgain: true,
+  })
 })

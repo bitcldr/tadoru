@@ -119,7 +119,9 @@ export function isUploaded(entry: Entry): boolean {
 }
 
 // The inputs of the dialog: `where` and `origin` for the url or the path,
-// a boolean for a switch, and text for every other member.
+// a boolean for a switch, and text for every other member. `fixedOrigin` is
+// true for an uploaded list of the read, whose form keeps "Where the list
+// is" and the path read-only.
 export type SourceInputs = Record<string, string | boolean>
 
 export type Built = { ok: true; entry: Entry } | { ok: false; errors: Record<string, Phrase> }
@@ -133,7 +135,10 @@ const RESTORED = new Set(["action", "exceptions"])
 // The inputs of a source, or of a new one with no entry. `base` is the entry
 // of the read for the same source, or none for a source that the draft
 // added. An allow entry holds no `exceptions`, so its inputs take the pick of
-// the read, and a switch back to block shows it.
+// the read, and a switch back to block shows it. An uploaded list of the read
+// gets `fixedOrigin`, so an edit cannot move it to a web address or to another
+// file and leave its file behind (ADR-069.6). A list that the draft added has
+// no file on the server yet, so its path stays free.
 export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
   const path = typeof entry.path === "string" ? entry.path : null
   const url = typeof entry.url === "string" ? entry.url : ""
@@ -142,6 +147,7 @@ export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
     where: path === null ? "url" : "path",
     origin: path ?? url,
   }
+  if (base !== undefined && isUploaded(base)) inputs.fixedOrigin = true
   for (const member of SETTABLE) {
     const value = entry[member.key]
     if (member.kind === "switch") inputs[member.key] = typeof value === "boolean" ? value : member.fallback === true
@@ -171,7 +177,8 @@ export function sourceInputs(entry: Entry = {}, base?: Entry): SourceInputs {
 // as for sourceInputs: where the inputs of `action` or `exceptions` equal
 // the read, the entry takes the value of the read back, also null or no
 // key. So an edit in a second open that goes back to the read equals the
-// read. The server checks the rest.
+// read. With `fixedOrigin`, the entry keeps its path and its url whatever the
+// inputs hold. The server checks the rest.
 export function sourceOf(
   inputs: SourceInputs,
   taken: readonly string[],
@@ -187,13 +194,15 @@ export function sourceOf(
     else if (taken.includes(id)) errors.id = phrase("blocklists.dialog.idTaken")
     else entry.id = id
   }
-  const where: Where = inputs.where === "path" ? "path" : "url"
-  const other: Where = where === "url" ? "path" : "url"
-  const origin = text(inputs.origin)
-  if (origin === "") errors.origin = phrase("settings.table.required")
-  else entry[where] = origin
-  if (added) delete entry[other]
-  else if (Object.hasOwn(entry, other)) entry[other] = null
+  if (inputs.fixedOrigin !== true) {
+    const where: Where = inputs.where === "path" ? "path" : "url"
+    const other: Where = where === "url" ? "path" : "url"
+    const origin = text(inputs.origin)
+    if (origin === "") errors.origin = phrase("settings.table.required")
+    else entry[where] = origin
+    if (added) delete entry[other]
+    else if (Object.hasOwn(entry, other)) entry[other] = null
+  }
   const allow = actionOf(inputs.action) === "allow"
   for (const member of SETTABLE) {
     const old = before?.[member.key]

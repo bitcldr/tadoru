@@ -348,3 +348,28 @@ test("a list that reads the place of an upload of its id is an uploaded list", (
     assert.equal(isUploaded(entry), false, JSON.stringify(entry))
   }
 })
+
+// Task 7a: the form of an uploaded list keeps its place and its path.
+test("the inputs of an uploaded list of the read are fixed, and sourceOf keeps its path", () => {
+  const read = { id: "ours", path: "blocklists/ours.txt", format: "abp" }
+  const inputs = sourceInputs(read, read)
+  assert.equal(inputs.fixedOrigin, true)
+  const moved = { ...inputs, where: "url", origin: "https://example.net/ours.txt", format: "auto" }
+  assert.deepEqual(sourceOf(moved, [], read, false, read), {
+    ok: true,
+    entry: { id: "ours", path: "blocklists/ours.txt", format: "auto" },
+  })
+  assert.deepEqual(sourceOf({ ...inputs, origin: "" }, [], read, false, read), { ok: true, entry: read })
+})
+
+test("a list that the draft added at the place of an upload, and a list of another path, keep a free path", () => {
+  const added = { id: "ours", path: "blocklists/ours.txt" }
+  assert.equal(sourceInputs(added).fixedOrigin, undefined)
+  const other = { id: "local", path: "lists/local.txt" }
+  assert.equal(sourceInputs(other, other).fixedOrigin, undefined)
+  const moved = { ...sourceInputs(other, other), origin: "lists/other.txt" }
+  assert.deepEqual(sourceOf(moved, [], other, false, other), {
+    ok: true,
+    entry: { id: "local", path: "lists/other.txt" },
+  })
+})

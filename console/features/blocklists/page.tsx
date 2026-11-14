@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button"
 import { useApi } from "@/contexts/api"
 import { useSession } from "@/contexts/session"
 import { useListsEdit } from "@/hooks/use-lists-edit"
-import { type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
+import { readListFile, type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
 import { type BlockingSettings, type Settings, settingsQuery } from "@/lib/api/settings"
 import {
@@ -33,8 +33,17 @@ import {
   SOURCE,
   takenIds,
 } from "@/features/blocklists/edits"
-import { isNotRunning, ruleParts, settingOffShown, totalsOf } from "@/features/blocklists/view"
+import {
+  downloadProblem,
+  isNotRunning,
+  rowMenu,
+  ruleParts,
+  settingOffShown,
+  totalsOf,
+} from "@/features/blocklists/view"
+import { downloadBlob } from "@/lib/download"
 import { problemMessage } from "@/lib/feedback/problem-message"
+import { stopped } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
 import { canWrite } from "@/lib/session/store"
@@ -50,9 +59,10 @@ const SOURCES = [SOURCE]
 const settingOff = (read: Settings<BlockingSettings>) => settingOffShown(read.settings)
 
 // The open form of a source: the key of its row, or "new", and the entry
-// that it edits as it opened. The drawer keeps it while it slides out, so
-// its title does not change.
-type Opened = { key: string; entry?: Entry }
+// that it edits as it opened. `version` is "Upload a new version" of an
+// uploaded row. The drawer keeps it while it slides out, so its title does
+// not change.
+type Opened = { key: string; entry?: Entry; version?: true }
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources of blocking.toml, each with its state. The design
@@ -62,7 +72,8 @@ type Opened = { key: string; entry?: Entry }
 // query of sourcesQuery, and the passes are the changes of
 // features/blocklists/reads.ts. Only an operator
 // and an admin see "Refresh", "Refresh all", "Accept this copy", "Add a
-// list", the menu of a row and the save bar (ADR-007, ADR-040).
+// list" and the save bar (ADR-007, ADR-040). The menu of a row gives each
+// role its items (rowMenu), so a viewer gets "Download the file" alone.
 export function Blocklists() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -114,12 +125,12 @@ export function Blocklists() {
   // with the route of the upload. It waits for the draft, "Refresh all" and a
   // save (ADR-069.4), and the page keeps its pending key (use-upload.ts).
   const uploads = useUpload(state.etag)
-  const upload: UploadLink | undefined =
+  const uploadOf = (from: "add" | "row"): UploadLink | undefined =>
     writer && api.kind === "ready" && offersUpload(api.spec)
       ? {
           ...uploads,
           held: { read: draft.base.map((item) => item.entry), draft: draft.list.map((item) => item.entry) },
-          waits: writeWaits(edit.count > 0, allRunning, edit.saving, "add", state.etag !== undefined),
+          waits: writeWaits(edit.count > 0, allRunning, edit.saving, from, state.etag !== undefined),
           onReadAgain: readBoth,
         }
       : undefined
@@ -148,6 +159,17 @@ export function Blocklists() {
     setDialog(null)
   }
 
+  // "Download the file" saves the file of the running revision as <id>.txt,
+  // byte for byte. A 404 or a 409 no-list-file says that the revision moved,
+  // so the page reads both answers again (downloadProblem).
+  async function download(id: string) {
+    const result = await readListFile(id)
+    if (result.ok) return downloadBlob(result.data, `${id}.txt`)
+    const { phrase, readAgain } = downloadProblem(result.problem, id)
+    stopped(t(phrase.key, phrase.values), result.problem, t)
+    if (readAgain) readBoth()
+  }
+
   const actions = (row: JoinedRow) => {
     if (row.mark === "removed") {
       return (
@@ -168,9 +190,22 @@ export function Blocklists() {
     }
     const place = draft.list.findIndex((item) => item.key === row.key)
     const report = row.mark === "new" ? null : row.report
+    const id = String(row.entry.id)
+    // While the OpenAPI document loads or after its read failed, the menu
+    // offers no item of a route of the list file (rowMenu).
+    const items =
+      session === null
+        ? []
+        : rowMenu(
+            readEntry(state, row.key) ?? null,
+            { up: place > 0, down: place < draft.list.length - 1 },
+            session.identity.role,
+            api.kind === "ready" ? api.spec : null,
+          )
+    if (!writer && items.length === 0) return null
     return (
       <div data-row={row.key} className="flex flex-wrap items-start gap-2 md:justify-end">
-        {report ? (
+        {writer && report ? (
           <RowActions
             source={report}
             waiting={reading || allRunning || (rowRunning !== null && rowRunning !== report.id)}
@@ -178,14 +213,18 @@ export function Blocklists() {
           />
         ) : null}
         <SourceMenu
-          id={String(row.entry.id)}
-          up={place > 0}
-          down={place < draft.list.length - 1}
-          onEdit={() => setDialog({ key: row.key, entry: row.entry })}
-          onMove={(step) => edit.move("source", row.key, step)}
-          onRemove={() => {
-            asked.current = row.key
-            setRemoving(row.key)
+          id={id}
+          items={items}
+          on={{
+            edit: () => setDialog({ key: row.key, entry: row.entry }),
+            moveUp: () => edit.move("source", row.key, -1),
+            moveDown: () => edit.move("source", row.key, 1),
+            download: () => void download(id),
+            uploadNew: () => setDialog({ key: row.key, entry: row.entry, version: true }),
+            remove: () => {
+              asked.current = row.key
+              setRemoving(row.key)
+            },
           }}
         />
       </div>
@@ -210,7 +249,7 @@ export function Blocklists() {
         stateKnown={sources !== null}
         refusal={state.refusal}
         busy={rowRunning}
-        actions={writer ? actions : undefined}
+        actions={actions}
       />
     )
   }
@@ -332,7 +371,8 @@ export function Blocklists() {
           taken={takenIds(state, shown.item.key === "new" ? null : shown.item.key)}
           onClose={() => setDialog(null)}
           onDone={done}
-          upload={shown.item.key === "new" ? upload : undefined}
+          version={shown.item.version === true}
+          upload={shown.item.key === "new" ? uploadOf("add") : shown.item.version ? uploadOf("row") : undefined}
         />
       )}
       {known ? (

@@ -1,6 +1,6 @@
 // GET /api/blocking/sources, the refresh and accept of one source, the
-// refresh of every source, the catalog of the known lists, and the upload of
-// a list file. A server that
+// refresh of every source, the catalog of the known lists, and the upload and
+// the read of a list file. A server that
 // keeps no lists answers 503 to the reads of the sources. Tests
 // give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
@@ -10,6 +10,7 @@ import {
   acceptBlocklistSource,
   blockingSources,
   readCatalog as readCatalogRoute,
+  readListFile as readListFileRoute,
   refreshAll,
   refreshBlocklistSource,
   upload,
@@ -76,6 +77,18 @@ export function uploadList(
   }
   const query = accept === undefined ? { action } : { action, accept }
   return call(upload({ path: { id }, query, body: text, headers, signal, fetch: send }))
+}
+
+// GET /api/blocking/sources/{id}/list: the file of the running revision,
+// byte for byte. A file that is not UTF-8 comes as application/octet-stream,
+// so the answer is a Blob and never text, and its bytes stay as they are. An
+// empty file gives an empty Blob.
+export async function readListFile(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<Blob>> {
+  const headers = { accept: "text/plain, application/octet-stream" }
+  const result = await call(readListFileRoute({ path: { id }, headers, parseAs: "blob", signal, fetch: send }))
+  if (!result.ok) return result
+  const data: unknown = result.data
+  return { ok: true, data: data instanceof Blob ? data : new Blob([]), etag: result.etag }
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads
