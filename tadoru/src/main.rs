@@ -2358,13 +2358,14 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         edns_answer_payload: settings.edns_answer_payload(),
         // Both directions of the client subnet option: the bits sent and whether a trusted
         // sender's option is honoured from `server.toml`, and who is trusted from `node.toml`
-        // (`05-recursive-resolver/08-ecs.md`).
+        // (`05-recursive-resolver/08-ecs.md`). The declared network from `server.toml` too.
         max_resolutions: usize::try_from(settings.max_concurrent_resolutions()).unwrap_or(256),
         subnets: tadoru_core::SubnetPolicy::new(
             settings.ecs_send(),
             settings.ecs_accept(),
             snapshot.node.ecs_trust().to_vec(),
-        ),
+        )
+        .with_network(settings.ecs_network()),
         // The load balancers that must send a PROXY protocol header, from `node.toml`, because
         // they are neighbours of this machine (`08-encrypted-transports/07-proxy-protocol.md`).
         proxy_protocol_from: snapshot.node.proxy_protocol_from().to_vec(),

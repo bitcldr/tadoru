@@ -750,6 +750,19 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # ecs_exclude = []
 
+#: The networks that queries of the recursive mode carry in place of the
+#: address of a client that sent no option, one of each family at most. For a
+#: walk that leaves through a tunnel or a hosted network, or a house whose
+#: clients are on private addresses: name the public network of your clients.
+#: Every server that the walk asks, past the ones above, learns it. Each
+#: network routes on the internet and is no longer than the bits of ecs_send,
+#: which must be on.
+#:
+#: Such as ["192.0.2.0/24"], a documentation network that the check refuses in
+#: a real file. Empty by default.
+
+# ecs_network = []
+
 #: How many resolutions this server runs at once, across every client. A query
 #: past it is answered SERVFAIL rather than queued. This server holds 1024 query
 #: sockets, and a resolution holds two at its worst, so the default leaves half
@@ -1860,15 +1873,15 @@ mod tests {
         // buffers are not among the 49, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 49);
-        // `root_hints` is not among the 50. Its default is the list built into the server, which
+        // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 50, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 51, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            50
+            51
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

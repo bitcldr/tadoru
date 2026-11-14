@@ -26,32 +26,114 @@ pub use dns_proto::ip_net::sendable;
 /// Whether `address` routes on the internet, which is what an EDNS Client Subnet option can
 /// carry (RFC 7871 sections 10 and 11.3).
 ///
-/// An authoritative server is told to ignore an address that does not route and to answer from
-/// the resolver's own address instead, so sending one tells a stranger about the inside of a
-/// network and changes nothing. Refused: every range [`sendable`] refuses, the private IPv4
-/// ranges, shared address space, the documentation ranges, benchmarking, unique-local IPv6, and
-/// the IPv6 documentation prefix.
+/// An authoritative server can ignore an address that does not route and answer from the
+/// resolver's own address instead, so sending one tells a stranger about the inside of a network
+/// and changes nothing. Refused: every range [`sendable`] refuses, every entry of the IANA
+/// special-purpose registries that is not globally reachable ([`NOT_GLOBAL_V4`],
+/// [`NOT_GLOBAL_V6`]) outside the entries inside them that are ([`GLOBAL_V4`], [`GLOBAL_V6`]), and
+/// the deprecated site-local prefix `fec0::/10` (RFC 3879). Only the client subnet option reads it:
+/// the check of `ecs_network` and the option a query of the walk carries
+/// (`11-console-parity/05-resolver-and-forwarders.md`, reviews EN-C-001 and EN-C2-001).
 pub fn routes_publicly(address: IpAddr) -> bool {
     if !sendable(address) {
         return false;
     }
     match address.to_canonical() {
         IpAddr::V4(four) => {
-            let [a, b, c, _] = four.octets();
-            !(four.is_private()
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 192 && b == 0 && c == 2)
-                || (a == 198 && b == 51 && c == 100)
-                || (a == 203 && b == 0 && c == 113)
-                || (a == 198 && (18..20).contains(&b))
-                || a >= 240)
+            let bits = four.to_bits();
+            let listed = |blocks: &[(Ipv4Addr, u8)]| {
+                blocks
+                    .iter()
+                    .any(|(net, len)| bits & mask_v4(*len) == net.to_bits())
+            };
+            !listed(NOT_GLOBAL_V4) || listed(GLOBAL_V4)
         }
         IpAddr::V6(six) => {
-            let first = six.segments()[0];
-            !((first & 0xfe00) == 0xfc00 || (first == 0x2001 && six.segments()[1] == 0x0db8))
+            let bits = six.to_bits();
+            let listed = |blocks: &[(Ipv6Addr, u8)]| {
+                blocks
+                    .iter()
+                    .any(|(net, len)| bits & mask_v6(*len) == net.to_bits())
+            };
+            !listed(NOT_GLOBAL_V6) || listed(GLOBAL_V6)
         }
     }
+}
+
+/// The entries of the IANA IPv4 Special-Purpose Address Registry, as updated on 2025-10-09, whose
+/// Globally Reachable is False. `0.0.0.0/32`, `127.0.0.0/8`, `169.254.0.0/16` and
+/// `255.255.255.255/32` are refused by [`sendable`] as well. The deprecated `192.88.99.0/24` has no
+/// value, so only its `192.88.99.2/32` is here.
+const NOT_GLOBAL_V4: &[(Ipv4Addr, u8)] = &[
+    (Ipv4Addr::new(0, 0, 0, 0), 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    (Ipv4Addr::new(192, 0, 2, 0), 24),
+    (Ipv4Addr::new(192, 88, 99, 2), 32),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(198, 18, 0, 0), 15),
+    (Ipv4Addr::new(198, 51, 100, 0), 24),
+    (Ipv4Addr::new(203, 0, 113, 0), 24),
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+    (Ipv4Addr::new(255, 255, 255, 255), 32),
+];
+
+/// The entries of that registry inside one of [`NOT_GLOBAL_V4`] whose Globally Reachable is True:
+/// the anycast addresses of PCP and TURN in `192.0.0.0/24`.
+const GLOBAL_V4: &[(Ipv4Addr, u8)] = &[
+    (Ipv4Addr::new(192, 0, 0, 9), 32),
+    (Ipv4Addr::new(192, 0, 0, 10), 32),
+];
+
+/// The entries of the IANA IPv6 Special-Purpose Address Registry, as updated on 2025-10-09, whose
+/// Globally Reachable is False, and `fec0::/10`, which RFC 3879 deprecated. `::ffff:0:0/96` is
+/// read as its IPv4 address before this list, and `::/128`, `::1/128` and `fe80::/10` are refused
+/// by [`sendable`] as well.
+const NOT_GLOBAL_V6: &[(Ipv6Addr, u8)] = &[
+    (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 128),
+    (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1), 128),
+    (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),
+    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
+    (Ipv6Addr::new(0x100, 0, 0, 1, 0, 0, 0, 0), 64),
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
+    (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
+    (Ipv6Addr::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16),
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),
+];
+
+/// The entries of that registry inside `2001::/23` whose Globally Reachable is True, and Teredo
+/// (`2001::/32`), whose value is N/A because its addresses are global (RFC 4380 section 5).
+/// `2001:10::/28` was deprecated and has no value, so it stays inside the refused `/23`.
+const GLOBAL_V6: &[(Ipv6Addr, u8)] = &[
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 1), 128),
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 2), 128),
+    (Ipv6Addr::new(0x2001, 1, 0, 0, 0, 0, 0, 3), 128),
+    (Ipv6Addr::new(0x2001, 3, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0x2001, 4, 0x112, 0, 0, 0, 0, 0), 48),
+    (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
+    (Ipv6Addr::new(0x2001, 0x30, 0, 0, 0, 0, 0, 0), 28),
+];
+
+/// The mask of the first `len` bits of an IPv4 address.
+fn mask_v4(len: u8) -> u32 {
+    u32::MAX
+        .checked_shl(32 - u32::from(len.min(32)))
+        .unwrap_or(0)
+}
+
+/// The mask of the first `len` bits of an IPv6 address.
+fn mask_v6(len: u8) -> u128 {
+    u128::MAX
+        .checked_shl(128 - u32::from(len.min(128)))
+        .unwrap_or(0)
 }
 
 /// The IPv4 address that a NAT64 address carries, where `prefix` bits of `address` are the prefix
@@ -419,22 +501,123 @@ mod tests {
 
     #[test]
     fn only_an_address_on_the_internet_routes_publicly() {
+        // The first and the last address of each entry of the IANA special-purpose registries
+        // (2025-10-09) that is not globally reachable, and of fec0::/10.
         for inside in [
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.10",
-            "100.64.0.1",
-            "192.0.2.10",
-            "198.51.100.1",
-            "203.0.113.5",
+            "0.0.0.0",
+            "0.255.255.255",
+            "10.0.0.0",
+            "10.255.255.255",
+            "100.64.0.0",
+            "100.127.255.255",
             "127.0.0.1",
-            "fd00::1",
-            "2001:db8::1",
+            "169.254.0.0",
+            "169.254.255.255",
+            "172.16.0.0",
+            "172.31.255.255",
+            "192.0.0.0",
+            "192.0.0.8",
+            "192.0.0.170",
+            "192.0.0.255",
+            "192.0.2.0",
+            "192.0.2.255",
+            "192.88.99.2",
+            "192.168.0.0",
+            "192.168.255.255",
+            "198.18.0.0",
+            "198.19.255.255",
+            "198.51.100.0",
+            "198.51.100.255",
+            "203.0.113.0",
+            "203.0.113.255",
+            "240.0.0.0",
+            "255.255.255.254",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:10.0.0.1",
+            "64:ff9b:1::",
+            "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+            "100::",
+            "100::ffff:ffff:ffff:ffff",
+            "100:0:0:1::",
+            "100:0:0:1:ffff:ffff:ffff:ffff",
+            "2001:1::",
+            "2001:1::4",
+            "2001:2::",
+            "2001:2:0:ffff:ffff:ffff:ffff:ffff",
+            "2001:2:1::1",
+            "2001:4::1",
+            "2001:4:113::1",
+            "2001:10::1",
+            "2001:40::1",
+            "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:db8::",
+            "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+            "3fff::",
+            "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "5f00::",
+            "5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fc00::",
+            "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
             "fe80::1",
+            "fec0::",
+            "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         ] {
             assert!(!routes_publicly(inside.parse().unwrap()), "{inside}");
         }
-        for outside in ["93.184.216.34", "8.8.8.8", "2606:4700::1111"] {
+        // The entries inside those that are globally reachable, Teredo, the neighbours of each
+        // refused entry, and the well-known NAT64 prefix.
+        for outside in [
+            "93.184.216.34",
+            "8.8.8.8",
+            "1.0.0.0",
+            "9.255.255.255",
+            "11.0.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.0.1.0",
+            "192.88.99.1",
+            "192.88.99.3",
+            "192.167.255.255",
+            "192.169.0.0",
+            "198.17.255.255",
+            "198.20.0.0",
+            "223.255.255.255",
+            "2606:4700::1111",
+            "64:ff9b::808:808",
+            "64:ff9b:2::1",
+            "100:0:0:2::",
+            "ff::1",
+            "2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001::1",
+            "2001:0:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:1::1",
+            "2001:1::2",
+            "2001:1::3",
+            "2001:3::",
+            "2001:3:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:4:112::",
+            "2001:4:112:ffff:ffff:ffff:ffff:ffff",
+            "2001:20::",
+            "2001:2f:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:30::",
+            "2001:3f:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:200::",
+            "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:db9::",
+            "2002::1",
+            "3ffe:ffff::1",
+            "3fff:1000::",
+            "5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "5f01::",
+            "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fe7f::1",
+        ] {
             assert!(routes_publicly(outside.parse().unwrap()), "{outside}");
         }
     }
@@ -860,7 +1043,7 @@ mod tests {
             "127.255.255.255",
             "169.254.0.0",
             "224.0.0.0",
-            "239.255.255.255",
+            "223.255.255.255",
             "255.255.255.255",
             "255.255.255.254",
             "::",

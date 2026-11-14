@@ -786,6 +786,53 @@ never get the option. A server that answers without one does not get it again fo
 public suffix this server does not know in `ecs_exclude`. Only the recursive mode sends the
 option. A forwarder does not get it.
 
+`ecs_network` names the network that queries carry in place of the address of a client that sent
+no option, one network of each family at most, such as `["192.0.2.0/24", "2001:db8:5::/48"]`.
+Those two are documentation networks, which the check refuses in a real file, so write your own.
+It is for a server whose walk leaves through a network that is not the network of its clients: a
+tunnel, a hosted network, a second line, or a house whose clients are on private addresses. Every
+client of that family that sent no option then sends this network, on a private address or on a
+public one, and every such client shares one cached answer. A client whose option this server
+ignores, and a client that sends a SOURCE of 0, still send nothing. A trusted client that names
+its own subnet still sends that subnet. A client of the other family sends as before. The answer to
+a client carries no option, because the client sent none.
+
+The setting costs privacy. Each authoritative server that the walk asks, past the root, the
+top-level domains, the public suffixes and `ecs_exclude`, learns the network, for each question of
+each client of its family, and so can anyone who watches that traffic. Where the walk leaves
+through a tunnel, that server learns the network only through the option, so the option tells it
+what the tunnel hides. RFC 7871 section 10 tells a resolver behind NAT not to send its external
+address, and this setting can send it. That departure is on purpose. Leave the setting empty if
+you do not want the servers of each zone to learn where your clients are.
+
+A plain answer does not always come from the declared network. Where the cache has no answer
+tailored to that network, a client reads a plain answer that the cache holds, which a query with no
+option fetched: a query of an ignored option or a SOURCE of 0, or one to a zone in `ecs_exclude`.
+Such an answer was placed for the address that the walk leaves from, such as the end of a tunnel,
+because a server never adds an option that nobody asked for (RFC 7871 section 7.2.1). A tailored
+answer of the network, once the cache holds one, wins over it.
+
+Each network must route on the internet. The check reads the first address of the network, which
+is what the option carries. It refuses each range that the IANA special-purpose address registries
+(both as updated on 2025-10-09) mark as not globally reachable, multicast, and `fec0::/10`:
+
+- IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
+  `172.16.0.0/12`, `192.0.0.0/24` but for `192.0.0.9` and `192.0.0.10`, `192.0.2.0/24`,
+  `192.88.99.2`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`,
+  `224.0.0.0/4` and `240.0.0.0/4`.
+- IPv6: `::` and `::1`, `64:ff9b:1::/48`, `100::/64`, `100:0:0:1::/64`, `2001::/23`, `2001:db8::/32`,
+  `3fff::/20`, `5f00::/16`, `fc00::/7`, `fe80::/10`, `fec0::/10` and `ff00::/8`. Inside `2001::/23`,
+  these route: `2001::/32`, `2001:1::1` to `2001:1::3`, `2001:3::/32`, `2001:4:112::/48`,
+  `2001:20::/28` and `2001:30::/28`.
+
+So `172.0.0.0/8` passes, and `172.16.0.0/12` does not. The same check decides whether a client's
+own address, or a subnet that a trusted sender names, goes out at all. A network is
+no longer than the bits that `ecs_send` sends of its family: with `"24/56"`, a `/25` is refused and
+a `/20` goes out as a `/20`. It needs `ecs_send` on. To turn `ecs_send` off, empty `ecs_network`
+first, or in the same change. A change of the network empties the cache of answers, because the
+answers it holds were placed for the old one.
+[Troubleshooting](troubleshooting.md#an-ecs_network-the-server-will-not-take) lists each refusal.
+
 `ecs_accept = "trusted"` makes this server honour the option from a sender in `ecs_trust`, such
 as a resolver in front of this one. The option then also picks the client in `clients.toml`, by
 the subnet it names. An option from any other sender is read and not used, and the answer says
@@ -818,6 +865,7 @@ it is about one machine.
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |
 | `ecs_accept`                  | `"off"`            | `"off"` or `"trusted"`                   | Whether a client subnet option from a sender in `ecs_trust` is honoured                                                         |
 | `ecs_exclude`                 | `[]`               | Up to 64 names                           | Zones whose servers never hear part of a client's address                                                                       |
+| `ecs_network`                 | `[]`               | One network of each family               | The networks that queries carry in place of the address of a client that sent no option. Needs `ecs_send` on                    |
 | `max_concurrent_resolutions`  | `256`              | 1 to 1024                                | Resolutions this server runs at once, across every client. It holds 1024 query sockets, and a resolution holds two at its worst, or three where `forwarder_concurrency = 2`: two exchanges and a chain question of the reply under its checks. With `recursion_parallel = 3`, a walk holds three, and a race whose chain question goes to such a walk holds four |
 | `ipv6`                        | `"enabled"`        | `enabled`, `disabled` or `preferred`     | Whether the recursive mode reaches a name server over IPv6                                                                      |
 | `qname_minimization`          | `"relaxed"`        | `relaxed`, `strict` or `off`             | How much of a name the recursive mode tells each server on the way down                                                         |
@@ -1318,7 +1366,10 @@ turns them off. With `recursion_parallel` at 2 or 3, the first exchange with a z
 many addresses of its servers at once instead, for a question that a client waits for, and that
 exchange sends no hedge. Three addresses of one name server can be the three. A query that carries
 part of a client's address goes alone. So with `ecs_send` on, the setting acts on the queries to
-the root, the top-level domains, the public suffixes and the zones of `ecs_exclude`. The walk of a
+the root, the top-level domains, the public suffixes and the zones of `ecs_exclude`. With
+`ecs_network`, a client of that family that sends no option of its own carries the network too,
+also from a private address. So its queries go alone to a zone that hears the option, as those of
+a client on a public address do. The walk of a
 stub zone takes the setting too, in both modes, and so does the lookup of the address of a name
 server inside a walk. `hedge = false` leaves these groups on. Background work, such as a prefetch,
 the fetch of the root keys and the probe of a negative trust anchor, walks as with 1: no group, and

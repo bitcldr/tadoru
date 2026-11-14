@@ -78,12 +78,18 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 43] = [
+const SEEDS: [Seed; 44] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed(
         "denial-without-soa-ttl",
         SERVER,
         r#"{"denial_without_soa_ttl": 60}"#,
+        None,
+    ),
+    seed(
+        "ecs-network",
+        SERVER,
+        r#"{"ecs_send": "24/56", "ecs_network": ["93.184.216.0/24"]}"#,
         None,
     ),
     seed(

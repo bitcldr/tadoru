@@ -28,12 +28,12 @@ const LAB: [Ipv4Addr; 2] = [Ipv4Addr::new(192, 0, 2, 21), Ipv4Addr::new(192, 0, 
 /// The answer of every name that a server of a zone holds.
 const ANSWER: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
 
-/// What the servers of one zone heard: each question by its name, how many times, and whether
-/// each query carried a client subnet. Its servers share it.
+/// What the servers of one zone heard: each question by its name, how many times, and the client
+/// subnet option of each query. Its servers share it.
 #[derive(Default)]
 struct Tally {
     heard: std::sync::Mutex<HashMap<String, usize>>,
-    subnets: std::sync::Mutex<Vec<bool>>,
+    subnets: std::sync::Mutex<Vec<Option<dns_proto::ClientSubnet>>>,
     changed: tokio::sync::Notify,
     /// How many queries of one question a reply waits for.
     members: std::sync::atomic::AtomicUsize,
@@ -59,6 +59,10 @@ impl Tally {
     }
 
     fn subnets(&self) -> Vec<bool> {
+        self.options().iter().map(Option::is_some).collect()
+    }
+
+    fn options(&self) -> Vec<Option<dns_proto::ClientSubnet>> {
         self.subnets.lock().unwrap().clone()
     }
 
@@ -123,7 +127,8 @@ impl Held {
                 let subnet = query
                     .edns
                     .as_ref()
-                    .is_some_and(|edns| edns.client_subnet().is_some());
+                    .and_then(|edns| edns.client_subnet())
+                    .and_then(Result::ok);
                 *tally
                     .heard
                     .lock()
@@ -436,6 +441,41 @@ async fn a_query_with_a_client_subnet_goes_alone() {
             subnets.iter().all(|subnet| *subnet == exclude.is_empty()),
             "{exclude}: {subnets:?}"
         );
+    }
+}
+
+/// With `recursion_parallel = 2` and `ecs_network` set, a query of a client on a private address
+/// to `example.org`, below a top-level domain, carries the declared network, so it goes alone: one
+/// query, with that network (11.05 task 18, decision 547 Q1). Control: with `ecs_network` empty,
+/// the same client sends no option and gets a group of two. Break: leave `with_network` out of
+/// `build_settings` (no option goes, and the count reads two).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_query_with_the_declared_network_goes_alone() {
+    let client = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5));
+    let declared = dns_proto::ClientSubnet::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 0)), 24);
+    for (network, members, sent) in [
+        ("[\"93.184.216.0/24\"]", 1, Some(declared)),
+        ("[]", 2, None),
+    ] {
+        let world = World::new(members).await;
+        let service = DnsService::new();
+        service.reload(
+            1,
+            world.settings(
+                &format!(
+                    "resolution = \"recurse\"\nrecursion_parallel = 2\necs_send = \"24/56\"\n\
+                     ecs_network = {network}\n"
+                ),
+                None,
+            ),
+        );
+        assert!(ask(&service, "www.example.org", client).await, "{network}");
+        assert_eq!(
+            world.example.0.heard("www.example.org."),
+            members,
+            "{network}"
+        );
+        assert_eq!(world.example.0.options(), vec![sent; members], "{network}");
     }
 }
 

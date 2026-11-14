@@ -83,7 +83,7 @@ pub use route::{
 pub use secret::Secret;
 pub use serving::Serving;
 pub use signatures::{Report, Signatures};
-pub use subnet::{SendBits, SubnetPolicy};
+pub use subnet::{DeclaredNetwork, SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use task_ended::TaskEnded;
 pub use transport::Transport;
