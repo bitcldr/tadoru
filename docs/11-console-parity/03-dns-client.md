@@ -753,6 +753,25 @@ code 15 that does not read is kept as an option, with its code and length. The f
 bound of text that the first two octets give, so the bound is fuzzed on small replies too (review
 CR-A-005).
 
+**As built in task 12b.** `api::dns_client::DnsClientReply` is the answer of the route, with
+`DnsClientServer`, `DnsClientAttempt` and the words of the outcomes: eight for an attempt, and two
+more for the query, `unresolved` and `too-large`. The task of the binary hands back an
+`Unconverted`: the server and the attempts, with the octets of the reply that answered, or with an
+`Unanswered` outcome and its problem. `Unanswered` holds no `answered` and no `too-large`, so no
+answer comes without its octets, and only the conversion gives `too-large`.
+`Unconverted::convert(deadline, permit)` builds a query with no answer at once. It converts an
+answer with `spawn_blocking`, and waits for it until the deadline. The permit waits in a slot. The
+closure takes it as it starts, and the cancel takes it where the closure has not, so whoever comes
+first owns it (review CR-001). The cancel comes when the future goes away or the deadline passes
+first. It sets a flag, and drops a permit that no closure took, at once, even while every blocking
+thread is busy. A closure that finds no permit converts nothing. A running closure reads the flag
+and the deadline at each read of the clock of the conversion (review CR-P-004). A result that comes after the deadline counts as none. No
+result, or `Late`, answers `timeout` with the attempts, no `message`, and the problem "no time was
+left to convert the reply". `too-large` keeps the header part, and its problem names the bound.
+Octets that do not read answer `malformed`. A panic of the conversion is `ConversionPanicked`,
+which task 16 answers with `503 dns-client-unavailable` (Zeus decision 558). No route serves the
+answer yet, so `manual/api.md` gains its schemas with the route of task 16.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1256,7 +1275,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       of a type of RFC 1035, such as NS, CNAME, SOA, PTR or MX, of any class, is written out in full
       before the data is kept raw, so a pointer such as `c0 0c` in a CH NS of `version.bind` does
       not point into another message. The server's `Message::parse` does not change (decision 501).
-- [ ] 12. `api`: `DnsClientReply` and the conversion from the octets of a reply, with its bounds, on
+- [x] 12. `api`: `DnsClientReply` and the conversion from the octets of a reply, with its bounds, on
       a blocking thread. A new fuzz target `dns_client_reply` reads any octets as a reply (review
       DC-P-012). Its oracle: the conversion never panics. A record has a `zone_line` only where it is
       of class `IN` and `addable` takes its type, and then `zone::read_line` reads it to the same
@@ -1276,6 +1295,8 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - [x] 12a. `api`: `DnsClientMessage`, `convert` with its bounds and its clock, the fuzz target
             `dns_client_reply` with its oracle and its seeds, and `InfoCode::name` made public
             (Zeus decision 558)
+      - [x] 12b. `api`: `DnsClientReply`, its server, its attempts and the words of the outcomes,
+            `Unconverted`, and the blocking thread with its flag, its deadline and the permit
 - [ ] 13. `api`: the checks of the request through `ClientTarget::parse`, and `DnsClientControl`
       with its permit, its window and the handle that the task charges. The types of the channel,
       with the actor and the permit inside. No route and no task yet (review DC-A-013). Tests:

@@ -8,6 +8,7 @@
 
 mod convert;
 mod message;
+mod reply;
 
 pub use convert::{
     Bound, Converted, MOST_ENTRIES, MOST_OPTIONS, MOST_TEXT, Unread, convert, convert_within,
@@ -15,4 +16,8 @@ pub use convert::{
 pub use message::{
     DnsClientCounts, DnsClientEdns, DnsClientExtendedError, DnsClientFlags, DnsClientMessage,
     DnsClientOption, DnsClientQuestion, DnsClientRecord, NotAddableReason,
+};
+pub use reply::{
+    ConversionPanicked, DnsClientAttempt, DnsClientAttemptOutcome, DnsClientOutcome,
+    DnsClientReply, DnsClientServer, DnsClientTransport, Unanswered, Unconverted,
 };
