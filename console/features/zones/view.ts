@@ -69,7 +69,9 @@ function otherState(state: string): StateWord {
   return { word: { key: "zones.stateWord.other", values: { state } }, color: "ochre" }
 }
 
-function recordsOf(zone: ZoneRow): number | Phrase | null {
+// The count of records of a zone, such as 14, or "14, 1 off", or null where
+// the server gives none. The list and the review of an import show it.
+export function recordsOf(zone: Pick<ZoneRow, "records" | "records_off">): number | Phrase | null {
   if (zone.records === undefined) return null
   if (zone.records_off !== undefined && zone.records_off > 0) {
     return { key: "zones.recordsOff", values: { records: zone.records, off: zone.records_off } }

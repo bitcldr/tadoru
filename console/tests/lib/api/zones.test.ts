@@ -7,6 +7,7 @@ import {
   changeZone,
   exportZone,
   freezeZone,
+  importRecords,
   importZone,
   readRecords,
   readZone,
@@ -288,6 +289,53 @@ for (const [status, body] of [
     assert.equal(result.problem.type, body.type)
   })
 }
+
+const IMPORTED = {
+  added: 2,
+  command: "records:a:b",
+  in_effect: 5,
+  removed: 0,
+  result: "applied",
+  serial: 2026102104,
+  skipped: 1,
+  version: "9a1b",
+}
+
+for (const replace of [false, true]) {
+  test(`importRecords sends POST with replace=${replace}, the text, the tag and the key`, async () => {
+    session.set({ identity: OPERATOR, csrf: "token-1" })
+    const { calls, send } = stubFetch(() => json(IMPORTED))
+    const result = await importRecords("home-arpa", ZONE_FILE, replace, GUARD, send)
+    assert.equal(calls[0]?.url, `/api/zones/home-arpa/records/import?replace=${replace}`)
+    assert.equal(calls[0]?.init.method, "POST")
+    const headers = headersOf(calls[0])
+    assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
+    assert.equal(headers.get("if-match"), GUARD.ifMatch)
+    assert.equal(headers.get("idempotency-key"), GUARD.idempotencyKey)
+    assert.equal(headers.get("x-csrf-token"), "token-1")
+    assert.equal(calls[0]?.init.body, ZONE_FILE)
+    assert.deepEqual(result.ok ? result.data : null, IMPORTED)
+  })
+}
+
+test("importRecords gives the line, the list and the excerpt of a refusal of the file", async () => {
+  const refusal = {
+    type: "/problems/lifetime-differs",
+    title: "The lifetime differs",
+    status: 422,
+    detail: "ns has another lifetime",
+    rule: "lifetime-differs",
+    list: "file",
+    line: 4,
+    excerpt: "ns 600 IN A 192.0.2.7",
+  }
+  const { send } = stubFetch(() => problem(422, refusal))
+  const result = await importRecords("home-arpa", ZONE_FILE, false, GUARD, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.list, "file")
+  assert.equal(result.problem.line, 4)
+  assert.equal(result.problem.excerpt, "ns 600 IN A 192.0.2.7")
+})
 
 const RECORDS_TAG = '"0c32f53fd4aed9a5850da91b1694746d"'
 const CHANGE = {

@@ -792,10 +792,11 @@ ends with an example where that helps (decision 241).
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
 - [x] Say what the primaries of a stub and a zone file are, with an example each (the
       maintainer, 2026-11-06, decision 241).
-- [ ] Write the rules of "Import records from a file", with no change on the screen (server 11.01
+- [x] Write the rules of "Import records from a file", with no change on the screen (server 11.01
       task 24, decision 556). Write `importRecords` in `lib/api/zones.ts`, and
       `features/zones/records-import.ts`: `RECORDS_IMPORT_LIMIT`, `importWaits`, `importIdentity`,
-      `importSend`, `importReview`, `importStep`, `importPhrase` and `fileLine`. Give `fileProblem`
+      `importSend`, `importsAfter`, `reviewWaits`, `importOpen`, `importReview`, `importStep`,
+      `importPhrase` and `fileLine`. Give `fileProblem`
       its bound and its key, and `recordsPendingAfter` the type of its pending send. Write their
       tests. About 250 lines.
 - [ ] Add "Import records from a file" to the page of one zone: `importRecords` in `zoneMenu` and

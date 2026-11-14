@@ -1,13 +1,27 @@
 // The zone routes: list, read, add, remove and change a zone, read its
 // records in pages and change them, export it as a zone file, and freeze and
-// thaw it. Also make a zone from a zone file, and replace the records of one.
+// thaw it. Also make a zone from a zone file, replace the records of one, and
+// import the records of a zone file into one.
 // The design is in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md.
 // The client sends the forgery token. Tests give their own fetch as the last
 // parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { call, type Result, unwrap } from "./client.ts"
-import { change, create, delete_, export_, freeze, import_, list, one, patch, records, thaw } from "./gen/sdk.gen.ts"
+import {
+  change,
+  create,
+  delete_,
+  export_,
+  freeze,
+  import_,
+  list,
+  merge,
+  one,
+  patch,
+  records,
+  thaw,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { keys } from "./keys.ts"
 import type { Applied, Guard, KeyGuard } from "./settings.ts"
@@ -24,6 +38,7 @@ export type RecordsPage = Gen.RecordsPage
 export type RecordLine = Gen.RecordLine
 export type RecordChange = Gen.RecordChange
 export type RecordsChanged = Gen.RecordsChanged
+export type RecordsImported = Gen.RecordsImported
 export type SetTtl = Gen.SetTtl
 export type ReplaceItem = Gen.ReplaceItem
 export type NoteItem = Gen.NoteItem
@@ -154,6 +169,24 @@ export function importZone(
 export function replaceRecords(id: string, text: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
   const { headers, signal } = guarded(guard)
   return call(import_({ path: { id }, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }))
+}
+
+// Merges the records of the text of a zone file into the zone `id`, as one
+// change of its records. With `replace`, each name and type that the file
+// adds to keeps only the records of the file. It sends the version of the
+// records in If-Match, as changeRecords does, and a key, which the route
+// needs.
+export function importRecords(
+  id: string,
+  text: string,
+  replace: boolean,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<RecordsImported>> {
+  const { headers, signal } = guarded(guard)
+  return call(
+    merge({ path: { id }, query: { replace }, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }),
+  )
 }
 
 // With serialBump, the server moves the serial of the edited file first.
