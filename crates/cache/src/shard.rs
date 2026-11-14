@@ -641,6 +641,33 @@ impl Shard {
         trimmed
     }
 
+    /// Take every bare denial out of this shard, and say how many names lost one. A name left with
+    /// nothing goes whole, through [`Shard::remove`], so the sample list and the bytes stay in
+    /// step. A reload that lowers their limit calls it under the write lock. It is no eviction, so
+    /// the eviction counter does not move.
+    pub(crate) fn drop_bare(&mut self) -> usize {
+        let mut dropped = 0;
+        let mut emptied = Vec::new();
+        for (key, held) in &mut self.names {
+            let before = held.entry.heap_size();
+            if !held.entry.drop_bare() {
+                continue;
+            }
+            dropped += 1;
+            let after = held.entry.heap_size();
+            self.entry_bytes = self
+                .entry_bytes
+                .saturating_sub(before.saturating_sub(after));
+            if held.entry.is_empty() {
+                emptied.push(Arc::clone(key));
+            }
+        }
+        for key in &emptied {
+            self.remove(key);
+        }
+        dropped
+    }
+
     /// Remove every name and give the tables back. The names come back to the caller, so it drops
     /// them after it lets go of the lock: freeing each entry is most of the cost of a flush of
     /// everything, and a lookup of this shard does not wait for it.

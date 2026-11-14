@@ -29,7 +29,7 @@ type NameHasher = std::collections::hash_map::RandomState;
 type NameHasher = std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
 use std::hash::BuildHasher;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dns_proto::{Class, Name, RecordType};
@@ -134,6 +134,11 @@ pub struct TtlLimits {
     /// The longest. It bounds how stale an entry can be after the zone changes
     /// its mind, and after a configuration change.
     pub maximum: Ttl,
+    /// The longest a bare denial lives: an NXDOMAIN or a NODATA with no SOA, which gives it no
+    /// lifetime of its own (`11-console-parity/05-resolver-and-forwarders.md`). Zero keeps none,
+    /// which is what RFC 2308 section 5 advises and the default. `maximum` caps it, and `minimum`
+    /// never raises it.
+    pub denial_without_soa: Ttl,
 }
 
 impl TtlLimits {
@@ -148,22 +153,30 @@ impl TtlLimits {
         ttl.max(self.minimum).min(self.maximum)
     }
 
-    /// The pair as one number, so it can live in one atomic.
+    /// The lifetime of a bare denial before the cap of its proof: the limit, capped by `maximum`.
+    fn bare(&self) -> Ttl {
+        self.denial_without_soa.min(self.maximum)
+    }
+
+    /// The pair of `minimum` and `maximum` as one number, so it can live in one atomic.
     ///
     /// Both bounds are read together on every insert, and a configuration
     /// change writes both. Two atomics would let an insert read the new floor
     /// with the old ceiling, which is a pair of rules that never held together.
-    /// One word cannot tear.
+    /// One word cannot tear. `denial_without_soa` has an atomic of its own, because a `Ttl` takes
+    /// 31 bits and three do not fit in one word. [`Cache::reload`] says why a torn read of the two
+    /// cannot keep a bare denial past the limits.
     const fn to_bits(self) -> u64 {
         ((self.minimum.seconds() as u64) << 32) | self.maximum.seconds() as u64
     }
 
-    /// The pair back from [`TtlLimits::to_bits`].
-    fn from_bits(bits: u64) -> Self {
+    /// The pair back from [`TtlLimits::to_bits`], with the limit of a bare denial beside it.
+    fn from_bits(bits: u64, denial_without_soa: Ttl) -> Self {
         let seconds = |value: u64| Ttl::new(value as u32).unwrap_or(Ttl::ZERO);
         Self {
             minimum: seconds(bits >> 32),
             maximum: seconds(bits & u64::from(u32::MAX)),
+            denial_without_soa,
         }
     }
 }
@@ -175,6 +188,8 @@ impl Default for TtlLimits {
             // asked for it.
             minimum: Ttl::ZERO,
             maximum: Ttl::new(Self::DAY).unwrap_or(Ttl::ZERO),
+            // None, as RFC 2308 section 5 advises. An operator who wants them sets a time.
+            denial_without_soa: Ttl::ZERO,
         }
     }
 }
@@ -289,10 +304,29 @@ impl Cached {
     /// Whether `now` is before the end of the stale window after this entry's
     /// time to live. Checked, because the window is a number of seconds from a
     /// file: an end past what the clock can hold is no end. Found by review.
+    ///
+    /// A bare denial has no window, so its life ends the window too. This one test is what serving
+    /// stale, the sweep, the browse and the snapshot read, so none of them keeps a bare denial
+    /// past its lifetime (`11-console-parity/05-resolver-and-forwarders.md`). The prefetch reads
+    /// [`Cache::peek`] and [`Cache::claim`], which read the life and not the window.
     fn within(&self, now: Instant, window: Duration) -> bool {
+        let window = match self.is_bare() {
+            true => Duration::ZERO,
+            false => window,
+        };
         self.expires_at
             .checked_add(window)
             .is_none_or(|end| now < end)
+    }
+
+    /// Whether this entry is a bare denial: an NXDOMAIN or a NODATA with no SOA.
+    fn is_bare(&self) -> bool {
+        match &self.value {
+            Value::NameDoesNotExist(denial) | Value::NoRecordsOfThisType(denial) => {
+                denial.soa.is_none()
+            }
+            Value::Positive(_) | Value::Failed | Value::Bogus(_) => false,
+        }
     }
 
     /// What is left, rounded down to whole seconds.
@@ -700,6 +734,15 @@ impl NameEntry {
         denied || rewritten
     }
 
+    /// Take out every bare denial: the denial of the whole name and each NODATA, where it has no
+    /// SOA. True where one went. The reload that lowers their limit calls it.
+    fn drop_bare(&mut self) -> bool {
+        let denied = self.denial.take_if(|entry| entry.is_bare()).is_some();
+        let before = self.types.len();
+        self.types.retain(|_, entry| !entry.is_bare());
+        denied || self.types.len() < before
+    }
+
     /// Whether nothing at all is stored here.
     fn is_empty(&self) -> bool {
         self.types.is_empty() && self.denial.is_none() && self.failures.is_empty()
@@ -1000,6 +1043,9 @@ pub struct Cache {
     /// mean building a new cache: a new cache is an empty one, and emptying the
     /// cache is what hot reload exists to avoid (`07-hot-reload.md`).
     limits: AtomicU64,
+    /// [`TtlLimits::denial_without_soa`], in seconds, beside the word of the pair, because three
+    /// do not fit in one. [`Cache::insert_bare_denial`] reads both under the lock of its shard.
+    denial_without_soa: AtomicU32,
     /// The stale window and the stale answer time to live, as one word for the
     /// same reason as `limits`. Read at each write, so a new window applies to
     /// every name at its next write rather than to what arrives after it.
@@ -1022,6 +1068,63 @@ pub struct Cache {
     issued: AtomicU64,
     /// The highest trust epoch that [`Cache::next_epoch`] gave.
     epochs: AtomicU64,
+    /// Where a test pauses the store of a bare denial and the reload, to hold their races in order.
+    #[cfg(test)]
+    pause: Pause,
+}
+
+/// A point where a test can pause the store of a bare denial or the reload.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Point {
+    /// [`Cache::insert_bare_denial`], before it takes the write lock of its shard.
+    BeforeLock,
+    /// [`Cache::bare_ttl`], under the lock of the shard, right after it read the limits.
+    Read,
+    /// [`Cache::reload`], between the store of the limit of a bare denial and the store of the pair.
+    Between,
+    /// [`Cache::reload`], after both stores and before the pass over the shards.
+    Published,
+}
+
+/// What a test runs at each [`Point`]. Private to the tests of this crate, so no build of the
+/// server holds it (`03-config-store-and-api/04-command-write-path.md`).
+#[cfg(test)]
+#[derive(Default)]
+struct Pause(std::sync::Mutex<Option<Hook>>);
+
+/// The function a test runs at a [`Point`].
+#[cfg(test)]
+type Hook = std::sync::Arc<dyn Fn(Point) + Send + Sync>;
+
+#[cfg(test)]
+impl std::fmt::Debug for Pause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pause")
+    }
+}
+
+#[cfg(test)]
+impl Pause {
+    fn set(&self, at: impl Fn(Point) + Send + Sync + 'static) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::new(at));
+    }
+
+    /// Run the hook at `point`. The mutex goes before the call, so a hook that waits holds no lock
+    /// but the one of its point.
+    fn at(&self, point: Point) {
+        let hook = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(point);
+        }
+    }
 }
 
 /// The parts of the cache that a browse shows: the shared part of the current generation, and the
@@ -1160,12 +1263,15 @@ impl Cache {
                 .map(|_| RwLock::new(Shard::new(budget)))
                 .collect(),
             limits: AtomicU64::new(limits.to_bits()),
+            denial_without_soa: AtomicU32::new(limits.denial_without_soa.seconds()),
             stale_limits: AtomicU64::new(stale.to_bits()),
             origin: Instant::now(),
             hasher: NameHasher::default(),
             spans: spans::Spans::new(span_bytes),
             issued: AtomicU64::new(0),
             epochs: AtomicU64::new(0),
+            #[cfg(test)]
+            pause: Pause::default(),
         }
     }
 
@@ -1178,7 +1284,11 @@ impl Cache {
 
     /// The TTL bounds in force right now.
     pub fn limits(&self) -> TtlLimits {
-        TtlLimits::from_bits(self.limits.load(Ordering::Relaxed))
+        let bare = self.denial_without_soa.load(Ordering::Relaxed);
+        TtlLimits::from_bits(
+            self.limits.load(Ordering::Relaxed),
+            Ttl::new(bare).unwrap_or(Ttl::ZERO),
+        )
     }
 
     /// The largest snapshot a load reads, in bytes: four times the budget this cache runs with
@@ -1463,9 +1573,41 @@ impl Cache {
     /// A new stale window applies at once, because the sweep reads it at each
     /// write. `stale_ttl = 0` then drops an expired set at the next write of
     /// its name.
+    ///
+    /// The bare denials are the exception to the first rule. Where the limit of a bare denial or
+    /// `maximum` is lower than before, every bare denial goes: the limits are published first, and
+    /// then each shard drops its own under its write lock, in the pass that sets its budget. A
+    /// store of one reads the limits under the same lock. So a store that takes it after the pass
+    /// reads the new limits, and what a store wrote before the pass, by any limits, goes with it.
+    /// The two atomics can tear, and a store can read the new limit with the old `maximum`. That
+    /// is why either one going down drops them: with neither going down, each value a store can
+    /// read is at or below the new one (`11-console-parity/05-resolver-and-forwarders.md`).
+    ///
+    /// One writer at a time. The binary calls it from the commit of a revision, under the lock of
+    /// the write path, and the drop compares with the limits of the reload before. Two at once
+    /// could each read the limits of the other as the old ones.
     pub fn reload(&self, limits: TtlLimits, stale: StaleLimits, bytes: usize) {
-        self.limits.store(limits.to_bits(), Ordering::Relaxed);
+        // The limit of a bare denial first, so the read that a test pauses between the two is the
+        // torn one the drop must answer for: the new limit with the old `maximum`.
+        let bare = self
+            .denial_without_soa
+            .swap(limits.denial_without_soa.seconds(), Ordering::Relaxed);
+        #[cfg(test)]
+        self.pause.at(Point::Between);
+        let before = TtlLimits::from_bits(
+            self.limits.swap(limits.to_bits(), Ordering::Relaxed),
+            Ttl::new(bare).unwrap_or(Ttl::ZERO),
+        );
         self.stale_limits.store(stale.to_bits(), Ordering::Relaxed);
+        #[cfg(test)]
+        self.pause.at(Point::Published);
+        // With no limit before or after, no bare denial is held and none can come during this
+        // reload, so the walk is skipped (review BD-A-005). A limit of 0 before alone does not do:
+        // a store between the two stores can read the new limit with the old `maximum`.
+        let none = before.denial_without_soa == Ttl::ZERO && limits.denial_without_soa == Ttl::ZERO;
+        let lowered = !none
+            && (limits.denial_without_soa < before.denial_without_soa
+                || limits.maximum < before.maximum);
 
         let (bytes, span_bytes) = Self::split(bytes);
         self.spans.set_budget(span_bytes);
@@ -1476,6 +1618,9 @@ impl Cache {
                 Ok(shard) => shard,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            if lowered {
+                shard.drop_bare();
+            }
             shard.set_budget(budget, tick);
         }
     }
@@ -1643,6 +1788,70 @@ impl Cache {
                 tick: self.tick(now),
             },
         )
+    }
+
+    /// Store a bare denial: an NXDOMAIN or a NODATA with no SOA
+    /// (`11-console-parity/05-resolver-and-forwarders.md`).
+    ///
+    /// No SOA gives it a lifetime (RFC 2308 section 5), so `answer.ttl` is not read. It lives
+    /// [`TtlLimits::denial_without_soa`], capped by `maximum` and by what `kept` allows: the
+    /// lifetime of its proof, and 30 seconds for an Indeterminate state. `minimum` never raises it.
+    /// A lifetime of zero stores nothing, and a denial with an SOA is refused, because
+    /// [`Cache::deny`] stores that one. Both refusals answer `false`.
+    ///
+    /// The limits are read under the write lock of the shard, unlike [`Cache::deny`], which reads
+    /// them before it. A reload that lowers the limit or `maximum` drops each bare denial under the
+    /// same lock, after it published the new limits ([`Cache::reload`]). So a store that started before the
+    /// reload, even one that waits for the lock, cannot keep a bare denial past the limits that run.
+    pub fn insert_bare_denial(
+        &self,
+        partition: impl Into<Partition>,
+        answer: &NegativeAnswer,
+        kept: Kept,
+        now: Instant,
+    ) -> bool {
+        if answer.denial.soa.is_some() {
+            return false;
+        }
+        let partition = partition.into();
+        let key = CacheKey::within(answer.name.clone(), answer.class, &partition);
+        let hash = self.counted(&key);
+        #[cfg(test)]
+        self.pause.at(Point::BeforeLock);
+
+        let mut shard = writing(self.shard_for(&key));
+        let ttl = self.bare_ttl(&shard, kept);
+        if ttl == Ttl::ZERO {
+            return false;
+        }
+        shard.deny(
+            Denied {
+                hash,
+                key,
+                rtype: answer.rtype,
+                denial: answer.denial.clone(),
+                ttl,
+                expires_at: now + Duration::from_secs(u64::from(ttl.seconds())),
+                validation: kept.validation(),
+            },
+            Moment {
+                now,
+                window: self.stale_limits().span(),
+                tick: self.tick(now),
+            },
+        )
+    }
+
+    /// The lifetime of a bare denial by the limits in force, which only a holder of the write lock
+    /// of its shard can read: the guard is the proof, and nothing else reads them for a bare
+    /// denial. So no caller can read them before it takes the lock, where a reload can publish a
+    /// lower limit and run its pass over the shard in between (review BD-001). The pause of the
+    /// tests sits here, at the read itself.
+    fn bare_ttl(&self, _shard: &std::sync::RwLockWriteGuard<'_, Shard>, kept: Kept) -> Ttl {
+        let ttl = kept_ttl(self.limits().bare(), kept);
+        #[cfg(test)]
+        self.pause.at(Point::Read);
+        ttl
     }
 
     /// Store the fact that a question could not be answered at all.
@@ -2808,6 +3017,7 @@ mod tests {
             TtlLimits {
                 minimum: Ttl::new(600).unwrap(),
                 maximum: Ttl::new(86_400).unwrap(),
+                ..TtlLimits::default()
             },
             StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
@@ -2888,6 +3098,7 @@ mod tests {
             TtlLimits {
                 minimum: Ttl::ZERO,
                 maximum: Ttl::new(60).unwrap(),
+                ..TtlLimits::default()
             },
             StaleLimits::OFF,
             Cache::DEFAULT_BYTES,
@@ -3003,8 +3214,8 @@ mod tests {
         );
     }
 
-    /// The limits are one word, so an insert cannot read a new floor with an old
-    /// ceiling.
+    /// The pair is one word, so an insert cannot read a new floor with an old ceiling, and the
+    /// limit of a bare denial rides beside it in an `AtomicU32`.
     #[test]
     fn the_limits_survive_the_trip_through_one_word() {
         for limits in [
@@ -3012,15 +3223,20 @@ mod tests {
             TtlLimits {
                 minimum: Ttl::new(30).unwrap(),
                 maximum: Ttl::new(86_400).unwrap(),
+                denial_without_soa: Ttl::new(300).unwrap(),
             },
             TtlLimits {
                 minimum: Ttl::ZERO,
                 // The largest a TTL can be: the top bit must be zero, because
                 // the wire treats it as signed (RFC 2181 section 8).
                 maximum: Ttl::new(Ttl::MAX).unwrap(),
+                denial_without_soa: Ttl::ZERO,
             },
         ] {
-            assert_eq!(TtlLimits::from_bits(limits.to_bits()), limits);
+            assert_eq!(
+                TtlLimits::from_bits(limits.to_bits(), limits.denial_without_soa),
+                limits
+            );
         }
     }
 
@@ -4253,34 +4469,30 @@ mod tests {
         )
     }
 
-    /// Store a bare denial through the shard, because `Cache::deny` refuses one.
-    fn deny_bare(
-        cache: &Cache,
-        wire: &[u8],
-        rtype: Option<RecordType>,
-        ttl: u32,
-        now: Instant,
-    ) -> bool {
-        let key = key(wire);
-        let ttl = Ttl::new(ttl).unwrap();
-        let hash = cache.counted(&key);
-        let moment = Moment {
+    /// Limits that keep a bare denial for `seconds`, with the defaults of the rest.
+    fn bare_limits(seconds: u32) -> TtlLimits {
+        TtlLimits {
+            denial_without_soa: Ttl::new(seconds).unwrap(),
+            ..TtlLimits::default()
+        }
+    }
+
+    /// A denial of `wire`, of the name or of `rtype`, with no SOA. `ttl` is the field that a bare
+    /// denial has no source for, which the store must not read.
+    fn bare_answer(wire: &[u8], rtype: Option<RecordType>, ttl: u32) -> NegativeAnswer {
+        NegativeAnswer {
+            denial: Denial::bare(),
+            ..negative(wire, rtype, ttl)
+        }
+    }
+
+    /// Store a bare denial, unchecked, through the one call that stores one.
+    fn deny_bare(cache: &Cache, wire: &[u8], rtype: Option<RecordType>, now: Instant) -> bool {
+        cache.insert_bare_denial(
+            Generation::INITIAL,
+            &bare_answer(wire, rtype, 0),
+            Kept::UNCHECKED,
             now,
-            window: cache.stale_limits().span(),
-            tick: cache.tick(now),
-        };
-        let mut shard = cache.shard_for(&key).write().unwrap();
-        shard.deny(
-            Denied {
-                key,
-                hash,
-                rtype,
-                denial: Denial::bare(),
-                ttl,
-                expires_at: now + Duration::from_secs(u64::from(ttl.seconds())),
-                validation: Validation::Unchecked,
-            },
-            moment,
         )
     }
 
@@ -5949,6 +6161,7 @@ mod tests {
             TtlLimits {
                 minimum: Ttl::new(5_000).unwrap(),
                 maximum: Ttl::new(600).unwrap(),
+                ..TtlLimits::default()
             },
             on,
             Cache::DEFAULT_BYTES,
@@ -6007,7 +6220,8 @@ mod tests {
     /// NODATA comes back alone.
     #[test]
     fn the_snapshot_skips_a_denial_with_no_soa() {
-        let cache = snapshot_cache();
+        let on = StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
+        let cache = Cache::with_shards(1, bare_limits(200), on, Cache::DEFAULT_BYTES);
         let now = Instant::now();
         let (nodata, gone, lost, beside) = (host(50), host(51), host(52), host(53));
         let insecure = Validation::Insecure(tadoru_core::Unsigned::Proved);
@@ -6018,9 +6232,9 @@ mod tests {
             now,
         ));
         assert!(deny_name(&cache, &gone, 200, now));
-        assert!(deny_bare(&cache, &lost, None, 200, now));
+        assert!(deny_bare(&cache, &lost, None, now));
         assert!(miss_then_insert(&cache, addresses(&beside, 300, 1), now));
-        assert!(deny_bare(&cache, &beside, Some(RecordType::MX), 200, now));
+        assert!(deny_bare(&cache, &beside, Some(RecordType::MX), now));
 
         let bytes = cache.write_snapshot(Generation::INITIAL, &[], Vec::new(), Vec::new(), None);
         let read = snapshot::decode(&bytes).expect("a file this build wrote");
@@ -6604,6 +6818,582 @@ mod tests {
         assert!(cache.get(&in_chaos, RecordType::CNAME, now).is_some());
     }
 
+    /// The store of a bare denial, its lifetime, its drop and its races
+    /// (`11-console-parity/05-resolver-and-forwarders.md`, task 12).
+    mod bare_denial {
+        use super::*;
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::sync::{Barrier, Mutex};
+
+        /// The longest a test waits for another thread, so a regression fails rather than hangs.
+        const WAIT: Duration = Duration::from_secs(10);
+
+        fn limits(minimum: u32, maximum: u32, bare: u32) -> TtlLimits {
+            TtlLimits {
+                minimum: Ttl::new(minimum).unwrap(),
+                maximum: Ttl::new(maximum).unwrap(),
+                denial_without_soa: Ttl::new(bare).unwrap(),
+            }
+        }
+
+        fn with(limits: TtlLimits, shards: usize) -> Cache {
+            Cache::with_shards(shards, limits, StaleLimits::OFF, Cache::DEFAULT_BYTES)
+        }
+
+        fn reload(cache: &Cache, limits: TtlLimits) {
+            cache.reload(limits, cache.stale_limits(), Cache::DEFAULT_BYTES);
+        }
+
+        fn store(
+            cache: &Cache,
+            wire: &[u8],
+            rtype: Option<RecordType>,
+            ttl: u32,
+            kept: Kept,
+        ) -> bool {
+            cache.insert_bare_denial(
+                Generation::INITIAL,
+                &bare_answer(wire, rtype, ttl),
+                kept,
+                Instant::now(),
+            )
+        }
+
+        /// What the cache holds of a bare denial at `wire`: of the name, or of `rtype`.
+        fn held(
+            cache: &Cache,
+            wire: &[u8],
+            rtype: Option<RecordType>,
+            now: Instant,
+        ) -> Option<Hit> {
+            let hit = match rtype {
+                None => cache.denial(&key(wire), now),
+                Some(rtype) => cache.get(&key(wire), rtype, now),
+            }?;
+            let bare = match &hit.value {
+                Value::NameDoesNotExist(denial) => rtype.is_none() && denial.soa.is_none(),
+                Value::NoRecordsOfThisType(denial) => rtype.is_some() && denial.soa.is_none(),
+                _ => false,
+            };
+            bare.then_some(hit)
+        }
+
+        /// `count` names whose keys live in shard `shard`, from `from` on.
+        fn names_in(cache: &Cache, shard: usize, count: usize, from: usize) -> Vec<Vec<u8>> {
+            (from..)
+                .map(host)
+                .filter(|wire| cache.shard_index(&key(wire)) == shard)
+                .take(count)
+                .collect()
+        }
+
+        fn shard(cache: &Cache, index: usize) -> std::sync::RwLockReadGuard<'_, Shard> {
+            reading(&cache.shards[index])
+        }
+
+        /// A gate at `point`: the test hears that a thread reached it, and opens it.
+        fn gate(cache: &Cache, point: Point) -> (Receiver<()>, Sender<()>) {
+            let (reached, heard) = channel();
+            let (open, opened) = channel::<()>();
+            let opened = Mutex::new(opened);
+            cache.pause.set(move |at| {
+                if at == point {
+                    reached.send(()).unwrap();
+                    opened
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(WAIT)
+                        .expect("the test opens the gate");
+                }
+            });
+            (heard, open)
+        }
+
+        /// The limit of a bare denial is its lifetime, whatever the `ttl` field of the answer says,
+        /// and `minimum_ttl` above it does not raise it. A denial with an SOA is raised.
+        #[test]
+        fn a_bare_denial_lives_its_limit_whatever_its_ttl() {
+            let cache = with(limits(600, 86_400, 60), 1);
+            let now = Instant::now();
+            let mut n = 0;
+            for rtype in [None, Some(RecordType::MX)] {
+                for ttl in [0, 1, 2_000_000_000] {
+                    n += 1;
+                    let wire = host(n);
+                    assert!(cache.insert_bare_denial(
+                        Generation::INITIAL,
+                        &bare_answer(&wire, rtype, ttl),
+                        Kept::UNCHECKED,
+                        now,
+                    ));
+                    let late = now + Duration::from_secs(59);
+                    let hit = held(&cache, &wire, rtype, late).expect("live at 59 seconds");
+                    assert_eq!(
+                        (hit.stored.seconds(), hit.ttl.seconds()),
+                        (60, 1),
+                        "{rtype:?} {ttl}"
+                    );
+                    let ended = now + Duration::from_secs(60);
+                    assert!(
+                        held(&cache, &wire, rtype, ended).is_none(),
+                        "{rtype:?} {ttl}"
+                    );
+                }
+            }
+            assert!(deny_name(&cache, EXAMPLE, 30, now));
+            let raised = cache.denial(&key(EXAMPLE), now).unwrap();
+            assert_eq!(
+                raised.stored.seconds(),
+                600,
+                "the minimum raises a denial with an SOA"
+            );
+        }
+
+        /// The lifetime is the smallest of the limit, `maximum_ttl`, the lifetime of the proof
+        /// and the 30 seconds of an Indeterminate state, for both kinds.
+        #[test]
+        fn the_lifetime_is_the_smallest_of_its_caps() {
+            let secure = Validation::Secure.kept().unwrap();
+            let undecided = Validation::Indeterminate(tadoru_core::Undecided::Clock)
+                .kept()
+                .unwrap();
+            let cases = [
+                (limits(0, 30, 300), Kept::UNCHECKED, 30),
+                (limits(0, 86_400, 300), Kept::UNCHECKED, 300),
+                (
+                    limits(0, 86_400, 300),
+                    secure.with_ttl(Ttl::new(20).unwrap()),
+                    20,
+                ),
+                (limits(0, 86_400, 300), undecided, 30),
+                (limits(0, 10, 300), undecided, 10),
+            ];
+            for (limits, kept, expected) in cases {
+                for rtype in [None, Some(RecordType::MX)] {
+                    let cache = with(limits, 1);
+                    assert!(
+                        store(&cache, EXAMPLE, rtype, 300, kept),
+                        "{limits:?} {rtype:?}"
+                    );
+                    let hit = held(&cache, EXAMPLE, rtype, Instant::now()).expect("stored");
+                    assert_eq!(
+                        hit.stored.seconds(),
+                        expected,
+                        "{limits:?} {kept:?} {rtype:?}"
+                    );
+                    assert_eq!(hit.validation, kept.validation());
+                }
+            }
+        }
+
+        /// A lifetime of zero stores nothing: a limit of 0, or a proof that has no time left. A
+        /// limit of one second stores.
+        #[test]
+        fn a_bare_denial_with_no_lifetime_is_not_stored() {
+            let ended = Validation::Secure.kept().unwrap().with_ttl(Ttl::ZERO);
+            for rtype in [None, Some(RecordType::MX)] {
+                let off = with(limits(0, 86_400, 0), 1);
+                assert!(
+                    !store(&off, EXAMPLE, rtype, 300, Kept::UNCHECKED),
+                    "{rtype:?}"
+                );
+                assert_eq!(off.len(), 0, "{rtype:?}");
+                let proved = with(limits(0, 86_400, 300), 1);
+                assert!(!store(&proved, EXAMPLE, rtype, 300, ended), "{rtype:?}");
+                assert_eq!(proved.len(), 0, "{rtype:?}");
+                let short = with(limits(0, 86_400, 1), 1);
+                assert!(
+                    store(&short, EXAMPLE, rtype, 300, Kept::UNCHECKED),
+                    "{rtype:?}"
+                );
+                let hit = held(&short, EXAMPLE, rtype, Instant::now()).expect("stored");
+                assert_eq!(hit.stored.seconds(), 1);
+            }
+        }
+
+        /// The call stores no denial with an SOA, which `Cache::deny` stores.
+        #[test]
+        fn a_denial_with_an_soa_is_refused() {
+            let now = Instant::now();
+            for rtype in [None, Some(RecordType::MX)] {
+                let cache = with(limits(0, 86_400, 300), 1);
+                let answer = negative(EXAMPLE, rtype, 300);
+                assert!(
+                    !cache.insert_bare_denial(Generation::INITIAL, &answer, Kept::UNCHECKED, now),
+                    "{rtype:?}"
+                );
+                assert_eq!(cache.len(), 0, "{rtype:?}");
+                assert!(cache.deny(Generation::INITIAL, &answer, Kept::UNCHECKED, now));
+            }
+        }
+
+        /// With a stale window on, a bare denial is not served past its lifetime, not shown, and
+        /// the next write at its name sweeps it. A denial with an SOA beside it is served stale.
+        #[test]
+        fn a_bare_denial_is_never_served_stale() {
+            let on = StaleLimits::new(Ttl::new(600).unwrap(), Ttl::new(30).unwrap()).unwrap();
+            let cache = Cache::with_shards(1, limits(0, 86_400, 100), on, Cache::DEFAULT_BYTES);
+            let now = Instant::now();
+            let (gone, nodata, kept) = (host(1), host(2), host(3));
+            assert!(deny_bare(&cache, &gone, None, now));
+            assert!(deny_bare(&cache, &nodata, Some(RecordType::MX), now));
+            assert!(deny_name(&cache, &kept, 100, now));
+            let past = now + Duration::from_secs(100);
+            assert!(
+                cache
+                    .get_or_stale(&key(&gone), RecordType::A, past, WALL)
+                    .is_none()
+            );
+            assert!(
+                cache
+                    .get_or_stale(&key(&nodata), RecordType::MX, past, WALL)
+                    .is_none()
+            );
+            let stale = cache
+                .get_or_stale(&key(&kept), RecordType::A, past, WALL)
+                .expect("the denial with an SOA, stale");
+            assert_eq!(stale.freshness, Freshness::Stale);
+
+            let survey = |wire: &[u8]| cache.survey(&name(wire), Generation::INITIAL, past, None);
+            assert!(survey(&gone).does_not_exist.is_none());
+            assert!(survey(&nodata).entries.is_empty());
+            assert!(survey(&kept).does_not_exist.is_some());
+
+            for wire in [&gone, &nodata, &kept] {
+                assert!(fail(&cache, wire, RecordType::TXT, 60, past));
+            }
+            let shard = shard(&cache, 0);
+            assert!(shard.entry(&key(&gone)).unwrap().denial.is_none(), "swept");
+            assert!(!shard.holds(&key(&nodata), RecordType::MX), "swept");
+            assert!(
+                shard.entry(&key(&kept)).unwrap().denial.is_some(),
+                "kept for the window"
+            );
+        }
+
+        /// A later answer at the name replaces a bare denial: a set of the type replaces a bare
+        /// NODATA, any set replaces a bare denial of the name, and so does a denial with an SOA.
+        #[test]
+        fn a_later_answer_replaces_a_bare_denial() {
+            let cache = with(limits(0, 86_400, 300), 1);
+            let now = Instant::now();
+            let (nodata, gone, denied) = (host(1), host(2), host(3));
+            assert!(deny_bare(&cache, &nodata, Some(RecordType::MX), now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                mail(&nodata, 300),
+                Kept::UNCHECKED,
+                now
+            ));
+            let hit = cache.get(&key(&nodata), RecordType::MX, now).unwrap();
+            assert_eq!(hit.set(), Some(&mail(&nodata, 300)));
+
+            assert!(deny_bare(&cache, &gone, None, now));
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(&gone, 300, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.denial(&key(&gone), now).is_none());
+            assert!(
+                cache
+                    .get(&key(&gone), RecordType::A, now)
+                    .unwrap()
+                    .set()
+                    .is_some()
+            );
+
+            assert!(deny_bare(&cache, &denied, None, now));
+            assert!(deny_name(&cache, &denied, 300, now));
+            let hit = cache.denial(&key(&denied), now).unwrap();
+            assert!(
+                matches!(&hit.value, Value::NameDoesNotExist(denial) if denial.soa == Some(soa())),
+                "{hit:?}"
+            );
+        }
+
+        /// A reload that lowers the limit drops each bare denial of every shard, and no other
+        /// entry. Each shard holds four names: a bare denial of the name, a set beside a bare
+        /// NODATA, a denial of the name with its SOA, and a NODATA with its SOA beside a failure.
+        /// A reload that keeps or raises the limit drops nothing, and one that lowers
+        /// `maximum_ttl` alone drops them too.
+        #[test]
+        fn the_drop_clears_each_bare_denial_and_no_other_entry() {
+            let cache = with(limits(0, 86_400, 300), 8);
+            let now = Instant::now();
+            let names: Vec<Vec<Vec<u8>>> =
+                (0..8).map(|at| names_in(&cache, at, 4, 1_000)).collect();
+            for [gone, beside, denied, nodata] in names
+                .iter()
+                .map(|four| <&[_; 4]>::try_from(four.as_slice()).unwrap())
+            {
+                assert!(deny_bare(&cache, gone, None, now));
+                assert!(cache.insert(
+                    Generation::INITIAL,
+                    addresses(beside, 3600, 2),
+                    Kept::UNCHECKED,
+                    now
+                ));
+                assert!(deny_bare(&cache, beside, Some(RecordType::MX), now));
+                assert!(deny_name(&cache, denied, 300, now));
+                assert!(deny_type(&cache, nodata, RecordType::MX, 300, now));
+                assert!(fail(&cache, nodata, RecordType::TXT, 60, now));
+            }
+            for at in 0..8 {
+                assert_eq!(shard(&cache, at).len(), 4, "shard {at}");
+            }
+
+            // A reload that raises the limit, and one that keeps it, drop nothing.
+            for kept in [limits(0, 86_400, 600), limits(0, 86_400, 600)] {
+                reload(&cache, kept);
+                for four in &names {
+                    assert!(held(&cache, &four[0], None, now).is_some());
+                    assert!(held(&cache, &four[1], Some(RecordType::MX), now).is_some());
+                }
+            }
+
+            reload(&cache, limits(0, 86_400, 100));
+            for (at, four) in names.iter().enumerate() {
+                let [gone, beside, denied, nodata] = <&[_; 4]>::try_from(four.as_slice()).unwrap();
+                {
+                    let shard = shard(&cache, at);
+                    assert_eq!(
+                        shard.len(),
+                        3,
+                        "shard {at}: the name of a bare denial alone goes"
+                    );
+                    assert!(shard.in_step(), "shard {at}");
+                }
+                assert!(cache.denial(&key(gone), now).is_none());
+                assert!(cache.get(&key(gone), RecordType::A, now).is_none());
+                assert!(cache.get(&key(beside), RecordType::MX, now).is_none());
+                let set = cache
+                    .get(&key(beside), RecordType::A, now)
+                    .expect("the set beside");
+                assert_eq!(set.set(), Some(&addresses(beside, 3600, 2)));
+                assert_eq!(set.stored.seconds(), 3600);
+                assert!(cache.denial(&key(denied), now).is_some());
+                let hit = cache
+                    .get(&key(nodata), RecordType::MX, now)
+                    .expect("the NODATA");
+                assert!(
+                    matches!(&hit.value, Value::NoRecordsOfThisType(denial) if denial.soa.is_some())
+                );
+                let failed = cache
+                    .get(&key(nodata), RecordType::TXT, now)
+                    .expect("the failure");
+                assert_eq!(failed.value, Value::Failed);
+            }
+
+            // A lower `maximum_ttl` alone drops them as well.
+            let gone = &names[3][0];
+            assert!(deny_bare(&cache, gone, None, now));
+            reload(&cache, limits(0, 3_600, 100));
+            assert!(held(&cache, gone, None, now).is_none());
+            assert!(shard(&cache, 3).in_step());
+        }
+
+        /// R1. A store paused before the write lock of its shard, while a reload lowers the limit
+        /// and runs its pass, reads the new limit once it holds the lock: to 0 it stores nothing,
+        /// and to 100 it stores 100 and not the 300 that ran when it started.
+        #[test]
+        fn a_store_paused_before_its_lock_reads_the_limit_that_runs() {
+            for (after, stored) in [(0, None), (100, Some(100))] {
+                let cache = with(limits(0, 86_400, 300), 1);
+                let (reached, open) = gate(&cache, Point::BeforeLock);
+                std::thread::scope(|scope| {
+                    let paused = scope.spawn(|| deny_bare(&cache, EXAMPLE, None, Instant::now()));
+                    reached
+                        .recv_timeout(WAIT)
+                        .expect("the store reached its lock");
+                    reload(&cache, limits(0, 86_400, after));
+                    open.send(()).unwrap();
+                    assert_eq!(paused.join().unwrap(), stored.is_some(), "to {after}");
+                });
+                let hit = held(&cache, EXAMPLE, None, Instant::now());
+                assert_eq!(hit.map(|hit| hit.stored.seconds()), stored, "to {after}");
+                assert!(shard(&cache, 0).in_step());
+            }
+        }
+
+        /// R2. A store that holds the lock and read the old limit, while the reload publishes the
+        /// new one: the reload's pass waits for the lock and drops what the store wrote. At the
+        /// read the store holds the write lock of its shard, so no reload can publish and finish
+        /// its pass between the read and the lock (review BD-001).
+        #[test]
+        fn a_store_that_read_the_old_limit_is_dropped_by_the_pass() {
+            let cache = with(limits(0, 86_400, 300), 1);
+            let (read, heard_read) = channel();
+            let (published, heard_published) = channel();
+            let (open, opened) = channel::<()>();
+            let opened = Mutex::new(opened);
+            cache.pause.set(move |at| match at {
+                Point::Read => {
+                    read.send(()).unwrap();
+                    opened
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(WAIT)
+                        .expect("the test opens the gate");
+                }
+                Point::Published => published.send(()).unwrap(),
+                Point::BeforeLock | Point::Between => {}
+            });
+            std::thread::scope(|scope| {
+                let store = scope.spawn(|| deny_bare(&cache, EXAMPLE, None, Instant::now()));
+                heard_read
+                    .recv_timeout(WAIT)
+                    .expect("the store read the limit under its lock");
+                assert!(
+                    matches!(
+                        cache.shards[0].try_write(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ),
+                    "the limit was read outside the lock of the shard"
+                );
+                let reloading = scope.spawn(|| reload(&cache, limits(0, 86_400, 0)));
+                heard_published
+                    .recv_timeout(WAIT)
+                    .expect("the reload publishes before its pass");
+                open.send(()).unwrap();
+                assert!(store.join().unwrap(), "it stored by the limit it read");
+                reloading.join().unwrap();
+            });
+            assert!(held(&cache, EXAMPLE, None, Instant::now()).is_none());
+            assert_eq!(cache.len(), 0);
+            assert!(shard(&cache, 0).in_step());
+        }
+
+        /// A store between the two stores of a reload reads the new limit with the old maximum.
+        /// From (10, maximum 1000) to (300, maximum 100) it stores 300 seconds, more than the new
+        /// maximum allows, and the pass drops it. From a limit of 0 too, so the walk that a limit
+        /// of 0 on both sides skips is not skipped for a limit of 0 before alone. Then the next
+        /// reload compares with the limits of this one: the same limits again drop nothing, and a
+        /// lower one drops.
+        #[test]
+        fn a_torn_read_of_the_limits_is_dropped() {
+            for start in [10, 0] {
+                torn_from(start);
+            }
+        }
+
+        fn torn_from(start: u32) {
+            let cache = with(limits(0, 1_000, start), 1);
+            let (reached, open) = gate(&cache, Point::Between);
+            std::thread::scope(|scope| {
+                let reloading = scope.spawn(|| reload(&cache, limits(0, 100, 300)));
+                reached
+                    .recv_timeout(WAIT)
+                    .expect("the reload stored the limit alone");
+                assert!(deny_bare(&cache, EXAMPLE, None, Instant::now()));
+                let torn = held(&cache, EXAMPLE, None, Instant::now()).expect("stored");
+                assert_eq!(
+                    torn.stored.seconds(),
+                    300,
+                    "the new limit with the old maximum"
+                );
+                open.send(()).unwrap();
+                reloading.join().unwrap();
+            });
+            assert!(
+                held(&cache, EXAMPLE, None, Instant::now()).is_none(),
+                "the pass dropped it"
+            );
+            cache.pause.set(|_| {});
+
+            assert!(deny_bare(&cache, EXAMPLE, None, Instant::now()));
+            let hit = held(&cache, EXAMPLE, None, Instant::now()).expect("stored");
+            assert_eq!(hit.stored.seconds(), 100);
+            reload(&cache, limits(0, 100, 300));
+            assert!(
+                held(&cache, EXAMPLE, None, Instant::now()).is_some(),
+                "no limit went down"
+            );
+            reload(&cache, limits(0, 100, 200));
+            assert!(held(&cache, EXAMPLE, None, Instant::now()).is_none());
+        }
+
+        /// Plant a bare denial through the shard, around the limit, so a test can see whether a
+        /// reload walks a shard that the limit says holds none.
+        fn plant(cache: &Cache, wire: &[u8], now: Instant) {
+            let key = key(wire);
+            let hash = cache.counted(&key);
+            let moment = shard::Moment {
+                now,
+                window: Duration::ZERO,
+                tick: cache.tick(now),
+            };
+            let ttl = Ttl::new(300).unwrap();
+            let denied = shard::Denied {
+                key,
+                hash,
+                rtype: None,
+                denial: Denial::bare(),
+                ttl,
+                expires_at: now + Duration::from_secs(300),
+                validation: Validation::Unchecked,
+            };
+            assert!(writing(&cache.shards[0]).deny(denied, moment));
+        }
+
+        /// With a limit of 0 before and after, a reload that lowers `maximum_ttl` walks no shard:
+        /// the planted bare denial stays. With a limit above 0 before, the same reload walks and
+        /// drops it (review BD-A-005).
+        #[test]
+        fn a_reload_with_no_limit_on_either_side_walks_nothing() {
+            for (before, walked) in [(0, false), (10, true)] {
+                let cache = with(limits(0, 1_000, before), 1);
+                let now = Instant::now();
+                plant(&cache, EXAMPLE, now);
+                reload(&cache, limits(0, 100, 0));
+                assert_eq!(
+                    held(&cache, EXAMPLE, None, now).is_none(),
+                    walked,
+                    "from a limit of {before}"
+                );
+            }
+        }
+
+        /// `Cache::limits` gives back the three limits the cache was built with, and those of a
+        /// reload after it (review BD-A-004).
+        #[test]
+        fn the_limits_read_back_as_they_were_set() {
+            let first = limits(30, 86_400, 300);
+            let cache = with(first, 2);
+            assert_eq!(cache.limits(), first);
+            let second = limits(0, 600, 60);
+            reload(&cache, second);
+            assert_eq!(cache.limits(), second);
+        }
+
+        /// R3, stress beside R1 and R2 and no gate on its own: four threads store bare denials
+        /// across eight shards while the limit goes from 300 to 0. Once the reload returns and the
+        /// threads end, no bare denial is left, whatever the schedule was.
+        #[test]
+        fn no_bare_denial_outlives_a_reload_to_zero() {
+            let cache = with(limits(0, 86_400, 300), 8);
+            let start = Barrier::new(5);
+            std::thread::scope(|scope| {
+                for thread in 0..4 {
+                    let (cache, start) = (&cache, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        for n in 0..500 {
+                            deny_bare(cache, &host(thread * 1_000 + n), None, Instant::now());
+                        }
+                    });
+                }
+                start.wait();
+                reload(&cache, limits(0, 86_400, 0));
+            });
+            assert_eq!(cache.len(), 0);
+            for at in 0..8 {
+                assert!(shard(&cache, at).in_step(), "shard {at}");
+            }
+        }
+    }
+
     mod flush_and_survey {
         use super::*;
         use tadoru_core::cached::{Flush, Kind, Label};
@@ -6709,11 +7499,13 @@ mod tests {
             assert_eq!(denied.soa.expect("its SOA").ttl.seconds(), 300);
         }
 
-        /// A denial with no SOA shows as its kind with no SOA, with the time, the state and the
-        /// staleness of any denial. One with its SOA shows the SOA with the time that is left.
+        /// A denial with no SOA shows as its kind with no SOA, with the time and the state of any
+        /// denial. One with its SOA shows the SOA with the time that is left. Past its lifetime,
+        /// inside the stale window, a bare denial shows nowhere, where one with its SOA shows stale.
         #[test]
         fn the_browse_shows_a_denial_with_no_soa() {
-            let cache = spread();
+            let on = StaleLimits::new(Ttl::new(600).unwrap(), Ttl::new(30).unwrap()).unwrap();
+            let cache = Cache::with_shards(8, bare_limits(200), on, Cache::DEFAULT_BYTES);
             let now = Instant::now();
             assert!(deny_type(
                 &cache,
@@ -6727,10 +7519,9 @@ mod tests {
                 &cache,
                 &wire("bare.example.com"),
                 Some(RecordType::MX),
-                200,
                 now
             ));
-            assert!(deny_bare(&cache, &wire("lost.example.com"), None, 200, now));
+            assert!(deny_bare(&cache, &wire("lost.example.com"), None, now));
             let later = now + Duration::from_secs(50);
             let survey = |text: &str| cache.survey(&at(text), Generation::INITIAL, later, None);
 
@@ -6766,6 +7557,26 @@ mod tests {
             assert_eq!(denied.ttl.seconds(), 150);
             assert!(!denied.stale);
             assert_eq!(denied.validation, Validation::Unchecked);
+
+            // At 350 seconds every denial is past its lifetime and inside the window of 600.
+            let past = now + Duration::from_secs(350);
+            let survey = |text: &str| cache.survey(&at(text), Generation::INITIAL, past, None);
+            let with_soa = survey("soa.example.com");
+            let [entry] = with_soa.entries.as_slice() else {
+                panic!("{with_soa:?}");
+            };
+            assert!(entry.stale, "{entry:?}");
+            let gone = survey("gone.example.com");
+            assert!(
+                gone.does_not_exist
+                    .as_ref()
+                    .is_some_and(|denied| denied.stale),
+                "{gone:?}"
+            );
+            let bare = survey("bare.example.com");
+            assert!(bare.entries.is_empty(), "{bare:?}");
+            let lost = survey("lost.example.com");
+            assert!(lost.does_not_exist.is_none(), "{lost:?}");
         }
 
         /// A denial above answers the name, so the browse names it.
