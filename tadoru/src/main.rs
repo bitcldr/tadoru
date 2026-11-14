@@ -2501,8 +2501,9 @@ fn warn_restart(setting: &str, node: &config::Node, serving: &tadoru_core::Servi
             let kept: Vec<String> = node
                 .listen()
                 .iter()
+                .map(tadoru_core::ListenEntry::address)
                 .filter_map(|address| {
-                    let served = serving.udp_workers.get(address)?;
+                    let served = serving.udp_workers.get(&address)?;
                     (*served != workers).then(|| format!("{address} keeps {served}"))
                 })
                 .collect();

@@ -9,6 +9,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use tadoru_core::ListenEntry;
+
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
@@ -134,19 +136,19 @@ impl TlsFiles {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     name: Option<String>,
-    listen: Vec<SocketAddr>,
-    tls_listen: Vec<SocketAddr>,
+    listen: Vec<ListenEntry>,
+    tls_listen: Vec<ListenEntry>,
     tls_files: Option<TlsFiles>,
     acme_settings: crate::certificate::AcmeSettings,
     acme: Option<crate::certificate::Acme>,
-    https_listen: Vec<SocketAddr>,
-    http_listen: Vec<SocketAddr>,
+    https_listen: Vec<ListenEntry>,
+    http_listen: Vec<ListenEntry>,
     http_socket: bool,
     http_path: String,
     http_trust: tadoru_core::AccessList,
     http_client_header: String,
-    quic_listen: Vec<SocketAddr>,
-    http3_listen: Vec<SocketAddr>,
+    quic_listen: Vec<ListenEntry>,
+    http3_listen: Vec<ListenEntry>,
     quic_idle_timeout_seconds: u32,
     quic_max_streams: u32,
     quic_backlog: u32,
@@ -254,12 +256,12 @@ impl Node {
     /// Where to answer DNS. Both UDP and TCP are served on every one of them,
     /// because a client that gets a truncated answer over UDP asks again over
     /// TCP and expects the same server to be there.
-    pub fn listen(&self) -> &[SocketAddr] {
+    pub fn listen(&self) -> &[ListenEntry] {
         &self.listen
     }
 
     /// Where to answer DNS over TLS. TCP alone, and no address here is also in [`Node::listen`].
-    pub fn tls_listen(&self) -> &[SocketAddr] {
+    pub fn tls_listen(&self) -> &[ListenEntry] {
         &self.tls_listen
     }
 
@@ -293,12 +295,12 @@ impl Node {
 
     /// The addresses that answer DNS over HTTPS (`08-encrypted-transports/02-doh.md`). Never
     /// non-empty while [`Node::certificate_source`] is `None`.
-    pub fn https_listen(&self) -> &[SocketAddr] {
+    pub fn https_listen(&self) -> &[ListenEntry] {
         &self.https_listen
     }
 
     /// The addresses that answer plain HTTP from a trusted reverse proxy.
-    pub fn http_listen(&self) -> &[SocketAddr] {
+    pub fn http_listen(&self) -> &[ListenEntry] {
         &self.http_listen
     }
 
@@ -327,13 +329,13 @@ impl Node {
 
     /// The addresses that answer DNS over QUIC (`08-encrypted-transports/03-doq.md`). UDP alone,
     /// and never non-empty while [`Node::certificate_source`] is `None`.
-    pub fn quic_listen(&self) -> &[SocketAddr] {
+    pub fn quic_listen(&self) -> &[ListenEntry] {
         &self.quic_listen
     }
 
     /// The addresses that answer DNS over HTTPS on HTTP/3. UDP alone, and never non-empty while
     /// [`Node::certificate_source`] is `None`.
-    pub fn http3_listen(&self) -> &[SocketAddr] {
+    pub fn http3_listen(&self) -> &[ListenEntry] {
         &self.http3_listen
     }
 
@@ -514,10 +516,10 @@ impl Node {
             waiting.push("metrics_listen");
         }
         let workers = self.udp_workers.count();
-        if self.listen.iter().any(|address| {
+        if self.listen.iter().any(|entry| {
             serving
                 .udp_workers
-                .get(address)
+                .get(&entry.address())
                 .is_some_and(|served| *served != workers)
         }) {
             waiting.push("udp_workers");
@@ -759,25 +761,9 @@ impl Node {
         let listen = match raw.listen {
             None => defaults.listen,
             Some(entries) => {
-                let mut listen = Vec::with_capacity(entries.len());
-                for entry in &entries {
-                    let address = check::address(file, "listen", entry, DEVELOPMENT_PORT)?;
-                    check::not_a_wildcard(file, "listen", address)?;
-                    // After the wildcard rule, so `::ffff:0.0.0.0` reads as the wildcard it is.
-                    check::not_mapped_ipv4(file, "listen", address)?;
-                    check::not_port_zero(file, "listen", address)?;
-                    // Binding the same address twice fails at startup, and the
-                    // second failure is the one reported, which sends somebody
-                    // looking at the wrong listener.
-                    if listen.contains(&address) {
-                        return Err(ConfigError::invalid(
-                            file,
-                            "listen",
-                            format!("{address} is named twice, and it can be bound once"),
-                        ));
-                    }
-                    listen.push(address);
-                }
+                // No other list is read before it, so it meets none.
+                let listen =
+                    listen_entries(file, "listen", &entries, DEVELOPMENT_PORT, &[], "UDP")?;
                 check::not_empty(
                     file,
                     "listen",
@@ -788,39 +774,45 @@ impl Node {
                 listen
             }
         };
+        // The address of each entry of a DNS list, which the checks of a collision compare. A
+        // device does not make another socket of one address and port.
+        let listen_at = addresses(&listen);
 
         let tls_listen = match raw.tls_listen {
             None => defaults.tls_listen,
-            Some(entries) => tls_addresses(file, &entries, &listen)?,
+            Some(entries) => tls_addresses(file, &entries, &listen_at)?,
         };
+        let tls_at = addresses(&tls_listen);
         // One TCP port serves one protocol, so each list is checked against the lists read
         // before it, and the refusal names the one it collides with.
         let https_listen = match raw.https_listen {
             None => defaults.https_listen,
-            Some(entries) => listener_addresses(
+            Some(entries) => listen_entries(
                 file,
                 "https_listen",
                 &entries,
                 HTTPS_PORT,
-                &[("listen", &listen), ("tls_listen", &tls_listen)],
+                &[("listen", &listen_at), ("tls_listen", &tls_at)],
                 "TCP",
             )?,
         };
+        let https_at = addresses(&https_listen);
         let http_listen = match raw.http_listen {
             None => defaults.http_listen,
-            Some(entries) => listener_addresses(
+            Some(entries) => listen_entries(
                 file,
                 "http_listen",
                 &entries,
                 HTTP_PORT,
                 &[
-                    ("listen", &listen),
-                    ("tls_listen", &tls_listen),
-                    ("https_listen", &https_listen),
+                    ("listen", &listen_at),
+                    ("tls_listen", &tls_at),
+                    ("https_listen", &https_at),
                 ],
                 "TCP",
             )?,
         };
+        let http_at = addresses(&http_listen);
         // The two doors of the API are TCP, and one port serves one of them. So a door meets every
         // TCP list of DNS, and the other door.
         let console_listen = match raw.console_listen {
@@ -831,10 +823,10 @@ impl Node {
                 &entries,
                 CONSOLE_PORT,
                 &[
-                    ("listen", &listen),
-                    ("tls_listen", &tls_listen),
-                    ("https_listen", &https_listen),
-                    ("http_listen", &http_listen),
+                    ("listen", &listen_at),
+                    ("tls_listen", &tls_at),
+                    ("https_listen", &https_at),
+                    ("http_listen", &http_at),
                 ],
                 "TCP",
             )?,
@@ -847,10 +839,10 @@ impl Node {
                 &entries,
                 API_PORT,
                 &[
-                    ("listen", &listen),
-                    ("tls_listen", &tls_listen),
-                    ("https_listen", &https_listen),
-                    ("http_listen", &http_listen),
+                    ("listen", &listen_at),
+                    ("tls_listen", &tls_at),
+                    ("https_listen", &https_at),
+                    ("http_listen", &http_at),
                     ("console_listen", &console_listen),
                 ],
                 "TCP",
@@ -869,29 +861,31 @@ impl Node {
         let quic_listen = match raw.quic_listen {
             None => defaults.quic_listen,
             Some(entries) => {
-                let addresses = listener_addresses(
+                let quic = listen_entries(
                     file,
                     "quic_listen",
                     &entries,
                     QUIC_PORT,
-                    &[("listen", &listen)],
+                    &[("listen", &listen_at)],
                     "UDP",
                 )?;
-                not_on_plain_port(file, "quic_listen", &addresses, "DNS over QUIC", QUIC_PORT)?;
-                addresses
+                not_on_plain_port(file, "quic_listen", &quic, "DNS over QUIC", QUIC_PORT)?;
+                quic
             }
         };
+        let quic_at = addresses(&quic_listen);
         let http3_listen = match raw.http3_listen {
             None => defaults.http3_listen,
-            Some(entries) => listener_addresses(
+            Some(entries) => listen_entries(
                 file,
                 "http3_listen",
                 &entries,
                 HTTP3_PORT,
-                &[("listen", &listen), ("quic_listen", &quic_listen)],
+                &[("listen", &listen_at), ("quic_listen", &quic_at)],
                 "UDP",
             )?,
         };
+        let http3_at = addresses(&http3_listen);
         let quic_idle_timeout_seconds = match raw.quic_idle_timeout_seconds {
             None => defaults.quic_idle_timeout_seconds,
             Some(seconds) => check::in_range(
@@ -998,10 +992,10 @@ impl Node {
                 dns01_skip: raw.acme_dns01_skip,
             },
             &[
-                ("listen", &listen),
-                ("tls_listen", &tls_listen),
-                ("https_listen", &https_listen),
-                ("http_listen", &http_listen),
+                ("listen", &listen_at),
+                ("tls_listen", &tls_at),
+                ("https_listen", &https_at),
+                ("http_listen", &http_at),
                 ("console_listen", &console_listen),
                 ("api_listen", &api_listen),
             ],
@@ -1027,10 +1021,10 @@ impl Node {
         )?;
         let certified = tls_files.is_some() || acme.is_some();
         for (setting, addresses, protocol) in [
-            ("tls_listen", &tls_listen, "DNS over TLS"),
-            ("https_listen", &https_listen, "DNS over HTTPS"),
-            ("quic_listen", &quic_listen, "DNS over QUIC"),
-            ("http3_listen", &http3_listen, "DNS over HTTP/3"),
+            ("tls_listen", &tls_at, "DNS over TLS"),
+            ("https_listen", &https_at, "DNS over HTTPS"),
+            ("quic_listen", &quic_at, "DNS over QUIC"),
+            ("http3_listen", &http3_at, "DNS over HTTP/3"),
             ("console_listen", &console_listen, "the console"),
             (
                 "api_listen",
@@ -1107,11 +1101,11 @@ impl Node {
         // Metrics and DNS on one address is two servers wanting one socket. It
         // fails at startup, and whichever loses the race is the one blamed.
         if let Some(metrics) = metrics_listen
-            && listen
+            && listen_at
                 .iter()
-                .chain(&tls_listen)
-                .chain(&https_listen)
-                .chain(&http_listen)
+                .chain(&tls_at)
+                .chain(&https_at)
+                .chain(&http_at)
                 .any(|dns| overlaps(*dns, metrics))
         {
             return Err(ConfigError::invalid(
@@ -1304,7 +1298,10 @@ impl Default for Node {
         Self {
             // The host name of the machine stands in, which the start reads.
             name: None,
-            listen: vec![SocketAddr::from(([127, 0, 0, 1], DEVELOPMENT_PORT))],
+            listen: vec![ListenEntry::from(SocketAddr::from((
+                [127, 0, 0, 1],
+                DEVELOPMENT_PORT,
+            )))],
             // No DNS over TLS until the operator names an address and a certificate.
             tls_listen: Vec::new(),
             tls_files: None,
@@ -1496,9 +1493,9 @@ fn tls_addresses(
     file: &Path,
     entries: &[String],
     plain: &[SocketAddr],
-) -> Result<Vec<SocketAddr>, ConfigError> {
+) -> Result<Vec<ListenEntry>, ConfigError> {
     let setting = "tls_listen";
-    let addresses = listener_addresses(
+    let tls = listen_entries(
         file,
         setting,
         entries,
@@ -1506,8 +1503,8 @@ fn tls_addresses(
         &[("listen", plain)],
         "TCP",
     )?;
-    not_on_plain_port(file, setting, &addresses, "DNS over TLS", TLS_PORT)?;
-    Ok(addresses)
+    not_on_plain_port(file, setting, &tls, "DNS over TLS", TLS_PORT)?;
+    Ok(tls)
 }
 
 /// Refuse an address on port 53 in the list of an encrypted protocol, which RFC 7858 section 3.1
@@ -1515,12 +1512,13 @@ fn tls_addresses(
 fn not_on_plain_port(
     file: &Path,
     setting: &str,
-    addresses: &[SocketAddr],
+    entries: &[ListenEntry],
     protocol: &str,
     default_port: u16,
 ) -> Result<(), ConfigError> {
-    match addresses
+    match entries
         .iter()
+        .map(ListenEntry::address)
         .find(|address| address.port() == PLAIN_PORT)
     {
         None => Ok(()),
@@ -1553,28 +1551,99 @@ fn listener_addresses(
     let mut addresses = Vec::with_capacity(entries.len());
     for entry in entries {
         let address = check::address(file, setting, entry, default_port)?;
-        check::not_a_wildcard(file, setting, address)?;
-        check::not_mapped_ipv4(file, setting, address)?;
-        check::not_port_zero(file, setting, address)?;
-        if let Some((other, _)) = taken.iter().find(|(_, held)| held.contains(&address)) {
+        listener_address(file, setting, address, taken, &addresses, transport)?;
+        addresses.push(address);
+    }
+    Ok(addresses)
+}
+
+/// One of the six DNS listen lists, read and checked: each entry through
+/// [`ListenEntry::parse`], with `default_port` where it names none, then the rules of
+/// [`listener_addresses`] on its address, with the same words.
+///
+/// An entry with a device is refused, after its address and the name of its device read and
+/// before the rules of a listener. This version binds no socket to a device (decision 316), so
+/// the form is refused rather than taken and not honoured.
+fn listen_entries(
+    file: &Path,
+    setting: &str,
+    texts: &[String],
+    default_port: u16,
+    taken: &[(&str, &[SocketAddr])],
+    transport: &str,
+) -> Result<Vec<ListenEntry>, ConfigError> {
+    let mut entries = Vec::with_capacity(texts.len());
+    let mut seen = Vec::with_capacity(texts.len());
+    for text in texts {
+        let entry = ListenEntry::parse(text, default_port).map_err(|problem| match problem {
+            tadoru_core::ListenEntryProblem::NotAnAddress => {
+                check::not_an_address(file, setting, text, default_port)
+            }
+            device => ConfigError::invalid(file, setting, format!("{text:?} {device}")),
+        })?;
+        let address = entry.address();
+        if let Some(device) = entry.device() {
             return Err(ConfigError::invalid(
                 file,
                 setting,
                 format!(
-                    "{address} is also in {other}, and one {transport} port serves one protocol"
+                    "{text:?} names the device {:?}, and this version of Tadoru refuses an entry \
+                     with a device. A later version binds a listener to a device. Remove the \
+                     device to listen on {address}",
+                    device.as_str()
                 ),
             ));
         }
-        if addresses.contains(&address) {
-            return Err(ConfigError::invalid(
-                file,
-                setting,
-                format!("{address} is named twice, and it can be bound once"),
-            ));
-        }
-        addresses.push(address);
+        listener_address(file, setting, address, taken, &seen, transport)?;
+        seen.push(address);
+        entries.push(entry);
     }
-    Ok(addresses)
+    Ok(entries)
+}
+
+/// The rules of a listener on one `address` of `setting`: no wildcard, no IPv4 address in the
+/// IPv6 form, no port zero, no address and port that a list of `taken` holds, and none that
+/// `seen`, the entries of this list before it, holds.
+fn listener_address(
+    file: &Path,
+    setting: &str,
+    address: SocketAddr,
+    taken: &[(&str, &[SocketAddr])],
+    seen: &[SocketAddr],
+    transport: &str,
+) -> Result<(), ConfigError> {
+    check::not_a_wildcard(file, setting, address)?;
+    // After the wildcard rule, so `::ffff:0.0.0.0` reads as the wildcard it is.
+    check::not_mapped_ipv4(file, setting, address)?;
+    check::not_port_zero(file, setting, address)?;
+    if let Some((other, _)) = taken.iter().find(|(_, held)| held.contains(&address)) {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!("{address} is also in {other}, and one {transport} port serves one protocol"),
+        ));
+    }
+    // Binding the same address twice fails at startup, and the second failure is the one
+    // reported, which sends somebody looking at the wrong listener.
+    if seen.contains(&address) {
+        return Err(ConfigError::invalid(
+            file,
+            setting,
+            format!("{address} is named twice, and it can be bound once"),
+        ));
+    }
+    Ok(())
+}
+
+/// The address of each entry, in order.
+fn addresses(entries: &[ListenEntry]) -> Vec<SocketAddr> {
+    entries.iter().map(ListenEntry::address).collect()
+}
+
+/// The entries of a list as the writer of `node.toml` writes them: each with its device, so the
+/// list of a generation reads back as the same entries.
+fn written(entries: &[ListenEntry]) -> Vec<String> {
+    entries.iter().map(ToString::to_string).collect()
 }
 
 /// `tls_server_name`, checked: a host name of two labels or more, in lower case.
@@ -2179,8 +2248,8 @@ impl From<&Node> for raw::Node {
         Self {
             // No default, so the default file names it in prose and writes no key.
             name: node.name.clone(),
-            listen: Some(node.listen.iter().map(ToString::to_string).collect()),
-            tls_listen: Some(node.tls_listen.iter().map(ToString::to_string).collect()),
+            listen: Some(written(&node.listen)),
+            tls_listen: Some(written(&node.tls_listen)),
             // No default, so the default file names the pair in prose and writes no key.
             tls_certificate_file: node
                 .tls_files
@@ -2209,8 +2278,8 @@ impl From<&Node> for raw::Node {
                     .map(ToString::to_string)
                     .collect(),
             ),
-            https_listen: Some(node.https_listen.iter().map(ToString::to_string).collect()),
-            http_listen: Some(node.http_listen.iter().map(ToString::to_string).collect()),
+            https_listen: Some(written(&node.https_listen)),
+            http_listen: Some(written(&node.http_listen)),
             http_socket: Some(node.http_socket),
             http_path: Some(node.http_path.clone()),
             // Each entry with its sign, so a deny entry survives each write of a generation.
@@ -2222,8 +2291,8 @@ impl From<&Node> for raw::Node {
                     .collect(),
             ),
             http_client_header: Some(node.http_client_header.clone()),
-            quic_listen: Some(node.quic_listen.iter().map(ToString::to_string).collect()),
-            http3_listen: Some(node.http3_listen.iter().map(ToString::to_string).collect()),
+            quic_listen: Some(written(&node.quic_listen)),
+            http3_listen: Some(written(&node.http3_listen)),
             quic_idle_timeout_seconds: Some(node.quic_idle_timeout_seconds),
             quic_max_streams: Some(node.quic_max_streams),
             quic_backlog: Some(node.quic_backlog),
@@ -2337,6 +2406,11 @@ mod tests {
     fn parse(text: &str) -> Result<Node, ConfigError> {
         let raw: raw::Node = toml::from_str(text).expect("the test wrote valid TOML");
         Node::validate(raw, Path::new("node.toml"))
+    }
+
+    /// The entry of `address`, with no device.
+    fn at(address: &str) -> ListenEntry {
+        ListenEntry::from(address.parse::<SocketAddr>().unwrap())
     }
 
     /// `name` takes 1 to 63 characters of ASCII letters, digits, `-`, `_` and `.`, and refuses
@@ -2612,8 +2686,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(node.listen.len(), 2);
-        assert_eq!(node.listen[0].port(), 53);
-        assert!(node.listen[1].is_ipv6());
+        assert_eq!(node.listen[0].address().port(), 53);
+        assert!(node.listen[1].address().is_ipv6());
         assert_eq!(node.metrics_listen.unwrap().port(), 9999);
         assert_eq!(
             node.udp_workers,
@@ -2652,10 +2726,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             node.tls_listen(),
-            [
-                "192.168.1.2:853".parse().unwrap(),
-                "[2001:db8::2]:8853".parse().unwrap()
-            ]
+            [at("192.168.1.2:853"), at("[2001:db8::2]:8853")]
         );
         let files = node.tls_files().unwrap();
         assert_eq!(files.certificate(), Path::new("/etc/tadoru/tls/chain.pem"));
@@ -3135,14 +3206,8 @@ mod tests {
             {CERTIFICATE}"#
         ))
         .unwrap();
-        assert_eq!(node.https_listen(), ["192.168.1.2:443".parse().unwrap()]);
-        assert_eq!(
-            node.http_listen(),
-            [
-                "127.0.0.1:8053".parse().unwrap(),
-                "[::1]:9053".parse().unwrap()
-            ]
-        );
+        assert_eq!(node.https_listen(), [at("192.168.1.2:443")]);
+        assert_eq!(node.http_listen(), [at("127.0.0.1:8053"), at("[::1]:9053")]);
         assert!(node.http_socket());
         assert_eq!(node.http_path(), "/resolve");
         assert_eq!(node.http_trust().entries().len(), 2);
@@ -3260,12 +3325,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             node.quic_listen(),
-            [
-                "192.168.1.2:853".parse().unwrap(),
-                "[2001:db8::2]:8853".parse().unwrap()
-            ]
+            [at("192.168.1.2:853"), at("[2001:db8::2]:8853")]
         );
-        assert_eq!(node.http3_listen(), ["192.168.1.2:443".parse().unwrap()]);
+        assert_eq!(node.http3_listen(), [at("192.168.1.2:443")]);
         assert_eq!(node.quic_idle_timeout(), std::time::Duration::from_secs(60));
         assert_eq!(node.quic_max_streams(), 20);
         assert_eq!(node.quic_backlog(), 1024);
@@ -3736,7 +3798,9 @@ mod tests {
     #[test]
     fn an_address_without_a_port_takes_the_default_for_its_endpoint() {
         assert_eq!(
-            parse(r#"listen = ["10.0.0.1"]"#).unwrap().listen()[0].port(),
+            parse(r#"listen = ["10.0.0.1"]"#).unwrap().listen()[0]
+                .address()
+                .port(),
             DEVELOPMENT_PORT
         );
         assert_eq!(
@@ -4592,7 +4656,11 @@ mod tests {
         let workers = node.udp_workers().count();
         tadoru_core::Serving {
             metrics: node.metrics_listen(),
-            udp_workers: node.listen().iter().map(|at| (*at, workers)).collect(),
+            udp_workers: node
+                .listen()
+                .iter()
+                .map(|at| (at.address(), workers))
+                .collect(),
             clock_grace: node.clock_grace(),
         }
     }
@@ -4834,5 +4902,250 @@ mod tests {
             all.waits_for_restart(&running(on, &[(a, 2)])),
             ["metrics_listen", "udp_workers", "clock_grace_minutes"]
         );
+    }
+
+    /// The six DNS listen lists, the words of a refusal of `text`, in full.
+    fn refusal(text: &str) -> (Option<String>, String) {
+        let error = parse(text).expect_err(text);
+        (error.setting, error.problem)
+    }
+
+    /// Every list reads every form of an address that it read before entries took a device, and
+    /// the writer gives the canonical text of each, written here by hand. The text written reads
+    /// back as the same node.
+    #[test]
+    fn every_listen_list_reads_and_writes_back_as_before() {
+        let node = parse(&format!(
+            r#"
+            listen = ["10.0.0.1", "2001:db8::1", "[2001:db8::2]:53", "[fe80::1%7]:5353", "[fe80::2%0]:53"]
+            tls_listen = ["10.0.0.1", "[2001:db8::1]:8853"]
+            https_listen = ["10.0.0.1"]
+            http_listen = ["10.0.0.1", "[::1]:9053"]
+            quic_listen = ["10.0.0.1"]
+            http3_listen = ["10.0.0.1", "[2001:db8::1]:8443"]
+            {CERTIFICATE}"#
+        ))
+        .unwrap();
+        let raw = raw::Node::from(&node);
+        let lists = [
+            (raw.listen.clone(), &node.listen),
+            (raw.tls_listen.clone(), &node.tls_listen),
+            (raw.https_listen.clone(), &node.https_listen),
+            (raw.http_listen.clone(), &node.http_listen),
+            (raw.quic_listen.clone(), &node.quic_listen),
+            (raw.http3_listen.clone(), &node.http3_listen),
+        ];
+        let wanted: [&[&str]; 6] = [
+            &[
+                "10.0.0.1:5300",
+                "[2001:db8::1]:5300",
+                "[2001:db8::2]:53",
+                "[fe80::1%7]:5353",
+                "[fe80::2]:53",
+            ],
+            &["10.0.0.1:853", "[2001:db8::1]:8853"],
+            &["10.0.0.1:443"],
+            &["10.0.0.1:8053", "[::1]:9053"],
+            &["10.0.0.1:853"],
+            &["10.0.0.1:443", "[2001:db8::1]:8443"],
+        ];
+        for ((written, entries), wanted) in lists.into_iter().zip(wanted) {
+            assert_eq!(written.unwrap(), wanted);
+            assert!(entries.iter().all(|entry| entry.device().is_none()));
+            let addresses: Vec<String> = entries.iter().map(|e| e.address().to_string()).collect();
+            assert_eq!(addresses, wanted);
+        }
+        let again = Node::validate(raw, Path::new("node.toml")).unwrap();
+        assert_eq!(again, node);
+    }
+
+    /// The writer of `node.toml` writes each entry of the six lists with its device. No file can
+    /// name one in this version, so the fields are set here. Break: write `entry.address()` in
+    /// one list.
+    #[test]
+    fn the_writer_keeps_the_device_of_each_listen_entry() {
+        let on = |address: &str, device: &str| {
+            ListenEntry::new(
+                address.parse().unwrap(),
+                Some(tadoru_core::Device::new(device).unwrap()),
+            )
+        };
+        let node = Node {
+            listen: vec![on("192.0.2.1:53", "eth0"), at("[2001:db8::1]:53")],
+            tls_listen: vec![on("192.0.2.1:853", "vrf-blue")],
+            https_listen: vec![on("192.0.2.1:443", "wg0")],
+            http_listen: vec![on("[2001:db8::1]:8053", "lo")],
+            quic_listen: vec![on("192.0.2.1:853", "br-lan")],
+            http3_listen: vec![on("192.0.2.1:443", "eth1")],
+            ..Node::default()
+        };
+        let raw = raw::Node::from(&node);
+        assert_eq!(
+            raw.listen.unwrap(),
+            ["192.0.2.1:53@eth0", "[2001:db8::1]:53"]
+        );
+        assert_eq!(raw.tls_listen.unwrap(), ["192.0.2.1:853@vrf-blue"]);
+        assert_eq!(raw.https_listen.unwrap(), ["192.0.2.1:443@wg0"]);
+        assert_eq!(raw.http_listen.unwrap(), ["[2001:db8::1]:8053@lo"]);
+        assert_eq!(raw.quic_listen.unwrap(), ["192.0.2.1:853@br-lan"]);
+        assert_eq!(raw.http3_listen.unwrap(), ["192.0.2.1:443@eth1"]);
+    }
+
+    /// An entry with a device is refused in each of the six lists, with words that say that a
+    /// later version binds a listener to a device. Control: the same entry with no device reads.
+    #[test]
+    fn an_entry_with_a_device_is_refused_in_each_list() {
+        for (setting, entry, address) in [
+            ("listen", "192.0.2.1:53@eth0", "192.0.2.1:53"),
+            ("tls_listen", "192.0.2.1@vrf-blue", "192.0.2.1:853"),
+            ("https_listen", "192.0.2.1@wg0", "192.0.2.1:443"),
+            ("http_listen", "[2001:db8::1]:8053@lo", "[2001:db8::1]:8053"),
+            ("quic_listen", "192.0.2.1:8853@eth0", "192.0.2.1:8853"),
+            ("http3_listen", "192.0.2.1@eth0", "192.0.2.1:443"),
+        ] {
+            let device = entry.split_once('@').unwrap().1;
+            let text = |entry: &str| format!("{setting} = [\"{entry}\"]\n{CERTIFICATE}");
+            assert_eq!(
+                refusal(&text(entry)),
+                (
+                    Some(setting.to_owned()),
+                    format!(
+                        "\"{entry}\" names the device \"{device}\", and this version of Tadoru \
+                         refuses an entry with a device. A later version binds a listener to a \
+                         device. Remove the device to listen on {address}"
+                    )
+                ),
+                "{setting}"
+            );
+            let bare = entry.split_once('@').unwrap().0;
+            parse(&text(bare)).unwrap_or_else(|error| panic!("{setting} {bare}: {error}"));
+        }
+    }
+
+    /// The order of the checks of an entry: its address reads, then the name of its device, then
+    /// the refusal of a device, then the rules of a listener. So a wildcard, a mapped address,
+    /// port zero and an address named twice with a device give the refusal of the device.
+    /// Breaks: the device refusal after the rules of a listener, and before the read of the name.
+    #[test]
+    fn the_device_is_refused_after_the_form_and_before_the_rules() {
+        let device = |entry: &str, address: &str| {
+            format!(
+                "\"{entry}\" names the device \"eth0\", and this version of Tadoru refuses an \
+                 entry with a device. A later version binds a listener to a device. Remove the \
+                 device to listen on {address}"
+            )
+        };
+        for (list, entry, address) in [
+            (r#"["0.0.0.0:53@eth0"]"#, "0.0.0.0:53@eth0", "0.0.0.0:53"),
+            (
+                r#"["[::ffff:192.0.2.1]:53@eth0"]"#,
+                "[::ffff:192.0.2.1]:53@eth0",
+                "[::ffff:192.0.2.1]:53",
+            ),
+            (r#"["192.0.2.1:0@eth0"]"#, "192.0.2.1:0@eth0", "192.0.2.1:0"),
+            (
+                r#"["192.0.2.1:53", "192.0.2.1:53@eth0"]"#,
+                "192.0.2.1:53@eth0",
+                "192.0.2.1:53",
+            ),
+        ] {
+            assert_eq!(
+                refusal(&format!("listen = {list}")),
+                (Some("listen".to_owned()), device(entry, address)),
+                "{list}"
+            );
+        }
+        let not_an_address = |text: &str| {
+            format!(
+                "{text:?} is not an address. Write an IP address, with a port after it or left \
+                 out to use 5300. A name is not accepted, because resolving one needs the \
+                 resolver this file configures"
+            )
+        };
+        for (list, words) in [
+            (r#"["dns.example@a/b"]"#, not_an_address("dns.example@a/b")),
+            (
+                r#"["192.0.2.1:53@a/b"]"#,
+                "\"192.0.2.1:53@a/b\" names the device \"a/b\", which holds '/'. The name of a \
+                 device holds no /, no @, no white space and no control character"
+                    .to_owned(),
+            ),
+            (
+                r#"["192.0.2.1:53@"]"#,
+                "\"192.0.2.1:53@\" names no device after @. Write the name of a device after @, \
+                 or remove the @"
+                    .to_owned(),
+            ),
+            (
+                r#"["192.0.2.1:53@eth0@x"]"#,
+                "\"192.0.2.1:53@eth0@x\" names the device \"eth0@x\", which holds '@'. The name \
+                 of a device holds no /, no @, no white space and no control character"
+                    .to_owned(),
+            ),
+            (
+                r#"["192.0.2.1:53@abcdefghijklmnop"]"#,
+                "\"192.0.2.1:53@abcdefghijklmnop\" names the device \"abcdefghijklmnop\", which \
+                 is 16 bytes. The name of a device is 15 bytes at most"
+                    .to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                refusal(&format!("listen = {list}")),
+                (Some("listen".to_owned()), words),
+                "{list}"
+            );
+        }
+    }
+
+    /// A control character in a refused name reaches the words escaped, never as it is.
+    #[test]
+    fn a_refused_device_shows_its_control_characters_escaped() {
+        let (_, words) = refusal("listen = [\"192.0.2.1:53@a\\u0007b\\nc\"]");
+        assert_eq!(
+            words,
+            "\"192.0.2.1:53@a\\u{7}b\\nc\" names the device \"a\\u{7}b\\nc\", which holds \
+             '\\u{7}'. The name of a device holds no /, no @, no white space and no control \
+             character"
+        );
+        assert!(!words.chars().any(char::is_control), "{words:?}");
+    }
+
+    /// The forms that the lists refused before entries took a device give the same words, in
+    /// full: a named scope, a scope with no port, a bare scope, brackets with no port, and white
+    /// space around the entry or in its name.
+    #[test]
+    fn the_refusals_of_an_address_keep_their_words() {
+        for (text, words) in [
+            ("[fe80::1%eth0]:53", None),
+            ("fe80::1%7", None),
+            ("[fe80::1%7]", None),
+            ("[2001:db8::1]", None),
+            (" 10.0.0.1", None),
+            ("10.0.0.1 ", None),
+            ("10.0.0.1:99999", None),
+            (
+                "10.0.0.1:53@eth0 ",
+                Some(
+                    "\"10.0.0.1:53@eth0 \" names the device \"eth0 \", which holds ' '. The name \
+                     of a device holds no /, no @, no white space and no control character",
+                ),
+            ),
+        ] {
+            let wanted = words.map_or_else(
+                || {
+                    format!(
+                        "{text:?} is not an address. Write an IP address, with a port after it \
+                         or left out to use 853. A name is not accepted, because resolving one \
+                         needs the resolver this file configures"
+                    )
+                },
+                str::to_owned,
+            );
+            assert_eq!(
+                refusal(&format!("tls_listen = [\"{text}\"]\n{CERTIFICATE}")),
+                (Some("tls_listen".to_owned()), wanted),
+                "{text:?}"
+            );
+        }
     }
 }

@@ -100,17 +100,22 @@ pub fn address(
     if let Ok(ip) = text.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, default_port));
     }
-    text.parse::<SocketAddr>().map_err(|_| {
-        ConfigError::invalid(
-            file,
-            setting,
-            format!(
-                "{text:?} is not an address. Write an IP address, with a port after \
-                 it or left out to use {default_port}. A name is not accepted, \
-                 because resolving one needs the resolver this file configures"
-            ),
-        )
-    })
+    text.parse::<SocketAddr>()
+        .map_err(|_| not_an_address(file, setting, text, default_port))
+}
+
+/// The refusal of [`address`]: `text` is not an address. The DNS listen lists, which read an
+/// entry through `tadoru_core::ListenEntry::parse`, give the same words.
+pub fn not_an_address(file: &Path, setting: &str, text: &str, default_port: u16) -> ConfigError {
+    ConfigError::invalid(
+        file,
+        setting,
+        format!(
+            "{text:?} is not an address. Write an IP address, with a port after \
+             it or left out to use {default_port}. A name is not accepted, \
+             because resolving one needs the resolver this file configures"
+        ),
+    )
 }
 
 /// Refuse an IPv4 address written as an IPv6 address.

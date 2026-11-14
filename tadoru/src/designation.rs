@@ -153,8 +153,9 @@ fn listening(node: &config::Node) -> Vec<Listening> {
     let mut plain: Vec<IpAddr> = node
         .listen()
         .iter()
-        .filter(|address| unscoped(address))
-        .map(std::net::SocketAddr::ip)
+        .map(tadoru_core::ListenEntry::address)
+        .filter(unscoped)
+        .map(|address| address.ip())
         .collect();
     plain.sort_unstable();
     plain.dedup();
@@ -171,10 +172,11 @@ fn listening(node: &config::Node) -> Vec<Listening> {
 }
 
 /// The ports of the listeners in `list` on `address`, scoped ones left out.
-fn ports(list: &[std::net::SocketAddr], address: IpAddr) -> Vec<u16> {
+fn ports(list: &[tadoru_core::ListenEntry], address: IpAddr) -> Vec<u16> {
     list.iter()
+        .map(tadoru_core::ListenEntry::address)
         .filter(|listener| unscoped(listener) && listener.ip() == address)
-        .map(std::net::SocketAddr::port)
+        .map(|listener| listener.port())
         .collect()
 }
 

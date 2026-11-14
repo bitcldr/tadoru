@@ -234,7 +234,8 @@ pub struct Health {
     pub live: bool,
     /// The generation the query path is using.
     pub revision: u64,
-    /// The addresses this node answers DNS on.
+    /// Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
+    /// with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
     pub listen: Vec<String>,
     /// How many upstreams are configured.
     pub upstreams: usize,
@@ -11199,7 +11200,7 @@ mod tests {
         state.serving = Some(std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
             tadoru_core::Serving {
                 metrics: node.metrics_listen(),
-                udp_workers: node.listen().iter().map(|at| (*at, 1)).collect(),
+                udp_workers: node.listen().iter().map(|at| (at.address(), 1)).collect(),
                 clock_grace: node.clock_grace(),
             },
         )));
@@ -11352,6 +11353,52 @@ mod tests {
             "{after}"
         );
         assert_eq!(health["revision"], 1, "a refusal moved the revision");
+    }
+
+    /// The health answer gives each entry of `listen` as `node.toml` writes it back, with the
+    /// port that an entry left out, as before entries took a device. An entry with a device is
+    /// refused, and the answer keeps the list before it (`11-console-parity/06-transport-
+    /// settings.md`, task 13).
+    #[tokio::test]
+    async fn health_gives_each_listen_entry_as_written() {
+        let (_dir, router, _) = served();
+        let node = |body: &str| {
+            signed()
+                .method("PATCH")
+                .uri("/api/node")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let listen = |health: &str| {
+            let health: serde_json::Value = serde_json::from_str(health).unwrap();
+            health["listen"].clone()
+        };
+        let (status, body) = call(
+            &router,
+            node(r#"{"listen": ["192.0.2.1", "[2001:db8::1]:53", "[fe80::1%7]:5353"]}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let wanted = serde_json::json!(["192.0.2.1:5300", "[2001:db8::1]:53", "[fe80::1%7]:5353"]);
+        let (_, health) = call(&router, get("/api/health")).await;
+        assert_eq!(listen(&health), wanted, "{health}");
+        let (_, written) = call(&router, get("/api/node")).await;
+        assert_eq!(listen(&written), wanted, "{written}");
+
+        let (status, body) = call(&router, node(r#"{"listen": ["192.0.2.1:53@eth0"]}"#)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["setting"], "listen", "{body}");
+        assert_eq!(
+            problem["detail"],
+            "\"192.0.2.1:53@eth0\" names the device \"eth0\", and this version of Tadoru refuses \
+             an entry with a device. A later version binds a listener to a device. Remove the \
+             device to listen on 192.0.2.1:53",
+            "{body}"
+        );
+        let (_, health) = call(&router, get("/api/health")).await;
+        assert_eq!(listen(&health), wanted, "{health}");
     }
 
     /// A zone whose journal does not read is stopped by the replay of the start, and the health

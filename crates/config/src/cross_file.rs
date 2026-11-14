@@ -428,18 +428,23 @@ pub fn no_forward_points_here(
     server: &Server,
     node: &crate::node::Node,
 ) -> Result<(), ConfigError> {
-    let mine: Vec<(std::net::IpAddr, u16, u32)> =
-        node.listen().iter().copied().map(endpoint).collect();
+    use tadoru_core::ListenEntry;
+    let mine: Vec<(std::net::IpAddr, u16, u32)> = node
+        .listen()
+        .iter()
+        .map(ListenEntry::address)
+        .map(endpoint)
+        .collect();
     // An encrypted destination reaches the listener of its own transport: TLS reaches
     // `tls_listen`, HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also
     // meets `listen`, which is an address of this machine. The root hints and a plain destination,
     // of `forwarders` or of `[[forward]]`, are plain, and an encrypted listener does not answer
     // them, so they meet `listen` alone.
-    let with = |extra: &[std::net::SocketAddr]| -> Vec<(std::net::IpAddr, u16, u32)> {
+    let with = |extra: &[ListenEntry]| -> Vec<(std::net::IpAddr, u16, u32)> {
         node.listen()
             .iter()
             .chain(extra)
-            .copied()
+            .map(ListenEntry::address)
             .map(endpoint)
             .collect()
     };
