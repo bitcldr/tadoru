@@ -729,7 +729,8 @@ export type CacheEntry = {
      */
     records?: Array<string> | null;
     /**
-     * The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`.
+     * The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`,
+     * and absent for a denial that came with no SOA.
      */
     soa?: string | null;
     /**
@@ -2571,9 +2572,10 @@ export type Login = {
  */
 export type NameDenied = {
     /**
-     * The SOA the denial came with, as one master file line.
+     * The SOA the denial came with, as one master file line. Absent for a denial that came with no
+     * SOA.
      */
-    soa: string;
+    soa?: string;
     stale: boolean;
     ttl: number;
     validation: ValidationState;

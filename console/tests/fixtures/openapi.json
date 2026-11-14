@@ -11013,7 +11013,7 @@
           },
           "soa": {
             "type": ["string", "null"],
-            "description": "The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`."
+            "description": "The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`,\nand absent for a denial that came with no SOA."
           },
           "stale": {
             "type": "boolean",
@@ -13143,11 +13143,11 @@
       "NameDenied": {
         "type": "object",
         "description": "The denial of the whole name: it does not exist, for any type.",
-        "required": ["ttl", "stale", "validation", "soa"],
+        "required": ["ttl", "stale", "validation"],
         "properties": {
           "soa": {
             "type": "string",
-            "description": "The SOA the denial came with, as one master file line."
+            "description": "The SOA the denial came with, as one master file line. Absent for a denial that came with no\nSOA."
           },
           "stale": {
             "type": "boolean"

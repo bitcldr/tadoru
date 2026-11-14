@@ -6,7 +6,7 @@ import { CodeTip } from "@/components/feedback/code-tip"
 import { LabeledRecord } from "@/components/records/labeled-record"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { DnssecTip } from "@/features/cache/dnssec-tip"
-import { entryPart, entryWhat, spanText, validationOf, type ValidationWord } from "@/features/cache/view"
+import { denialSoa, entryPart, entryWhat, spanText, validationOf, type ValidationWord } from "@/features/cache/view"
 import { recordTypeInfoKey } from "@/lib/query-rows"
 import { splitRecord } from "@/lib/record-line"
 
@@ -29,15 +29,17 @@ export function ForwardLine({ forward }: { forward: string }) {
 }
 
 // The tab "Answers": the validating forwarder that keeps the answers of the
-// name apart, a denial of a name above, a denial of the whole name, the
-// entries of each type and the answers for client networks. It shows only
-// the parts that the answer holds.
+// name apart, a denial of a name above, a denial of the whole name with the
+// SOA that came with it, the entries of each type and the answers for client
+// networks. It shows only the parts that the answer holds, so a denial that
+// came with no SOA shows no SOA row.
 // `level` is the level of the heading "Answers for client networks": 4 under
 // the tabs, below the heading of the name, and 5 under the label of the one
 // tab.
 export function Answers({ view, level }: { view: CacheView; level: 4 | 5 }) {
   const { t } = useTranslation()
   const { entries, tailored, does_not_exist: denial, denied_by: deniedBy } = view
+  const soa = denial ? denialSoa(denial) : null
   return (
     <div className="flex flex-col gap-4">
       {view.forward ? <ForwardLine forward={view.forward} /> : null}
@@ -65,14 +67,16 @@ export function Answers({ view, level }: { view: CacheView; level: 4 | 5 }) {
               <Validation state={denial.validation} />
             </span>
           </p>
-          <div className="flex flex-wrap items-baseline">
-            <Label text={t("cache.soa")} />
-            <LabeledRecord
-              record={splitRecord(denial.soa, null)}
-              ttlInfo={denial.stale ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}
-              className="text-muted-foreground"
-            />
-          </div>
+          {soa === null ? null : (
+            <div className="flex flex-wrap items-baseline">
+              <Label text={t("cache.soa")} />
+              <LabeledRecord
+                record={splitRecord(soa, null)}
+                ttlInfo={denial.stale ? t("cache.staleTtlInfo") : t("cache.ttlInfo")}
+                className="text-muted-foreground"
+              />
+            </div>
+          )}
         </div>
       ) : null}
       {entries.length > 0 ? <EntryTable view={view} /> : null}

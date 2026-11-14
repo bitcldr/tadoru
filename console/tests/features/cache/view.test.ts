@@ -12,6 +12,7 @@ import {
   childName,
   crumbsAbove,
   crumbsOf,
+  denialSoa,
   rootHelp,
   entryPart,
   entryWhat,
@@ -265,6 +266,31 @@ test("entryPart names the part of an entry only where the name is in another par
   })
   assert.deepEqual(entryPart({ forward: null }, { forward: "corp.example." }), { kind: "main" })
   assert.deepEqual(entryPart({}, { forward: "corp.example." }), { kind: "main" })
+})
+
+// A denial that came with an SOA shows that record on its own row. From 11.05
+// task 11 of the server on, a denial can come with no SOA, and then the key
+// is absent. Such a denial shows no SOA row, so no label stands over an empty
+// line.
+test("denialSoa gives the SOA of a denial, and nothing for a denial with none", () => {
+  const soa = "example.com. 60 IN SOA a. b. 1 2 3 4 5"
+  assert.equal(denialSoa({ soa }), soa)
+  assert.equal(denialSoa({}), null)
+  assert.equal(denialSoa({ soa: "" }), null)
+})
+
+// The tests run no browser, so this one reads the source: the label of the
+// SOA and its record line sit inside the one guard on denialSoa, and the
+// label shows nowhere else.
+test("the SOA row of a denial shows only where denialSoa gives a record", () => {
+  const entries = readFileSync(new URL("../../../features/cache/entries.tsx", import.meta.url), "utf8")
+  assert.ok(entries.includes("const soa = denial ? denialSoa(denial) : null"), "the page reads no SOA with denialSoa")
+  assert.match(
+    entries,
+    /\{soa === null \? null : \(\s*<div[^>]*>\s*<Label text=\{t\("cache\.soa"\)\} \/>\s*<LabeledRecord\s+record=\{splitRecord\(soa, null\)\}/,
+  )
+  assert.equal(entries.split('t("cache.soa")').length - 1, 1, "the label of the SOA shows outside the guard")
+  assert.ok(!entries.includes("denial.soa"), "the page reads the SOA of a denial past denialSoa")
 })
 
 test("rootHelp names the list below only when the page shows it", () => {

@@ -133,7 +133,8 @@ The table has one row for each record type that the cache holds at the name:
 - "Records": the records, one line each. Each part of a line has its label: "Name", "TTL", "Type"
   and "Data". The TTL of a line is the same time left, as a count of seconds, the form of a zone
   file. For a stale entry, it is the TTL that a client gets with the stale answer. "TTL" and the type open their description.
-  For "No records", the line is the SOA record that came with the answer.
+  For "No records", the line is the SOA record that came with the answer. Where the answer came
+  with no SOA, the cell is empty.
 
 The tab can also show the parts below. The cache does not always hold them, and the tab shows only
 the parts that it holds.
@@ -146,7 +147,8 @@ the parts that it holds.
 - "The name does not exist, for any type.": the cache holds a denial of the whole name. Its
   lines give the "TTL", "DNSSEC" and the "Record of the zone (SOA)" that came with the denial, with
   a label on each part of the SOA. A
-  stale denial says "Stale, sent with a TTL of 30 s" in place of its TTL.
+  stale denial says "Stale, sent with a TTL of 30 s" in place of its TTL. A denial that came
+  with no SOA shows the same lines without the "Record of the zone (SOA)" line.
 - "The cache holds a denial of ..., which covers this name too.": a name above does not exist,
   so this name does not exist either.
 - "Answers for client networks": an answer for each client network, with the labels "Network",
