@@ -602,6 +602,22 @@ mod tests {
         assert_eq!(at("NodePatch", "default"), None);
     }
 
+    /// `log_resolution_errors` is on by default in the schema that the console reads, and it does
+    /// not wait for a restart (11.04 task 13). Break: a default of `false`, or an `x-restart`.
+    #[test]
+    fn the_schema_of_the_resolution_errors_setting() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "log_resolution_errors")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Node", "default"), Some(json!(true)));
+        assert_eq!(at("Node", "x-restart"), None);
+        assert_eq!(at("NodePatch", "default"), None);
+        assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]

@@ -57,6 +57,11 @@ pub mod upstream;
 pub mod walk;
 pub mod wall;
 
+/// The target of the four log lines that report a fault of one resolution: three about an alias
+/// chain, written by `pipeline`, and one about a reply that changed the case of the question. The
+/// setting `log_resolution_errors` drops them by this target, and the ring takes it as the server's.
+pub const RESOLUTION_TARGET: &str = "resolution";
+
 pub use alias_chain::{AliasWalk, ChainEnd, Unreadable, WalkEnd};
 pub use allowance::{Allowance, BoundStep, Used};
 pub use anchors::{

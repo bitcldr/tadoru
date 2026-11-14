@@ -87,7 +87,9 @@ An operator or an admin reads the lines of the ring with `GET /api/logs`. A view
 session too, because the lines hold the names of accounts, the addresses of clients and the paths
 of files.
 
-- The ring holds what the log writes, at the levels that `log_level` and `TADORU_LOG` let through.
+- The ring holds what the log writes, at the levels that `log_level` and `TADORU_LOG` let through, and
+  without the four lines that `log_resolution_errors = false` drops ([Drop the lines about a failed
+  resolution](#drop-the-lines-about-a-failed-resolution)).
 - `level`, `since` and `until` filter the lines. `before` reads a page of the past, and `after`
   reads the lines that came since the last poll.
 - `reset: true` says that the server started again since the cursor, and the page holds the
@@ -164,7 +166,7 @@ message, and the fields of the event:
 2026-10-17T03:04:05.123456Z  INFO tadoru: storage roots config=/etc/tadoru state=/var/lib/tadoru runtime=/run/tadoru
 ```
 
-The part before the colon is the target, which is the crate that wrote the line. Examples are
+The part before the colon is the target, which is the crate that wrote the line, or `resolution` for the four lines about a fault of one answer. Examples are
 `tadoru`, `pipeline` and `resolver`. A module can follow the crate, as in `resolver::iterate`. The fields are `name=value` pairs after the message. A field holds the
 details, so a message stays the same text from one event to the next, and you can search for it.
 
@@ -248,6 +250,34 @@ The journal stores a JSON line as text, as it stores any other line. `journalctl
 the object whole, and it does not split the keys into fields of its own. A collector that reads the
 journal or `docker logs` and parses each line as JSON, such as Vector, Promtail or Fluent Bit, is
 what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them by hand.
+
+## Drop the lines about a failed resolution
+
+Four lines report a fault of one answer, and each carries the target `resolution` in place of the
+path of its module. Three are about an alias chain: an answer whose chain is longer than the server
+tests, an answer with two aliases of one name, and an answer whose alias owns other data. The
+fourth is a reply that changed the case of the question. A line names the question only where
+`store_names` is on, and only for the question of the client and the steps of its walk.
+
+On a server that answers many clients, one bad name can write many such lines. Set
+`log_resolution_errors = false` in `node.toml` and the log drops the four, before any form writes
+them and before the ring holds them. A revision applies the setting at once, with no restart. The
+lines about the server itself stay: a route that strips the signatures of the root, a source address
+that a query cannot take, a forwarder that stays down, and a root or anchors that cannot be fetched.
+So do three lines about one resolution, which are security events or facts about a server: an answer
+that failed DNSSEC validation, the two refusals of rebinding, and a name server that answered for a
+zone it does not hold.
+
+The environment variable `TADORU_LOG` wins over the setting, as it does for `log_level`. Where it is
+set, a revision that changes the setting, in either direction, changes nothing, and the log says so in a
+`WARN` line for each change. The line also comes where the variable already drops the four lines. To drop the lines under `TADORU_LOG`, add the directive: `TADORU_LOG=info,resolution=off`.
+
+A level for the module, such as `TADORU_LOG=pipeline=debug` or the `pipeline=debug` of
+`TADORU_LOG=info,pipeline=debug`, no longer covers these four lines.
+They follow `resolution=...`, such as `TADORU_LOG=info,resolution=warn`.
+
+The server applies the setting at the first revision after the start, so a line of this kind that
+the start itself writes before then is kept.
 
 ## Write the time in the zone of the machine
 
@@ -344,6 +374,7 @@ The targets are the crates of the server:
 | `server`            | The listeners: UDP, TCP, DNS over TLS, HTTPS and QUIC                  |
 | `pipeline`          | The query path: the cache, blocking, local zones, forwarding and recursion |
 | `resolver`          | Questions to upstreams, the walk from the root, and DNSSEC validation  |
+| `resolution`        | Four lines about a fault of one answer, written by `pipeline` and `resolver`: [Drop the lines about a failed resolution](#drop-the-lines-about-a-failed-resolution) |
 | `cache`             | The answer cache and its snapshot                                      |
 | `config`            | Revisions, the watcher of the config root, and the journals of the zones |
 | `zone`              | Reading and changing zone files                                        |
@@ -409,6 +440,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `TADORU_LOG does not read as a level or a list of directives, so log_level in node.toml chooses what is logged` | The value of `TADORU_LOG` is not a level or a list of targets. The line does not quote it, because an environment can hold anything. Correct it, and restart the server |
 | `TADORU_LOG_FORMAT is not a format, so log_format in node.toml chooses how the log is written. The formats are "text" and "json"` | Set `TADORU_LOG_FORMAT` to `text` or `json`, and restart the server |
 | `TADORU_LOG is set, so log_level = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
+| `TADORU_LOG is set, so log_resolution_errors = ... in node.toml changes nothing` | The variable wins over the file, in both directions, so the four lines of the target `resolution` stay or go as the variable says. The line also appears where the variable already drops them. To drop them, add `resolution=off` to the variable, such as `TADORU_LOG=info,resolution=off`, or take the variable out of the environment of the server, and restart it |
 | `TADORU_LOG_FORMAT is set, so log_format = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
 | `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root. After an upgrade, the `error` can name the free space that the copy of the log needs, or an object that depends on its table. [When something is refused](troubleshooting.md) has "The query log is off after an upgrade" |
 | `could not read the free space of the state root, so the upgrade of the query log runs without the check` | Nothing to do. The copy runs, and a disk that fills during it undoes it. [When something is refused](troubleshooting.md) has "The query log is off after an upgrade" |

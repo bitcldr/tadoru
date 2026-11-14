@@ -183,6 +183,7 @@ pub struct Node {
     log_file_days: u32,
     log_file_mib: u32,
     log_local_time: bool,
+    log_resolution_errors: bool,
 }
 
 impl Node {
@@ -218,6 +219,13 @@ impl Node {
     /// place of UTC (`11-console-parity/04-logs-and-stats.md`, "Local time").
     pub fn log_local_time(&self) -> bool {
         self.log_local_time
+    }
+
+    /// Whether the log keeps the four lines that report the fault of one resolution, the ones of
+    /// the target `resolution` (`11-console-parity/04-logs-and-stats.md`, "The errors of a
+    /// resolution").
+    pub fn log_resolution_errors(&self) -> bool {
+        self.log_resolution_errors
     }
 
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
@@ -741,6 +749,7 @@ impl Node {
         Rule::of("log_file_days", &[between(Self::LOG_FILE_DAYS)]),
         Rule::of("log_file_mib", &[between(Self::LOG_FILE_MIB)]),
         Rule::of("log_local_time", &[]),
+        Rule::of("log_resolution_errors", &[]),
     ];
 
     /// Read, parse and validate the file.
@@ -1332,6 +1341,9 @@ impl Node {
             log_file_days,
             log_file_mib,
             log_local_time: raw.log_local_time.unwrap_or(defaults.log_local_time),
+            log_resolution_errors: raw
+                .log_resolution_errors
+                .unwrap_or(defaults.log_resolution_errors),
         })
     }
 }
@@ -1443,6 +1455,8 @@ impl Default for Node {
             log_file_mib: 256,
             // UTC, as a line has always been written.
             log_local_time: false,
+            // The four lines have always been written.
+            log_resolution_errors: true,
         }
     }
 }
@@ -2480,6 +2494,7 @@ impl From<&Node> for raw::Node {
             log_file_days: Some(node.log_file_days),
             log_file_mib: Some(node.log_file_mib),
             log_local_time: Some(node.log_local_time),
+            log_resolution_errors: Some(node.log_resolution_errors),
         }
     }
 }
@@ -2670,6 +2685,24 @@ mod tests {
         assert!(text.contains("log_local_time = true"), "{text}");
         assert_eq!(parse(&text).unwrap(), node);
         assert!(toml::from_str::<raw::Node>("log_local_time = \"yes\"\n").is_err());
+    }
+
+    /// The four lines of a failed resolution are kept by default, the setting reads both ways, and
+    /// it survives the round trip through the raw form. Break: a default of `false`.
+    #[test]
+    fn log_resolution_errors_reads_and_is_on_by_default() {
+        assert!(parse("").unwrap().log_resolution_errors());
+        assert!(
+            parse("log_resolution_errors = true\n")
+                .unwrap()
+                .log_resolution_errors()
+        );
+        let node = parse("log_resolution_errors = false\n").unwrap();
+        assert!(!node.log_resolution_errors());
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(text.contains("log_resolution_errors = false"), "{text}");
+        assert_eq!(parse(&text).unwrap(), node);
+        assert!(toml::from_str::<raw::Node>("log_resolution_errors = 1\n").is_err());
     }
 
     /// A level that is not one, a list of targets, and a format that is not one are each refused
@@ -4854,6 +4887,7 @@ mod tests {
         "log_file_days = 7",
         "log_file_mib = 512",
         "log_local_time = true",
+        "log_resolution_errors = false",
     ];
 
     /// The lines that the check of `setting` needs beside it, before the change.

@@ -799,6 +799,27 @@ Some lines of one resolution keep their targets too, each for its reason (review
   says, as it does today. `manual/observability.md` and `manual/query-log.md` say that a log at
   `trace`, its ring and its file name every query.
 
+As built in task 13 (`resolver::RESOLUTION_TARGET`, `tadoru/src/logging.rs`, `config` `node.rs`):
+
+- `resolver` holds the constant `RESOLUTION_TARGET`, `"resolution"`, and the four events use it as
+  `target:`. `pipeline` has three of them (`Cut::TooLong`, `Cut::Ambiguous`, `Cut::Crowded`), and
+  `resolver/src/client.rs` has `noticed`. The guard of `store_names` stays as it was at each of them.
+  The `resolver::Request` switch of the case line landed before (review LG-A-005).
+- `log_resolution_errors` is a bool of `node.toml`, `true` by default, with no limit and no restart.
+  It is on `GET` and `PATCH /api/node`.
+- `level_filter(level, ResolutionLines)` gives `info` or `info,resolution=off`. A directive of the
+  filter drops the line at the callsite, before any form and before the ring. `Log::apply` reloads
+  the filter where the setting changes, with the level in force, and keeps the setting in a cell that
+  it writes where the filter took it, so a failed reload is tried again at the next revision, and
+  also where the environment fixes the filter, after the warning, so the warning comes once per change.
+- Where `TADORU_LOG` is set, `apply` leaves the filter alone and writes one warning for each change
+  of the setting. A revision that repeats the value says nothing more.
+- The ring takes the target `resolution` as the server's (`of_the_server`), because its crates write
+  it. `SERVER_CRATES` stays the list of the crates.
+- The start builds the filter with the setting on, and the first revision applies the setting. So a
+  line of the four events that the start itself writes before that revision is kept. The start reads
+  no more of `node.toml` for this (`on_disk` still gives the level and the format).
+
 ### Statistics in memory (decisions 5 to 7, Zeus decisions 285 to 287)
 
 `telemetry_storage` in `node.toml` is `disk`, the default, or `memory`. With `memory`,
@@ -1443,7 +1464,7 @@ top. The estimate of each is in brackets.
       - a change of the clock for summer, in a child process: each line names the right moment
       - no `TZ` and no `/etc/localtime`, and a `TZ` that names a missing file: UTC and one warning
       - the ring keeps `at_ms` in UTC [about 350]
-- [ ] 13. `pipeline`, `resolver`, `config` and `tadoru`: the target `resolution` on the four events,
+- [x] 13. `pipeline`, `resolver`, `config` and `tadoru`: the target `resolution` on the four events,
       `log_resolution_errors`, and the directive of the filter. `manual/configuration.md` and
       `manual/observability.md`. Tests:
       - each of the four events has the target `resolution`, and each keeps its guard of

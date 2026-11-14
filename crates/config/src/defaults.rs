@@ -532,6 +532,15 @@ const NODE: &str = r#"#: node.toml - what this machine does.
 
 # log_local_time = false
 
+#: Keep the four log lines that report a fault of one resolution: an answer
+#: whose alias chain is too long, an answer with two aliases of one name, an
+#: answer whose alias owns other data, and a reply that changed the case of the
+#: question. Off drops them, and the lines about the server itself stay. The
+#: environment variable TADORU_LOG wins where it is set. A new value takes
+#: effect at once.
+
+# log_resolution_errors = true
+
 #: }}}
 "#;
 
@@ -1817,10 +1826,10 @@ mod tests {
         // so it matches a file that never documents it. Counting the settings
         // makes adding one a deliberate act. Update the numbers when you do.
         // `tls_certificate_file`, `tls_private_key_file`, `tls_server_name` and the two UDP
-        // buffers are not among the 48, for the reason `root_hints` gives below: they have no default, so the file names them
+        // buffers are not among the 49, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
-        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 48);
-        // `root_hints` is not among the 48. Its default is the list built into the server, which
+        assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 49);
+        // `root_hints` is not among the 49. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 48, a table, and its own
