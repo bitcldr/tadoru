@@ -59,7 +59,9 @@ dns-proto.workspace = true
 # read without a lock (`04-blocking-and-first-deploy/02-atomic-list-compilation.md`).
 arc-swap.workspace = true
 sha2.workspace = true
-serde_json.workspace = true
+# `raw_value`: the reader of a page of the release feed skips each element by the grammar alone,
+# and builds no tree of it (`11-console-parity/09-update-check.md`, "The request and the answer").
+serde_json = { workspace = true, features = ["raw_value"] }
 metrics-exporter-prometheus.workspace = true
 # The certificate files of the TLS listeners: the PEM reader, the key ring signs with, the RSA
 # bit count, and the owner and mode of the opened descriptor (`08-encrypted-transports/01-dot.md`).
