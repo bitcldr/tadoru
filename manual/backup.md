@@ -166,6 +166,18 @@ A server that gets its certificate through ACME holds the key of its account and
 certificate under `pki/acme/`. The server writes the account key when it starts its first order,
 whether the order works or not. From then on, a backup without a passphrase is refused.
 
+A server that holds a secret of its own, or that makes its own certificate, has two more places
+that the backup seals. `secrets/node/` holds the secrets of this node, such as the password of a
+PKCS #12 file. `pki/self-signed/` holds the key and the certificate that the node makes for itself.
+Once either exists, a backup without a passphrase is refused, as for `pki/acme/`. A restore puts
+them back only with the passphrase, as files of mode 0600 in directories of mode 0700. Without it,
+they stay sealed in the archive and the restore writes neither. No command carries them to another
+node, so an archive is the only way they travel.
+
+A restore of an older archive can put back an older password beside a PKCS #12 file that changed
+since. Once the server reads a PKCS #12 file, the start then fails, because the file does not open
+with that password.
+
 The credentials database is the one exception. Without a passphrase it travels in the clear,
 because a backup nobody can take is a backup nobody has. It holds password verifiers and
 token hashes, not keys.

@@ -918,10 +918,13 @@ brackets.
       for both lists, the table of each revision, and the removal of the socket responder of
       `acme`. The manual. Tests: the config, six moves between the modes, a removed proxy, and a
       start in the shared mode.
-- [ ] 6. `state` and `tadoru`: tests and docs for the backup of `secrets/node/` and
+- [x] 6. `state` and `tadoru`: tests and docs for the backup of `secrets/node/` and
       `pki/self-signed/`, before either exists in use. `manual/backup.md`. Tests: an archive carries
       both, encrypted. A backup with no passphrase is refused once either exists. A restore puts
       them back with their modes, and only with the passphrase. [about 150]
+      As built: the code of `state/src/backup.rs` already did all of it, because it takes every
+      directory of `SECRET_DIRECTORIES` (`secrets`, `pki`, `cluster`), so the task adds tests and
+      docs only. `crates/state/tests/node_secrets.rs` holds the four tests. No `tadoru` file changed.
 - [ ] 7. `core` and `tadoru`: the secret task, its files and their checks at a start, and the order
       of a write and of a clear. The generation of each name, the reload after every commit, the
       hook that tries a value first, and the cleanup of a temporary file. `tadoru_core::Secret`
