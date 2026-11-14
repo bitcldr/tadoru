@@ -2522,6 +2522,16 @@ the ring keep every line. Each line that the file does not take counts in `dns_l
 
 A line `lines are written to the log file again` says that the file takes lines again.
 
+## The log writes UTC with `log_local_time` on
+
+With `log_local_time = true`, the log writes UTC as `+00:00` where the server finds no time zone. One
+`WARN` line says so, at the start and at each revision that turns the setting on.
+
+| The warning | Why | What to do |
+| --- | --- | --- |
+| `log_local_time is on, but this machine has no time zone that the server can read, so the log writes UTC` | `TZ` is not set and `/etc/localtime` is not there, or `TZ` names a file that is not there, such as a name that the zone files of the machine do not have. A real UTC zone gives no warning | Set the zone of the machine, for example with `timedatectl set-timezone`, or put a valid `TZ` in the environment of the server, then restart the server |
+| `the thread log-zone could not start, so the offset of the log lines changes only with a revision` | The system refused a new thread. Lines keep the offset that the last revision that turned the setting on found. It stays so, also across a change of the clock for summer, until a revision turns the setting off and on again, or the server restarts | Look at the limits of the service. A revision that turns the setting off and on again starts the thread once more |
+
 ## A read of the recent lines that is refused
 
 `GET /api/logs` reads the ring of recent lines. Each refusal names its reason:

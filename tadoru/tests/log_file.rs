@@ -139,3 +139,88 @@ fn a_start_with_the_setting_writes_the_file_of_the_day() {
         .expect("the line that ends the replay");
     assert!(replayed > 0, "lines of the start come before it");
 }
+
+/// The name of the log file of the day that began `ahead` days after the day of `at` in UTC.
+fn name_of_day(at: std::time::SystemTime, ahead: i64) -> String {
+    let seconds = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    let days = i64::try_from(seconds / 86_400).expect("a day count") + ahead;
+    let (year, month, day) = tadoru_core::retry::civil_from_days(days);
+    format!("tadoru-{year:04}-{month:02}-{day:02}.log")
+}
+
+/// With `log_local_time = true` in a zone 24 hours east of UTC, the file of the day is named for
+/// the next day in UTC, and its lines carry the offset: the zone of the log reaches the thread
+/// `log-file` through the switch of the applier (review LT-A-004). Break: no `.in_zone(log.zone())`
+/// at the switch in `main.rs`, and the file carries the day in UTC.
+#[test]
+fn a_local_zone_names_the_file_of_its_own_day() {
+    let dir = Dir(std::env::temp_dir().join(format!("tadoru-log-zone-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let runtime = dir.0.join("run");
+    std::fs::create_dir_all(dir.0.join("config")).expect("the config root");
+    std::fs::create_dir_all(&runtime).expect("the runtime root");
+    std::fs::write(
+        dir.0.join("config").join("node.toml"),
+        format!(
+            "listen = [\"127.0.0.1:{}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n\
+             log_file_days = 1\nlog_file_mib = 16\nlog_local_time = true\n",
+            port()
+        ),
+    )
+    .expect("node.toml");
+    let out = dir.0.join("server.out");
+    let log = std::fs::File::create(&out).expect("the output");
+    let before = std::time::SystemTime::now();
+    let _server = Server(
+        Command::new(BINARY)
+            .arg("--data-dir")
+            .arg(&dir.0)
+            .arg("--runtime-dir")
+            .arg(&runtime)
+            .env_remove("TADORU_LOG")
+            .env_remove("TADORU_LOG_FORMAT")
+            // A rule of POSIX: the zone is 24 hours east of UTC, so its day is always the next one.
+            .env("TZ", "XXX-24")
+            .stdout(Stdio::from(log.try_clone().expect("the output twice")))
+            .stderr(log)
+            .spawn()
+            .expect("the server starts"),
+    );
+    let logs = dir.0.join("state").join("logs");
+    let began = Instant::now();
+    let found = loop {
+        let found = files(&logs);
+        if found
+            .iter()
+            .any(|(_, text)| text.contains("the log file starts with"))
+        {
+            break found;
+        }
+        assert!(
+            began.elapsed() < LIMIT,
+            "no log file in {LIMIT:?}:\n{}",
+            std::fs::read_to_string(&out).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let after = std::time::SystemTime::now();
+    assert_eq!(found.len(), 1, "one file of the day");
+    let (path, text) = &found[0];
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name");
+    // The server runs between `before` and `after`, which can straddle midnight in UTC.
+    let names = [name_of_day(before, 1), name_of_day(after, 1)];
+    assert!(
+        names.iter().any(|expected| expected == name),
+        "{name} is not in {names:?}"
+    );
+    assert!(
+        text.contains("+24:00"),
+        "the lines carry the offset:\n{text}"
+    );
+}

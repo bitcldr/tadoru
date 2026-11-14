@@ -73,6 +73,8 @@ rustls-native-certs.workspace = true
 ring.workspace = true
 # The id of a thread in the system, which a panic message names as std does (ADR-327).
 rustix = { workspace = true, features = ["thread"] }
+# The offset of the time zone of the machine, for `log_local_time` (`logging/zone.rs`).
+time.workspace = true
 thiserror.workspace = true
 # The expiry date of the leaf, for the health report and the expiry gauge (ADR-061).
 x509-parser.workspace = true

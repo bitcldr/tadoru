@@ -269,6 +269,11 @@ pub struct Node {
     /// The most room that the log files take in all, in MiB. The default is 256. Past it, the
     /// server deletes the oldest file other than that of the day. A new value takes effect at once.
     pub log_file_mib: Option<u32>,
+    /// Whether a log line carries the time in the time zone of the machine, with its offset, such
+    /// as `2026-11-06T17:02:03.123456+01:00`. The default is `false`, which writes UTC with a `Z`.
+    /// The day of a log file follows the same zone. A new value takes effect at once. A change of
+    /// the zone of the machine shows after a restart.
+    pub log_local_time: Option<bool>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.

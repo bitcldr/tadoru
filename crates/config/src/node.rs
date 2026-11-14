@@ -181,6 +181,7 @@ pub struct Node {
     log_format: crate::LogFormat,
     log_file_days: u32,
     log_file_mib: u32,
+    log_local_time: bool,
 }
 
 impl Node {
@@ -210,6 +211,12 @@ impl Node {
     /// [`Self::LOG_FILE_MIB`], and the product is in `u64`, so it cannot overflow.
     pub fn log_file_bytes(&self) -> u64 {
         u64::from(self.log_file_mib) * 1_048_576
+    }
+
+    /// Whether a log line carries the time in the time zone of the machine, with its offset, in
+    /// place of UTC (`11-console-parity/04-logs-and-stats.md`, "Local time").
+    pub fn log_local_time(&self) -> bool {
+        self.log_local_time
     }
 
     /// The source ports no query goes out from. Empty leaves the operating system to pick.
@@ -697,6 +704,7 @@ impl Node {
         Rule::of("log_format", &[Limit::Choices(&["text", "json"])]),
         Rule::of("log_file_days", &[between(Self::LOG_FILE_DAYS)]),
         Rule::of("log_file_mib", &[between(Self::LOG_FILE_MIB)]),
+        Rule::of("log_local_time", &[]),
     ];
 
     /// Read, parse and validate the file.
@@ -1285,6 +1293,7 @@ impl Node {
             log_format,
             log_file_days,
             log_file_mib,
+            log_local_time: raw.log_local_time.unwrap_or(defaults.log_local_time),
         })
     }
 }
@@ -1393,6 +1402,8 @@ impl Default for Node {
             // The file is off until an operator asks for it (decision 282).
             log_file_days: 0,
             log_file_mib: 256,
+            // UTC, as a line has always been written.
+            log_local_time: false,
         }
     }
 }
@@ -2394,6 +2405,7 @@ impl From<&Node> for raw::Node {
             log_format: Some(node.log_format.word().to_owned()),
             log_file_days: Some(node.log_file_days),
             log_file_mib: Some(node.log_file_mib),
+            log_local_time: Some(node.log_local_time),
         }
     }
 }
@@ -2570,6 +2582,20 @@ mod tests {
         assert!(text.contains("log_file_days = 7"), "{text}");
         assert!(text.contains("log_file_mib = 1024"), "{text}");
         assert_eq!(parse(&text).unwrap(), node);
+    }
+
+    /// The time of a line is in UTC by default, the setting reads both ways, and it survives the
+    /// round trip through the raw form. Break: a default of `true`.
+    #[test]
+    fn log_local_time_reads_and_is_off_by_default() {
+        assert!(!parse("").unwrap().log_local_time());
+        assert!(!parse("log_local_time = false\n").unwrap().log_local_time());
+        let node = parse("log_local_time = true\n").unwrap();
+        assert!(node.log_local_time());
+        let text = toml::to_string(&raw::Node::from(&node)).unwrap();
+        assert!(text.contains("log_local_time = true"), "{text}");
+        assert_eq!(parse(&text).unwrap(), node);
+        assert!(toml::from_str::<raw::Node>("log_local_time = \"yes\"\n").is_err());
     }
 
     /// A level that is not one, a list of targets, and a format that is not one are each refused
@@ -4738,6 +4764,7 @@ mod tests {
         "log_format = \"json\"",
         "log_file_days = 7",
         "log_file_mib = 512",
+        "log_local_time = true",
     ];
 
     /// The lines that the check of `setting` needs beside it, before the change.
