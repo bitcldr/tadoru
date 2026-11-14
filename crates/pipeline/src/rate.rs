@@ -1,21 +1,66 @@
-//! How much each client has asked this minute, and whether it may ask more.
+//! How much each client has asked in its window, and whether it may ask more.
 //!
 //! The access list says who may ask. This table says how much. Each client is counted twice: once
 //! by its own address and once by the prefix around it, a `/24` for IPv4 and a `/56` for IPv6.
-//! Both have to pass. See `docs/05-recursive-resolver/07-rate-limiting.md`.
+//! Both have to pass. See `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts
+//! `rate_window_minutes` (`docs/11-console-parity/06-transport-settings.md`, "The window").
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use dns_proto::{Name, Question, RecordType};
 use tadoru_core::RateLimits;
 
-/// How long one window lasts. Each key's window starts at its own first query, so windows are
-/// not aligned and a flood cannot time itself to a shared boundary.
-pub const WINDOW: Duration = Duration::from_secs(60);
+/// How many minutes one window of a key lasts, from 1 to 60 (`rate_window_minutes`). Each limit of
+/// a minute counts that many times over the window, so a client can spend the whole of it at once.
+/// The counts of what runs now, resolutions in flight and connections open, do not change with it.
+///
+/// Each key's window starts at its own first query, so windows are not aligned and a flood cannot
+/// time itself to a shared boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window(u8);
+
+impl Window {
+    /// The window of one minute, which is the default.
+    pub const ONE_MINUTE: Self = Self(1);
+
+    /// The longest window, in minutes.
+    pub const MOST_MINUTES: u8 = 60;
+
+    /// A window of `minutes`, held to 1 to [`Window::MOST_MINUTES`]. For a caller whose value is
+    /// checked already: `config` refuses a value outside the range before it converts it.
+    #[must_use]
+    pub fn of_minutes(minutes: u8) -> Self {
+        Self(minutes.clamp(1, Self::MOST_MINUTES))
+    }
+
+    /// How many minutes the window lasts.
+    #[must_use]
+    pub fn minutes(self) -> u8 {
+        self.0
+    }
+
+    /// How long the window lasts.
+    #[must_use]
+    pub fn length(self) -> Duration {
+        Duration::from_secs(u64::from(self.0) * 60)
+    }
+
+    /// A limit of a minute over the whole window. 1000000 a minute, times 60, times eight for a
+    /// prefix, stays far below `u32::MAX`, so the saturation is never met in range.
+    fn times(self, limit: Option<u32>) -> Option<u32> {
+        limit.map(|limit| limit.saturating_mul(u32::from(self.0)))
+    }
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self::ONE_MINUTE
+    }
+}
 
 /// How many times an address's limits a prefix is allowed. A `/24` holds 254 machines and a `/56`
 /// holds 256 networks, so eight times one machine is generous for a home network and still far
@@ -66,13 +111,13 @@ impl Scope {
 /// Which limit refused a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
-    /// Queries of any kind in a minute.
+    /// Queries of any kind in a window.
     Queries,
-    /// Resolutions started in a minute.
+    /// Resolutions started in a window.
     Resolutions,
     /// Resolutions running at once.
     InFlight,
-    /// Connections open at once, or accepted in a minute.
+    /// Connections open at once, or accepted in a window.
     Connections,
 }
 
@@ -120,7 +165,9 @@ enum Cost {
     Connection,
 }
 
-/// The limits of one key, where `None` is a limit that is off.
+/// The limits of one key over its window, where `None` is a limit that is off, and the window they
+/// count over. A call of the table builds one, once, under its read of the window, so every part of
+/// that call reads one length.
 #[derive(Debug, Clone, Copy)]
 struct Budget {
     queries: Option<u32>,
@@ -128,17 +175,20 @@ struct Budget {
     in_flight: Option<u32>,
     open: Option<u32>,
     accepted: Option<u32>,
+    window: Window,
 }
 
 impl Budget {
-    /// The limits of one address.
-    fn of(limits: &RateLimits) -> Self {
+    /// The limits of one address over `window`: the limits of a minute times its minutes, and the
+    /// counts of now as they are.
+    fn of(limits: &RateLimits, window: Window) -> Self {
         Self {
-            queries: limits.queries_per_minute(),
-            resolutions: limits.resolutions_per_minute(),
+            queries: window.times(limits.queries_per_minute()),
+            resolutions: window.times(limits.resolutions_per_minute()),
             in_flight: limits.resolutions_in_flight().map(u32::from),
             open: limits.connections_open().map(u32::from),
-            accepted: limits.connections_accepted(),
+            accepted: window.times(limits.connections_accepted()),
+            window,
         }
     }
 
@@ -154,6 +204,7 @@ impl Budget {
             in_flight: scale(self.in_flight),
             open: scale(self.open),
             accepted: scale(self.accepted),
+            window: self.window,
         }
     }
 }
@@ -178,6 +229,9 @@ struct Spend {
     used: Instant,
     /// Which limits logged a refusal in this window already, one bit each.
     warned: u8,
+    /// Which window of the key this is. It moves at each roll, so a refund of a charge of an
+    /// earlier window takes nothing from this one.
+    period: u32,
     /// Where the key sits in [`Keys::slots`].
     slot: usize,
 }
@@ -193,25 +247,29 @@ impl Spend {
             since: now,
             used: now,
             warned: 0,
+            period: 0,
             slot,
         }
     }
 
-    /// Start a new window where the old one ended.
-    fn roll(&mut self, now: Instant) {
-        if now.saturating_duration_since(self.since) >= WINDOW {
+    /// Start a new window where the old one ended: where it started `length` or more ago. The
+    /// length is the one in force, so a longer one extends a window that runs, and a shorter one
+    /// ends a window that is past. The counts of now stay.
+    fn roll(&mut self, now: Instant, length: Duration) {
+        if now.saturating_duration_since(self.since) >= length {
             self.queries = 0;
             self.resolutions = 0;
             self.connections = 0;
             self.since = now;
             self.warned = 0;
+            self.period = self.period.wrapping_add(1);
         }
     }
 
-    /// Charge `cost` where `budget` allows it, or say which limit refused it and whether that is
-    /// the first refusal of the window for that limit.
-    fn charge(&mut self, cost: Cost, budget: Budget, now: Instant) -> Result<(), (Limit, bool)> {
-        self.roll(now);
+    /// Charge `cost` where `budget` allows it, and answer the window it landed in. Or say which
+    /// limit refused it and whether that is the first refusal of the window for that limit.
+    fn charge(&mut self, cost: Cost, budget: Budget, now: Instant) -> Result<u32, (Limit, bool)> {
+        self.roll(now, budget.window.length());
         // A window starts at the first thing it counts. The shared bucket is made with the
         // table, and a first use in the table's 59th second otherwise got a whole second budget
         // one second later. Found by review.
@@ -235,7 +293,7 @@ impl Spend {
                 self.open = self.open.saturating_add(1);
             }
         }
-        Ok(())
+        Ok(self.period)
     }
 
     /// Which limit refuses `cost` now, if one does. The window must be rolled first.
@@ -257,7 +315,7 @@ impl Spend {
     /// window, the counts and the warnings of this key stay as they are.
     fn admits(&self, cost: Cost, budget: Budget, now: Instant) -> bool {
         let mut probe = *self;
-        probe.roll(now);
+        probe.roll(now, budget.window.length());
         probe.refusing(cost, budget).is_none()
     }
 
@@ -270,12 +328,17 @@ impl Spend {
         }
     }
 
-    /// One resolution or one connection of this key was charged and never started.
-    fn refund(&mut self, cost: Cost) {
-        match cost {
-            Cost::Query => {}
-            Cost::Resolution => self.resolutions = self.resolutions.saturating_sub(1),
-            Cost::Connection => self.connections = self.connections.saturating_sub(1),
+    /// One resolution or one connection of this key was charged in window `period` and never
+    /// started. The count of now always comes back. The count of the window comes back where that
+    /// window still runs: a window that rolled between the charge and the refund has counts of
+    /// other charges alone.
+    fn refund(&mut self, cost: Cost, period: u32) {
+        if self.period == period {
+            match cost {
+                Cost::Query => {}
+                Cost::Resolution => self.resolutions = self.resolutions.saturating_sub(1),
+                Cost::Connection => self.connections = self.connections.saturating_sub(1),
+            }
         }
         self.release(cost);
     }
@@ -293,7 +356,7 @@ impl Spend {
         };
         self.in_flight == 0
             && self.open == 0
-            && (now.saturating_duration_since(self.since) >= WINDOW
+            && (now.saturating_duration_since(self.since) >= budget.window.length()
                 || (under(self.queries, budget.queries)
                     && under(self.resolutions, budget.resolutions)
                     && under(self.connections, budget.accepted)))
@@ -327,11 +390,21 @@ struct Keys {
     most: usize,
 }
 
-/// How much each client has asked this minute.
+/// How much each client has asked in its window.
 #[derive(Debug)]
 pub struct RateTable {
     shards: Vec<Mutex<Keys>>,
     hasher: RandomState,
+    /// The window in force. Each public call takes the read side once, at its start, builds one
+    /// [`Budget`] from it, and holds it to its end, the refund of a refused prefix included. So a
+    /// change of the window waits for the calls that run, and no call reads two lengths. No inner
+    /// function takes it again: the `RwLock` of std lets a waiting writer go first, so a nested
+    /// read waits for the writer, which waits for the outer read. The drop of a [`Permit`] does not
+    /// take it, because it gives back counts of now alone.
+    window: RwLock<Window>,
+    /// What a test runs in the middle of a charge, between the address and the prefix.
+    #[cfg(test)]
+    between: Mutex<Option<fn(&RateTable)>>,
 }
 
 impl Default for RateTable {
@@ -409,7 +482,49 @@ impl RateTable {
                 })
                 .collect(),
             hasher: RandomState::new(),
+            window: RwLock::new(Window::ONE_MINUTE),
+            #[cfg(test)]
+            between: Mutex::new(None),
         }
+    }
+
+    /// An empty table that counts over `window`, for a service a builder makes: it has a policy of
+    /// its own, so it has a table of its own.
+    pub(crate) fn with_window(window: Window) -> Self {
+        let table = Self::default();
+        table.set_window(window);
+        table
+    }
+
+    /// The window in force, for a test. A call of the table reads it once through its guard.
+    #[cfg(test)]
+    fn window(&self) -> Window {
+        *self.read()
+    }
+
+    /// Put `window` in force for every key at once. A key's window ends at its start plus this
+    /// length: a longer one extends each window that runs, with its counts, and a shorter one ends
+    /// each window whose start plus it is past, at the next charge of that key. No entry is
+    /// touched here.
+    pub(crate) fn set_window(&self, window: Window) {
+        self.set_window_and(window, || ());
+    }
+
+    /// [`RateTable::set_window`], and `publish` after it under the same write guard, so no call of
+    /// the table runs between the two. The reload stores its policy here, so a query that loads
+    /// the new policy reads the new window. A query that loaded the old policy before and reaches
+    /// the table after counts the limits of a minute of that policy over the new window. `publish`
+    /// must not call the table, or it waits for itself.
+    pub(crate) fn set_window_and<T>(&self, window: Window, publish: impl FnOnce() -> T) -> T {
+        let mut held = self.window.write().unwrap_or_else(PoisonError::into_inner);
+        *held = window;
+        let published = publish();
+        drop(held);
+        published
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Window> {
+        self.window.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Charge one query from `client`, or say which key refused it.
@@ -428,7 +543,8 @@ impl RateTable {
         if limits.queries_per_minute().is_none() || limits.bypasses(client) {
             return Ok(());
         }
-        self.charge_both(client, Cost::Query, Budget::of(limits), now)
+        let window = self.read();
+        self.charge_both(client, Cost::Query, Budget::of(limits, *window), now)
             .map(|_| ())
     }
 
@@ -443,9 +559,10 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Result<Permit, Over> {
-        let budget = Budget::of(limits);
+        let window = self.read();
+        let budget = Budget::of(limits, *window);
         let off = budget.resolutions.is_none() && budget.in_flight.is_none();
-        self.permit(client, limits, Cost::Resolution, off, now)
+        self.permit(client, limits, budget, Cost::Resolution, off, now)
     }
 
     /// Admit one prefetch paid for by `client`, or refuse it with nothing counted
@@ -463,7 +580,8 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Option<Permit> {
-        let budget = Budget::of(limits);
+        let window = self.read();
+        let budget = Budget::of(limits, *window);
         let off = budget.resolutions.is_none() && budget.in_flight.is_none();
         if off || limits.bypasses(client) {
             return Some(Permit::free(Cost::Resolution));
@@ -483,8 +601,8 @@ impl RateTable {
         })
     }
 
-    /// Whether `key` has spent less than half of its resolutions a minute and of its resolutions in
-    /// flight. A key the table does not track has spent nothing.
+    /// Whether `key` has spent less than half of its resolutions of the window and of its
+    /// resolutions in flight. A key the table does not track has spent nothing.
     fn under_half(&self, key: Key, budget: Budget, now: Instant) -> bool {
         let mut keys = self.lock(key);
         let below = |count: u32, limit: Option<u32>| limit.is_none_or(|limit| count < limit / 2);
@@ -499,7 +617,7 @@ impl RateTable {
         let Some(spend) = spend else {
             return true;
         };
-        spend.roll(now);
+        spend.roll(now, budget.window.length());
         below(spend.resolutions, own.resolutions) && below(spend.in_flight, own.in_flight)
     }
 
@@ -513,8 +631,16 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Result<Permit, Over> {
+        let window = self.read();
         let off = limits.connections_open().is_none();
-        self.permit(client, limits, Cost::Connection, off, now)
+        self.permit(
+            client,
+            limits,
+            Budget::of(limits, *window),
+            Cost::Connection,
+            off,
+            now,
+        )
     }
 
     /// Whether [`RateTable::open_connection`] admits `client` now, without taking a permit. The
@@ -525,7 +651,8 @@ impl RateTable {
         if limits.connections_open().is_none() || limits.bypasses(client) {
             return true;
         }
-        let budget = Budget::of(limits);
+        let window = self.read();
+        let budget = Budget::of(limits, *window);
         let address = Key::Address(client);
         // Bound first, so the address's lock is gone before the prefix's is taken. Two keys can
         // share a shard, as `charge_both` says.
@@ -545,10 +672,12 @@ impl RateTable {
         }
     }
 
+    /// A permit of `cost`, charged with the one `budget` of the call that asks for it.
     fn permit(
         self: &Arc<Self>,
         client: IpAddr,
         limits: &RateLimits,
+        budget: Budget,
         cost: Cost,
         off: bool,
         now: Instant,
@@ -556,7 +685,7 @@ impl RateTable {
         if off || limits.bypasses(client) {
             return Ok(Permit::free(cost));
         }
-        let held = self.charge_both(client, cost, Budget::of(limits), now)?;
+        let held = self.charge_both(client, cost, budget, now)?;
         Ok(Permit {
             table: Some(Arc::clone(self)),
             cost,
@@ -574,7 +703,7 @@ impl RateTable {
         now: Instant,
     ) -> Result<Vec<(Key, Landed)>, Over> {
         let address = Key::Address(client);
-        let landed = self
+        let (landed, period) = self
             .lock(address)
             .charge(address, cost, budget, Full::Share, now)
             .map_err(|(limit, first)| Over {
@@ -583,6 +712,8 @@ impl RateTable {
                 key: client,
                 first,
             })?;
+        #[cfg(test)]
+        self.between();
         let mut held = vec![(address, landed)];
         // An address the full table could not hold was charged to the shared bucket, which
         // stands for its prefix as well. Charging the bucket twice for one query halved it.
@@ -597,9 +728,9 @@ impl RateTable {
             .lock(prefix)
             .charge(prefix, cost, budget, Full::Skip, now);
         match charged {
-            Ok(landed) => held.push((prefix, landed)),
+            Ok((landed, _)) => held.push((prefix, landed)),
             Err((limit, first)) => {
-                self.refund(address, landed, cost);
+                self.refund(address, landed, period, cost);
                 return Err(Over {
                     limit,
                     scope: Scope::Prefix,
@@ -611,18 +742,20 @@ impl RateTable {
         Ok(held)
     }
 
-    /// Take back a resolution or a connection `key` was charged for and never started: the count
-    /// of the window and the count running both. A refused attempt otherwise spent the address's
-    /// minute budget for something that never ran. Found by review.
-    fn refund(&self, key: Key, landed: Landed, cost: Cost) {
+    /// Take back a resolution or a connection `key` was charged for in window `period` and never
+    /// started: the count of the window, where that window still runs, and the count running. A
+    /// refused attempt otherwise spent the address's budget for something that never ran. Found by
+    /// review. Another call can roll the window between the charge and this refund, and the count
+    /// of the new window is then not this charge's (review RW-P-002).
+    fn refund(&self, key: Key, landed: Landed, period: u32, cost: Cost) {
         let mut keys = self.lock(key);
         match landed {
             Landed::Tracked => {
                 if let Some(spend) = keys.spends.get_mut(&key) {
-                    spend.refund(cost);
+                    spend.refund(cost, period);
                 }
             }
-            Landed::Shared => keys.shared.refund(cost),
+            Landed::Shared => keys.shared.refund(cost, period),
             Landed::Skipped => {}
         }
     }
@@ -657,6 +790,15 @@ impl RateTable {
         let index = usize::try_from(self.hasher.hash_one(key)).unwrap_or(0) % self.shards.len();
         lock(&self.shards[index])
     }
+
+    /// Run the hook of a test, where one is set.
+    #[cfg(test)]
+    fn between(&self) {
+        let hook = *lock_held(&self.between);
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
 }
 
 fn lock(shard: &Mutex<Keys>) -> MutexGuard<'_, Keys> {
@@ -679,7 +821,8 @@ enum Full {
 
 impl Keys {
     /// Charge `key` against its own limits, which `budget` gives for an address and eight times
-    /// that for a prefix, making room for it where it is new and the table is full.
+    /// that for a prefix, making room for it where it is new and the table is full. Answers where
+    /// it landed and in which window of that entry.
     fn charge(
         &mut self,
         key: Key,
@@ -687,24 +830,28 @@ impl Keys {
         budget: Budget,
         full: Full,
         now: Instant,
-    ) -> Result<Landed, (Limit, bool)> {
+    ) -> Result<(Landed, u32), (Limit, bool)> {
         let own = budget.scaled(key);
         if let Some(spend) = self.spends.get_mut(&key) {
-            return spend.charge(cost, own, now).map(|()| Landed::Tracked);
+            return spend
+                .charge(cost, own, now)
+                .map(|period| (Landed::Tracked, period));
         }
         if self.spends.len() >= self.most && !self.evict(budget, now) {
             return match full {
                 Full::Share => self
                     .shared
                     .charge(cost, budget, now)
-                    .map(|()| Landed::Shared),
-                Full::Skip => Ok(Landed::Skipped),
+                    .map(|period| (Landed::Shared, period)),
+                Full::Skip => Ok((Landed::Skipped, 0)),
             };
         }
         let slot = self.slots.len();
         self.slots.push(key);
         let spend = self.spends.entry(key).or_insert(Spend::fresh(now, slot));
-        spend.charge(cost, own, now).map(|()| Landed::Tracked)
+        spend
+            .charge(cost, own, now)
+            .map(|period| (Landed::Tracked, period))
     }
 
     /// Whether [`Keys::charge`] takes `cost` for `key` now, and where it lands, without charging
@@ -957,7 +1104,10 @@ fn lock_held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
-    /// A budget of `limit` queries and no other limit.
+    /// The window of before the setting, and the default.
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// A budget of `limit` queries and no other limit, over one minute.
     fn queries(limit: u32) -> Budget {
         Budget {
             queries: Some(limit),
@@ -965,6 +1115,7 @@ mod tests {
             in_flight: None,
             open: None,
             accepted: None,
+            window: Window::ONE_MINUTE,
         }
     }
 
@@ -1059,7 +1210,7 @@ mod tests {
         );
         assert!(
             table
-                .charge_query(ip("192.0.2.1"), &limits(10), now + WINDOW)
+                .charge_query(ip("192.0.2.1"), &limits(10), now + MINUTE)
                 .is_ok()
         );
     }
@@ -1072,7 +1223,7 @@ mod tests {
         let later = now + Duration::from_secs(30);
         charge_times(&table, "192.0.2.1", 10, 10, now);
         charge_times(&table, "198.51.100.1", 10, 10, later);
-        let reset = now + WINDOW;
+        let reset = now + MINUTE;
         assert!(
             table
                 .charge_query(ip("192.0.2.1"), &limits(10), reset)
@@ -1205,7 +1356,7 @@ mod tests {
         );
     }
 
-    /// A refused attempt spends none of the address's minute either. With a rate of one, the
+    /// A refused attempt spends none of the address's window either. With a rate of one, the
     /// attempt the prefix refused leaves the address its one resolution. Found by review.
     #[test]
     fn a_resolution_the_prefix_refuses_spends_no_rate() {
@@ -1221,7 +1372,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let later = now + WINDOW;
+        let later = now + MINUTE;
         let over = table
             .start_resolution(ip("192.0.2.9"), &limits, later)
             .unwrap_err();
@@ -1270,15 +1421,16 @@ mod tests {
             in_flight: Some(10),
             open: None,
             accepted: None,
+            window: Window::ONE_MINUTE,
         };
         let mut spend = Spend::fresh(now, 0);
         spend.charge(Cost::Resolution, budget, now).unwrap();
         assert!(
-            !spend.evictable(budget, now + WINDOW),
+            !spend.evictable(budget, now + MINUTE),
             "running, past its window"
         );
         spend.release(Cost::Resolution);
-        assert!(spend.evictable(budget, now + WINDOW));
+        assert!(spend.evictable(budget, now + MINUTE));
     }
 
     /// The cap is exact, and a finished resolution gives its place back.
@@ -1435,7 +1587,7 @@ mod tests {
         let client = ip("192.0.2.1");
         while table.open_connection(client, &limits, now).is_ok() {}
         assert!(!table.admits_connection(client, &limits, now));
-        let later = now + WINDOW;
+        let later = now + MINUTE;
         assert!(table.admits_connection(client, &limits, later));
         assert!(table.open_connection(client, &limits, later).is_ok());
     }
@@ -1453,7 +1605,7 @@ mod tests {
         assert_eq!(accepted, 10);
         assert!(
             table
-                .open_connection(ip("192.0.2.1"), &limits, now + WINDOW)
+                .open_connection(ip("192.0.2.1"), &limits, now + MINUTE)
                 .is_ok()
         );
     }
@@ -1528,5 +1680,580 @@ mod tests {
             + charge_times(&table, "100.64.0.9", 2, 10, now);
         assert_eq!(answered, 2, "one budget of one address, shared");
         assert_eq!(table.len(), 10);
+    }
+
+    fn five() -> Window {
+        Window::of_minutes(5)
+    }
+
+    /// The entry of `key`, copied out.
+    fn entry(table: &RateTable, key: Key) -> Spend {
+        *table.lock(key).spends.get(&key).unwrap()
+    }
+
+    /// With five minutes, a client at the default sends 5000 queries in its window, all at once,
+    /// and the next is refused until the five minutes end. Breaks: `Budget::of` that does not
+    /// multiply, and a roll that reads one minute.
+    #[test]
+    fn with_five_minutes_a_client_sends_five_thousand_queries_in_its_window() {
+        let table = RateTable::default();
+        table.set_window(five());
+        let now = Instant::now();
+        assert_eq!(charge_times(&table, "192.0.2.1", 1000, 6000, now), 5000);
+        let over = table
+            .charge_query(ip("192.0.2.1"), &limits(1000), now)
+            .unwrap_err();
+        assert_eq!((over.limit, over.scope), (Limit::Queries, Scope::Address));
+        let almost = now + 5 * MINUTE - Duration::from_secs(1);
+        assert_eq!(charge_times(&table, "192.0.2.1", 1000, 1, almost), 0);
+        assert_eq!(
+            charge_times(&table, "192.0.2.1", 1000, 1, now + 5 * MINUTE),
+            1
+        );
+        // The control: one minute holds 1000.
+        let one = RateTable::default();
+        assert_eq!(charge_times(&one, "192.0.2.1", 1000, 6000, now), 1000);
+    }
+
+    /// Resolutions in flight and connections open are counts of now: a window of five minutes
+    /// does not multiply their caps, and a change of the window and the roll after it leave them
+    /// as they are, so each permit gives its place back. Connections accepted in a window do
+    /// count over it. Breaks: `in_flight` times the minutes, and a roll that clears `open`.
+    #[test]
+    fn in_flight_and_open_counts_do_not_change_with_the_window() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let client = ip("192.0.2.1");
+        let address = Key::Address(client);
+        let resolutions = resolving(100, 2);
+        let connections = connecting(2);
+        let running: Vec<Permit> = (0..2)
+            .map(|_| table.start_resolution(client, &resolutions, now).unwrap())
+            .collect();
+        let open: Vec<Permit> = (0..2)
+            .map(|_| table.open_connection(client, &connections, now).unwrap())
+            .collect();
+        table.set_window(five());
+        let over = table
+            .start_resolution(client, &resolutions, now)
+            .unwrap_err();
+        assert_eq!(
+            over.limit,
+            Limit::InFlight,
+            "two at once, at five minutes too"
+        );
+        let over = table
+            .open_connection(client, &connections, now)
+            .unwrap_err();
+        assert_eq!(over.limit, Limit::Connections);
+
+        // A shorter window again, and a charge past its end that rolls the entry.
+        table.set_window(Window::ONE_MINUTE);
+        let later = now + MINUTE;
+        assert!(table.charge_query(client, &limits(10), later).is_ok());
+        let rolled = entry(&table, address);
+        assert_eq!((rolled.queries, rolled.resolutions), (1, 0), "it rolled");
+        assert_eq!((rolled.in_flight, rolled.open), (2, 2));
+        drop(running);
+        drop(open);
+        let freed = entry(&table, address);
+        assert_eq!((freed.in_flight, freed.open), (0, 0));
+        let again: Vec<Permit> = (0..2)
+            .map(|_| table.start_resolution(client, &resolutions, later).unwrap())
+            .collect();
+        assert!(table.start_resolution(client, &resolutions, later).is_err());
+        drop(again);
+
+        // Ten accepted a minute, at an open cap of two, so 50 in a window of five minutes.
+        let churn = Arc::new(RateTable::default());
+        churn.set_window(five());
+        let accepted = (0..60)
+            .filter(|_| churn.open_connection(client, &connections, now).is_ok())
+            .count();
+        assert_eq!(accepted, 50);
+    }
+
+    /// A change of the window applies to a window that runs. Longer: the 1000 of a minute stay,
+    /// and the client gets 4000 more inside the same window. Shorter: the 3000 of five minutes
+    /// refuse the next query until one minute from the start, and then the window ends. Breaks: a
+    /// `set_window` that sets nothing, and a length kept per entry from its start.
+    #[test]
+    fn a_longer_window_extends_a_running_window_and_a_shorter_one_ends_a_window_that_is_past() {
+        let t0 = Instant::now();
+        let longer = RateTable::default();
+        assert_eq!(charge_times(&longer, "192.0.2.1", 1000, 1001, t0), 1000);
+        longer.set_window(five());
+        let inside = t0 + 3 * MINUTE;
+        assert_eq!(
+            charge_times(&longer, "192.0.2.1", 1000, 4001, inside),
+            4000,
+            "the 1000 of before stay in the window"
+        );
+        assert_eq!(
+            charge_times(&longer, "192.0.2.1", 1000, 1, t0 + 5 * MINUTE),
+            1
+        );
+
+        let shorter = RateTable::default();
+        shorter.set_window(five());
+        assert_eq!(charge_times(&shorter, "192.0.2.1", 1000, 3000, t0), 3000);
+        shorter.set_window(Window::ONE_MINUTE);
+        let early = t0 + Duration::from_secs(30);
+        assert_eq!(charge_times(&shorter, "192.0.2.1", 1000, 1, early), 0);
+        assert_eq!(
+            charge_times(&shorter, "192.0.2.1", 1000, 1001, t0 + MINUTE),
+            1000,
+            "the window ended, and its 3000 with it"
+        );
+    }
+
+    /// The calls after a change from one minute to five read five, so none of them clears the
+    /// 1000 charges of the window that runs. A call of one minute at 70 seconds cleared them, and
+    /// gave a new allowance (review RW-P-001). Break: a roll that reads one minute.
+    #[test]
+    fn no_call_after_a_longer_window_clears_the_count_of_the_window() {
+        let table = RateTable::default();
+        let t0 = Instant::now();
+        assert_eq!(charge_times(&table, "192.0.2.1", 1000, 1000, t0), 1000);
+        table.set_window(five());
+        let later = t0 + Duration::from_secs(70);
+        assert_eq!(charge_times(&table, "192.0.2.1", 1000, 5000, later), 4000);
+        let kept = entry(&table, Key::Address(ip("192.0.2.1")));
+        assert_eq!((kept.queries, kept.since), (5000, t0));
+    }
+
+    static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Runs between the address and the prefix of a charge: the write side of the window cannot
+    /// be taken there, so no change of the window comes in the middle of a call.
+    fn held_across(table: &RateTable) {
+        assert!(
+            matches!(
+                table.window.try_write(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "the read of the window was let go in the middle of the call"
+        );
+        HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Each public call that charges holds its one read of the window through the whole charge,
+    /// so no change can come between two reads of it (review RW-P-006). Break: `start_resolution`
+    /// that copies the window out of the guard and drops it before `permit`.
+    #[test]
+    fn a_call_holds_its_window_to_its_end() {
+        let table = Arc::new(RateTable::default());
+        *lock_held(&table.between) = Some(held_across);
+        let now = Instant::now();
+        let client = ip("192.0.2.1");
+        assert!(table.charge_query(client, &limits(10), now).is_ok());
+        let resolution = table
+            .start_resolution(client, &resolving(10, 10), now)
+            .unwrap();
+        let prefetch = table
+            .start_prefetch(client, &resolving(10, 10), now)
+            .unwrap();
+        let connection = table.open_connection(client, &connecting(2), now).unwrap();
+        assert_eq!(HELD.load(std::sync::atomic::Ordering::SeqCst), 4);
+        drop((resolution, prefetch, connection));
+        *lock_held(&table.between) = None;
+        assert!(
+            table.window.try_write().is_ok(),
+            "no read outlives its call"
+        );
+    }
+
+    /// A change of the window touches no entry and takes no lock of a shard: it ends while a shard
+    /// is held, and the entry keeps its counts, its start and its window. The change runs in a
+    /// worker with a deadline, and the shard is let go before the join, so a broken change fails
+    /// the test rather than hangs it (review RW-P-007). Break: a `set_window` that locks each shard.
+    #[test]
+    fn a_change_of_the_window_touches_no_entry() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        assert_eq!(charge_times(&table, "192.0.2.1", 10, 10, now), 10);
+        let key = Key::Address(ip("192.0.2.1"));
+        let before = entry(&table, key);
+        let held = table.lock(key);
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let worker = {
+            let table = Arc::clone(&table);
+            std::thread::spawn(move || {
+                table.set_window(five());
+                let _ = done.send(());
+            })
+        };
+        let waited = finished.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        worker.join().unwrap();
+        assert!(waited.is_ok(), "the change waited for a shard");
+        let after = entry(&table, key);
+        assert_eq!(
+            (after.queries, after.since, after.period),
+            (before.queries, before.since, before.period)
+        );
+        assert_eq!(table.window(), five());
+    }
+
+    /// Ten entries that a resolution in flight pins, so nothing can be evicted for as long as the
+    /// permits live: four addresses of each of two prefixes, and the two prefixes.
+    fn pinned(table: &Arc<RateTable>, limits: &RateLimits, now: Instant) -> Vec<Permit> {
+        let held: Vec<Permit> = ["192.0.2", "198.51.100"]
+            .iter()
+            .flat_map(|prefix| (1..=4).map(move |host| ip(&format!("{prefix}.{host}"))))
+            .map(|client| table.start_resolution(client, limits, now).unwrap())
+            .collect();
+        assert_eq!(table.len(), 10);
+        held
+    }
+
+    /// The shared bucket counts over the window, and so does the half check of a prefetch,
+    /// for a tracked address and for the shared bucket. With five minutes and ten resolutions a
+    /// minute, half is 25 (ADR-039). Breaks: a shared bucket charged over one minute, and a half
+    /// check of one minute.
+    #[test]
+    fn the_shared_bucket_and_the_half_budget_check_of_a_prefetch_read_the_same_window() {
+        let t0 = Instant::now();
+        let later = t0 + MINUTE;
+        let past = t0 + 5 * MINUTE;
+
+        // The queries of untracked clients: two a minute, ten in five minutes, between them.
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let both = RateLimits::new(2, Vec::new()).with_resolutions(100, 100);
+        let _held = pinned(&table, &both, t0);
+        let shared = |client: &str, times: u32, now: Instant| {
+            (0..times)
+                .filter(|_| table.charge_query(ip(client), &both, now).is_ok())
+                .count()
+        };
+        assert_eq!(
+            shared("203.0.113.9", 6, t0) + shared("100.64.0.9", 6, t0),
+            10
+        );
+        assert_eq!(
+            shared("203.0.113.9", 1, later),
+            0,
+            "the bucket's window runs on"
+        );
+        assert_eq!(shared("203.0.113.9", 1, past), 1);
+        assert_eq!(table.len(), 10, "every client above went to the bucket");
+
+        // A prefetch from the shared bucket: 24 resolutions leave room for one, 25 do not.
+        let table = Arc::new(RateTable::holding(10, 1));
+        table.set_window(five());
+        let limits = resolving(10, 100);
+        let _held = pinned(&table, &limits, t0);
+        for _ in 0..24 {
+            drop(
+                table
+                    .start_resolution(ip("203.0.113.9"), &limits, t0)
+                    .unwrap(),
+            );
+        }
+        let prefetch = table.start_prefetch(ip("100.64.0.9"), &limits, t0);
+        assert!(prefetch.is_some(), "24 of 50 is under half");
+        drop(prefetch);
+        assert!(
+            table
+                .start_prefetch(ip("100.64.0.9"), &limits, t0)
+                .is_none()
+        );
+        assert!(
+            table
+                .start_prefetch(ip("100.64.0.9"), &limits, later)
+                .is_none()
+        );
+        assert!(
+            table
+                .start_prefetch(ip("100.64.0.9"), &limits, past)
+                .is_some()
+        );
+
+        // The same for a tracked address.
+        let table = Arc::new(RateTable::default());
+        table.set_window(five());
+        let client = ip("192.0.2.1");
+        for _ in 0..24 {
+            drop(table.start_resolution(client, &limits, t0).unwrap());
+        }
+        drop(table.start_prefetch(client, &limits, t0).unwrap());
+        assert!(table.start_prefetch(client, &limits, t0).is_none());
+        assert!(table.start_prefetch(client, &limits, later).is_none());
+        assert!(table.start_prefetch(client, &limits, past).is_some());
+    }
+
+    /// With 60 minutes, a full table of entries at their limit keeps every one of them for its
+    /// hour, so a new client goes to the shared bucket. An hour on, one makes room. A change to one
+    /// minute frees them at once. Break: `evictable` that reads one minute.
+    #[test]
+    fn an_entry_at_its_limit_is_pinned_until_its_long_window_ends() {
+        let t0 = Instant::now();
+        let tracked = |table: &RateTable, client: &str| {
+            let key = Key::Address(ip(client));
+            table.lock(key).spends.contains_key(&key)
+        };
+        let full = || {
+            let table = RateTable::holding(10, 1);
+            table.set_window(Window::of_minutes(60));
+            // Each address at its 120 of an hour, and each prefix at half of its 960.
+            for prefix in ["192.0.2", "198.51.100"] {
+                for host in 1..=4 {
+                    let client = format!("{prefix}.{host}");
+                    assert_eq!(charge_times(&table, &client, 2, 121, t0), 120);
+                }
+            }
+            assert_eq!(table.len(), 10);
+            table
+        };
+        let table = full();
+        let _ = table.charge_query(ip("203.0.113.9"), &limits(2), t0 + 59 * MINUTE);
+        assert!(
+            !tracked(&table, "203.0.113.9"),
+            "every entry is pinned for its hour"
+        );
+        let _ = table.charge_query(ip("203.0.113.10"), &limits(2), t0 + 60 * MINUTE);
+        assert!(
+            tracked(&table, "203.0.113.10"),
+            "an hour on, an entry made room"
+        );
+
+        let table = full();
+        table.set_window(Window::ONE_MINUTE);
+        let _ = table.charge_query(ip("203.0.113.9"), &limits(2), t0 + 2 * MINUTE);
+        assert!(
+            tracked(&table, "203.0.113.9"),
+            "past a window of one minute"
+        );
+    }
+
+    /// The two halves of a call, by hand: a resolution charged to an address in its window of five
+    /// minutes, the window cut to one, and another call a minute later that rolls the entry and
+    /// charges it. The prefix then refuses the first call, and its refund gives back its place in
+    /// flight and takes nothing from the new window (review RW-P-002). The control: a refund of a
+    /// charge of the window that runs takes its count. Break: a refund that ignores the period.
+    #[test]
+    fn a_refund_after_a_roll_takes_nothing_from_the_new_window() {
+        let table = RateTable::default();
+        let t0 = Instant::now();
+        let address = Key::Address(ip("192.0.2.1"));
+        let limits = resolving(10, 10);
+        let (landed, period) = table
+            .lock(address)
+            .charge(
+                address,
+                Cost::Resolution,
+                Budget::of(&limits, five()),
+                Full::Share,
+                t0,
+            )
+            .unwrap();
+        table.set_window(Window::ONE_MINUTE);
+        let later = t0 + MINUTE;
+        let (_, second) = table
+            .lock(address)
+            .charge(
+                address,
+                Cost::Resolution,
+                Budget::of(&limits, Window::ONE_MINUTE),
+                Full::Share,
+                later,
+            )
+            .unwrap();
+        assert_ne!(second, period, "the second charge is of a new window");
+        table.refund(address, landed, period, Cost::Resolution);
+        let kept = entry(&table, address);
+        assert_eq!(
+            (kept.resolutions, kept.in_flight),
+            (1, 1),
+            "the second charge stays, and the first one's place came back"
+        );
+        table.refund(address, landed, second, Cost::Resolution);
+        let gone = entry(&table, address);
+        assert_eq!((gone.resolutions, gone.in_flight), (0, 0));
+    }
+
+    /// A service puts the window of each revision in force, and a reload of the default puts one
+    /// minute back. A plain clone shares the table, as it shares the policy. A builder on a clone
+    /// makes a table of its own, so the window and the counts of the origin stay (review RW-P-004).
+    /// Breaks: drop the change of the window in `reload_as`, and keep the shared table in
+    /// `built_as`.
+    #[test]
+    fn a_revision_puts_its_window_in_force_and_a_builder_keeps_its_own() {
+        let service = crate::DnsService::new();
+        let with = |minutes: u8| crate::Settings {
+            rate_window: Window::of_minutes(minutes),
+            ..crate::Settings::default()
+        };
+        service.reload(1, with(5));
+        assert_eq!(service.rates.window(), five());
+        let limits = service.settings().rates;
+        let now = Instant::now();
+        let client = ip("192.0.2.1");
+        let answered = (0..5001)
+            .filter(|_| service.rates.charge_query(client, &limits, now).is_ok())
+            .count();
+        assert_eq!(answered, 5000);
+
+        let clone = service.clone();
+        clone.reload(2, crate::Settings::default());
+        assert_eq!(service.rates.window(), Window::ONE_MINUTE, "one table");
+        service.reload(3, with(5));
+
+        let built = service.clone().built_with(with(3));
+        assert_eq!(built.rates.window(), Window::of_minutes(3));
+        assert_eq!(
+            service.rates.window(),
+            five(),
+            "the origin keeps its window"
+        );
+        assert!(built.rates.charge_query(client, &limits, now).is_ok());
+        assert!(
+            service.rates.charge_query(client, &limits, now).is_err(),
+            "and its counts"
+        );
+    }
+
+    /// Numbers for the property, from a seed, so a failure names the seed that makes it again.
+    struct Draws(u64);
+
+    impl Draws {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            mix(self.0) % bound.max(1)
+        }
+    }
+
+    /// What the design says one key does, written from the events alone: a window starts at the
+    /// first query it counts, it ends at that start plus the length in force at a query, and a
+    /// query passes where the window holds fewer than the limit times the minutes in force.
+    #[derive(Default)]
+    struct Model {
+        start: Option<Instant>,
+        count: u32,
+    }
+
+    impl Model {
+        fn query(&mut self, now: Instant, minutes: u8, limit: u32) -> bool {
+            let ended = self.start.is_some_and(|start| {
+                now.saturating_duration_since(start) >= Duration::from_secs(60 * u64::from(minutes))
+            });
+            if ended || self.start.is_none() {
+                self.start = Some(now);
+                self.count = 0;
+            }
+            let passes = self.count < limit * u32::from(minutes);
+            if passes {
+                self.count += 1;
+            }
+            passes
+        }
+    }
+
+    /// For random limits, windows, changes of the window and queries, each decision of the table is
+    /// the decision of the model, the table keeps the count of the model, and the count that the
+    /// table keeps never passes the limit times the longest minutes of the calls since the table
+    /// last started the window. The times land on both sides
+    /// of the end of the window under the length before a change and the length after it, for
+    /// changes both ways (review RW-P-005). Breaks: `>` for `>=` in `refusing`, a roll of one
+    /// minute, and a `Budget::of` that does not multiply.
+    #[test]
+    fn a_key_never_passes_its_limit_times_its_minutes() {
+        let client = ip("192.0.2.1");
+        let address = Key::Address(client);
+        for seed in 0..300u64 {
+            let mut draws = Draws(seed);
+            let table = RateTable::default();
+            let limit = 1 + draws.below(5) as u32;
+            let mut model = Model::default();
+            let (mut minutes, mut before) = (1u8, 1u8);
+            let mut now = Instant::now();
+            let (mut since_seen, mut widest_seen) = (None, 0u8);
+            for step in 0..60 {
+                match draws.below(10) {
+                    0 | 1 => {
+                        before = minutes;
+                        minutes =
+                            [1, 2, 3, 5, 60, 1 + draws.below(60) as u8][draws.below(6) as usize];
+                        table.set_window(Window::of_minutes(minutes));
+                    }
+                    2..=4 => {
+                        let length = |minutes: u8| Duration::from_secs(60 * u64::from(minutes));
+                        let around = |end: Instant, draws: &mut Draws| match draws.below(3) {
+                            0 => end - Duration::from_secs(1),
+                            1 => end,
+                            _ => end + Duration::from_secs(1),
+                        };
+                        let next = match (draws.below(3), model.start) {
+                            (0, Some(start)) => around(start + length(minutes), &mut draws),
+                            (1, Some(start)) => around(start + length(before), &mut draws),
+                            _ => now + Duration::from_secs(draws.below(181)),
+                        };
+                        now = now.max(next);
+                    }
+                    _ => {
+                        let burst = 1 + draws.below(2 * u64::from(limit) * u64::from(minutes) + 2);
+                        for call in 0..burst {
+                            let passed = table.charge_query(client, &limits(limit), now).is_ok();
+                            let expected = model.query(now, minutes, limit);
+                            assert_eq!(passed, expected, "seed {seed}, step {step}, call {call}");
+                        }
+                        let kept = entry(&table, address);
+                        assert_eq!(kept.queries, model.count, "seed {seed}");
+                        // The bound, read from the table alone: the longest window of the calls
+                        // since the table last started the window of the key.
+                        if since_seen != Some(kept.since) {
+                            since_seen = Some(kept.since);
+                            widest_seen = 0;
+                        }
+                        widest_seen = widest_seen.max(minutes);
+                        assert!(
+                            kept.queries <= limit * u32::from(widest_seen),
+                            "seed {seed}, step {step}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A reload stores the window and the policy under one write guard. While a call of the table
+    /// holds its read, the reload puts neither in force, and once the read ends both go in force.
+    /// The reload runs in a worker with deadlines, and the read is let go before the join, so a
+    /// broken reload fails the test rather than hangs it (review RW-A-004). Break: put the policy
+    /// in force before `set_window_and` in `reload_as`.
+    #[test]
+    fn a_reload_puts_its_window_and_its_policy_in_force_under_one_guard() {
+        let service = crate::DnsService::new();
+        let held = service.rates.read();
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        let worker = {
+            let service = service.clone();
+            std::thread::spawn(move || {
+                service.reload(
+                    1,
+                    crate::Settings {
+                        rate_window: five(),
+                        ..crate::Settings::default()
+                    },
+                );
+                let _ = done.send(());
+            })
+        };
+        let early = finished.recv_timeout(Duration::from_millis(300));
+        let revision = service.revision();
+        drop(held);
+        let late = finished.recv_timeout(Duration::from_secs(5));
+        worker.join().unwrap();
+        assert!(
+            early.is_err(),
+            "the reload ended while a call held the window"
+        );
+        assert_eq!(
+            revision, 0,
+            "the policy went in force while a call held the window"
+        );
+        assert!(late.is_ok(), "the reload did not end after the call");
+        assert_eq!((service.revision(), service.rates.window()), (1, five()));
     }
 }

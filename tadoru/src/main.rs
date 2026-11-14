@@ -2350,6 +2350,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
             settings.rate_resolutions_in_flight(),
         )
         .with_connections(settings.rate_connections()),
+        // The window those limits count over, which `config` held to 1 to 60 minutes
+        // (`11-console-parity/06-transport-settings.md`).
+        rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
         // The largest answer over UDP, and the size that each answer offers, which `handle` takes
         // under the cap of the listener (`11-console-parity/06-transport-settings.md`).
         edns_answer_payload: settings.edns_answer_payload(),
@@ -5653,6 +5656,32 @@ mod tests {
         let largest = settings("edns_answer_payload = 4096\n");
         assert_eq!(largest, 4096);
         assert!(MAX_UDP_PAYLOAD >= largest, "the cap cuts the setting");
+    }
+
+    /// `rate_window_minutes` of `server.toml` reaches the policy of each revision, and one minute
+    /// where it is absent. Break: leave `rate_window` of `build_settings` at its default.
+    #[test]
+    fn the_rate_window_reaches_the_policy() {
+        let window = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            build_settings(&snapshot, &Walking::default())
+                .rate_window
+                .minutes()
+        };
+        assert_eq!(window(""), 1);
+        assert_eq!(window("rate_window_minutes = 7\n"), 7);
+        assert_eq!(window("rate_window_minutes = 60\n"), 60);
     }
 
     /// A server of one node answers IXFR with the differences that it published, and keeps the

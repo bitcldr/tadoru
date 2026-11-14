@@ -698,31 +698,47 @@ it, and the answer to that is a rule on the router.
 
 ### How much one client can ask
 
-A client on the list can send `rate_queries_per_minute` queries in a minute, 1000 by default.
-The subnet around it, a /24 for IPv4 and a /56 for IPv6, can send eight times as many. Past
-either limit, the server drops that client's queries until its minute ends. Over UDP the
-client gets no answer at all. Over TCP it gets REFUSED, and the connection closes.
+A client on the list can send `rate_queries_per_minute` queries in a minute, 1000 by default, and
+that many times `rate_window_minutes` in its window. The subnet around it, a /24 for IPv4 and a /56
+for IPv6, can send eight times as many. Past either limit, the server drops that client's queries
+until its window ends. Over UDP the client gets no answer at all. Over TCP it gets REFUSED, and the
+connection closes.
 
-A question the cache cannot answer costs this server far more than one it can, because it
-needs a forward or a walk. So a client can also start only `rate_resolutions_per_minute` of
-those in a minute, 100 by default. It can have `rate_resolutions_in_flight` of them waiting at
-once, 100 by default. The subnet gets eight times each. Past either one, the server drops that client's
-questions the cache cannot answer, the same way, and still answers the ones it can. Many
-clients asking one name at once cost one resolution between them.
+A question the cache cannot answer costs this server far more than one it can, because it needs a
+forward or a walk. So a client can also start only `rate_resolutions_per_minute` of those in a
+minute, 100 by default, times `rate_window_minutes` in its window. It can have
+`rate_resolutions_in_flight` of them waiting at once, 100 by default. The subnet gets eight times
+each. Past either one, the server drops that client's questions the cache cannot answer, the same
+way, and still answers the ones it can. Many clients asking one name at once cost one resolution
+between them.
 
 A lookup can also fail because it spent the work this server allows one question, or ran out
 of time. Such a failure says nothing about the name, so it is not remembered for other clients.
 The subnet that asked gets SERVFAIL for that same name and type for one second instead, without
 a new lookup.
 
-A client can also hold `rate_connections` TCP connections open at once, 20 by default, and open
-five times as many in a minute. The subnet gets eight times each. A connection past either is
-closed before this server reads it. These two count every client, the ones outside
-`allow_recursion` as well, because an open connection costs this server a slot whatever it asks.
+A client can also hold `rate_connections` TCP connections open at once, 20 by default, and open five
+times as many in a minute, times `rate_window_minutes` in its window. The subnet gets eight times
+each. A connection past either is closed before this server reads it. These two count every client,
+the ones outside `allow_recursion` as well, because an open connection costs this server a slot
+whatever it asks.
 
-Each client's minute starts at its first query. The count survives a change to the
-configuration. A client outside `allow_recursion` is not counted, because it gets REFUSED for
-every name this server does not hold anyway.
+Each client's window starts at its first query, and lasts `rate_window_minutes`, one minute by
+default. Each limit of a minute holds that many times as much over the window. With 5, a client
+can send 5000 queries in its five minutes, and open 5 × `rate_connections` × 5 connections,
+which is 500 at the default. The whole of a window can come at once: with 60, a client can send
+60000 queries in its first minute and then nothing for an hour. The questions waiting and the
+connections open are counts of now, so the window does not change them.
+
+The count survives a change to the configuration. A change of `rate_window_minutes` applies to every
+client at once. A longer window extends the window that runs, with what the client sent in it. A
+shorter one ends each window that is already older than it. The table of counts holds up to 65536
+clients. Where it has no room for a new one, the server drops the entry of a client that is past its
+window, or under half of every limit, and that client starts a new window at its next query. The
+entry of a client at or over half of a limit is not dropped before its window ends, so with 60 it
+can stay for up to an hour from the start of its window. An entry with a question waiting or a
+connection open is not dropped while they last. A client outside `allow_recursion` is not counted,
+because it gets REFUSED for every name this server does not hold anyway.
 
 `rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
@@ -769,6 +785,7 @@ it is about one machine.
 | `rate_resolutions_per_minute` | `100`              | 0 to 100000                              | Questions the cache cannot answer that one client address can send in a minute                                                  |
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
+| `rate_window_minutes`         | `1`                | 1 to 60 min                              | How many minutes one count of a client runs over. Each limit of a minute holds that many times as much, and it can all come at once: with 60, 60000 queries in the first minute and then nothing for an hour |
 | `edns_answer_payload`         | `1232`             | 512 to 4096 bytes                        | The largest answer over UDP that this server sends, and the size its answers offer. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `edns_upstream_payload`       | `1232`             | 512 to 4096 bytes                        | The size that each query to a forwarder or a server of the walk offers. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |

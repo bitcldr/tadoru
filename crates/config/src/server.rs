@@ -46,6 +46,7 @@ pub struct Server {
     rate_resolutions_per_minute: u32,
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
+    rate_window_minutes: u8,
     edns_answer_payload: u16,
     edns_upstream_payload: u16,
     ecs_send: Option<tadoru_core::SendBits>,
@@ -273,6 +274,12 @@ impl Server {
     /// How many TCP connections one client address can hold open at once, where zero is off.
     pub fn rate_connections(&self) -> u16 {
         self.rate_connections
+    }
+
+    /// How many minutes one count of a client runs over, from 1 to 60. Each limit of a minute
+    /// counts that many times over it (`11-console-parity/06-transport-settings.md`).
+    pub fn rate_window_minutes(&self) -> u8 {
+        self.rate_window_minutes
     }
 
     /// The largest answer over UDP that this server sends to a client, and the size that the OPT
@@ -569,6 +576,9 @@ impl Server {
     /// Connections open at once. The TCP listener holds a thousand, which is the most one
     /// client can fill.
     const RATE_CONNECTIONS: (u32, u32) = (0, 1000);
+    /// Minutes of the window of the rate limits. At least one, and at most an hour, which keeps
+    /// the entry of a client at or over half of a limit from eviction for that long.
+    const RATE_WINDOW: (u32, u32) = (1, 60);
     /// Bytes of an EDNS payload size. 512 is the floor of RFC 6891 section 6.2.5, and 4096 is the
     /// largest datagram that a socket of this server reads.
     const EDNS_PAYLOAD: (u32, u32) = (512, 4096);
@@ -721,6 +731,7 @@ impl Server {
             &[between(Self::RATE_IN_FLIGHT)],
         ),
         Rule::of("rate_connections", &[between(Self::RATE_CONNECTIONS)]),
+        Rule::of("rate_window_minutes", &[between(Self::RATE_WINDOW)]),
         Rule::of("edns_answer_payload", &[between(Self::EDNS_PAYLOAD)]),
         Rule::of("edns_upstream_payload", &[between(Self::EDNS_PAYLOAD)]),
         // `off` or a pair of prefix lengths, which is open text.
@@ -1541,6 +1552,20 @@ impl Server {
                     u16::try_from(count).unwrap_or(u16::MAX)
                 }
             },
+            // The raw number is checked before it narrows, so 256 is refused rather than read as 0.
+            rate_window_minutes: match raw.rate_window_minutes {
+                None => defaults.rate_window_minutes,
+                Some(minutes) => {
+                    let minutes = check::in_range(
+                        file,
+                        "rate_window_minutes",
+                        minutes,
+                        Self::RATE_WINDOW,
+                        " minutes",
+                    )?;
+                    u8::try_from(minutes).unwrap_or(u8::MAX)
+                }
+            },
             edns_answer_payload: match raw.edns_answer_payload {
                 None => defaults.edns_answer_payload,
                 Some(bytes) => {
@@ -2218,6 +2243,8 @@ impl Default for Server {
             rate_resolutions_per_minute: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_PER_MINUTE,
             rate_resolutions_in_flight: tadoru_core::RateLimits::DEFAULT_RESOLUTIONS_IN_FLIGHT,
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
+            // One minute, the window of the limits before the setting.
+            rate_window_minutes: 1,
             // The value of DNS Flag Day 2020, which avoids IP fragmentation on most paths.
             edns_answer_payload: dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
             // The size of RFC 6891 and DNS Flag Day 2020 that `UpstreamClient` offers by default.
@@ -2401,6 +2428,7 @@ impl From<&Server> for raw::Server {
             rate_resolutions_per_minute: Some(server.rate_resolutions_per_minute),
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
+            rate_window_minutes: Some(u32::from(server.rate_window_minutes)),
             edns_answer_payload: Some(u32::from(server.edns_answer_payload)),
             edns_upstream_payload: Some(u32::from(server.edns_upstream_payload)),
             ecs_send: Some(match server.ecs_send {
@@ -3080,6 +3108,9 @@ mod tests {
             case("rate_resolutions_per_minute", "100000", Some("100001"), ""),
             case("rate_resolutions_in_flight", "1000", Some("1001"), ""),
             case("rate_connections", "1000", Some("1001"), ""),
+            case("rate_window_minutes", "1", Some("0"), ""),
+            case("rate_window_minutes", "60", Some("61"), ""),
+            case("rate_window_minutes", "60", Some("256"), ""),
             case("edns_answer_payload", "512", Some("511"), ""),
             case("edns_answer_payload", "4096", Some("4097"), ""),
             case("edns_upstream_payload", "512", Some("511"), ""),
@@ -3109,6 +3140,36 @@ mod tests {
             assert!(
                 error.to_string().contains(setting),
                 "the message did not name {setting}: {error}"
+            );
+        }
+    }
+
+    /// `rate_window_minutes` reads 1 to 60, 1 where it is absent, and refuses the rest with the
+    /// words of the other ranges. 256 does not fit the byte that holds the value, so it is checked
+    /// before it narrows (review RW-P-009). Break: narrow before the check, and 256 reads as 0.
+    #[test]
+    fn the_window_of_the_rate_limits_is_one_to_sixty_minutes() {
+        assert_eq!(parse("").unwrap().rate_window_minutes(), 1);
+        assert_eq!(
+            parse("rate_window_minutes = 5")
+                .unwrap()
+                .rate_window_minutes(),
+            5
+        );
+        assert_eq!(
+            parse("rate_window_minutes = 60")
+                .unwrap()
+                .rate_window_minutes(),
+            60
+        );
+        for outside in [0, 61, 256] {
+            let error = parse(&format!("rate_window_minutes = {outside}"))
+                .expect_err("a window outside its range");
+            assert_eq!(error.setting.as_deref(), Some("rate_window_minutes"));
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("{outside} minutes is outside 1 to 60 minutes")),
+                "{text}"
             );
         }
     }

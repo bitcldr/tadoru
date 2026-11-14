@@ -807,6 +807,29 @@ A key's window ends at its start plus the length that runs now.
   table"). A window of 60 minutes pins it for an hour. The table keeps its bound of 65536 keys and
   its shared bucket, so the bound holds.
 
+**As built (task 15).** The window is `pipeline::rate::Window`, whole minutes from 1 to 60, and the
+table holds it behind a `RwLock`, after the Codex pass of the plan (RW-P-001). The plan had an
+atomic, and a call that read one minute just before a change to five could clear the 1000 charges
+of a window that the change extends, which gave the client a new allowance.
+
+- Each public call of the table takes the read side once, builds one `Budget` from it, and holds it
+  to its end, the refund of a refused prefix included. The budget carries the window, so the roll,
+  the limits and the eviction of one call read one length. No inner function and no drop of a
+  `Permit` takes the read side, so no read nests.
+- `Budget::of` multiplies the limits of a minute by the minutes: queries, resolutions and the
+  connections accepted. Resolutions in flight and connections open stay as they are.
+- `RateTable::set_window_and` stores the window and runs the store of the policy under one write
+  guard, so a query that loads the new policy reads the new window. A query that loaded the old
+  policy before the swap and reaches the table after it counts the limits of a minute of that
+  policy over the new window. A change touches no entry.
+- Each entry keeps a `period`, which moves at each roll. A refund takes the count of the window
+  only from the window that its charge landed in, and always gives back the count in flight or
+  open (RW-P-002). That race was there before the window, at the end of any window.
+- `pipeline::Settings::rate_window` carries the setting, and `DnsService::reload` puts it in force.
+  A builder gives the service it builds a table of its own with the window of its settings, as it
+  gives it a policy of its own, so a builder on a clone never changes the window of the origin
+  (RW-P-004).
+
 #### The prefix (decision 315)
 
 `rate_prefix` takes the form of `ecs_send`: two lengths, IPv4 then IPv6, such as `"24/56"`.
@@ -1466,7 +1489,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
         device is gone (review LD-A-004)
       - `tls_listen` and `quic_listen` take one address and port with two devices, and one list
         refuses it twice [about 350]
-- [ ] 15. `config` and `pipeline`: `rate_window_minutes`, one value of the table that every reader
+- [x] 15. `config` and `pipeline`: `rate_window_minutes`, one value of the table that every reader
       reads, and the transition. `manual/configuration.md`. Tests:
       - with 5 minutes, a client sends 5000 queries in its window, and the next is refused
       - in-flight and open counts do not change with the window
@@ -1474,6 +1497,15 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - the shared bucket and the half-budget check of a prefetch read the same window
       - property: for random windows and charges, a key never passes its limit times its minutes
         [about 300]
+- [ ] 15a. `pipeline`: the half check of a prefetch and its charge under one lock of a shard
+      (review RW-P-003, older than task 15). Today `start_prefetch` reads each key under half of its
+      budget, lets go of the lock, and then charges against the whole budget. So two prefetches of
+      one client that both read 24 resolutions against a half of 25 both pass, and the key ends at
+      26, past the half that ADR-039 gives a prefetch. The check and the charge of each key, the
+      address, the prefix, or the shared bucket where the key has no room, belong under the lock
+      of its shard. Tests: two prefetches at 24 of a half of 25, run in turn between the check and
+      the charge with a hook of a test: one passes and one is refused. The same in the shared
+      bucket. A refused prefetch charges nothing [about 150]
 - [ ] 16. `config` and `pipeline`: `rate_prefix`, `prefix_within`, the length in `Key::Prefix`, the
       grouping with its epoch behind one lock, the regroup, the release of a permit, and
       `Suppressed`. `manual/configuration.md`. Tests:

@@ -618,6 +618,26 @@ mod tests {
         assert_eq!(at("NodePatch", "type"), Some(json!(["boolean", "null"])));
     }
 
+    /// `rate_window_minutes` of `GET` and `PATCH /api/server` holds 1 to 60, 1 by default in the
+    /// read and no default in a body, and waits for no restart (11.06 task 15). Break: a range of
+    /// 0 to 60 in the rule of `config`.
+    #[test]
+    fn the_schema_of_the_rate_window() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "rate_window_minutes")
+                .get(keyword)
+                .cloned()
+        };
+        assert_eq!(at("Server", "minimum"), Some(json!(1)));
+        assert_eq!(at("Server", "maximum"), Some(json!(60)));
+        assert_eq!(at("Server", "default"), Some(json!(1)));
+        assert_eq!(at("Server", "x-restart"), None);
+        assert_eq!(at("ServerPatch", "minimum"), Some(json!(1)));
+        assert_eq!(at("ServerPatch", "maximum"), Some(json!(60)));
+        assert_eq!(at("ServerPatch", "default"), None);
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]
