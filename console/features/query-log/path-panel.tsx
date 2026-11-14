@@ -48,8 +48,8 @@ type PathPanelProps = {
 // The path of one answer, in a sheet at the right of the table. On a phone,
 // it takes the whole width. At the top, a list of labeled facts says what the
 // query was. Under it, the stops follow each other from top to bottom: the
-// device, its group and policy, the decision, and the answer. Each stop has a
-// label. Escape closes the sheet. The name form of "Allow this name" shows
+// device, its group and policy, the decision, each server asked, and the
+// answer. Each stop has a label. Escape closes the sheet. The name form of "Allow this name" shows
 // alone: the sheet hides while the form is on screen, and comes back, as it
 // was, when the form is gone.
 export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathPanelProps) {
@@ -138,6 +138,11 @@ function PathBody({ row, rowOpen, range, sort, devices, now, onFormShown }: Path
           stop={path.decision}
           marker={decisionColor === null ? undefined : STOP_CLASS[decisionColor]}
         />
+        {/* Each server that forwarding or recursion asked, in the order of the exchanges. Two steps
+            can be alike, so the place is the key. */}
+        {path.servers.map((server, index) => (
+          <Stop key={index} label={t("queries.path.stop.server")} stop={server} />
+        ))}
         <Stop label={t("queries.path.stop.answer")} stop={path.answer} last />
       </ol>
       {present(row.client) || rule !== null ? (

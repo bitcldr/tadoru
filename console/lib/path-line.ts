@@ -38,6 +38,12 @@ const MONO_VALUES = new Set([
   "list",
   "name",
   "chain",
+  // The servers of the path of one answer, the zones of a walk, and the words
+  // of the server for a reply and a purpose that the console does not know.
+  "server",
+  "zone",
+  "answer",
+  "purpose",
 ])
 
 // A character that no name, address or text holds. It closes each side of a

@@ -187,8 +187,8 @@ laptop ── group: kids ── blocking applied ── blocked by ads.example.
   the upstream for an answer.
 - Answer: the response code, the count of records, the time taken, and the extended errors.
 
-The log does not record the servers that recursion asked, so the path ends at "resolved". A trace
-from the root down is a later server feature. Under the path, the panel offers "Show queries of
+Between the decision and the answer, one stop for each server that forwarding or recursion asked
+names the server, the zone and its reply. Under the path, the panel offers "Show queries of
 this device". "Allow this name" and "Block this name" are a later task. The server now writes
 `blocking.toml` with `PATCH /api/blocking`, so each can add the name to its list (ADR-040).
 

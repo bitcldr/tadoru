@@ -41,10 +41,19 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   it can hold fewer rows than `limit`, or none, and still carry `before`.
 - A row has `at` in milliseconds, and the device in `client`, `client_name` and `via`. The
   question and its answer are in `name`, `qtype`, `rcode`, `answers`, `elapsed_us`, `source`,
-  `upstream` and `policy`. A blocked row adds `block_group`, `block_origin`, `block_list`,
+  `upstream`, `path` and `policy`. A blocked row adds `block_group`, `block_origin`, `block_list`,
   `block_rule`, `block_name` and `chain`. Every row has `extended_errors` and `kind`.
 - A privacy setting clears `client`, `client_name`, `via` or `name`. The field is then absent.
-- The server does not fill `upstream` today.
+- `path` holds each exchange that forwarding or recursion had with a server, in the order they
+  started: `{ steps, left_out }`. A step holds `server`, `protocol`, `for`, `name`, `qtype`,
+  `zone`, `answer`, `elapsed_us` and `queries`. `answer` is `answer`, `referral`, `nodata`,
+  `nxdomain`, `unusable`, `timeout`, `failed`, `lost`, or the name of a response code. `for` is
+  `answer`, `lookup`, `chain` or `probe`. `zone` is absent in the forwarding mode. The log keeps the first steps: 64 at most,
+  and no more than the 8192 bytes of its column. `left_out` counts the steps past either limit.
+  A query that joined another query of the same question holds the path of the one resolution
+  that answered both. A stale answer that went out because its refresh failed holds the path of
+  that refresh. `path` is absent for an answer that no resolution sent anything for, such as one
+  from the cache or a zone, and it follows `store_names`, as `upstream` does.
 - `GET /api/clients` answers `{ clients: [{ name, group }], groups: [...] }`.
 - `POST /api/queries/redact` takes `{ column, purge }`. `column` is `name` or `client`. The name
   clears `name`, `block_rule`, `block_name` and `chain`. The client clears `client`,
@@ -56,7 +65,6 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 
 These do not exist yet. Each one has a row in `docs/99-reference/server-requests.md`:
 
-- The servers that recursion asked, in each row. So the path of one answer ends at "resolved".
 - A filter by the kind of a row, a query or a dynamic update. So "Local" holds the updates too.
 
 ## Design
@@ -446,8 +454,8 @@ table that matches wins:
 
 ### The path of one answer
 
-`pathOf(row, devices, lang)` in `features/query-log/path.ts` gives four stops: the device, the group
-and policy, the decision, and the answer. Each stop is `{ key, values, details }`. The `details`
+`pathOf(row, devices, lang)` in `features/query-log/path.ts` gives the stops: the device, the group
+and policy, the decision, one stop in `servers` for each step of `path`, and the answer. Each stop is `{ key, values, details }`. The `details`
 are the lines under the stop, and each line is `{ key, values }`. A part that the log does not hold
 gives no line. `devices` is `null` if the read of `GET /api/clients` failed. `lang` gives the form
 of the time taken.
@@ -456,8 +464,19 @@ of the time taken.
   `GET /api/clients`.
 - A relayed query names its proxy, from `via`.
 - A blocked row gives the rule, the list, the origin and the alias chain.
-- A cached, forwarded, recursed or local row gives its decision. A recursed row ends at
-  "resolved". If the row has `upstream`, the decision names it.
+- A cached, forwarded, recursed or local row gives its decision. If the row has `upstream`, the
+  decision names it. Where `path` left steps out, the decision says how many, and how many the log
+  keeps.
+- Each step of `path` is a stop "Server asked", between the decision and the answer, in the order
+  of the path. Its text is the server and its transport, with a short gloss of the transport, such
+  as "192.0.2.1:853 over DoT (DNS over TLS, encrypted)". A transport of a later server gives its
+  own word in upper case. Its lines follow the exchange: the name and the record type that went
+  out, the plain description of the type where `typeInfoKey` has one, why the server asked where it
+  was not for the answer (`lookup`, `chain` or `probe`), the zone of a walk, what came back, and the
+  time taken, with the count of queries where the exchange sent more than one. A reply word has
+  its own text, such as "Replied with a referral to the name servers of a zone further down". A
+  response code gives "Replied SERVFAIL" and its plain description, where `rcodeInfoKey` has one.
+  A word or a purpose of a later server gives itself. A row with no `path` has no such stop.
 - The answer gives the response code, the count of records, the time taken, and the names of the
   extended DNS errors that the log keeps. The names come from the IANA registry, codes 0 to 35,
   and are the same in every language. A later code gives its number only.
@@ -507,7 +526,7 @@ On a wide screen the sheet is 32rem wide. On a phone, it takes the full width. U
 list of labeled facts says what the query was: "Name", "Type" with its description, "Time" with
 how long ago, such as "2 minutes ago", and "Result" with the dot of its color. Under the facts, the
 stops of the path run from top to bottom, on every screen. Each stop has its label: "Device",
-"Group and policy", "Decision" and "Answer". The maintainer asked for this on 2026-11-01, in
+"Group and policy", "Decision", "Server asked" for each step of the path, and "Answer". The maintainer asked for this on 2026-11-01, in
 place of a line of stops from left to right, under a bare line of the name, the type and the
 time. Names and addresses are in the mono face. Escape, the close button and a click outside the
 sheet close it. Under the path, "Show queries of this device" sets the device filter. "Search lists
@@ -740,6 +759,38 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.path.extendedError`        | Extended error {{code}}: {{name}}                        |
 | `queries.path.extendedErrorUnknown` | Extended error {{code}}                                  |
 
+The words of each server that forwarding or recursion asked:
+
+| Key                                 | Text                                                                                               |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `queries.path.stop.server`          | Server asked                                                                                       |
+| `queries.path.step.server.udp`      | {{server}} over UDP (plain DNS)                                                                    |
+| `queries.path.step.server.tcp`      | {{server}} over TCP (plain DNS)                                                                    |
+| `queries.path.step.server.tls`      | {{server}} over DoT (DNS over TLS, encrypted)                                                      |
+| `queries.path.step.server.https`    | {{server}} over DoH (DNS over HTTPS, encrypted)                                                    |
+| `queries.path.step.server.quic`     | {{server}} over DoQ (DNS over QUIC, encrypted)                                                     |
+| `queries.path.step.server.other`    | {{server}} over {{protocol}}                                                                       |
+| `queries.path.step.question`        | Asked for {{name}}, record type {{type}}                                                           |
+| `queries.path.step.zone`            | In the zone {{zone}}                                                                               |
+| `queries.path.step.for.lookup`      | To find the address of a name server                                                               |
+| `queries.path.step.for.chain`       | To check the chain of trust, the DNSSEC signatures that prove that the answer is real              |
+| `queries.path.step.for.probe`       | A check of an upstream server that this server stopped using for a while, to see if it works again |
+| `queries.path.step.for.other`       | Purpose {{purpose}}                                                                                |
+| `queries.path.step.answer.answer`   | Replied with the answer                                                                            |
+| `queries.path.step.answer.referral` | Replied with a referral to the name servers of a zone further down                                 |
+| `queries.path.step.answer.nodata`   | Replied that the name has no record of this type                                                   |
+| `queries.path.step.answer.nxdomain` | Replied that the name does not exist                                                               |
+| `queries.path.step.answer.unusable` | Replied with an answer that this server refused to use                                             |
+| `queries.path.step.answer.timeout`  | Gave no reply in time                                                                              |
+| `queries.path.step.answer.failed`   | The connection failed                                                                              |
+| `queries.path.step.answer.lost`     | Not read, because another server replied first                                                     |
+| `queries.path.step.answer.code`     | Replied {{code}}                                                                                   |
+| `queries.path.step.answer.other`    | Reply {{answer}}                                                                                   |
+| `queries.path.step.took`            | {{count}} queries, in {{elapsed}}                                                                  |
+| `queries.path.step.took_one`        | Took {{elapsed}}                                                                                   |
+| `queries.path.leftOut`              | {{count}} more exchanges are not in the log. It keeps the first {{kept}}.                          |
+| `queries.path.leftOut_one`          | {{count}} more exchange is not in the log. It keeps the first {{kept}}.                            |
+
 The lines that say what a result, a code or a step of the path means, with an example where it helps (decision 241):
 
 | Key                                  | Text                                                                                                                                                                             |
@@ -833,6 +884,12 @@ The lines that say what a result, a code or a step of the path means, with an ex
       a group of the query string that the file no longer has. The selects take the width of their
       longest option, so the five fit on one row of a wide screen. The filter by `client_name`
       is not built, because "Device" filters by the address and offers the names already.
+- [x] Show each server that forwarding or recursion asked in the path of one answer, from `path`
+      of `GET /api/queries` (issue #341 of the server). As built: each step is a stop "Server asked"
+      between the decision and the answer, with the same dot as the other stops, because a word
+      says the state of each reply. Its lines follow the exchange, and `left_out` is a line of the
+      decision. The upstream line of the decision stays: where a hedge or a retry asked more
+      than one server, it names the server whose reply the device got.
 
 ## Testing
 
@@ -887,7 +944,10 @@ The lines that say what a result, a code or a step of the path means, with an ex
   refusal or a clear of an old session reads nothing.
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
-  a row with `upstream`, the group from the devices, and a relayed query. The description of a
+  a row with `upstream`, the group from the devices, and a relayed query. A row with `path`: a stop
+  for each step in order, each transport, each reply word, a response code with and without a
+  description, a later word, each purpose, an exchange of two queries, steps left out, and a row
+  with no path. The description of a
   response code under the answer, and the keys of `rcodeInfoKey`. `tests/lib/path-line.test.ts`:
   the keys of `typeInfoKey`, and `markValues` and `splitMarks`.
 - `tests/features/query-log/words.test.ts`: each description of a record type and a response code

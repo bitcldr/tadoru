@@ -24,6 +24,18 @@ test("markValues marks each name and address, and keeps numbers and words", () =
   assert.notEqual(marked.address, "192.168.1.20")
 })
 
+// A step of the path names its server and its zone in the mono face, and its transport in the
+// plain face, as the name of a record type is.
+test("markValues marks the server and the zone of a step, and keeps its transport and its type", () => {
+  const values = { server: "192.0.2.1:53", protocol: "UDP", zone: "com.", answer: "truncated", purpose: "prefetch" }
+  const marked = markValues({ key: "queries.path.step.server.other", values: { ...values, type: "AAAA" } })
+  assert.equal(marked.protocol, "UDP")
+  assert.equal(marked.type, "AAAA")
+  for (const name of ["server", "zone", "answer", "purpose"] as const) {
+    assert.notEqual(marked[name], values[name], name)
+  }
+})
+
 // The search of the lists names a device of clients.toml as `client`, and a decision of a later
 // server as `decision`.
 test("markValues marks the name of a device and the decision word of the search", () => {

@@ -1716,7 +1716,8 @@
         "device": "Device",
         "group": "Group and policy",
         "decision": "Decision",
-        "answer": "Answer"
+        "answer": "Answer",
+        "server": "Server asked"
       },
       "device": {
         "named": "{{device}} ({{address}})",
@@ -1752,6 +1753,40 @@
         "other": "Source {{source}}"
       },
       "upstream": "Upstream {{upstream}}",
+      "leftOut_one": "{{count}} more exchange is not in the log. It keeps the first {{kept}}.",
+      "leftOut": "{{count}} more exchanges are not in the log. It keeps the first {{kept}}.",
+      "step": {
+        "server": {
+          "udp": "{{server}} over UDP (plain DNS)",
+          "tcp": "{{server}} over TCP (plain DNS)",
+          "tls": "{{server}} over DoT (DNS over TLS, encrypted)",
+          "https": "{{server}} over DoH (DNS over HTTPS, encrypted)",
+          "quic": "{{server}} over DoQ (DNS over QUIC, encrypted)",
+          "other": "{{server}} over {{protocol}}"
+        },
+        "question": "Asked for {{name}}, record type {{type}}",
+        "zone": "In the zone {{zone}}",
+        "for": {
+          "lookup": "To find the address of a name server",
+          "chain": "To check the chain of trust, the DNSSEC signatures that prove that the answer is real",
+          "probe": "A check of an upstream server that this server stopped using for a while, to see if it works again",
+          "other": "Purpose {{purpose}}"
+        },
+        "answer": {
+          "answer": "Replied with the answer",
+          "referral": "Replied with a referral to the name servers of a zone further down",
+          "nodata": "Replied that the name has no record of this type",
+          "nxdomain": "Replied that the name does not exist",
+          "unusable": "Replied with an answer that this server refused to use",
+          "timeout": "Gave no reply in time",
+          "failed": "The connection failed",
+          "lost": "Not read, because another server replied first",
+          "code": "Replied {{code}}",
+          "other": "Reply {{answer}}"
+        },
+        "took_one": "Took {{elapsed}}",
+        "took": "{{count}} queries, in {{elapsed}}"
+      },
       "origin": {
         "source": "A rule on a list",
         "baseline": "A rule of blocking.toml",
