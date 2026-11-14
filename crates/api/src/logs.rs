@@ -88,7 +88,7 @@ pub struct Seq(u64);
 
 impl Seq {
     #[must_use]
-    pub(crate) const fn new(value: u64) -> Self {
+    pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
@@ -213,6 +213,27 @@ pub enum Step {
     Allocated,
     /// The oldest entry left the ring.
     Evicted,
+}
+
+/// The room that a replay can take: the lines and the octets left in the budget of the sink that
+/// gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub lines: usize,
+    pub bytes: usize,
+}
+
+/// The lines of a replay, oldest first, and the lines of its range that it does not hold
+/// (11.04 task 11, review LF11-P-006).
+#[derive(Debug)]
+pub struct Replay {
+    /// The entries of the range that fit the room, the newest kept. Each counts its
+    /// [`Entry::cost`].
+    pub lines: Vec<Arc<Entry>>,
+    /// The seqs of the range that the ring no longer holds.
+    pub unavailable: u64,
+    /// The entries of the range that the room left out.
+    pub excluded: u64,
 }
 
 /// What [`Writer::close`] did.
@@ -498,6 +519,70 @@ impl Writer {
     #[must_use]
     pub fn backlog(&self) -> usize {
         self.backlog.len()
+    }
+
+    /// The seq that the next line will get. Each line that the ring or its backlog took has a
+    /// lower one, so a sink that turns on now draws its boundary at the seq before it. It takes no
+    /// lock.
+    #[must_use]
+    pub const fn next_seq(&self) -> Seq {
+        Seq(self.next)
+    }
+
+    /// The handles of the lines with a seq from `from`, or from the first where it is `None`, and
+    /// below `before`, oldest first, within `room`, with the newest kept, for a sink that turns on
+    /// (11.04 task 11). It tries the lock alone, and gives `None` where a reader holds it. Under
+    /// the lock the backlog goes into the ring first, since its lines came before the boundary.
+    pub fn replay(&mut self, from: Option<Seq>, before: Seq, room: Room) -> Option<Replay> {
+        self.replay_without(from, before, &std::collections::BTreeSet::new(), room)
+    }
+
+    /// Like [`Writer::replay`], but leave out each seq of `sent`, which belongs to a live line
+    /// that the sink already got (decision 550, reviews LF11-001 and LF11-C-001). None of them
+    /// counts as `unavailable`.
+    pub fn replay_without(
+        &mut self,
+        from: Option<Seq>,
+        before: Seq,
+        sent: &std::collections::BTreeSet<u64>,
+        room: Room,
+    ) -> Option<Replay> {
+        let ring = Arc::clone(&self.ring);
+        let mut lines = ring.take()?;
+        self.drain(&mut lines);
+        self.held = lines.bytes;
+        let from = from.map_or(1, Seq::value);
+        let range = |entry: &&Arc<Entry>| {
+            let v = entry.seq.0;
+            (from..before.0).contains(&v) && !sent.contains(&v)
+        };
+        let mut kept = Vec::new();
+        let (mut bytes, mut held, mut excluded) = (0_usize, 0_u64, 0_u64);
+        for entry in lines.entries.iter().rev().filter(range) {
+            held += 1;
+            let more = bytes.saturating_add(entry.cost);
+            // The first line past the room ends the replay, so it holds the newest lines with no
+            // hole among them.
+            if excluded == 0 && kept.len() < room.lines && more <= room.bytes {
+                bytes = more;
+                kept.push(Arc::clone(entry));
+            } else {
+                excluded += 1;
+            }
+        }
+        drop(lines);
+        kept.reverse();
+        // Each seq of `sent` inside the range is no loss: the sink has that line.
+        let skipped = u64::try_from(sent.range(from..before.0).count()).unwrap_or(u64::MAX);
+        Some(Replay {
+            lines: kept,
+            unavailable: before
+                .0
+                .saturating_sub(from)
+                .saturating_sub(skipped)
+                .saturating_sub(held),
+            excluded,
+        })
     }
 
     /// A handle with which a producer of the binary counts a line that never reached the ring.

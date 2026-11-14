@@ -42,11 +42,43 @@ fn off(pipe: &Pipe, revision: u64) {
     });
 }
 
-/// The next item of the queue of the file, within the deadline.
-fn next(receiver: &Receiver<FileItem>) -> FileItem {
+/// Log each of `messages` as an event, through the real forms, on a thread of its own.
+fn say(dispatch: &Dispatch, sink: &Sink, messages: &[&'static str]) {
+    log_all(dispatch, sink, messages);
+}
+
+/// Whether the line of `item` is the event of `message`, settled as written.
+fn says(item: FileItem, message: &str) -> bool {
+    written(item).contains(message)
+}
+
+/// The next item of the queue, within the deadline.
+fn next_any(receiver: &Receiver<FileItem>) -> FileItem {
     receiver
         .recv_timeout(DEADLINE)
         .expect("the distributor hands an item to the file")
+}
+
+/// The next item of the queue that is no empty replay. Each On replays the ring, which holds no
+/// line of the file in these tests.
+fn next(receiver: &Receiver<FileItem>) -> FileItem {
+    loop {
+        match next_any(receiver) {
+            FileItem::Replay(replayed) => assert!(replayed.lines.is_empty(), "an empty replay"),
+            item => return item,
+        }
+    }
+}
+
+/// Whether the queue holds nothing more but empty replays.
+fn nothing_more(receiver: &Receiver<FileItem>) -> bool {
+    while let Ok(item) = receiver.try_recv() {
+        match item {
+            FileItem::Replay(replayed) if replayed.lines.is_empty() => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// The text of a line of the queue, settled as written.
@@ -64,15 +96,6 @@ fn written(item: FileItem) -> String {
 
 fn is_command(item: &FileItem) -> bool {
     matches!(item, FileItem::Command(_))
-}
-
-fn says(item: FileItem, message: &str) -> bool {
-    written(item).contains(message)
-}
-
-/// Log each of `messages` as an event, through the real forms, on a thread of its own.
-fn say(dispatch: &Dispatch, sink: &Sink, messages: &[&'static str]) {
-    log_all(dispatch, sink, messages);
 }
 
 /// Each event goes to standard output and to the queue of the file, after the command of the
@@ -187,10 +210,7 @@ fn the_setup_token_never_reaches_the_file() {
     handed(&pipe, &sink);
     assert!(is_command(&next(&receiver)));
     assert!(says(next(&receiver), "a line"));
-    assert!(
-        receiver.try_recv().is_err(),
-        "nothing else: the token is not in the ring"
-    );
+    assert!(nothing_more(&receiver), "nothing else");
 }
 
 /// A drain passes a copy of its barrier to the file after the lines before it, and waits for its
@@ -256,20 +276,22 @@ fn commands_follow_the_newest_revision() {
     assert!(says(next(&receiver), "b"));
     assert!(says(next(&receiver), "c"));
     assert_eq!(
-        link.commands.take().map(|command| command.wish),
-        Some(Wish::Open(newer)),
-        "the latest wish of a burst that ends in Open is Open"
+        link.commands.take(),
+        Some(Command {
+            revision: 3,
+            wish: Wish::Open(newer)
+        })
     );
 
     off(&pipe, 4);
     say(&dispatch, &sink, &["d"]);
     let answered = draining(&pipe);
     assert!(is_command(&next(&receiver)));
-    // The Closed carries the limits of the Open it coalesced with (LF11-002).
-    let Some(Wish::Closed { kept: Some(_) }) = link.commands.take().map(|command| command.wish)
-    else {
-        panic!("Closed with kept limits");
-    };
+    assert_eq!(
+        link.commands.take().map(|command| command.wish),
+        Some(Wish::Closed { kept: Some(newer) }),
+        "the Closed carries the limits of the Open it coalesced with (LF11-002)"
+    );
     let FileItem::Barrier(answer) = next(&receiver) else {
         panic!("an Off sends no line, and still the barrier");
     };
@@ -301,7 +323,7 @@ fn a_burst_of_revisions_takes_one_slot() {
     assert!(is_command(&next(&receiver)));
     assert!(says(next(&receiver), "on at the end"));
     assert!(
-        receiver.try_recv().is_err(),
+        nothing_more(&receiver),
         "one command item, and no other line"
     );
     assert_eq!(
@@ -313,14 +335,16 @@ fn a_burst_of_revisions_takes_one_slot() {
     );
 }
 
-/// The real worker writes the live lines of the pipe to the file of the day, and answers the
-/// barrier. Break: a worker that drops the lines of the queue.
+/// The real worker writes the replay of the ring, then the live lines of the pipe, to the file of
+/// the day, and answers the barrier. Break: a worker that skips the lines of a replay.
 #[test]
 fn the_worker_writes_the_lines_of_the_pipe() {
     let root = tempfile::tempdir().unwrap();
     let sink = Sink::new(true, Mode::Fine);
     let pipe = queues(64, 1 << 20, &sink);
     let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    say(&dispatch, &sink, &["from the ring"]);
+    handed(&pipe, &sink);
     let (link, _worker) = start_file(root.path().to_path_buf(), wide()).unwrap();
     on(&pipe, 1, &link, wide());
     say(&dispatch, &sink, &["one"]);
@@ -332,11 +356,364 @@ fn the_worker_writes_the_lines_of_the_pipe() {
         .filter_map(|day| std::fs::read_to_string(root.path().join("logs").join(day.name()?)).ok())
         .collect::<String>();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains("from the ring"), "{text}");
     assert!(
-        lines[0].contains("one") && lines[1].contains("two"),
+        lines[1].contains("one") && lines[2].contains("two"),
         "{text}"
     );
     assert_eq!(pipe.shared().file.reserved(), 0);
     assert_eq!(lost_in_all(&pipe), 0);
+}
+
+/// Log `message` through `dispatch` with the target `target`, on a thread of its own.
+#[cfg(debug_assertions)]
+fn say_as(dispatch: &Dispatch, sink: &Sink, target: &'static str, message: &'static str) {
+    let dispatch = dispatch.clone();
+    bounded(sink, "a producer", move || {
+        tracing::dispatcher::with_default(&dispatch, || match target {
+            "hyper::proto" => tracing::error!(target: "hyper::proto", "{message}"),
+            _ => tracing::error!(target: "tadoru::test", "{message}"),
+        });
+    });
+}
+
+/// The texts of the lines of a replay, settled as written, and its counts.
+fn replay_of(item: FileItem) -> (Vec<String>, u64, u64, bool) {
+    let FileItem::Replay(replayed) = item else {
+        panic!("not a replay");
+    };
+    let file::Replayed {
+        lines,
+        unavailable,
+        excluded,
+        since_off,
+        ..
+    } = replayed;
+    let texts = lines
+        .into_iter()
+        .map(|mut line| {
+            line.received();
+            let text = String::from_utf8(line.line().to_vec()).unwrap();
+            line.settle(None);
+            text
+        })
+        .collect();
+    (texts, unavailable, excluded, since_off)
+}
+
+/// Whether each text holds its message, in order.
+fn hold_in_order(texts: &[String], messages: &[&str]) -> bool {
+    texts.len() == messages.len()
+        && texts
+            .iter()
+            .zip(messages)
+            .all(|(text, message)| text.contains(message))
+}
+
+/// The file starts with the lines that the ring held since the start, oldest first, and then the
+/// live lines (review LG-A-015). Break: a switch that hands the live lines alone.
+#[test]
+fn the_file_starts_with_the_lines_of_the_ring() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(64);
+    say(&dispatch, &sink, &["start one", "start two", "start three"]);
+    handed(&pipe, &sink);
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["live"]);
+    handed(&pipe, &sink);
+    assert!(is_command(&next_any(&receiver)));
+    let (texts, unavailable, excluded, since_off) = replay_of(next_any(&receiver));
+    assert!(
+        hold_in_order(&texts, &["start one", "start two", "start three"]),
+        "{texts:?}"
+    );
+    assert_eq!((unavailable, excluded, since_off), (0, 0, false));
+    assert!(says(next_any(&receiver), "live"));
+    assert_eq!(pipe.shared().file.reserved(), 0);
+}
+
+/// While a read holds the ring, the switch waits for the replay, and each live line goes to the
+/// file after it: a server line, a library line that the ring never takes, and the lines past the
+/// backlog of the ring, which the ring loses as `ring_busy` and the file still gets. A drain in that
+/// time gets no answer before the replay is out (reviews LF11-P-004, LF11-P-005). Break: live lines
+/// of the pending switch handed through the ring alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_ring_keeps_the_live_lines_for_after_the_replay() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(512, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    say(&dispatch, &sink, &["before"]);
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["held server line"]);
+    say_as(&dispatch, &sink, "hyper::proto", "held library line");
+    let many: Vec<&'static str> = vec!["past the backlog"; 300];
+    say(&dispatch, &sink, &many);
+    handed(&pipe, &sink);
+    let answered = draining(&pipe);
+    assert!(is_command(&next_any(&receiver)));
+    assert!(
+        receiver.recv_timeout(Duration::from_millis(200)).is_err(),
+        "nothing goes to the file while the replay waits"
+    );
+    assert!(
+        answered.try_recv().is_err(),
+        "the drain waits for the replay"
+    );
+    drop(hold);
+    let (texts, _, _, _) = replay_of(next_any(&receiver));
+    assert!(hold_in_order(&texts, &["before"]), "{texts:?}");
+    assert!(says(next_any(&receiver), "held server line"));
+    assert!(says(next_any(&receiver), "held library line"));
+    for _ in 0..300 {
+        assert!(says(next_any(&receiver), "past the backlog"));
+    }
+    let FileItem::Barrier(answer) = next_any(&receiver) else {
+        panic!("the barrier after the held lines");
+    };
+    answer.send(true);
+    assert_eq!(answered.recv_timeout(DEADLINE).unwrap(), Drained::Written);
+    assert!(lost(&pipe, Loss::RingBusy) > 0, "the ring lost some");
+    assert_eq!(lost(&pipe, Loss::FileQueueFull), 0);
+}
+
+/// A replay larger than the room of the queue keeps the newest lines, and counts each line left
+/// out once as `file_queue_full` (review LF11-P-006). Break: a replay that takes no account of the
+/// room of the queue.
+#[test]
+fn a_replay_keeps_the_newest_within_the_room_of_the_queue() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = Pipe::with_file_bounds(
+        Bounds {
+            lines: 64,
+            bytes: 1 << 20,
+        },
+        Bounds {
+            lines: 64,
+            bytes: 1 << 20,
+        },
+        Bounds {
+            lines: 3,
+            bytes: 1 << 20,
+        },
+        sink.clone(),
+    )
+    .unwrap();
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(3);
+    say(&dispatch, &sink, &["one", "two", "three", "four", "five"]);
+    handed(&pipe, &sink);
+    on(&pipe, 1, &link, wide());
+    handed(&pipe, &sink);
+    assert!(is_command(&next_any(&receiver)));
+    let (texts, unavailable, excluded, _) = replay_of(next_any(&receiver));
+    assert!(
+        hold_in_order(&texts, &["three", "four", "five"]),
+        "{texts:?}"
+    );
+    assert_eq!((unavailable, excluded), (0, 2));
+    assert_eq!(lost(&pipe, Loss::FileQueueFull), 2);
+    assert_eq!(pipe.shared().file.reserved(), 0);
+}
+
+/// An Off and an On again replay only the lines that the file missed while it was off, and none
+/// that it got live (review LF11-P-001, decision 546). Break: an On after an Off that replays from
+/// the start.
+#[test]
+fn an_on_again_replays_only_what_the_file_missed() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(64, 1 << 20, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(64);
+    say(&dispatch, &sink, &["at the start"]);
+    handed(&pipe, &sink);
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["live one", "live two"]);
+    handed(&pipe, &sink);
+    off(&pipe, 2);
+    say(&dispatch, &sink, &["while off one", "while off two"]);
+    handed(&pipe, &sink);
+    on(&pipe, 3, &link, wide());
+    say(&dispatch, &sink, &["live again"]);
+    handed(&pipe, &sink);
+    assert!(is_command(&next_any(&receiver)));
+    let (start, ..) = replay_of(next_any(&receiver));
+    assert!(hold_in_order(&start, &["at the start"]), "{start:?}");
+    assert!(says(next_any(&receiver), "live one"));
+    assert!(says(next_any(&receiver), "live two"));
+    let (again, unavailable, excluded, since_off) = replay_of(next_any(&receiver));
+    assert!(
+        hold_in_order(&again, &["while off one", "while off two"]),
+        "{again:?}"
+    );
+    assert_eq!((unavailable, excluded, since_off), (0, 0, true));
+    assert!(says(next_any(&receiver), "live again"));
+    assert!(nothing_more(&receiver));
+    assert_eq!(lost_in_all(&pipe), 0);
+}
+
+/// Lines from eight threads before the switch, while it waits for the replay, and after it: each
+/// is in the file once, all of the first in the replay, and the second before the third. The hold
+/// of the ring is the gate that keeps the switch pending (review LG-C-006). Break: a boundary drawn
+/// at the end of the replay, so the lines of the wait are in the replay and live.
+#[cfg(debug_assertions)]
+#[test]
+fn lines_from_many_threads_meet_the_boundary_once() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(4096, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    let wave = |name: &'static str| {
+        let threads: Vec<_> = (0..8)
+            .map(|thread| {
+                let dispatch = dispatch.clone();
+                std::thread::spawn(move || {
+                    tracing::dispatcher::with_default(&dispatch, || {
+                        for line in 0..20 {
+                            tracing::error!(target: "tadoru::test", "{name} {thread} {line}");
+                        }
+                    });
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    };
+    wave("first");
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    wave("second");
+    handed(&pipe, &sink);
+    drop(hold);
+    wave("third");
+    handed(&pipe, &sink);
+    assert!(is_command(&next_any(&receiver)));
+    let (replayed, ..) = replay_of(next_any(&receiver));
+    let mut live = Vec::new();
+    while let Ok(item) = receiver.recv_timeout(Duration::from_millis(500)) {
+        live.push(written(item));
+    }
+    let count = |texts: &[String], name: &str| texts.iter().filter(|t| t.contains(name)).count();
+    assert_eq!(count(&replayed, "first "), 160);
+    assert_eq!(count(&replayed, "second "), 0);
+    assert_eq!(count(&live, "first "), 0);
+    assert_eq!(count(&live, "second "), 160);
+    assert_eq!(count(&live, "third "), 160);
+    let last_second = live.iter().rposition(|t| t.contains("second ")).unwrap();
+    let first_third = live.iter().position(|t| t.contains("third ")).unwrap();
+    assert!(
+        last_second < first_third,
+        "the second wave before the third"
+    );
+    let mut seen = std::collections::HashSet::new();
+    for text in replayed.iter().chain(&live) {
+        let message = text.rsplit(": ").next().unwrap().to_owned();
+        assert!(seen.insert(message), "{text} twice");
+    }
+}
+
+/// A line sent while the file is off still reaches the file at a later On: the skip set holds the
+/// exact seq of each line that the file already got, and a barrier adds none to it (review
+/// LF11-C-001). The ring is held through On, line B, a drain barrier and Off. C goes out while the
+/// file is off. Once the ring frees, a later On replays A and C, and B is not written twice.
+/// Break: a skip range counted from the number of held items.
+#[cfg(debug_assertions)]
+#[test]
+fn a_barrier_in_the_held_lines_does_not_skip_a_line() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(512, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    say(&dispatch, &sink, &["line A"]);
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["line B"]);
+    handed(&pipe, &sink);
+    // One barrier among the held items, which takes no seq of its own.
+    let answered = draining(&pipe);
+    until(&pipe, &sink, "the barrier reached Pending", |shared| {
+        shared.pending_held.load(Ordering::Relaxed) >= 2
+    });
+    off(&pipe, 2);
+    handed(&pipe, &sink);
+    say(&dispatch, &sink, &["line C"]);
+    handed(&pipe, &sink);
+    drop(hold);
+    on(&pipe, 3, &link, wide());
+    say(&dispatch, &sink, &["line D"]);
+    handed(&pipe, &sink);
+    // Each line of the file, in order, with the replays flattened.
+    let mut got: Vec<String> = Vec::new();
+    while let Ok(item) = receiver.recv_timeout(Duration::from_millis(500)) {
+        match item {
+            FileItem::Replay(replayed) => got.extend(replay_of(FileItem::Replay(replayed)).0),
+            FileItem::Line(_) => got.push(written(item)),
+            FileItem::Barrier(answer) => answer.send(true),
+            FileItem::Command(_) => {}
+        }
+    }
+    let _ = answered.recv_timeout(DEADLINE);
+    for name in ["line A", "line B", "line C", "line D"] {
+        let seen = got.iter().filter(|text| text.contains(name)).count();
+        assert_eq!(seen, 1, "{name} once in {got:?}");
+    }
+}
+
+/// Two interrupted replays in a row keep every seq that the file already got: after On, B, Off, C,
+/// On, D, Off and a last On, each of the lines is in the file exactly once (review LF11-C-002).
+/// Break: a skip that keeps the newest range alone, which replays B again.
+#[cfg(debug_assertions)]
+#[test]
+fn repeated_interrupted_replays_write_each_line_once() {
+    let sink = Sink::new(true, Mode::Fine);
+    let pipe = queues(512, 1 << 22, &sink);
+    let (dispatch, _log) = logged(&pipe, LogLevel::Info, LogFormat::Text);
+    let (link, receiver) = held_link(4096);
+    say(&dispatch, &sink, &["line A"]);
+    handed(&pipe, &sink);
+    let reader = pipe.logs();
+    let hold = reader.hold();
+    on(&pipe, 1, &link, wide());
+    say(&dispatch, &sink, &["line B"]);
+    handed(&pipe, &sink);
+    off(&pipe, 2);
+    handed(&pipe, &sink);
+    say(&dispatch, &sink, &["line C"]);
+    handed(&pipe, &sink);
+    on(&pipe, 3, &link, wide());
+    say(&dispatch, &sink, &["line D"]);
+    handed(&pipe, &sink);
+    off(&pipe, 4);
+    handed(&pipe, &sink);
+    say(&dispatch, &sink, &["line E"]);
+    handed(&pipe, &sink);
+    drop(hold);
+    on(&pipe, 5, &link, wide());
+    say(&dispatch, &sink, &["line F"]);
+    handed(&pipe, &sink);
+    let mut got: Vec<String> = Vec::new();
+    while let Ok(item) = receiver.recv_timeout(Duration::from_millis(500)) {
+        match item {
+            FileItem::Replay(replayed) => got.extend(replay_of(FileItem::Replay(replayed)).0),
+            FileItem::Line(_) => got.push(written(item)),
+            FileItem::Barrier(answer) => answer.send(true),
+            FileItem::Command(_) => {}
+        }
+    }
+    for name in ["line A", "line B", "line C", "line D", "line E", "line F"] {
+        let seen = got.iter().filter(|text| text.contains(name)).count();
+        assert_eq!(seen, 1, "{name} once in {got:?}");
+    }
 }
