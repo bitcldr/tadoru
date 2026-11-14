@@ -818,3 +818,97 @@ fn the_ring_follows_its_model() {
         assert_eq!(reader.lost(), model.lost, "seed {seed}");
     }
 }
+
+/// The seqs of a replay.
+fn replayed(replay: &Replay) -> Vec<u64> {
+    replay.lines.iter().map(|entry| entry.seq.value()).collect()
+}
+
+fn wide() -> Room {
+    Room {
+        lines: usize::MAX,
+        bytes: usize::MAX,
+    }
+}
+
+/// A replay gives the lines from `from` and below `before`, oldest first, and counts the seqs of
+/// that range that the ring no longer holds (11.04 task 11). Break: a range that takes `before`
+/// itself.
+#[test]
+fn a_replay_gives_its_range_oldest_first() {
+    let (mut writer, _reader) = tight();
+    for _ in 0..20 {
+        writer.push(plain(10));
+    }
+    assert_eq!(writer.next_seq(), Seq::new(21));
+    let all = writer.replay(None, Seq::new(21), wide()).unwrap();
+    let kept: Vec<u64> = replayed(&all);
+    assert!(contiguous(&kept), "{kept:?}");
+    assert_eq!(kept.last(), Some(&20));
+    assert_eq!(all.unavailable, 20 - kept.len() as u64);
+    assert_eq!(all.excluded, 0);
+    let since = writer
+        .replay(Some(Seq::new(18)), Seq::new(20), wide())
+        .unwrap();
+    assert_eq!(replayed(&since), [18, 19]);
+    assert_eq!((since.unavailable, since.excluded), (0, 0));
+    let none = writer
+        .replay(Some(Seq::new(21)), Seq::new(21), wide())
+        .unwrap();
+    assert!(none.lines.is_empty());
+    assert_eq!((none.unavailable, none.excluded), (0, 0));
+}
+
+/// A room smaller than the range keeps the newest lines with no hole, and counts the rest as
+/// excluded, by its lines and by its octets. Break: a replay that skips a line too large for the
+/// room and takes an older one.
+#[test]
+fn a_replay_keeps_the_newest_within_its_room() {
+    let (mut writer, _reader) = server();
+    for len in [10, 10, 10, 500, 10, 10] {
+        writer.push(plain(len));
+    }
+    let by_lines = writer
+        .replay(
+            None,
+            Seq::new(7),
+            Room {
+                lines: 2,
+                bytes: usize::MAX,
+            },
+        )
+        .unwrap();
+    assert_eq!(replayed(&by_lines), [5, 6]);
+    assert_eq!((by_lines.unavailable, by_lines.excluded), (0, 4));
+    let by_bytes = writer
+        .replay(
+            None,
+            Seq::new(7),
+            Room {
+                lines: usize::MAX,
+                bytes: 100,
+            },
+        )
+        .unwrap();
+    assert_eq!(replayed(&by_bytes), [5, 6]);
+    assert_eq!(by_bytes.excluded, 4);
+    let cost: usize = by_bytes.lines.iter().map(|entry| entry.cost()).sum();
+    assert!(cost <= 100, "{cost}");
+}
+
+/// A replay tries the lock alone: where a reader holds the ring it gives none, and once the reader
+/// lets go it moves the backlog into the ring first, so the lines that waited are in it. Break: a
+/// replay that reads the ring without the backlog.
+#[test]
+fn a_replay_waits_for_no_reader_and_takes_the_backlog() {
+    let (mut writer, reader) = server();
+    writer.push(plain(10));
+    let hold = reader.hold();
+    assert_eq!(writer.push(plain(10)), Pushed::Backlog(Seq::new(2)));
+    assert!(writer.replay(None, Seq::new(3), wide()).is_none());
+    drop(hold);
+    let replay = writer.replay(None, Seq::new(3), wide()).unwrap();
+    assert_eq!(replayed(&replay), [1, 2]);
+    assert_eq!(writer.backlog(), 0);
+    assert_eq!(seqs(&reader), [1, 2]);
+}

@@ -1,11 +1,11 @@
 //! The file sink of the log: the thread `log-file`, which writes each line it is given to the file
 //! of the day, `STATE_ROOT/logs/tadoru-YYYY-MM-DD.log` (`11-console-parity/04-logs-and-stats.md`,
-//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days
-//! to keep and the floor of free room (task 10). Task 11 wires the thread to each revision: the
-//! applier starts it (`logging::FileSwitch`) and the pipe hands each line (task 11b2).
+//! "The log file", task 9, ADR-339). Its module `room` keeps the files within the cap, the days to
+//! keep and the floor of free room (task 10).
 //!
-//! Task 11b1 adds the queue and the worker (this module). Nothing in production builds the queue
-//! or sends to it yet: task 11b2 does.
+//! `log_file_days` of `node.toml` turns the sink on (task 11): `logging::FileSwitch` starts this
+//! worker at the first revision that wants the file, and the distributor hands it each line, with
+//! its claim in the budget of the queue, which the worker settles once.
 //!
 //! The trust boundary (review LF9-P-006). The state root has the owner and the mode that the start
 //! of the binary checked. One worker of the process writes the log files. Root and each process of
@@ -13,7 +13,7 @@
 //! from being followed or written, and do not keep the same uid from changing the files. A mode that
 //! the worker narrows does not take back a descriptor that another process opened before.
 
-#![allow(dead_code)]
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::pipe::{Barrier, Loss, Out, Share};
+use super::pipe::{Barrier, Loss, Out, ReplayLine, Share};
 pub(super) use room::Limits;
 
 /// The days since 1970-01-01 of 9999-12-31, the last day whose name has four digits of year.
@@ -415,6 +415,27 @@ pub(super) enum FileItem {
     /// Read the latest command in the cell, which the distributor wrote in the order of the lines
     /// (review LF11-P-002). At most one waits in the queue, in a slot of its own.
     Command(Arc<Commands>),
+    /// The lines of the ring that the file did not get, as it turns on, in a slot of its own
+    /// (task 11, review LG-C-006).
+    Replay(Replayed),
+}
+
+/// The replay of the ring, as the file turns on, and the counts of its summary (review
+/// LF11-P-009).
+pub(super) struct Replayed {
+    /// The lines, oldest first, each with its claim.
+    pub(super) lines: Vec<ReplayLine>,
+    /// The lines of the range that the ring no longer held. They reached standard output before
+    /// the file was on, so they are no loss of the file.
+    pub(super) unavailable: u64,
+    /// The lines of the range that the room of the queue left out, each lost as
+    /// `file_queue_full`.
+    pub(super) excluded: u64,
+    /// Whether the file was on before in this run, so the replay covers the time since it turned
+    /// off, and not the start.
+    pub(super) since_off: bool,
+    /// The count in the queue of a replay with no line, which goes with the item.
+    pub(super) _summary: Option<super::pipe::Permit>,
 }
 
 /// A line of the queue of `log-file`.
@@ -486,7 +507,9 @@ pub(super) struct Commands {
 
 impl Commands {
     /// Put `command` in the cell, and say whether a [`FileItem::Command`] must go into the queue,
-    /// because none waits there.
+    /// because none waits there. Where a `Closed` coalesces with an `Open` already in the cell,
+    /// the limits of that `Open` move into `Closed::kept`, so the queued lines before the close
+    /// see them (decision 550, review LF11-002).
     pub(super) fn want(&self, command: Command) -> bool {
         let Command { revision, wish } = command;
         let wish = match (wish, self.wanted.load_full().as_deref()) {
@@ -525,8 +548,8 @@ impl Commands {
     }
 }
 
-/// What the worker did with each line, each line once. Task 11 turns them into reasons of the
-/// metric. None of them is a count of `log-out` (reviews LF9-P-009, decision 531).
+/// What the worker did with each line, each line once, for the tests. The reasons of the metric
+/// come from the claim of each line, which the worker settles (task 11, review LF11-P-008).
 #[derive(Debug, Default)]
 pub(super) struct Counts {
     pub(super) written: AtomicU64,
@@ -551,6 +574,7 @@ pub(super) struct Counts {
 /// ADR-326 says. One worker per process writes the files, so no two of them append to one file or
 /// repair its tail at once (review LF9-P-003).
 pub(super) struct FileWorker {
+    /// The counts of the worker, which the tests read. The metric counts come from the claims.
     pub(super) counts: Arc<Counts>,
     #[cfg(test)]
     pub(super) handle: std::thread::JoinHandle<()>,
@@ -688,6 +712,7 @@ impl Worker {
             match item {
                 FileItem::Line(line) => self.take(line),
                 FileItem::Command(commands) => self.obey(&commands),
+                FileItem::Replay(replayed) => self.replay(replayed),
                 FileItem::Barrier(answer) => {
                     let failed = std::mem::take(&mut self.failed_since)
                         | self
@@ -749,6 +774,58 @@ impl Worker {
         };
         self.account(day, written);
         (!written).then_some(Loss::FileWriteFailed)
+    }
+
+    /// Write the lines of a replay, each settled once as a live line is, then say in one event what
+    /// the file got: at `info` where no line of the range is missing, and at `warn` where some are
+    /// (decision 546, review LF11-P-009). The event obeys the level of the log, and is best effort:
+    /// live lines can come before it, and a full queue can drop it.
+    fn replay(&mut self, replayed: Replayed) {
+        let Replayed {
+            lines,
+            unavailable,
+            excluded,
+            since_off,
+            _summary,
+        } = replayed;
+        drop(_summary);
+        let (mut written, mut failed) = (0_u64, 0_u64);
+        for mut line in lines {
+            line.received();
+            let loss = self.write(line.line());
+            match loss {
+                None => written += 1,
+                Some(_) => failed += 1,
+            }
+            line.settle(loss);
+        }
+        let missing = unavailable + excluded + failed;
+        match (missing, since_off) {
+            (0, false) => tracing::info!(
+                written,
+                "the log file starts with the lines that the ring held since the start"
+            ),
+            (0, true) => tracing::info!(
+                written,
+                "the log file goes on with the lines that the ring held since it turned off"
+            ),
+            (_, false) => tracing::warn!(
+                written,
+                unavailable,
+                excluded,
+                failed,
+                "the log file starts with the lines that the ring held since the start, and some \
+                 of them are missing"
+            ),
+            (_, true) => tracing::warn!(
+                written,
+                unavailable,
+                excluded,
+                failed,
+                "the log file goes on with the lines that the ring held since it turned off, and \
+                 some of them are missing"
+            ),
+        }
     }
 
     /// Apply the latest command of the cell, where it is newer than the last one applied.
