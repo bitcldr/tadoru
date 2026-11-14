@@ -18,6 +18,7 @@ use std::time::Duration;
 use metrics::counter;
 use tracing::{debug, warn};
 
+pub mod device;
 pub mod doq;
 pub mod handle;
 pub mod http3;
@@ -33,19 +34,26 @@ mod tickets;
 pub mod tls;
 pub mod udp;
 
-/// A socket of the family of `address`, not bound yet. An IPv6 socket is IPv6 only
-/// (`IPV6_V6ONLY`), so the kernel never hands it an IPv4 client in the mapped form
-/// `::ffff:192.0.2.1`, and it refuses a bind to a mapped address. Every listener of DNS opens
-/// its socket here (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// A socket of the family of the address of `entry`, bound to its device where it names one, and
+/// not bound to an address yet. An IPv6 socket is IPv6 only (`IPV6_V6ONLY`), so the kernel never
+/// hands it an IPv4 client in the mapped form `::ffff:192.0.2.1`, and it refuses a bind to a
+/// mapped address. Every listener of DNS opens its socket here
+/// (`04-blocking-and-first-deploy/05-client-identity.md`), and binds it with [`device::bind`].
+///
+/// The device comes first, before any other option and before the bind, so the kernel checks the
+/// address of the bind in the routing table of the device (`11-console-parity/06-transport-
+/// settings.md`).
 pub(crate) fn listening_socket(
-    address: std::net::SocketAddr,
+    entry: &tadoru_core::ListenEntry,
     kind: socket2::Type,
     protocol: socket2::Protocol,
 ) -> io::Result<socket2::Socket> {
+    let address = entry.address();
     let socket = socket2::Socket::new(socket2::Domain::for_address(address), kind, Some(protocol))?;
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
     }
+    device::set(&socket, entry)?;
     Ok(socket)
 }
 

@@ -692,13 +692,14 @@ impl Listeners {
 
         let mut prepared = Vec::new();
         // Each list is keyed by the address of its entries (decision 317).
-        for address in addresses(snapshot.node.listen()) {
+        for entry in snapshot.node.listen() {
+            let address = entry.address();
             if served.contains(&(Kind::Plain, address)) {
                 continue;
             }
-            let udp = server::udp::bind_all_with(address, workers, options.buffers)
+            let udp = server::udp::bind_all_with(entry, workers, options.buffers)
                 .map_err(|error| format!("cannot listen on {address} over UDP: {error}"))?;
-            let tcp = server::tcp::bind_with(address, options.backlog)
+            let tcp = server::tcp::bind_with(entry, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TCP: {error}"))?;
             prepared.push(Prepared {
                 address,
@@ -708,34 +709,37 @@ impl Listeners {
         // An address that moves between the two lists in one revision is still held by its old
         // listener here, because the commit stops the old one after it starts the new one. That
         // bind fails and names the address, and the move takes two revisions.
-        for address in addresses(snapshot.node.tls_listen()) {
+        for entry in snapshot.node.tls_listen() {
+            let address = entry.address();
             if served.contains(&(Kind::Tls, address)) {
                 continue;
             }
             // The bind of `tls.rs` is this one, under the name of its transport.
-            let tcp = server::tcp::bind_with(address, options.backlog)
+            let tcp = server::tcp::bind_with(entry, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over TLS: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Tls(tcp),
             });
         }
-        for address in addresses(snapshot.node.https_listen()) {
+        for entry in snapshot.node.https_listen() {
+            let address = entry.address();
             if served.contains(&(Kind::Https, address)) {
                 continue;
             }
-            let tcp = server::tcp::bind_with(address, options.backlog)
+            let tcp = server::tcp::bind_with(entry, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTPS: {error}"))?;
             prepared.push(Prepared {
                 address,
                 sockets: Sockets::Https(tcp),
             });
         }
-        for address in addresses(snapshot.node.http_listen()) {
+        for entry in snapshot.node.http_listen() {
+            let address = entry.address();
             if served.contains(&(Kind::Http, address)) {
                 continue;
             }
-            let tcp = server::tcp::bind_with(address, options.backlog)
+            let tcp = server::tcp::bind_with(entry, options.backlog)
                 .map_err(|error| format!("cannot listen on {address} over HTTP: {error}"))?;
             prepared.push(Prepared {
                 address,
@@ -748,11 +752,12 @@ impl Listeners {
             (Kind::Quic, snapshot.node.quic_listen(), "QUIC"),
             (Kind::Http3, snapshot.node.http3_listen(), "HTTP/3"),
         ] {
-            for address in addresses(list) {
+            for entry in list {
+                let address = entry.address();
                 if served.contains(&(kind, address)) {
                     continue;
                 }
-                let udp = server::quic::bind_with(address, options.buffers)
+                let udp = server::quic::bind_with(entry, options.buffers)
                     .map_err(|error| format!("cannot listen on {address} over {name}: {error}"))?;
                 prepared.push(Prepared {
                     address,

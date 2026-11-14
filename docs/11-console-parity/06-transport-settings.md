@@ -669,6 +669,42 @@ What task 13 built:
   the same entries, and none of them may hold a device. The seed `node-set-listen-device` reaches
   the refusal (review LE-P-001).
 
+What task 14a built:
+
+- `server::listening_socket` takes a `ListenEntry`. Where the entry names a device, it calls
+  `socket2::Socket::bind_device` after `IPV6_V6ONLY` and before any other option, so the handle
+  of task 11 reads its defaults from a socket that has its device, and the bind is checked in the
+  routing table of the device. `udp::bind_all_with`, `tcp::bind_with` and `quic::bind_with` take
+  the entry, and the binds that take a `SocketAddr` bind with no device, as before.
+- The UDP workers of an entry with port 0 bind the port that the first got, with the address and
+  the device of the entry. Not the address that the first socket gives back: the kernel names the
+  device of a link-local address there as its scope (review LD-P-002).
+- `server::device::set` refuses an entry with a scope and a device before any call, at the
+  server as `config` does in task 14b, because the bind of an address with a scope binds the
+  socket to the device of the scope in place of the one named, with no error (review LD-P-002).
+- The refusals of the kernel keep their error and its kind, in words of their own:
+  - `ENODEV`: no device of that name exists on this host;
+  - `EPERM`: one cause is Linux 5.6 or older, which asks for `CAP_NET_RAW`, which the packaged
+    unit does not grant, and a security policy of the host can refuse it too. The words name the
+    release of the kernel, from `/proc/sys/kernel/osrelease`, where it reads (reviews LD-P-007 and
+    LD-A-003);
+  - `EADDRNOTAVAIL` with a device: for a link-local or a loopback IPv6 address, the device does not
+    hold it, because the kernel looks for such an address on the device itself (review LD-A-002).
+    For any other address, it is not an address of this host in the routing table of the device,
+    which is the table of its VRF where it has one;
+  - `EINVAL` of a link-local address with no device and no scope: such an address binds only
+    with one of them.
+- `server::device::probe_udp` and `probe_tcp` are public, for the preflight of task 14b. Each
+  opens a socket of `listening_socket` for the entry on port 0, binds it, and closes it, and
+  answers the address that it was bound to. What a probe shows holds at the moment of the call.
+  It does not test the port of the entry.
+- `handle::Udp::device` and `handle::Tcp::device` read back the device of the socket, `None` on a
+  system that is not Linux.
+- No entry reaches a device yet: `config` refuses it, as task 13 left it.
+- The tests take `lo`, so they need no privilege on Linux 5.7 and later. Where the kernel refuses
+  `lo` to a process with no capability, they skip, and they fail instead where
+  `TADORU_REQUIRE_DEVICE_TESTS=1` is set. CI sets it (review LD-P-003).
+
 ### The limits of queries (decisions 313, 314 and 315)
 
 Three settings of `server.toml` shape the limits of `05-recursive-resolver/07-rate-limiting.md`:
@@ -1332,22 +1368,44 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - every list reads and writes back as today, and the health answer of today is the same
       - an entry with a device: refused, with a message that names the later support
       - property: the reader of an entry and its writer round-trip [about 400]
-- [ ] 14. `config`, `core`, `server` and `tadoru`: the device turns on. Its checks, and
-      `bind_device` in `listening_socket`. The device in `Serving`. The probe of a new device of a
-      served address in the preflight. The rules of the six lists with
-      `Applies::SometimesAfterRestart`. The refusal on a system that is not Linux.
-      `manual/configuration.md`, `manual/troubleshooting.md` and `manual/install.md`. Tests:
-      - an entry with a device: the socket reads back that device
-      - where the test machine has a second interface, a query that arrives on the other one gets no
-        answer. The test skips where it has none
-      - a name of 16 bytes, a name with `/`, and a wildcard with a device: refused
-      - a device that does not exist, for a new address and for a served one: the preflight refuses
-        the revision, and the served socket stays
-      - with a dummy or VRF device that does not hold the address of the entry, the probe refuses
-        the revision. The test skips without the privilege to make one. With `lo` and `127.0.0.1`,
-        it passes
+- [x] 14a. `server` and `tadoru`: a listening socket binds to the device of its entry, and
+      `config` still refuses a device (decision 576). `listening_socket` takes the entry. The new
+      module `server::device` words each refusal of the kernel and holds the public probes
+      `probe_udp` and `probe_tcp`. The handles read the device back. The server refuses a scope
+      with a device too (review LD-P-002). Tests:
+      - an entry with `@lo`: each of two UDP workers on port 0, a TCP listener and a QUIC socket
+        read back `lo`, and an entry with no device binds sockets with none
+      - a device that does not exist: each bind and each probe refuse it by name
+      - a probe gives back the port that it bound (review LD-P-005)
+      - a scope and a device: refused before any bind
+      - the words of `EPERM`, `EADDRNOTAVAIL` and `EINVAL` keep the error of the kernel, and those of
+        `EADDRNOTAVAIL` tell a link-local or a loopback address from the others (reviews LD-P-007
+        and LD-A-002) [about 150]
+- [ ] 14b. `config`, `core`, `api` and `tadoru`: the device turns on. The name rules of the kernel,
+      `ListenList`, and the device in `Serving`. The check half of the preflight probes each new
+      device, and each change of the device of a served address, its removal too, so a dry run
+      probes as well (reviews LD-P-001 and Q2). The rules of the six lists with
+      `Applies::SometimesAfterRestart`. The refusal on a system that is not Linux, and of a scope
+      with a device. `manual/configuration.md`, `manual/troubleshooting.md`, `manual/install.md`,
+      and `manual/api.md` written again. Tests:
+      - an entry with a device in each of the six lists: the socket reads back that device
+      - in a network namespace of the test, with a second namespace behind a pair of virtual
+        Ethernet devices: a query that arrives on another device than that of the listener is
+        refused over UDP and over TCP, and a query on its device is answered. The test skips
+        without user namespaces, and fails instead where `TADORU_REQUIRE_DEVICE_TESTS` is set, as
+        in CI (reviews LD-P-003 and LD-P-009)
+      - a name of 16 bytes, a name with `/`, `:` or a byte 0xA0, the names `.` and `..`, and a
+        wildcard with a device: refused
+      - a device that does not exist, for a new address and for a served one: the preflight and a
+        dry run refuse the revision, and the served socket stays
+      - with a VRF device that does not hold the address of the entry, the probe refuses the
+        revision. With `lo` and `127.0.0.1`, it passes. A dummy device of the default VRF that
+        does not hold the address binds, as the kernel allows
+      - the removal of the device of a served link-local address: the probe refuses the revision
       - a change of the device of a served address: the socket stays, and `waits_for_restart` names
-        the list [about 400]
+        the list
+      - `tls_listen` and `quic_listen` take one address and port with two devices, and one list
+        refuses it twice [about 350]
 - [ ] 15. `config` and `pipeline`: `rate_window_minutes`, one value of the table that every reader
       reads, and the transition. `manual/configuration.md`. Tests:
       - with 5 minutes, a client sends 5000 queries in its window, and the next is refused
@@ -1378,10 +1436,16 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - an entry at the UDP bar under a flood of new keys over TCP: it stays pinned
       - DoQ takes the bar of the other transports
       - absent: the count of today [about 300]
+- [ ] 18. `server` and `tadoru`: a warning where the device of a served listener is gone, or was
+      made again under its name. A socket keeps the index of the interface of its bind, and a
+      device made again has another index, so the listener takes no query until a restart. The
+      bind keeps that index, and a check compares it with the index of the name now, rather than
+      the name alone. Tests: a dummy device deleted and made again under its name, in a network
+      namespace of the test (review LD-P Q3) [about 150]
 
 Notes for Zeus:
 
-- 17 tasks: 1 of docs, 1 of an ADR, 15 of code and tests. All of 2 to 17 are of high risk. Each
+- 18 tasks: 1 of docs, 1 of an ADR, 16 of code and tests. All of 2 to 18 are of high risk. Each
   changes one of these: who gets recursion, whose header is believed, or what an ANAME can serve. Or
   it changes the size of a UDP message, the listeners, or the limits against a flood. Task 1 is of
   medium risk.

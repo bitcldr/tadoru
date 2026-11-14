@@ -71,6 +71,7 @@ jobs:
         env:
           TADORU_REQUIRE_WALK_TESTS: "1"
           TADORU_REQUIRE_DIG: "1"
+          TADORU_REQUIRE_DEVICE_TESTS: "1"
 
       # One crate's tests in release as well, because a release build can behave differently and
       # nothing else here would notice. The zone index was built inside a `debug_assert!` once: a

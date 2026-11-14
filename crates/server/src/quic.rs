@@ -505,18 +505,22 @@ impl Bound {
 
 /// Bind the UDP socket of a QUIC endpoint, and serve nothing yet.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
-    bind_with(address, crate::handle::Buffers::KERNEL)
+    bind_with(&address.into(), crate::handle::Buffers::KERNEL)
 }
 
-/// [`bind`], with the buffers of `buffers` set on the socket after its handle has read the
-/// defaults and before its bind. What each set gave stays in the [`Bound`] for the commit that
-/// serves it (`11-console-parity/06-transport-settings.md`).
-pub fn bind_with(address: SocketAddr, buffers: crate::handle::Buffers) -> io::Result<Bound> {
-    let socket = crate::listening_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?;
+/// [`bind`] for `entry`, bound to its device where it names one, with the buffers of `buffers` set
+/// on the socket after its handle has read the defaults and before its bind. What each set gave
+/// stays in the [`Bound`] for the commit that serves it
+/// (`11-console-parity/06-transport-settings.md`).
+pub fn bind_with(
+    entry: &tadoru_core::ListenEntry,
+    buffers: crate::handle::Buffers,
+) -> io::Result<Bound> {
+    let socket = crate::listening_socket(entry, socket2::Type::DGRAM, socket2::Protocol::UDP)?;
     // Before any option of a buffer, so the handle keeps the buffers that the kernel gave.
     let handle = crate::handle::Udp::of(&socket)?;
     let applied = crate::udp::set_buffers(&handle, buffers);
-    socket.bind(&address.into())?;
+    crate::device::bind(&socket, entry)?;
     let socket = std::net::UdpSocket::from(socket);
     let address = socket.local_addr()?;
     Ok(Bound {
