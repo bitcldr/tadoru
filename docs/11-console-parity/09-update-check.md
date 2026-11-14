@@ -486,9 +486,10 @@ brackets.
       - a revision that adds a proxy between page 1 and page 2: page 2 goes through it
       - each state of the table, with a viewer, an operator and an admin, and a 401 with no
         credential [about 400]
-- [ ] 8. Docs: the template of `docs/00-project/04-doc-style.md` names `bitcldr/tadoru` (ADR-357).
-      The issue and milestone links of the feature files already name it. The "Tracking on GitHub"
-      part of `AGENTS.md` is for Zeus and the maintainer. [about 50]
+- [x] 8. Docs: the template of `docs/00-project/04-doc-style.md` names `bitcldr/tadoru` (ADR-357),
+      and so do the issue and milestone links of the feature files. The template named it already,
+      and the commit of ADR-357 moved the links. The "Tracking on GitHub" part of `AGENTS.md` is for
+      Zeus and the maintainer.
 - [x] 9. `tadoru-core`: `http_date` reads the two obsolete forms of RFC 9110 section 5.6.7 too.
       The RFC 850 form needs the rule for a two-digit year more than 50 years ahead. The asctime
       form pads its day with a space. Both need refusal tests as the IMF-fixdate form has, and
