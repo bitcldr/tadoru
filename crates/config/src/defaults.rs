@@ -650,18 +650,19 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # recursion_parallel = 1
 
-#: How many queries one client address can send in a minute. Past it, this
-#: server drops the rest until the minute ends, with no answer over UDP and a
-#: REFUSED over TCP. The subnet around the address, a /24 for IPv4 and a /56 for
-#: IPv6, is allowed eight times as many. Zero turns the limit off.
+#: How many queries one client address can send in a minute, and that many
+#: times rate_window_minutes in its window. Past it, this server drops the rest
+#: until the window ends, with no answer over UDP and a REFUSED over TCP. The
+#: subnet around the address, a /24 for IPv4 and a /56 for IPv6, is allowed
+#: eight times as many. Zero turns the limit off.
 #:
 #: Between 0 and 1000000.
 
 # rate_queries_per_minute = 1000
 
-#: How many resolutions one client address can start in a minute. A resolution
-#: is a question the cache could not answer, which costs a forward or a walk
-#: from the root. Past it, this server drops that client's questions the cache
+#: How many resolutions one client address can start in a minute, and that
+#: many times rate_window_minutes in its window. A resolution is a question the
+#: cache could not answer, which costs a forward or a walk from the root. Past it, this server drops that client's questions the cache
 #: cannot answer, and still answers the ones it can. The subnet around the
 #: address is allowed eight times as many. Zero turns the limit off.
 #:
@@ -678,14 +679,27 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 # rate_resolutions_in_flight = 100
 
 #: How many TCP connections one client address can hold open at once. Five
-#: times as many can be opened in a minute, so opening and closing in a loop
-#: costs the same budget. A connection past either is closed before it is read.
+#: times as many can be opened in a minute, times rate_window_minutes in its
+#: window, so opening and closing in a loop costs the same budget. A connection past either is closed before it is read.
 #: The subnet around the address is allowed eight times as many. Zero turns both
 #: limits off.
 #:
 #: Between 0 and 1000.
 
 # rate_connections = 20
+
+#: How many minutes one count of a client runs over. Each limit of a minute
+#: above holds that many times as much over the window, and a client can spend
+#: the whole of it at once: with 5, a client can send 5000 queries in its five
+#: minutes, all in the first. Resolutions waiting and connections open are
+#: counts of now, and the window does not change them. Where the table of
+#: counts is full, the entry of a client at or over half of a limit is not
+#: dropped to make room before its window ends, which is up to an hour at 60. A
+#: change applies to every client at once.
+#:
+#: Between 1 and 60 minutes.
+
+# rate_window_minutes = 1
 
 #: The largest answer over UDP that this server sends to a client, in bytes,
 #: and the size that its answers offer. A client that offers less gets that
@@ -1837,7 +1851,7 @@ mod tests {
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            48
+            49
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

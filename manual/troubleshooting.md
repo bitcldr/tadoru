@@ -3890,12 +3890,13 @@ NAT64 address such as `64:ff9b::c000:201` is an IPv6 address, and it is answered
 
 ## A client that stops getting answers, with no error
 
-A client that sends too many queries in a minute gets no answer over UDP until its minute
+A client that sends too many queries in its window gets no answer over UDP until its window
 ends. Its lookups time out, and it sees no refusal to read. Over TCP it gets REFUSED, and the
 connection closes. The limit is `rate_queries_per_minute` in `server.toml`, 1000 queries a
-minute per address by default. The /24 or /56 around the address gets eight times that.
+minute per address by default, times `rate_window_minutes`, which is one minute by default. The
+/24 or /56 around the address gets eight times that.
 
-The log names the client once a minute for each limit, not once per query.
+The log names the client once a window for each limit, not once per query.
 
 ```
 a client reached a rate limit, and this server drops what goes past it
@@ -3905,11 +3906,11 @@ A client can also reach a limit on the questions the cache cannot answer:
 `rate_resolutions_per_minute`, 100 a minute by default, and `rate_resolutions_in_flight`, 100 at
 once. Such a client still gets answers for the names in the cache, and silence for the rest. The
 limit on questions waiting ends as soon as one of them is answered, rather than at the end of
-the minute.
+the window.
 
 A client that opens more than `rate_connections` TCP connections at once, 20 by default, has
-the next one closed before this server reads it. So has a client that opens five times as many
-in a minute.
+the next one closed before this server reads it. So has a client that opens 5 ×
+`rate_connections` × `rate_window_minutes` in its window, 100 at the defaults.
 
 The line carries the address or the subnet as `key`, and `scope` says which of the two
 reached its limit. `limit` says which limit it was: `queries`, `resolutions`, `in_flight` or

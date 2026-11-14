@@ -94,6 +94,8 @@ impl AnswerIdentity {
             // answer, for the set alone.
             encrypted_listener: _,
             rates: _,
+            // The window of the rate limits, which no answer depends on.
+            rate_window: _,
             // The size of an answer over UDP. An answer is cut at its write, so no cached answer
             // depends on it.
             edns_answer_payload: _,

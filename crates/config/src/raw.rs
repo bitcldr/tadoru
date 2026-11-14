@@ -354,21 +354,31 @@ pub struct Server {
     /// RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
     /// server of a zone is marked, the zone is asked anyway.
     pub lame_interval_minutes: Option<u32>,
-    /// How many queries one client address can send in a minute before this server drops the
-    /// rest until the minute ends. 0 to 1000000, and 1000 by default. Zero turns the limit off.
+    /// How many queries one client address can send in a minute, times `rate_window_minutes` in
+    /// its window, before this server drops the rest until the window ends. 0 to 1000000, and
+    /// 1000 by default. Zero turns the limit off.
     /// The subnet around the address, a /24 or a /56, is allowed eight times as many.
     pub rate_queries_per_minute: Option<u32>,
-    /// How many resolutions one client address can start in a minute. A resolution is a question
-    /// the cache could not answer, which costs this server a forward or a walk. 0 to 100000, and
-    /// 100 by default. Zero turns the limit off. A client past it still gets cached answers.
+    /// How many resolutions one client address can start in a minute, times `rate_window_minutes`
+    /// in its window. A resolution is a question the cache could not answer, which costs this
+    /// server a forward or a walk. 0 to 100000, and 100 by default. Zero turns the limit off. A
+    /// client past it still gets cached answers.
     pub rate_resolutions_per_minute: Option<u32>,
     /// How many resolutions one client address can have running at once. 0 to 1000, and 100 by
     /// default. Zero turns the limit off.
     pub rate_resolutions_in_flight: Option<u32>,
     /// How many TCP connections one client address can hold open at once. Five times as many
-    /// can be opened in a minute. A connection past either is closed before it is read. 0 to 1000,
-    /// and 20 by default. Zero turns both limits off.
+    /// can be opened in a minute, which is five times this times `rate_window_minutes` in a window.
+    /// A connection past either is closed before it is read. 0 to 1000, and 20 by default. Zero
+    /// turns both limits off.
     pub rate_connections: Option<u32>,
+    /// How many minutes one count of a client runs over. Each limit of a minute holds that many
+    /// times as much over the window, and a client can spend the whole of it at once: with 5, a
+    /// client can send 5000 queries in its five minutes at the default. Resolutions waiting and
+    /// connections open are counts of now, so the window does not change them. Where the table of
+    /// counts is full, the entry of a client at or over half of a limit is not dropped to make room
+    /// before its window ends. 1 to 60, and 1 by default. A change applies to every client at once.
+    pub rate_window_minutes: Option<u32>,
     /// The largest answer over UDP that this server sends to a client, in bytes, and the size that
     /// its answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that
     /// offers less gets that much, and never less than 512, and a client with no OPT record gets

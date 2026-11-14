@@ -356,10 +356,12 @@ pub struct DnsService {
     /// forgets, not a generation, and `api` writes it directly without depending on this crate
     /// (`04-blocking-responses.md`).
     switch: Arc<ArcSwap<tadoru_core::Switch>>,
-    /// How much each client has asked this minute (`05-recursive-resolver/07-rate-limiting.md`).
+    /// How much each client has asked in its window (`05-recursive-resolver/07-rate-limiting.md`).
     ///
-    /// Shared by every clone and kept across a reload. A generation changes the limits, and a
-    /// client that was over them stays counted.
+    /// Shared by every clone and kept across a reload. A generation changes the limits and the
+    /// window, and a client that was over them stays counted. A builder gives the service it builds
+    /// a table of its own, as it gives it a policy of its own, so it never changes the window of
+    /// the service it was cloned from (review RW-P-004).
     rates: Arc<rate::RateTable>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second (`05-recursive-resolver/07-rate-limiting.md`).
@@ -578,6 +580,11 @@ pub struct Settings {
     /// How much one client inside that list can ask, and who is exempt
     /// (`05-recursive-resolver/07-rate-limiting.md`).
     pub rates: tadoru_core::RateLimits,
+    /// How many minutes one count of a client runs over, from `rate_window_minutes` in
+    /// `server.toml`. Each limit of a minute in [`Settings::rates`] counts that many times over it
+    /// (`11-console-parity/06-transport-settings.md`, "The window"). One minute by default. A reload
+    /// puts it in the rate table, which every reader of the window reads.
+    pub rate_window: rate::Window,
     /// The largest answer over UDP that this server sends, and the size that the OPT record of
     /// each answer offers, from `edns_answer_payload` in `server.toml`. [`DnsService::handle`] and
     /// [`DnsService::handle_stream`] fold it into [`QueryContext::max_udp_payload`], under the cap
@@ -954,6 +961,7 @@ impl Default for Settings {
             encrypted_recursion: tadoru_core::Recursion::default(),
             encrypted_listener: false,
             rates: tadoru_core::RateLimits::default(),
+            rate_window: rate::Window::ONE_MINUTE,
             edns_answer_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             subnets: tadoru_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
@@ -4301,7 +4309,7 @@ impl DnsService {
     /// Over UDP the query is dropped: REFUSED is an answer, and an answer is what an attacker
     /// using this server as a reflector wants. Over a stream it is a REFUSED and the connection
     /// closes. [`limited_response`] says which REFUSED. The first refusal of a key's window logs a line, and every refusal
-    /// moves a counter, so a flood makes one line a minute rather than one per query.
+    /// moves a counter, so a flood makes one line a window rather than one per query.
     fn limited(
         &self,
         query: &[u8],
@@ -4326,7 +4334,7 @@ impl DnsService {
     ///
     /// A client can spend this server's TCP slots rather than its queries: connections that send
     /// nothing pass every query limit. So each address and each prefix has a cap on connections
-    /// open at once and on connections accepted in a minute. The transport holds the permit for
+    /// open at once and on connections accepted in a window. The transport holds the permit for
     /// the life of the connection, and closes a connection this refuses. Every client is counted,
     /// the ones outside the access list as well, because a connection holds a slot whatever its
     /// queries are answered.
@@ -5304,6 +5312,9 @@ impl DnsService {
             (policy, false) => policy,
         };
         self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
+        // A table of its own, as the policy is: the window of these settings, and no count of the
+        // service this was cloned from (review RW-P-004).
+        self.rates = Arc::new(rate::RateTable::with_window(policy.settings.rate_window));
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
     }
@@ -5410,6 +5421,7 @@ impl DnsService {
             (policy, false) => policy,
         };
         let cache_generation = policy.cache_generation;
+        let window = policy.settings.rate_window;
         // The flattened sets take the revision before any query reads it, so no query under the
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
         // or whose chain the new policy refuses, and no lookup under the old one writes a set after
@@ -5417,7 +5429,10 @@ impl DnsService {
         self.flattened.hand_over(revision, &dropped, |owner, set| {
             policy.keeps_set(owner, set)
         });
-        self.put_in_force(policy);
+        // The window and the policy go in force under one write guard of the table, so a query
+        // that loads this policy reads this window (review RW-P-001).
+        self.rates
+            .set_window_and(window, || self.put_in_force(policy));
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,
@@ -11560,7 +11575,7 @@ fn outbound_subnet(
 }
 
 /// Count a query a rate limit refused, and log the first refusal of its key's window for that
-/// limit, so a flood makes one line a minute rather than one per query.
+/// limit, so a flood makes one line a window rather than one per query.
 fn note_limited(over: rate::Over) {
     counter!(
         telemetry::RATE_LIMITED,
