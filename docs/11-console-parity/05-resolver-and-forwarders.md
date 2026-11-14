@@ -1,5 +1,7 @@
 # Resolver and Forwarders
 
+Tracked in [#566](https://github.com/bitcldr/tadoru/issues/566).
+
 ## What
 
 This feature adds the settings of resolution and of forwarders of the console of the reference

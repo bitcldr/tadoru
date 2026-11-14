@@ -1,5 +1,7 @@
 # Transport Settings
 
+Tracked in [#567](https://github.com/bitcldr/tadoru/issues/567).
+
 ## What
 
 This feature adds the settings of transport of the console of the reference server that Tadoru

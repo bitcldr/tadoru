@@ -1,5 +1,7 @@
 # Zone Change Notification (NOTIFY)
 
+Tracked in [#571](https://github.com/bitcldr/tadoru/issues/571).
+
 ## What
 
 When a zone changes, this server tells its secondaries at once. Each of them gets a NOTIFY message,

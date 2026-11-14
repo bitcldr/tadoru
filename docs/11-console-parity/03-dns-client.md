@@ -1,5 +1,7 @@
 # DNS Client
 
+Tracked in [#564](https://github.com/bitcldr/tadoru/issues/564).
+
 ## What
 
 This feature adds the DNS client of the console of the reference server, and `tadoru dig`.
