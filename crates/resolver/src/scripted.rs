@@ -4,11 +4,12 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use dns_proto::{Class, Message, RData, Rcode, Record, Ttl};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
 
 /// The transport a query came over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,27 +53,50 @@ pub(crate) async fn one_port() -> (UdpSocket, TcpListener) {
     panic!("no port was free for both UDP and TCP");
 }
 
+/// What a [`Scripted`] server has seen so far: the queries over each transport, and the replies
+/// over UDP that left it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) udp: usize,
+    pub(crate) tcp: usize,
+    pub(crate) replied: usize,
+}
+
 /// A server on one loopback port for both transports.
 pub(crate) struct Scripted {
     pub(crate) address: SocketAddr,
-    udp: Arc<AtomicUsize>,
-    tcp: Arc<AtomicUsize>,
+    seen: Arc<watch::Sender<Seen>>,
+    /// Whether the replies over UDP may leave. A gated server holds each one until the test opens
+    /// the gate, and a server that is dropped with its gate shut never sends them.
+    gate: watch::Sender<bool>,
 }
 
 impl Scripted {
     pub(crate) async fn serve(script: Box<Script>) -> Self {
-        Self::serve_after(script, std::time::Duration::ZERO).await
+        Self::serve_after(script, Duration::ZERO).await
     }
 
     /// The same, where each reply over UDP leaves `delay` after its query came, so a test of a
     /// race makes one upstream slower than another. The replies of two queries do not wait for
     /// each other.
-    pub(crate) async fn serve_after(script: Box<Script>, delay: std::time::Duration) -> Self {
+    pub(crate) async fn serve_after(script: Box<Script>, delay: Duration) -> Self {
+        Self::serve_with(script, delay, true).await
+    }
+
+    /// The same as [`Scripted::serve`], where each reply over UDP waits until the test calls
+    /// [`Scripted::open`], so the order of the replies is the order of the test and not of the
+    /// clock. The replies over TCP do not wait.
+    pub(crate) async fn gated(script: Box<Script>) -> Self {
+        Self::serve_with(script, Duration::ZERO, false).await
+    }
+
+    async fn serve_with(script: Box<Script>, delay: Duration, open: bool) -> Self {
         let script: Arc<Script> = Arc::from(script);
         let (socket, listener) = one_port().await;
         let address = socket.local_addr().unwrap();
-        let (udp, tcp) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (counting, datagrams) = (Arc::clone(&udp), Arc::clone(&script));
+        let seen = Arc::new(watch::Sender::new(Seen::default()));
+        let (gate, shut) = watch::channel(open);
+        let (counting, datagrams) = (Arc::clone(&seen), Arc::clone(&script));
         let socket = Arc::new(socket);
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
@@ -80,18 +104,29 @@ impl Scripted {
                 let Ok(query) = Message::parse(&buffer[..len]) else {
                     continue;
                 };
-                let at = counting.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut at = 0;
+                counting.send_modify(|seen| {
+                    seen.udp += 1;
+                    at = seen.udp;
+                });
                 let act = datagrams(Over::Udp, at, query.edns.is_some());
                 if let Some(reply) = reply(&query, act) {
-                    let socket = Arc::clone(&socket);
+                    let (socket, counting, mut shut) =
+                        (Arc::clone(&socket), Arc::clone(&counting), shut.clone());
                     tokio::spawn(async move {
+                        // A gate kept shut holds the reply for as long as the server lives, so
+                        // no deadline here. The waits of the test have theirs.
+                        if shut.wait_for(|open| *open).await.is_err() {
+                            return;
+                        }
                         tokio::time::sleep(delay).await;
                         let _ = socket.send_to(&reply, from).await;
+                        counting.send_modify(|seen| seen.replied += 1);
                     });
                 }
             }
         });
-        let counting = Arc::clone(&tcp);
+        let counting = Arc::clone(&seen);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let (counting, script) = (Arc::clone(&counting), Arc::clone(&script));
@@ -108,7 +143,11 @@ impl Scripted {
                         let Ok(query) = Message::parse(&body) else {
                             return;
                         };
-                        let at = counting.fetch_add(1, Ordering::SeqCst) + 1;
+                        let mut at = 0;
+                        counting.send_modify(|seen| {
+                            seen.tcp += 1;
+                            at = seen.tcp;
+                        });
                         let Some(reply) =
                             reply(&query, script(Over::Tcp, at, query.edns.is_some()))
                         else {
@@ -121,15 +160,33 @@ impl Scripted {
                 });
             }
         });
-        Self { address, udp, tcp }
+        Self {
+            address,
+            seen,
+            gate,
+        }
     }
 
     /// The queries that came over UDP and over TCP.
     pub(crate) fn counts(&self) -> (usize, usize) {
-        (
-            self.udp.load(Ordering::SeqCst),
-            self.tcp.load(Ordering::SeqCst),
-        )
+        let seen = *self.seen.borrow();
+        (seen.udp, seen.tcp)
+    }
+
+    /// Let every reply over UDP leave, those held now and those to come.
+    pub(crate) fn open(&self) {
+        self.gate.send_replace(true);
+    }
+
+    /// Wait until what the server has seen `holds`, for 10 s at most. Past that the test fails,
+    /// rather than hangs.
+    pub(crate) async fn until(&self, holds: impl FnMut(&Seen) -> bool) {
+        let mut seen = self.seen.subscribe();
+        let waited = tokio::time::timeout(Duration::from_secs(10), seen.wait_for(holds)).await;
+        assert!(
+            matches!(waited, Ok(Ok(_))),
+            "what the server must see did not come within 10 s"
+        );
     }
 }
 
