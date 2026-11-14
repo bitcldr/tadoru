@@ -48,6 +48,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use api::logs;
 
+use super::file::{self, Command, Commands, FileItem, Lined, Wish};
 use tracing::{Level, Metadata};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -190,6 +191,13 @@ enum Piece {
     /// Pass to each sink after the items before it. The sink writes the warning of a loss,
     /// flushes, then answers whether all of it was written.
     Barrier(Barrier),
+    /// Read the state of the log file that the latest revision wants, in [`Shared::wanted`]. At
+    /// most one waits in the pipe, in a slot of its own (task 11, review LF11-P-003).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "task 11d sends the switch of each revision")
+    )]
+    Wake,
 }
 
 /// One item of the queue of a sink.
@@ -204,9 +212,10 @@ enum SinkItem {
 /// queue that it passes. A sink answers, then lets go of it. A thread that ends in a panic lets go
 /// of it with no answer, so the drain hears that each holder is gone and does not wait for it.
 pub(super) struct Barrier {
-    /// Held for its drop alone, which gives the slot back. Declared before `answer`, so the slot
-    /// is back before the drain sees the end of the channel of answers (review LS-A-002).
-    _slot: Slot,
+    /// Held for its drop alone, which gives the slot back once each copy dropped. Declared before
+    /// `answer`, so the slot is back before the drain sees the end of the channel of answers
+    /// (review LS-A-002).
+    _slot: Arc<Slot>,
     answer: mpsc::Sender<bool>,
 }
 
@@ -214,6 +223,15 @@ impl Barrier {
     /// Say whether every line before the barrier was written, and let go of it.
     pub(super) fn answer(self, written: bool) {
         let _ = self.answer.send(written);
+    }
+
+    /// A copy for one more sink. The drain waits for the answer of each copy, and the slot goes
+    /// back when the last copy drops (task 11).
+    fn copy(&self) -> Self {
+        Self {
+            _slot: Arc::clone(&self._slot),
+            answer: self.answer.clone(),
+        }
     }
 }
 
@@ -240,6 +258,130 @@ impl Drop for Slot {
             std::thread::sleep(Duration::from_millis(100));
         }
         self.0.control.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What the latest revision wants of the log file (task 11). A later revision takes the place of
+/// an earlier one, and the distributor applies the newest that it reads (review LF11-P-003).
+pub(super) struct Wanted {
+    pub(super) revision: u64,
+    pub(super) file: Want,
+}
+
+/// The log file, on or off.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "task 11d sends the switch of each revision")
+)]
+pub(super) enum Want {
+    Off,
+    On {
+        link: FileLink,
+        limits: file::Limits,
+    },
+}
+
+/// The way from the distributor to the worker of the file: its queue, and the cell of its
+/// commands.
+#[derive(Clone)]
+pub(super) struct FileLink {
+    sender: SyncSender<FileItem>,
+    commands: Arc<Commands>,
+}
+
+impl FileLink {
+    /// Put `wish` of `revision` in the cell of the worker, and an item that reads it into its
+    /// queue, after the lines before it, where none waits. The queue keeps a slot for that item.
+    fn command(&self, revision: u64, wish: Wish) {
+        if self.commands.want(Command { revision, wish })
+            && self
+                .sender
+                .try_send(FileItem::Command(Arc::clone(&self.commands)))
+                .is_err()
+        {
+            self.commands.unqueue();
+        }
+    }
+}
+
+/// Start the worker of the log file, with the queue of `log-file`: its lines, the slots of the
+/// barriers, and one slot for a command. The budget of its bytes is in the pipe.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "task 11d sends the switch of each revision")
+)]
+pub(super) fn start_file(
+    state_root: std::path::PathBuf,
+    limits: file::Limits,
+) -> io::Result<(FileLink, file::FileWorker)> {
+    let (sender, receiver) = mpsc::sync_channel(FILE_LINES + CONTROL + 1);
+    let worker = file::spawn_file(state_root, receiver, file::Today::system(), limits)?;
+    Ok((
+        FileLink {
+            sender,
+            commands: Arc::default(),
+        },
+        worker,
+    ))
+}
+
+/// What the distributor holds of the log file.
+enum FileSide {
+    /// No worker yet.
+    Absent,
+    /// A worker that takes no new line. It still gets the barriers, so a drain waits for the lines
+    /// before the Off (review LF11-P-005).
+    Off(FileLink),
+    /// Each event goes to the queue of the worker too.
+    On(FileLink),
+}
+
+/// The log file as the distributor applies it, with the revision that it last applied.
+struct FileState {
+    side: FileSide,
+    applied: u64,
+}
+
+impl FileState {
+    /// Read the wanted state, and apply it where its revision is newer.
+    fn wake(&mut self, shared: &Shared) {
+        // The flag goes first, so a revision written after this read sends a wake of its own.
+        shared.wake_queued.store(false, Ordering::SeqCst);
+        let Some(wanted) = shared.wanted.load_full() else {
+            return;
+        };
+        if wanted.revision <= self.applied {
+            return;
+        }
+        self.applied = wanted.revision;
+        let side = std::mem::replace(&mut self.side, FileSide::Absent);
+        self.side = match (&wanted.file, side) {
+            (Want::On { link, limits }, _) => {
+                link.command(wanted.revision, Wish::Open(*limits));
+                FileSide::On(link.clone())
+            }
+            (Want::Off, FileSide::On(link) | FileSide::Off(link)) => {
+                link.command(wanted.revision, Wish::Closed { kept: None });
+                FileSide::Off(link)
+            }
+            (Want::Off, FileSide::Absent) => FileSide::Absent,
+        };
+    }
+
+    /// The link where each event goes to the file.
+    fn on(&self) -> Option<&FileLink> {
+        match &self.side {
+            FileSide::On(link) => Some(link),
+            FileSide::Off(_) | FileSide::Absent => None,
+        }
+    }
+
+    /// The link where a barrier goes: a worker that is on, or off with lines that may wait.
+    fn worker(&self) -> Option<&FileLink> {
+        match &self.side {
+            FileSide::On(link) | FileSide::Off(link) => Some(link),
+            FileSide::Absent => None,
+        }
     }
 }
 
@@ -368,10 +510,6 @@ impl Budget {
 
 /// One of the three queues: the pipe, the queue of `log-out`, or the queue of `log-file`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "task 11b2 wires the pipe to the file")
-)]
 pub(super) enum Side {
     Pipe,
     Out,
@@ -382,14 +520,14 @@ pub(super) enum Side {
 /// drops: at the receipt of the line, after a failed send, or where the channel throws its items
 /// away because the thread that read it ended in a panic. So a queue whose reader is gone holds no
 /// count, and a later line is lost as `writer_gone` (review LS-C-001).
-pub(super) struct Permit {
+struct Permit {
     side: Side,
     shared: Arc<Shared>,
 }
 
 impl Permit {
     /// Count one more line in the queue `side`, where it has a line free.
-    pub(super) fn admit(shared: &Arc<Shared>, side: Side) -> Option<Self> {
+    fn admit(shared: &Arc<Shared>, side: Side) -> Option<Self> {
         shared.budget(side).admit().then(|| Self {
             side,
             shared: Arc::clone(shared),
@@ -458,6 +596,11 @@ pub(super) struct Shared {
     pub(super) out: Budget,
     /// The budget of the queue of `log-file`.
     pub(super) file: Budget,
+    /// The state of the log file that the latest revision wants, which the distributor reads at a
+    /// [`Piece::Wake`]. A later revision takes the place of an earlier one (review LF11-P-003).
+    wanted: arc_swap::ArcSwapOption<Wanted>,
+    /// Whether a [`Piece::Wake`] waits in the pipe, so at most one does.
+    wake_queued: std::sync::atomic::AtomicBool,
     /// The lines lost since the last warning that was written, for each [`Loss`].
     pending: [AtomicU64; LOSSES],
     /// The lines lost since the start, for each [`Loss`]. Never reset.
@@ -509,6 +652,8 @@ impl Shared {
             pipe: Budget::new(pipe),
             out: Budget::new(out),
             file: Budget::new(file),
+            wanted: arc_swap::ArcSwapOption::empty(),
+            wake_queued: std::sync::atomic::AtomicBool::new(false),
             pending: Default::default(),
             total: Default::default(),
             control: AtomicUsize::new(0),
@@ -889,6 +1034,19 @@ impl Pipe {
         Ok(this)
     }
 
+    /// The same, with a queue of `log-file` of `file`.
+    #[cfg(test)]
+    pub(super) fn with_file_bounds<W: Write + Send + 'static>(
+        pipe: Bounds,
+        out: Bounds,
+        file: Bounds,
+        sink: W,
+    ) -> io::Result<Self> {
+        let (this, receiver, ring) = Self::unstarted_with(pipe, out, file);
+        this.spawn(receiver, ring, sink)?;
+        Ok(this)
+    }
+
     /// The pipe with no thread to take its items yet, the end that [`Pipe::spawn`] reads, and the
     /// writer of the ring, which the thread `log` holds.
     fn unstarted(pipe: Bounds, out: Bounds) -> (Self, Receiver<Piece>, logs::Writer) {
@@ -909,7 +1067,8 @@ impl Pipe {
     ) -> (Self, Receiver<Piece>, logs::Writer) {
         let (ring, logs) = logs::Ring::open(epoch());
         let shared = Arc::new(Shared::new(pipe, out, file, ring.lost()));
-        let (sender, receiver) = mpsc::sync_channel(shared.pipe.capacity());
+        // One slot more than the lines and the barriers, for the one wake that can wait.
+        let (sender, receiver) = mpsc::sync_channel(shared.pipe.capacity() + 1);
         (
             Self {
                 shared,
@@ -965,6 +1124,22 @@ impl Pipe {
         let _ = line.write_all(text.as_bytes());
     }
 
+    /// Say what the log file of a revision wants, and wake the distributor to read it. It never
+    /// waits: one wake at most waits in the pipe, in a slot of its own, and a later revision only
+    /// writes the cell, which the distributor reads when it takes that wake (review LF11-P-003).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "task 11d sends the switch of each revision")
+    )]
+    pub(super) fn want_file(&self, wanted: Wanted) {
+        self.shared.wanted.store(Some(Arc::new(wanted)));
+        if !self.shared.wake_queued.swap(true, Ordering::SeqCst)
+            && self.sender.try_send(Piece::Wake).is_err()
+        {
+            self.shared.wake_queued.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// Set `dns_log_dropped_total` to the lines lost since the start, for each reason, 0 included,
     /// so that `increase()` sees the first loss of a reason too. It logs nothing and waits on
     /// nothing, so it counts while standard output is blocked and while warnings are hidden, where
@@ -1007,7 +1182,7 @@ impl Pipe {
         };
         let (answer, answers) = mpsc::channel();
         let mut piece = Piece::Barrier(Barrier {
-            _slot: slot,
+            _slot: Arc::new(slot),
             answer,
         });
         loop {
@@ -1417,6 +1592,10 @@ fn distribute(
     let mut retry = Retry {
         last: Instant::now(),
     };
+    let mut file = FileState {
+        side: FileSide::Absent,
+        applied: 0,
+    };
     loop {
         #[cfg(test)]
         let interval = Duration::from_millis(shared.retry_ms.load(Ordering::Relaxed));
@@ -1461,15 +1640,24 @@ fn distribute(
                     out,
                     event.line,
                     ring.writer().map(|writer| (writer, meta)),
+                    file.on(),
                 );
                 retry.last = Instant::now();
             }
             Piece::Plain(held) => {
                 #[cfg(test)]
                 lock(&shared.seen).push(Seen::Plain);
-                hand(shared, out, held, None);
+                hand(shared, out, held, None, None);
             }
+            Piece::Wake => file.wake(shared),
             Piece::Barrier(barrier) => {
+                // The queue of the file keeps a slot for each barrier too. A worker that is gone
+                // gives its copy back, and it drops with no answer.
+                if let Some(link) = file.worker() {
+                    let _ = link
+                        .sender
+                        .try_send(FileItem::Barrier(file::Answer::Barrier(barrier.copy())));
+                }
                 // The queue of `log-out` keeps a slot for each barrier that is alive, so it takes
                 // the barrier after the lines before it, when it is full of lines too. A queue
                 // whose sink is gone gives it back, and it drops here with no answer.
@@ -1484,16 +1672,18 @@ fn distribute(
     }
 }
 
-/// Hand the line of `held` to the ring, where it is an event and `ring` has its writer, and to the
-/// queue of `log-out`, then give back its reservation in the pipe. The bytes move into a shared
-/// buffer, with no copy, and are reserved in the budget of that queue first. Where the queue has no
-/// line or no bytes free, the line is lost for standard output, as `stdout_full`. Where the ring
-/// and its backlog have no room, it is lost for the ring, as `ring_busy`.
+/// Hand the line of `held` to the ring, where it is an event and `ring` has its writer, to the
+/// queue of `log-out`, and to the queue of `log-file` where `file` is on, then give back its
+/// reservation in the pipe. The bytes move into a shared buffer, with no copy, and are reserved in
+/// the budget of each queue first. Where a queue has no line or no bytes free, the line is lost for
+/// that sink alone: `stdout_full`, or `file_queue_full`. Where the ring and its backlog have no
+/// room, it is lost for the ring, as `ring_busy`.
 fn hand(
     shared: &Arc<Shared>,
     out: &SyncSender<SinkItem>,
     mut held: Held,
     ring: Option<(&mut logs::Writer, Meta)>,
+    file: Option<&FileLink>,
 ) {
     // The line leaves the count of the pipe at its receipt.
     drop(held.permit.take());
@@ -1519,38 +1709,64 @@ fn hand(
         }
         held.ring = false;
     }
-    match Permit::admit(shared, Side::Out) {
-        Some(permit) if shared.out.reserve(size, 0).is_ok() => {
+    if let Some(file) = file {
+        hand_file(shared, file, Arc::clone(&line), size);
+    }
+    match share_of(shared, Side::Out, line, size) {
+        Some(share) => {
             #[cfg(test)]
             shared.cover(size);
-            let share = Share {
-                line,
-                claim: Claim {
-                    side: Side::Out,
-                    bytes: size,
-                    settled: false,
-                    shared: Arc::clone(shared),
-                },
-                permit: Some(permit),
-            };
-            let (item, loss) = match out.try_send(SinkItem::Line(share)) {
-                Ok(()) => return held.settle(None),
-                Err(TrySendError::Full(item)) => (item, Loss::StdoutFull),
-                Err(TrySendError::Disconnected(item)) => (item, Loss::WriterGone),
-            };
-            if let SinkItem::Line(share) = item {
-                share.settle(Some(loss));
+            match out.try_send(SinkItem::Line(share)) {
+                Ok(()) => {}
+                Err(TrySendError::Full(SinkItem::Line(share))) => {
+                    share.settle(Some(Loss::StdoutFull));
+                }
+                Err(TrySendError::Disconnected(SinkItem::Line(share))) => {
+                    share.settle(Some(Loss::WriterGone));
+                }
+                Err(_) => {}
             }
         }
-        // No line or no bytes free. A permit that the bytes refused drops after this arm.
-        _ => {
-            // The buffer goes before the count, and both before the reservation of the pipe.
-            drop(line);
-            shared.lose(Loss::StdoutFull);
-        }
+        None => shared.lose(Loss::StdoutFull),
     }
     // Each sink has the line or its refusal, so the reservation of the pipe goes back.
     held.settle(None);
+}
+
+/// The line as one item of the queue `side`, with a line and the bytes of `size` reserved in its
+/// budget, or `None` where the queue has no line or no bytes free. The handle drops before the
+/// caller counts the refusal.
+fn share_of(shared: &Arc<Shared>, side: Side, line: Arc<Vec<u8>>, size: usize) -> Option<Share> {
+    let permit = Permit::admit(shared, side)?;
+    // A permit that the bytes refuse drops here, with the handle of the line.
+    shared.budget(side).reserve(size, 0).ok()?;
+    Some(Share {
+        line,
+        claim: Claim {
+            side,
+            bytes: size,
+            settled: false,
+            shared: Arc::clone(shared),
+        },
+        permit: Some(permit),
+    })
+}
+
+/// Hand a line to the queue of `log-file`, or count it as lost for the file alone.
+fn hand_file(shared: &Arc<Shared>, file: &FileLink, line: Arc<Vec<u8>>, size: usize) {
+    let Some(share) = share_of(shared, Side::File, line, size) else {
+        return shared.lose(Loss::FileQueueFull);
+    };
+    match file.sender.try_send(FileItem::Line(Lined::Shared(share))) {
+        Ok(()) => {}
+        Err(TrySendError::Full(FileItem::Line(Lined::Shared(share)))) => {
+            share.settle(Some(Loss::FileQueueFull));
+        }
+        Err(TrySendError::Disconnected(FileItem::Line(Lined::Shared(share)))) => {
+            share.settle(Some(Loss::WriterGone));
+        }
+        Err(_) => {}
+    }
 }
 
 /// Write one line, and the warning of a loss where one waits and the queue has room.
@@ -1669,18 +1885,7 @@ impl Counted {
     pub(super) fn share(&self, text: &str) -> Share {
         let line = Arc::new(text.as_bytes().to_vec());
         let size = line.capacity();
-        let permit = Permit::admit(&self.0, Side::File).expect("the budget has room");
-        self.0.file.reserve(size, 0).expect("the budget has room");
-        Share {
-            line,
-            claim: Claim {
-                side: Side::File,
-                bytes: size,
-                settled: false,
-                shared: Arc::clone(&self.0),
-            },
-            permit: Some(permit),
-        }
+        share_of(&self.0, Side::File, line, size).expect("the budget has room")
     }
 
     pub(super) fn lost(&self, loss: Loss) -> u64 {
