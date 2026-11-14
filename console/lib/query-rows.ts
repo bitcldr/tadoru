@@ -92,7 +92,9 @@ const TYPES: Readonly<Record<number, string>> = {
   257: "CAA",
 }
 
-// The response codes of RFC 1035 and RFC 2136.
+// The response codes that the server names: those of RFC 1035 and RFC 2136,
+// and BADVERS of RFC 6891. The server writes every other code as RCODE and
+// its number, as rcodeName does.
 const RCODES: Readonly<Record<number, string>> = {
   0: "NOERROR",
   1: "FORMERR",
@@ -105,6 +107,7 @@ const RCODES: Readonly<Record<number, string>> = {
   8: "NXRRSET",
   9: "NOTAUTH",
   10: "NOTZONE",
+  16: "BADVERS",
 }
 
 // The record types that the type filter of the query log offers, by name in
@@ -135,6 +138,18 @@ export function typeName(qtype: number): string {
 
 export function rcodeName(rcode: number): string {
   return RCODES[rcode] ?? `RCODE${rcode}`
+}
+
+// Each code of RCODES has a plain description in common.json, under
+// `queries.path.rcodeInfo`.
+const RCODE_INFO: ReadonlySet<string> = new Set(Object.values(RCODES))
+
+// The key of the plain description of a response code by its name, such as
+// "The name does not exist." for NXDOMAIN, or null for a code with none, such
+// as RCODE23 or a name of a later server. The query log and the donut of
+// response codes of the overview share it.
+export function responseCodeInfoKey(name: string): string | null {
+  return RCODE_INFO.has(name) ? `queries.path.rcodeInfo.${name}` : null
 }
 
 // A value that is absent, null or empty is no value: a name or an address

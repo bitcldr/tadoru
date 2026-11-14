@@ -3,7 +3,7 @@
 import type { Hour, HourTransports } from "../../lib/api/stats.ts"
 import { formatCount, formatShare } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { recordTypeInfoKey } from "../../lib/query-rows.ts"
+import { recordTypeInfoKey, responseCodeInfoKey } from "../../lib/query-rows.ts"
 import { partsOf, SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }
@@ -220,30 +220,28 @@ export function typeInfo(name: string): Phrase {
   return phrase(/^TYPE\d+$/.test(name) ? "overview.typeParts.numbered" : "overview.typeParts.unknown")
 }
 
-// The rows of Other in its popover: the five biggest types, the first by name in a tie, then the
-// rest as one row, and the `other` of the server last, the types past the 32 most frequent of an
-// hour.
-const SHOWN_TYPES = 5
+// The rows of Other in its popover: the five biggest names, the first by name in a tie, then the
+// rest as one row, and the `other` of the server last: the types past the 32 most frequent of an
+// hour, or the codes past the 16 most frequent. `info` gives the plain line of a name, and `words`
+// is the part of common.json with the texts `more`, `serverOther` and `serverOtherInfo`, such as
+// `overview.typeParts`.
+const SHOWN_NAMES = 5
 
-function otherTypeRows(others: ReadonlyMap<string, number>): GroupRow[] {
+function otherRows(others: ReadonlyMap<string, number>, info: (name: string) => Phrase, words: string): GroupRow[] {
   const named = [...others]
     .filter(([name, count]) => name !== "other" && count > 0)
     .toSorted(([a, x], [b, y]) => y - x || a.localeCompare(b))
   const rows: GroupRow[] = named
-    .slice(0, SHOWN_TYPES)
-    .map(([name, count]) => ({ label: name, count, info: typeInfo(name) }))
-  const rest = named.slice(SHOWN_TYPES)
+    .slice(0, SHOWN_NAMES)
+    .map(([name, count]) => ({ label: name, count, info: info(name) }))
+  const rest = named.slice(SHOWN_NAMES)
   if (rest.length > 0) {
     const count = rest.reduce((sum, [, n]) => sum + n, 0)
-    rows.push({ label: { key: "overview.typeParts.more", values: { count: rest.length } }, count })
+    rows.push({ label: { key: `${words}.more`, values: { count: rest.length } }, count })
   }
   const server = others.get("other") ?? 0
   if (server > 0) {
-    rows.push({
-      label: phrase("overview.typeParts.serverOther"),
-      count: server,
-      info: phrase("overview.typeParts.serverOtherInfo"),
-    })
+    rows.push({ label: phrase(`${words}.serverOther`), count: server, info: phrase(`${words}.serverOtherInfo`) })
   }
   return rows
 }
@@ -258,6 +256,51 @@ export const TYPE_LOOKS: Readonly<Record<TypeKey, PartLook>> = {
     label: phrase("overview.typeParts.other"),
     meaning: phrase("overview.typeParts.otherMeaning"),
     facts: [phrase("overview.typeParts.otherExample")],
+    ...CATEGORY.other,
+  },
+}
+
+// The response codes of the donut, in their order on the ring. Each other code goes to `other`,
+// with the `other` of the server.
+export type CodeKey = "NOERROR" | "NXDOMAIN" | "SERVFAIL" | "REFUSED" | "FORMERR" | "other"
+
+const CODE_KEYS: readonly CodeKey[] = ["NOERROR", "NXDOMAIN", "SERVFAIL", "REFUSED", "FORMERR"]
+
+// A response code is a code, shown as it is, with its plain description of the query log beside
+// it. Its popover says what it means on this server, then when it comes, with the example of the
+// query log where it has one (decision 241).
+const codeLook = (code: string, category: { color: string; swatch: string }, facts: readonly Phrase[]): PartLook => ({
+  label: code,
+  meaning: phrase(`queries.path.rcodeInfo.${code}`),
+  facts,
+  ...category,
+})
+
+// The plain line of a response code in the rows of Other: its description of the query log, or a
+// line that says it is a number with no name, such as `RCODE23`, or a code that the console does
+// not describe, such as one that a later server names.
+export function codeInfo(name: string): Phrase {
+  const key = responseCodeInfoKey(name)
+  if (key) return phrase(key)
+  return phrase(/^RCODE\d+$/.test(name) ? "overview.codeParts.numbered" : "overview.codeParts.unknown")
+}
+
+export const CODE_LOOKS: Readonly<Record<CodeKey, PartLook>> = {
+  NOERROR: codeLook("NOERROR", CATEGORY[1], [phrase("overview.codeParts.facts.NOERROR")]),
+  NXDOMAIN: codeLook("NXDOMAIN", CATEGORY[2], [
+    phrase("overview.codeParts.facts.NXDOMAIN"),
+    phrase("queries.path.rcodeExample.NXDOMAIN"),
+  ]),
+  SERVFAIL: codeLook("SERVFAIL", CATEGORY[3], [
+    phrase("overview.codeParts.facts.SERVFAIL"),
+    phrase("queries.path.rcodeExample.SERVFAIL"),
+  ]),
+  REFUSED: codeLook("REFUSED", CATEGORY[4], [phrase("queries.path.rcodeExample.REFUSED")]),
+  FORMERR: codeLook("FORMERR", CATEGORY[5], [phrase("queries.path.rcodeExample.FORMERR")]),
+  other: {
+    label: phrase("overview.codeParts.other"),
+    meaning: phrase("overview.codeParts.otherMeaning"),
+    facts: [phrase("overview.codeParts.otherExample")],
     ...CATEGORY.other,
   },
 }
@@ -323,6 +366,7 @@ const TRANSPORT_PARTS = Object.keys(TRANSPORT_LOOKS) as TransportPart[]
 // Each donut of categories with its looks and the key of its line of the queries with no part, so
 // the page gives each donut its own words.
 export const TYPES_DONUT = { looks: TYPE_LOOKS, missingKey: "overview.typeParts.missing" } as const
+export const CODES_DONUT = { looks: CODE_LOOKS, missingKey: "overview.codeParts.missing" } as const
 export const TRANSPORT_DONUT = { looks: TRANSPORT_LOOKS, missingKey: "overview.transportParts.missing" } as const
 export const SOURCES_DONUT = { looks: SOURCE_LOOKS, missingKey: "overview.parts.missing" } as const
 
@@ -362,22 +406,51 @@ export type CountedDonut<Key extends string> = Donut<Key> & { missing: number }
 // The record types of the range. An hour that an older build counted has no `qtypes`, so its
 // queries go to `missing`. Within an hour, the types sum to its queries.
 export function typesDonut(hours: readonly Hour[]): CountedDonut<TypeKey> {
-  const counts = new Map<TypeKey, number>([...TYPE_KEYS, "other" as const].map((key) => [key, 0]))
-  // The types of Other by name, with the `other` of the server, for the rows of its popover.
+  return namedDonut(
+    hours,
+    (hour) => hour.qtypes,
+    TYPE_KEYS,
+    (others) => otherRows(others, typeInfo, "overview.typeParts"),
+  )
+}
+
+// The response codes of the range. An hour that an older build counted has no `rcodes`, so its
+// queries go to `missing`. Within an hour, the codes sum to its queries.
+export function codesDonut(hours: readonly Hour[]): CountedDonut<CodeKey> {
+  return namedDonut(
+    hours,
+    (hour) => hour.rcodes,
+    CODE_KEYS,
+    (others) => otherRows(others, codeInfo, "overview.codeParts"),
+  )
+}
+
+// A donut of the counts by name of each hour, such as the record types: a part for each of `keys`,
+// in their order, and `other` for every other name, with the `other` of the server. `rows` gives
+// the rows of Other from its names and their counts.
+function namedDonut<Key extends string>(
+  hours: readonly Hour[],
+  countsOf: (hour: Hour) => Readonly<Record<string, number>> | null | undefined,
+  keys: readonly Key[],
+  rows: (others: ReadonlyMap<string, number>) => GroupRow[],
+): CountedDonut<Key | "other"> {
+  const counts = new Map<Key | "other", number>([...keys, "other" as const].map((key) => [key, 0]))
+  // The names of Other, with the `other` of the server, for the rows of its popover.
   const others = new Map<string, number>()
   let missing = 0
   for (const hour of hours) {
-    if (!hour.qtypes) {
+    const named = countsOf(hour)
+    if (!named) {
       missing += hour.queries
       continue
     }
-    for (const [name, count] of Object.entries(hour.qtypes)) {
-      const key = (TYPE_KEYS as readonly string[]).includes(name) ? (name as TypeKey) : "other"
+    for (const [name, count] of Object.entries(named)) {
+      const key = (keys as readonly string[]).includes(name) ? (name as Key) : "other"
       counts.set(key, (counts.get(key) ?? 0) + count)
       if (key === "other") others.set(name, (others.get(name) ?? 0) + count)
     }
   }
-  return withOthers(countedDonut(counts, missing), otherTypeRows(others))
+  return withOthers(countedDonut(counts, missing), rows(others))
 }
 
 // The transports of the range. A question of an older build, or one written with

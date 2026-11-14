@@ -6,8 +6,8 @@ how many queries it answered. To open it, click "Overview" in the sidebar.
 From top to bottom, the page shows the title with the status icon, then the time range and the
 poll bar on one row, then three grouped cards. On a narrow screen, such as a phone, the poll bar is under
 the time range. Under the cards are the chart "Queries per hour, by answer" and the panel "Active
-devices per hour". Under them are three top lists. At the bottom are three rings: "How answered",
-"Record types" and "Transports".
+devices per hour". Under them are three top lists. At the bottom are four rings: "How answered",
+"Record types", "Response codes" and "Transports". On a wide screen, they stand two to a row.
 
 ## Choose the time range
 
@@ -398,6 +398,31 @@ this line takes the place of the ring.
 
 An older server does not count the record types. Then the panel says "Arrives with a later
 Tadoru release".
+
+## Response codes
+
+The ring "Response codes" works as the ring "Record types" does. Its parts are the response codes
+of the answers, the word that says how each question went. Each code has a short description:
+
+- "NOERROR" (the server answered with no error). Its box says that an empty answer carries it too,
+  where the name exists but has no record of the type asked, and so does a blocked name, because
+  blocking answers with the address 0.0.0.0 by default.
+- "NXDOMAIN" (the name does not exist). Its box says that a blocked name counts here only where
+  blocking is set to answer that the name does not exist, and gives an example, a name with a
+  typo.
+- "SERVFAIL" (the server could not get an answer). The chart of queries shows these queries as
+  Failed. Its box gives an example: no server that this one asks replied in time.
+- "REFUSED" (the server refused to answer) and "FORMERR" (the server could not read the
+  question), each with an example in its box.
+- "Other": every other code, such as NOTIMP. Its box names the five codes with the most queries,
+  with a description of each. The rest of the codes have one line, for example "3 more codes".
+  "Rarer codes" is last: the server does not name the codes past the 16 most frequent of an hour.
+  A code with no name shows as its number, for example "RCODE23".
+
+An older Tadoru release counted the queries of each hour, but not by response code. A gray line
+under the list then gives their number, for example "120 queries have no response code. An older
+Tadoru release counted them, but not by response code.". An older server does not count the
+response codes at all. Then the panel says "Arrives with a later Tadoru release".
 
 ## Transports
 

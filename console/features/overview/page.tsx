@@ -25,6 +25,8 @@ import { latencyPanel, rulesCard } from "@/features/overview/card-data"
 import { deviceNames } from "@/features/overview/device-names"
 import { deviceSeries } from "@/features/overview/device-series"
 import {
+  CODES_DONUT,
+  codesDonut,
   howAnswered,
   SOURCE_LOOKS,
   TRANSPORT_DONUT,
@@ -49,7 +51,8 @@ import { blockedRows, topRows } from "@/lib/top-rows"
 import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the title with the status icon, the range control, the poll
-// bar, the cards, the chart, the top lists and the donuts. The design is in
+// bar, the cards, the chart, the top lists and the four donuts, two to a row
+// on a wide screen. The design is in
 // docs/02-monitor/02-overview.md.
 export function Overview() {
   return (
@@ -141,6 +144,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
     [hoursData],
   )
   const types = useMemo(() => hoursData && typesDonut(hoursData.hours), [hoursData])
+  const codes = useMemo(() => hoursData && codesDonut(hoursData.hours), [hoursData])
   const transports = useMemo(() => hoursData && transportsDonut(hoursData.hours), [hoursData])
   const latencyBehind = latencyRead.data?.behind === true
   const behind = useMemo(
@@ -211,7 +215,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           retry={retry}
         />
       </div>
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {how.kind === "chart" ? (
           <Donut
             title={t("overview.donut.answered")}
@@ -239,6 +243,14 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
             title={t("overview.qtypes")}
             panel={panelOf({ data: types, error: hourly.error })}
             {...TYPES_DONUT}
+            retry={retry}
+          />
+        </WaitingPanel>
+        <WaitingPanel title={t("overview.rcodes")} panel="responseCodes">
+          <Donut
+            title={t("overview.rcodes")}
+            panel={panelOf({ data: codes, error: hourly.error })}
+            {...CODES_DONUT}
             retry={retry}
           />
         </WaitingPanel>
