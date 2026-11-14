@@ -177,15 +177,19 @@ impl Bound {
 ///
 /// A wildcard address is refused. See [`reject_wildcard`] for the reason.
 pub fn bind_all(address: SocketAddr, workers: usize) -> io::Result<Bound> {
-    bind_all_with(address, workers, Buffers::KERNEL)
+    bind_all_with(&address.into(), workers, Buffers::KERNEL)
 }
 
-/// [`bind_all`], with the buffers of `buffers` set on each socket after its handle has read the
-/// defaults and before its bind. What each set gave stays in the [`Bound`], and the commit that
-/// serves it writes the lines and the gauge, so a candidate that never serves says nothing
-/// (`11-console-parity/06-transport-settings.md`).
-pub fn bind_all_with(address: SocketAddr, workers: usize, buffers: Buffers) -> io::Result<Bound> {
-    reject_wildcard(address)?;
+/// [`bind_all`] for `entry`, bound to its device where it names one, with the buffers of `buffers`
+/// set on each socket after its handle has read the defaults and before its bind. What each set
+/// gave stays in the [`Bound`], and the commit that serves it writes the lines and the gauge, so a
+/// candidate that never serves says nothing (`11-console-parity/06-transport-settings.md`).
+pub fn bind_all_with(
+    entry: &tadoru_core::ListenEntry,
+    workers: usize,
+    buffers: Buffers,
+) -> io::Result<Bound> {
+    reject_wildcard(entry.address())?;
     let workers = workers.max(1);
 
     // Every socket binds before any worker starts, so a bind failure is
@@ -193,19 +197,25 @@ pub fn bind_all_with(address: SocketAddr, workers: usize, buffers: Buffers) -> i
     let mut sockets = Vec::with_capacity(workers);
     let mut handles = Vec::with_capacity(workers);
     let mut applied = Vec::with_capacity(workers);
-    let (first, handle, given) = bind(address, workers > 1, buffers)?;
+    let (first, handle, given) = bind(entry, workers > 1, buffers)?;
     // Read back from the first socket, so a requested port of zero becomes the
-    // port the operating system chose. Every other socket binds to that address
+    // port the operating system chose. Every other socket binds to that port
     // rather than to the request, or a request for port zero would put each
     // worker on a port of its own. One of those workers would then answer at an
     // address `Bound::address` never named, and a worker reports its own address
     // as the one a query arrived on (`05-client-identity.md`).
     let address = first.local_addr()?;
+    // The other workers take the entry with that port, and keep its device. Not the address that
+    // the socket gives back: the kernel names the device of a link-local address there as its
+    // scope, and a scope with a device is refused (review LD-P-002).
+    let mut rest = entry.address();
+    rest.set_port(address.port());
+    let rest = tadoru_core::ListenEntry::new(rest, entry.device().cloned());
     sockets.push(first);
     handles.push(handle);
     applied.push(given);
     for _ in 1..workers {
-        let (socket, handle, given) = bind(address, workers > 1, buffers)?;
+        let (socket, handle, given) = bind(&rest, workers > 1, buffers)?;
         sockets.push(socket);
         handles.push(handle);
         applied.push(given);
@@ -336,11 +346,11 @@ fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
 ///
 /// The handle comes before any option of a buffer, so it keeps the buffers that the kernel gave.
 fn bind(
-    address: SocketAddr,
+    entry: &tadoru_core::ListenEntry,
     share_address: bool,
     buffers: Buffers,
 ) -> io::Result<(std::net::UdpSocket, crate::handle::Udp, Applied)> {
-    let socket = crate::listening_socket(address, Type::DGRAM, Protocol::UDP)?;
+    let socket = crate::listening_socket(entry, Type::DGRAM, Protocol::UDP)?;
     let handle = crate::handle::Udp::of(&socket)?;
     // After the handle, which keeps the defaults of the kernel, and before the bind.
     let given = set_buffers(&handle, buffers);
@@ -354,7 +364,7 @@ fn bind(
     }
 
     socket.set_nonblocking(true)?;
-    socket.bind(&address.into())?;
+    crate::device::bind(&socket, entry)?;
     Ok((socket.into(), handle, given))
 }
 
@@ -979,7 +989,7 @@ mod tests {
         let tally = crate::testing::Tally::default();
         let bound = metrics::with_local_recorder(&tally, || {
             bind_all_with(
-                "127.0.0.1:0".parse().unwrap(),
+                &"127.0.0.1:0".parse::<SocketAddr>().unwrap().into(),
                 3,
                 Buffers {
                     receive: Some(asked),
@@ -1369,6 +1379,11 @@ mod tests {
         assert_eq!(Message::parse(&buffer[..len]).unwrap().answers.len(), 1);
     }
 
+    /// An entry of the loopback with no device, on a port that the system chooses.
+    fn any_port() -> tadoru_core::ListenEntry {
+        SocketAddr::from(([127, 0, 0, 1], 0)).into()
+    }
+
     /// Several sockets can hold the same address, which is what lets one worker
     /// run per core without a shared lock.
     ///
@@ -1377,10 +1392,10 @@ mod tests {
     /// belongs to the benchmark work in phase 04.
     #[tokio::test]
     async fn several_sockets_share_one_address() {
-        let (first, ..) = bind("127.0.0.1:0".parse().unwrap(), true, Buffers::KERNEL).unwrap();
+        let (first, ..) = bind(&any_port(), true, Buffers::KERNEL).unwrap();
         let address = first.local_addr().unwrap();
-        let (second, ..) =
-            bind(address, true, Buffers::KERNEL).expect("a second socket binds the same address");
+        let (second, ..) = bind(&address.into(), true, Buffers::KERNEL)
+            .expect("a second socket binds the same address");
         assert_eq!(second.local_addr().unwrap(), address);
     }
 
@@ -1388,11 +1403,10 @@ mod tests {
     /// joined by another process.
     #[tokio::test]
     async fn a_lone_socket_does_not_share_its_address() {
-        let (first, _handle, _) =
-            bind("127.0.0.1:0".parse().unwrap(), false, Buffers::KERNEL).unwrap();
+        let (first, _handle, _) = bind(&any_port(), false, Buffers::KERNEL).unwrap();
         let address = first.local_addr().unwrap();
         assert!(
-            bind(address, true, Buffers::KERNEL).is_err(),
+            bind(&address.into(), true, Buffers::KERNEL).is_err(),
             "nothing else can take an address bound without sharing"
         );
     }

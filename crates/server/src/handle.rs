@@ -269,6 +269,12 @@ impl Udp {
         local_address(&self.socket)
     }
 
+    /// The device that the socket is bound to, as the kernel gives it back, or `None` for none.
+    /// `None` on a system that is not Linux.
+    pub fn device(&self) -> io::Result<Option<String>> {
+        crate::device::of(&self.socket)
+    }
+
     /// The size of the buffer now, as the kernel reports it.
     pub fn buffer(&self, direction: Direction) -> io::Result<usize> {
         Ok(from_kernel(self.raw_buffer(direction)?))
@@ -418,6 +424,12 @@ impl Tcp {
         local_address(&self.socket)
     }
 
+    /// The device that the socket is bound to, as the kernel gives it back, or `None` for none.
+    /// `None` on a system that is not Linux.
+    pub fn device(&self) -> io::Result<Option<String>> {
+        crate::device::of(&self.socket)
+    }
+
     /// The backlog that the last `listen` of the socket asked for. The kernel can cut it with no
     /// word, and it cannot be read back, so this is what the server asked rather than what the
     /// kernel gives.
@@ -559,8 +571,12 @@ mod tests {
     /// A UDP socket of a listener, bound to a free port of the loopback.
     fn bound_udp() -> socket2::Socket {
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let socket =
-            crate::listening_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP).unwrap();
+        let socket = crate::listening_socket(
+            &address.into(),
+            socket2::Type::DGRAM,
+            socket2::Protocol::UDP,
+        )
+        .unwrap();
         socket.bind(&address.into()).unwrap();
         socket
     }
@@ -932,9 +948,12 @@ mod tests {
     #[test]
     fn a_weak_tcp_handle_does_not_hold_its_socket() {
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let socket =
-            crate::listening_socket(address, socket2::Type::STREAM, socket2::Protocol::TCP)
-                .unwrap();
+        let socket = crate::listening_socket(
+            &address.into(),
+            socket2::Type::STREAM,
+            socket2::Protocol::TCP,
+        )
+        .unwrap();
         socket.bind(&address.into()).unwrap();
         socket.listen(8).unwrap();
         let handle = Tcp::of(&socket, 8).unwrap();

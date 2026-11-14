@@ -482,20 +482,22 @@ impl Bound {
 /// address serves both, so no operator reaches this path with one. Review asked
 /// for the guard here as well; this is why it is not.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
-    bind_with(address, BACKLOG)
+    bind_with(&address.into(), BACKLOG)
 }
 
 /// The backlog of a TCP listener where the configuration names none, the `tcp_backlog` of
 /// `node.toml` by default.
 pub const BACKLOG: u32 = 128;
 
-/// [`bind`], with `backlog` connections that wait for the accept. The kernel cuts it at
-/// `net.core.somaxconn` with no word (`11-console-parity/06-transport-settings.md`).
-pub fn bind_with(address: SocketAddr, backlog: u32) -> io::Result<Bound> {
-    // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option before the bind.
-    let socket = crate::listening_socket(address, socket2::Type::STREAM, socket2::Protocol::TCP)?;
+/// [`bind`] for `entry`, bound to its device where it names one, with `backlog` connections that
+/// wait for the accept. The kernel cuts the backlog at `net.core.somaxconn` with no word
+/// (`11-console-parity/06-transport-settings.md`).
+pub fn bind_with(entry: &tadoru_core::ListenEntry, backlog: u32) -> io::Result<Bound> {
+    // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option and the device
+    // before the bind.
+    let socket = crate::listening_socket(entry, socket2::Type::STREAM, socket2::Protocol::TCP)?;
     socket.set_reuse_address(true)?;
-    socket.bind(&address.into())?;
+    crate::device::bind(&socket, entry)?;
     socket.listen(i32::try_from(backlog).unwrap_or(i32::MAX))?;
     let handle = crate::handle::Tcp::of(&socket, backlog)?;
     let listener = std::net::TcpListener::from(socket);
@@ -1465,7 +1467,8 @@ mod tests {
             (1, Duration::from_millis(250), 1..4),
             (8, Duration::from_secs(2), 4..5),
         ] {
-            let bound = bind_with("127.0.0.1:0".parse().unwrap(), backlog).unwrap();
+            let entry = "127.0.0.1:0".parse::<SocketAddr>().unwrap().into();
+            let bound = bind_with(&entry, backlog).unwrap();
             assert_eq!(bound.handle().backlog(), backlog);
             let mut held = Vec::new();
             let count = queued(&bound, 4, wait, &mut held);
