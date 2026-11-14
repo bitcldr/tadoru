@@ -452,5 +452,14 @@
 
 # log_local_time = false
 
+#: Keep the four log lines that report a fault of one resolution: an answer
+#: whose alias chain is too long, an answer with two aliases of one name, an
+#: answer whose alias owns other data, and a reply that changed the case of the
+#: question. Off drops them, and the lines about the server itself stay. The
+#: environment variable TADORU_LOG wins where it is set. A new value takes
+#: effect at once.
+
+# log_resolution_errors = true
+
 #: }}}
  name "dns1"

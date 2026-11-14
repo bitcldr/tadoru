@@ -209,10 +209,12 @@ pub(crate) const SERVER_CRATES: [&str; 16] = [
     "zone",
 ];
 
-/// Whether `target` belongs to a crate of [`SERVER_CRATES`]: its first segment is one of them.
+/// Whether `target` belongs to a crate of [`SERVER_CRATES`]: its first segment is one of them. The
+/// target of the four lines about a fault of one resolution is the server's too: its crates write
+/// it, and each line keeps its guard of `store_names`.
 fn of_the_server(target: &str) -> bool {
     let root = target.split("::").next().unwrap_or_default();
-    SERVER_CRATES.contains(&root)
+    SERVER_CRATES.contains(&root) || root == resolver::RESOLUTION_TARGET
 }
 
 /// Whether the ring takes `event`: its target, or the target of the record of the `log` crate that
@@ -376,9 +378,31 @@ fn cap_of(filter: &EnvFilter) -> Cap {
     )
 }
 
-/// The filter of a `log_level`. Its cap is made from it, by [`cap_of`], wherever the filter is set.
-fn level_filter(level: LogLevel) -> EnvFilter {
-    EnvFilter::new(level.word())
+/// Whether the lines of the target `resolution` pass the filter (`log_resolution_errors`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolutionLines {
+    Kept,
+    Dropped,
+}
+
+impl ResolutionLines {
+    fn of(setting: bool) -> Self {
+        if setting { Self::Kept } else { Self::Dropped }
+    }
+}
+
+/// The filter of a `log_level`, and of `log_resolution_errors`: with it off, the directive
+/// `resolution=off` drops the lines of that target before any form formats them. Its cap is made
+/// from it, by [`cap_of`], wherever the filter is set.
+fn level_filter(level: LogLevel, lines: ResolutionLines) -> EnvFilter {
+    match lines {
+        ResolutionLines::Kept => EnvFilter::new(level.word()),
+        ResolutionLines::Dropped => EnvFilter::new(format!(
+            "{},{}=off",
+            level.word(),
+            resolver::RESOLUTION_TARGET
+        )),
+    }
 }
 
 /// The format for a value of [`FORMAT_ENV`]: the format where the value reads, and `None` where the
@@ -517,6 +541,11 @@ pub(crate) struct Log {
     zone: Zone,
     /// Whether the last revision turned `log_local_time` on.
     local: AtomicBool,
+    /// Whether the filter keeps the lines of the target `resolution`: the setting
+    /// `log_resolution_errors` as it was applied. It is written where the filter took it, and
+    /// where the environment fixes the filter, after the warning, so the warning comes once for
+    /// each change.
+    resolution_errors: AtomicBool,
 }
 
 /// The level and the format that the start finds on disk, before the log is up.
@@ -602,7 +631,7 @@ where
 {
     let level_fixed = level.is_some();
     let format_fixed = format.is_some();
-    let env = level.unwrap_or_else(|| level_filter(found.0));
+    let env = level.unwrap_or_else(|| level_filter(found.0, ResolutionLines::Kept));
     let held = cap_of(&env);
     let (filter_layer, filter) = reload::Layer::new(env);
     let (cap_layer, cap) = reload::Layer::new(held);
@@ -639,6 +668,7 @@ where
         format_fixed,
         zone,
         local: AtomicBool::new(false),
+        resolution_errors: AtomicBool::new(true),
         // What the log runs on. A value that the environment fixed starts from the default, so
         // that the first revision that names another value says that it changes nothing.
         applied: Mutex::new((
@@ -684,6 +714,7 @@ impl Log {
             _ => {}
         }
         let (level, format) = (node.log_level(), node.log_format());
+        let resolution_errors = node.log_resolution_errors();
         let mut applied = match self.applied.lock() {
             Ok(applied) => applied,
             Err(poisoned) => poisoned.into_inner(),
@@ -704,9 +735,11 @@ impl Log {
                 }
                 // The new level is recorded only where it took effect, so that the next revision
                 // with the same value tries again.
-                match self.reload(level_filter(level)) {
+                match self.reload(level_filter(level, ResolutionLines::of(resolution_errors))) {
                     Ok(()) => {
                         applied.0 = level;
+                        self.resolution_errors
+                            .store(resolution_errors, Ordering::SeqCst);
                         if !quieter {
                             tracing::info!(level = level.word(), "the log level changed");
                         }
@@ -726,6 +759,29 @@ impl Log {
                 self.json_on
                     .store(format == LogFormat::Json, Ordering::Relaxed);
                 tracing::info!(format = format.word(), "the log format changed");
+            }
+        }
+        // The setting changes the filter, so a level that took the new filter above took it too.
+        if resolution_errors != self.resolution_errors.load(Ordering::SeqCst) {
+            if self.level_fixed {
+                self.resolution_errors
+                    .store(resolution_errors, Ordering::SeqCst);
+                tracing::warn!(
+                    "{LEVEL_ENV} is set, so log_resolution_errors = {resolution_errors} in node.toml \
+                     changes nothing"
+                );
+            } else {
+                match self.reload(level_filter(
+                    applied.0,
+                    ResolutionLines::of(resolution_errors),
+                )) {
+                    Ok(()) => self
+                        .resolution_errors
+                        .store(resolution_errors, Ordering::SeqCst),
+                    Err(error) => {
+                        tracing::warn!(%error, "log_resolution_errors could not change");
+                    }
+                }
             }
         }
     }
@@ -1555,6 +1611,79 @@ mod tests {
         assert!(written.contains("the log level changed"), "{written}");
         assert!(!written.contains("while warn"), "{written}");
         assert!(written.contains("a warning"), "{written}");
+    }
+
+    /// A node that names a level and `log_resolution_errors`.
+    fn node_with_errors(level: &str, errors: bool) -> config::Node {
+        let raw: config::raw::Node = toml::from_str(&format!(
+            "log_level = {level:?}\nlog_resolution_errors = {errors}\n"
+        ))
+        .unwrap();
+        config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    }
+
+    /// One line of the target `resolution` and one about the server itself, at `warn`.
+    fn both_lines() {
+        tracing::warn!(target: resolver::RESOLUTION_TARGET, "a fault of one resolution");
+        tracing::warn!("a line about the server");
+    }
+
+    /// With `log_resolution_errors` off, a line of the target `resolution` reaches no form and no
+    /// ring, a line about the server itself still does, and the setting holds through a change of
+    /// level and comes back with `true`. Break: no directive in `level_filter`, or a directive
+    /// that a new level drops.
+    #[test]
+    fn resolution_errors_off_drops_the_target_and_keeps_the_server() {
+        let sink = Captured::default();
+        let (subscriber, log) = build(None, None, sink.writer());
+        tracing::subscriber::with_default(subscriber, || {
+            both_lines();
+            log.apply(&node_with_errors("info", false));
+            both_lines();
+            log.apply(&node_with_errors("debug", false));
+            both_lines();
+            log.apply(&node_with_errors("debug", true));
+            both_lines();
+        });
+        let written = sink.lines();
+        let fault = |line: &&String| line.contains("a fault of one resolution");
+        let server = |line: &&String| line.contains("a line about the server");
+        // Shown at the start, hidden under both levels of the off setting, shown again.
+        assert_eq!(written.iter().filter(fault).count(), 2, "{written:?}");
+        assert_eq!(written.iter().filter(server).count(), 4, "{written:?}");
+    }
+
+    /// With `TADORU_LOG` set, the setting changes nothing, and one warning says so: the second
+    /// revision with the same value says nothing. Break: reload the filter where the level is
+    /// fixed, or warn at each revision.
+    #[test]
+    fn the_environment_fixes_resolution_errors_and_says_so_once() {
+        let sink = Captured::default();
+        let (subscriber, log) = build(env_filter(Some("info")).0, None, sink.writer());
+        tracing::subscriber::with_default(subscriber, || {
+            log.apply(&node_with_errors("info", false));
+            both_lines();
+            log.apply(&node_with_errors("info", false));
+        });
+        let written = sink.lines();
+        let says = |line: &&String| line.contains("log_resolution_errors");
+        assert_eq!(written.iter().filter(says).count(), 1, "{written:?}");
+        let warning = written.iter().find(says).unwrap();
+        assert!(warning.contains(LEVEL_ENV), "{warning}");
+        assert!(
+            written
+                .iter()
+                .any(|line| line.contains("a fault of one resolution")),
+            "{written:?}"
+        );
+    }
+
+    /// The ring takes the target `resolution` as the server's, and no other target by its prefix.
+    #[test]
+    fn the_ring_takes_the_target_resolution() {
+        assert!(of_the_server("resolution"));
+        assert!(!of_the_server("resolutions"));
+        assert!(!of_the_server("resolution_x::a"));
     }
 
     /// The subscriber reports the level of its filter as the most it shows, so that a callsite

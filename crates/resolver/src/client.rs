@@ -1342,6 +1342,7 @@ impl UpstreamClient {
     fn noticed(&self, marks: &CaseMarks, request: &Request<'_>, target: SocketAddr, stream: bool) {
         counter!(CASE_MISMATCHES).increment(1);
         tracing::warn!(
+            target: crate::RESOLUTION_TARGET,
             server = %target,
             name = request
                 .store_names
@@ -2735,6 +2736,8 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("example"), "{log}");
+        // The target is `resolution`, in place of the path of this module.
+        assert!(log.contains(" resolution: "), "{log}");
     }
 
     /// With `store_names` on, the line names the question, as it did before the switch.
@@ -2747,6 +2750,7 @@ mod tests {
                 .contains("abcdefghijklmnopqrstuvwxyz.example.com"),
             "{log}"
         );
+        assert!(log.contains(" resolution: "), "{log}");
     }
 
     /// A stream reply with TC set is a cut answer with nowhere left to ask.

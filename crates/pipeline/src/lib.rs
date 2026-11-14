@@ -37,7 +37,9 @@ use std::time::{Duration, Instant};
 
 use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge, histogram};
-use resolver::{Admitted, InFlight, Request, Resolution, UpstreamHealth, assemble, cacheable};
+use resolver::{
+    Admitted, InFlight, RESOLUTION_TARGET, Request, Resolution, UpstreamHealth, assemble, cacheable,
+};
 use state::telemetry::Source;
 use tadoru_core::cached;
 use tadoru_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
@@ -7804,24 +7806,32 @@ impl DnsService {
             (Cut::TooLong, names) => {
                 let reason = "an answer whose alias chain is longer than this server tests";
                 match names {
-                    true => tracing::warn!(name = %question.name, hops = MAX_CHAIN, "{reason}"),
-                    false => tracing::warn!(hops = MAX_CHAIN, "{reason}"),
+                    true => {
+                        tracing::warn!(target: RESOLUTION_TARGET, name = %question.name, hops = MAX_CHAIN, "{reason}")
+                    }
+                    false => {
+                        tracing::warn!(target: RESOLUTION_TARGET, hops = MAX_CHAIN, "{reason}")
+                    }
                 }
                 Answer::code(Rcode::SERVFAIL)
             }
             (Cut::Ambiguous, names) => {
                 let reason = "an answer with two aliases of one name, which has no one chain";
                 match names {
-                    true => tracing::warn!(name = %question.name, "{reason}"),
-                    false => tracing::warn!("{reason}"),
+                    true => {
+                        tracing::warn!(target: RESOLUTION_TARGET, name = %question.name, "{reason}")
+                    }
+                    false => tracing::warn!(target: RESOLUTION_TARGET, "{reason}"),
                 }
                 Answer::code(Rcode::SERVFAIL)
             }
             (Cut::Crowded, names) => {
                 let reason = "an answer whose alias owns other data, which has no one chain";
                 match names {
-                    true => tracing::warn!(name = %question.name, "{reason}"),
-                    false => tracing::warn!("{reason}"),
+                    true => {
+                        tracing::warn!(target: RESOLUTION_TARGET, name = %question.name, "{reason}")
+                    }
+                    false => tracing::warn!(target: RESOLUTION_TARGET, "{reason}"),
                 }
                 Answer::code(Rcode::SERVFAIL)
             }
@@ -24345,6 +24355,116 @@ mod tests {
             log.contains("name=abcdefghijklmnopqrstuvwxyz.example"),
             "{log}"
         );
+    }
+
+    /// The lines at `warn` that the second blocking test writes as it refuses the answer
+    /// `records`, with `store_names` as given. The group holds a rule that can block, so the chain
+    /// is walked. The test is called as the resolver path calls it, because the forwarder itself
+    /// takes such an answer from no upstream, and a cached one is the way a client meets it.
+    fn log_of_a_refused_chain(records: Vec<Record<'static>>, store_names: bool) -> String {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl Write for Kept {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Kept;
+            fn make_writer(&'a self) -> Kept {
+                self.clone()
+            }
+        }
+        let service = DnsService::new().built_with(Settings {
+            store_names,
+            ..settings()
+        });
+        let group = Group {
+            entries: Arc::new(rules_of(&["tracker.adtech.test"], &[]).0),
+            ..Group::default()
+        };
+        let question = Question {
+            name: name_of("metrics.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let mut answer = Answer::code(Rcode::NOERROR);
+        answer.records = records;
+        let policy = service.policy.load();
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let refused = tracing::subscriber::with_default(subscriber, || {
+            // Another test may have cached "nobody listens" for a call site before this subscriber.
+            tracing::callsite::rebuild_interest_cache();
+            service.cloaked(
+                &question,
+                answer,
+                &group,
+                &policy,
+                &blocklist::Sources::empty(),
+                false,
+            )
+        });
+        assert_eq!(refused.rcode, Rcode::SERVFAIL, "the answer is refused");
+        String::from_utf8_lossy(&kept.0.lock().unwrap()).into_owned()
+    }
+
+    /// The three answers that have no one chain, each with the reason its line gives.
+    fn chains_with_no_end() -> [(&'static str, Vec<Record<'static>>); 3] {
+        let long: Vec<Record<'static>> =
+            std::iter::once(alias("metrics.example.com", "h1.example.net"))
+                .chain((1..=MAX_CHAIN + 1).map(|n| {
+                    alias(
+                        &format!("h{n}.example.net"),
+                        &format!("h{}.example.net", n + 1),
+                    )
+                }))
+                .collect();
+        [
+            ("alias chain is longer", long),
+            (
+                "two aliases of one name",
+                vec![
+                    alias("metrics.example.com", "a.example.net"),
+                    alias("metrics.example.com", "b.example.net"),
+                ],
+            ),
+            (
+                "alias owns other data",
+                vec![
+                    alias("metrics.example.com", "a.example.net"),
+                    address_of("metrics.example.com", [192, 0, 2, 7]),
+                ],
+            ),
+        ]
+    }
+
+    /// Each of the three lines about an alias chain takes the target `resolution`, and each keeps
+    /// its guard: the name of the question is in the line only with `store_names` on. Break: drop
+    /// the `target` of one line, or write the name for `false`.
+    #[test]
+    fn a_chain_with_no_end_logs_under_the_target_resolution_and_guards_the_name() {
+        for (reason, records) in chains_with_no_end() {
+            for names in [true, false] {
+                let log = log_of_a_refused_chain(records.clone(), names);
+                assert!(log.contains(reason), "{reason}: {log}");
+                assert!(log.contains(" resolution: "), "{reason}: {log}");
+                assert_eq!(
+                    log.contains("metrics.example.com"),
+                    names,
+                    "{reason} with store_names {names}: {log}"
+                );
+            }
+        }
     }
 
     /// A record from upstream that does not read as its type reaches the client as it came, beside

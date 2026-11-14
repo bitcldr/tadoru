@@ -284,6 +284,11 @@ pub struct Node {
     /// The day of a log file follows the same zone. A new value takes effect at once. A change of
     /// the zone of the machine shows after a restart.
     pub log_local_time: Option<bool>,
+    /// Whether the log keeps the four lines that report a fault of one resolution: three about an
+    /// alias chain, and one about a reply that changed the case of the question. The default is
+    /// `true`. With `false` they are dropped, and the lines about the server itself stay. The
+    /// environment variable `TADORU_LOG` wins where it is set. A new value takes effect at once.
+    pub log_resolution_errors: Option<bool>,
 }
 
 /// One entry of `exclude_ports`: a port, or a range written as `"low-high"`.
