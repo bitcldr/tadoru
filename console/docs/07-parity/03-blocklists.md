@@ -5,7 +5,7 @@ the Blocking settings page and the top bar. The source writes of server feature 
 `03-filter/02-blocklists.md` holds them: the table, "Add a list" with a web address or a file in the
 configuration folder, the draft of the sources, and its review. This file holds only what 11.02
 adds. Server 11.02 tasks 1 to 15, 18, 19 and 20 are on the server main, apart from 10c and 12b. Tasks 0, 1,
-2, 3, 4a, 4b, 5a, 5b, 5c, 6, 7a, 8 and 9 of this file are done. Each other task names the server task that it waits
+2, 3, 4a, 4b, 5a, 5b, 5c, 6, 7a, 7b, 8 and 9 of this file are done. Each other task names the server task that it waits
 for. ADR-069 gives the rules of the three writes that use their own routes after a review in the
 drawer. ADR-070 gives the form of the picker of a catalog. "Decisions" at the end holds what the
 maintainer decided.
@@ -687,15 +687,19 @@ Server task 20 adds the read and the delete of the file. Task 18 adds `uploaded`
 - "Upload a new version" and "Delete" wait for the same causes as the upload, with the line of
   `writeWaits`. The menu item still shows, and its drawer gives the line.
 - The answers of the delete:
-  - `200`: the `saved` toast "ours is deleted.".
+  - `200`: the `saved` toast "ours is deleted.", with "Show in History", as the upload gives. The
+    review closes.
   - `409 list-shared`, and a `422` that names a group: the review stays open, with the words of the
     server under its lines. A `422` about `clients.toml` adds the link to the Devices page.
   - `409 stale-revision`: the page reads the file again. The review stays open with the line of
     `blocklists.deleteStale`.
-  - `404 not-found`: the `info` toast "ours is gone already.", and the page reads both answers
-    again.
+  - `404 not-found`: the `info` toast "ours is gone already.", the review closes, and the page
+    reads both answers again. The focus goes to "Add a list", as after a `200`.
   - The unknown outcome: the review stays open with "The server did not say whether the delete
-    landed. Read the list again before you delete again.". The key stays.
+    landed. Read the list again before you delete again.". The key stays until a read of
+    `blocking.toml` moves from the tag of the key, or holds no uploaded list of that id
+    (`deleteKept`). The server names the command by the id alone, so a later delete of a new list
+    of the same name then takes a new key, also where another session uploaded it before the read.
   - Any other problem: the review stays open, with the words of the server.
 - "Download the file" reads `readListFile(id)` and saves it through the download of task 2. A failed
   read shows the `failed` toast "The file of ours did not download.", with the words of the server.
@@ -1365,7 +1369,7 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     `version`, the title is `blocklists.uploadNew`, the place is the one place `upload`, and "Name"
     is text. `gone` of `uploadCheck` shows under "Name" in the form, and blocks the review. The
     review names the change against the entry of the newest read.
-- [ ] 7b. The delete of an uploaded list and its review (11.02 task 20). About 250 lines.
+- [x] 7b. The delete of an uploaded list and its review (11.02 task 20). About 250 lines.
   - `deleteReview`, the review of the delete through `WriteReview`, `deleteList`, its answers, and
     the focus on "Add a list" after a `200`.
   - Update `manual/blocklists.md`. Remove the row of the read and the delete.
@@ -1373,6 +1377,15 @@ changes a type of the OpenAPI document starts with a regeneration of its own, as
     group and two groups. Its line is `blocklists.review.deleteLine`. Each fact with its label.
   - Tests of `blocklists.test.ts`: `deleteList` sends the tag and a key. Each answer of the delete:
     a `200`, a `404`, a `409`, a `422`, and the unknown outcome with the same key.
+  - As built: `deleteAnswer(outcome, id)` of `view.ts` gives the place of each answer: `deleted`,
+    `gone` for a `404`, `notice` for a stale read and an unknown outcome, `refused` and `aborted`.
+    The delete takes the rules of ADR-072: `uploadOutcome` makes each `500` unknown, and
+    `nextSend` and `PendingSend` of `upload.ts` are generic now, so the resend keeps the key and
+    the tag of its first try. `deleteChange` of `reads.ts` and `useDelete` of `use-delete.ts` send
+    it, and `DeleteReview` of `edit-parts.tsx` draws it through `WriteReview`. A `200` gives the
+    `saved` toast with "Show in History", as the upload does. A `404` gives the `info` toast,
+    reads both answers again and closes the review. Both put the focus on "Add a list". A row that
+    goes while the review shows closes it. `actionWords` gained `askDeleteDetail`.
 - [x] 8. The top bar and the status icon (11.02 task 7). About 300 lines.
   - The kind `setting-off` of `Switch`, the popover of the top bar, `changedPhrase(change, answer)`,
     and the problem of the status icon. Update `manual/the-console.md` and `manual/overview.md`, because

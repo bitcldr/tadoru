@@ -76,9 +76,16 @@ export function actionOf(value: unknown): Action {
   return value === "allow" ? "allow" : "block"
 }
 
-// The keys of the words of the form and of the question of "Remove" that
-// follow the action, because an allow list blocks nothing.
-export type ActionWords = { about: string; subtree: string; subtreeHelp: string; askRemoveDetail: string }
+// The keys of the words of the form, of the question of "Remove" and of the
+// review of "Delete" that follow the action, because an allow list blocks
+// nothing.
+export type ActionWords = {
+  about: string
+  subtree: string
+  subtreeHelp: string
+  askRemoveDetail: string
+  askDeleteDetail: string
+}
 
 export function actionWords(action: Action): ActionWords {
   if (action === "allow") {
@@ -87,6 +94,7 @@ export function actionWords(action: Action): ActionWords {
       subtree: "blocklists.dialog.subtreeAllow",
       subtreeHelp: "blocklists.dialog.help.subtreeAllow",
       askRemoveDetail: "blocklists.askRemoveDetailAllow",
+      askDeleteDetail: "blocklists.askDeleteDetailAllow",
     }
   }
   return {
@@ -94,6 +102,7 @@ export function actionWords(action: Action): ActionWords {
     subtree: "blocklists.dialog.subtree",
     subtreeHelp: "blocklists.dialog.help.subtree",
     askRemoveDetail: "blocklists.askRemoveDetail",
+    askDeleteDetail: "blocklists.askDeleteDetail",
   }
 }
 

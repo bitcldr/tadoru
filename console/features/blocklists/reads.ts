@@ -1,11 +1,12 @@
 // The changes of the blocklists page on the cache of queries (07-server-state.md, "What each rule
-// of today becomes"): the pass of one source, "Refresh all", and the upload of a list file. The list of the sources is the
+// of today becomes"): the pass of one source, "Refresh all", and the upload and the delete of a list file. The list of the sources is the
 // query of sourcesQuery, which the overview reads too. The read of the known lists is here too.
 // Tests give their own fetch as the last parameter.
 import type { MutationFunctionContext, QueryClient, QueryFunctionContext } from "@tanstack/query-core"
 
 import {
   acceptBlocklist,
+  deleteList,
   type PassAnswer,
   readBlocklists,
   readCatalog,
@@ -16,11 +17,12 @@ import {
   uploadList,
 } from "../../lib/api/blocklists.ts"
 import { type Result, unwrap } from "../../lib/api/client.ts"
+import type { Applied } from "../../lib/api/settings.ts"
 import { keys, startChange } from "../../lib/api/keys.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import * as session from "../../lib/session/store.ts"
 import { refreshAll, type RefreshAllOptions, type RunOutcome } from "./refresh-run.ts"
-import { type PendingUpload, uploadOutcome } from "./upload.ts"
+import { type PendingSend, type PendingUpload, uploadOutcome } from "./upload.ts"
 import { afterPass } from "./view.ts"
 
 // The known lists of "Add a known list". The picker reads them only while it is open, and does
@@ -137,6 +139,28 @@ export function uploadChange(send?: typeof fetch) {
       _upload: Upload,
       apply: ReturnType<typeof startChange> | undefined,
     ) => {
+      if (!apply) return
+      if (outcome.kind === "saved") void apply({ kind: "settings", file: "blocking" })
+      if (outcome.kind === "conflict") void apply({ kind: "settings-conflict", file: "blocking" })
+    },
+  }
+}
+
+// One delete of an uploaded list: the id, its key and the tag of the read of blocking.toml that it
+// sends (nextSend). A test gives its own wait between the resends.
+export type Delete = PendingSend<{ id: string }> & { wait?: (ms: number) => Promise<void> }
+
+// The delete of an uploaded list and its file, with the resends and the key rule of the upload
+// (ADR-069.3, ADR-072), and like it with no signal of the page. A delete makes a revision of
+// blocking.toml, so a saved delete runs the actions of the file. A 409 stale-revision marks the
+// file stale, so the page reads it again.
+export function deleteChange(send?: typeof fetch) {
+  return {
+    mutationFn: async ({ request, key, etag, wait }: Delete) =>
+      uploadOutcome(await sendKeyed((guard) => deleteList(request.id, guard, send), etag, key, { wait })),
+    gcTime: 0,
+    onMutate: (_delete: Delete, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (outcome: SentOutcome<Applied>, _delete: Delete, apply: ReturnType<typeof startChange> | undefined) => {
       if (!apply) return
       if (outcome.kind === "saved") void apply({ kind: "settings", file: "blocking" })
       if (outcome.kind === "conflict") void apply({ kind: "settings-conflict", file: "blocking" })

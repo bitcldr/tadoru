@@ -9,6 +9,9 @@ import {
   afterPass,
   attemptOf,
   countParts,
+  deleteAnswer,
+  deleteKept,
+  deleteReview,
   downloadProblem,
   fetchedPhrase,
   intervalPhrase,
@@ -29,6 +32,8 @@ import {
   totalsOf,
   unreadParts,
 } from "../../../features/blocklists/view.ts"
+import { nextSend } from "../../../features/blocklists/upload.ts"
+import type { Entry } from "../../../lib/drafts/list-changes.ts"
 import { SECOND_MS } from "../../../lib/hours.ts"
 import { laterWord, readFixture, ROOT, withZone } from "../../helpers.ts"
 
@@ -593,10 +598,17 @@ function without(method: "get" | "put" | "delete") {
   return spec
 }
 
-test("rowMenu of an uploaded row has Download the file and Upload a new version, and no Remove", () => {
+test("rowMenu of an uploaded row has Download the file, Upload a new version and Delete, and no Remove", () => {
   const spec = readFixture()
   for (const role of ["operator", "admin"] as const) {
-    assert.deepEqual(rowMenu(UPLOADED, MIDDLE, role, spec), ["edit", "moveUp", "moveDown", "download", "uploadNew"])
+    assert.deepEqual(rowMenu(UPLOADED, MIDDLE, role, spec), [
+      "edit",
+      "moveUp",
+      "moveDown",
+      "download",
+      "uploadNew",
+      "delete",
+    ])
   }
   assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer", spec), ["download"])
 })
@@ -624,9 +636,28 @@ test("rowMenu of a row that the draft added has no item of the list file, also a
 })
 
 test("rowMenu gives no item of a route that the document does not have", () => {
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("get")), ["edit", "moveUp", "moveDown", "uploadNew"])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("get")), [
+    "edit",
+    "moveUp",
+    "moveDown",
+    "uploadNew",
+    "delete",
+  ])
   assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "viewer", without("get")), [])
-  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("put")), ["edit", "moveUp", "moveDown", "download"])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("put")), [
+    "edit",
+    "moveUp",
+    "moveDown",
+    "download",
+    "delete",
+  ])
+  assert.deepEqual(rowMenu(UPLOADED, MIDDLE, "operator", without("delete")), [
+    "edit",
+    "moveUp",
+    "moveDown",
+    "download",
+    "uploadNew",
+  ])
 })
 
 test("rowMenu with no document gives a writer Edit, the moves and Remove, and an uploaded row no Remove", () => {
@@ -646,4 +677,136 @@ test("downloadProblem names the list, and reads again after a 404 or a 409 no-li
   assert.deepEqual(downloadProblem(of(409, "/problems/no-list-file"), "ours"), { phrase, readAgain: true })
   assert.deepEqual(downloadProblem(of(503, "/problems/busy"), "ours"), { phrase, readAgain: false })
   assert.deepEqual(downloadProblem(of(409, "/problems/stale-revision"), "ours"), { phrase, readAgain: false })
+})
+
+// Task 7b: the review of "Delete" and its answers.
+const FACT_LABELS = ["blocklists.review.list", "blocklists.dialog.action", "blocklists.review.where"]
+
+test("deleteReview of a block list with no group names the list, its action and its file", () => {
+  const review = deleteReview({ id: "ours", path: "blocklists/ours.txt" }, [])
+  assert.deepEqual(review.line, { key: "blocklists.review.deleteLine", values: { id: "ours" } })
+  assert.deepEqual(
+    review.facts.map((fact) => fact.label.key),
+    FACT_LABELS,
+  )
+  assert.deepEqual(review.facts, [
+    { label: { key: "blocklists.review.list", values: {} }, value: "ours", mono: true },
+    {
+      label: { key: "blocklists.dialog.action", values: {} },
+      value: { key: "blocklists.dialog.actionOf.block", values: {} },
+    },
+    { label: { key: "blocklists.review.where", values: {} }, value: "blocklists/ours.txt", mono: true },
+  ])
+  assert.deepEqual(review.notes, [{ key: "blocklists.askDeleteDetail", values: {} }])
+})
+
+test("deleteReview of an allow list says that other lists can block its names, and names one group", () => {
+  const review = deleteReview({ id: "fixes", path: "./blocklists/fixes.txt", action: "allow" }, ["kids"])
+  assert.deepEqual(review.facts[1]?.value, { key: "blocklists.dialog.actionOf.allow", values: {} })
+  assert.equal(review.facts[2]?.value, "./blocklists/fixes.txt")
+  assert.deepEqual(review.notes, [
+    { key: "blocklists.askDeleteDetailAllow", values: {} },
+    { key: "blocklists.askDeleteGroups", values: { count: 1, groups: "kids" } },
+  ])
+})
+
+test("deleteReview names two groups in one line", () => {
+  const review = deleteReview({ id: "ours", path: "blocklists/ours.txt" }, ["kids", "guests"])
+  assert.deepEqual(review.notes[1], { key: "blocklists.askDeleteGroups", values: { count: 2, groups: "kids, guests" } })
+})
+
+test("deleteAnswer gives each outcome of the delete its place", () => {
+  const of = (status: number, type: string) => ({ type, title: "x", status })
+  assert.deepEqual(deleteAnswer({ kind: "saved", answer: { revision: 14, command: "api:1" } }, "ours"), {
+    kind: "deleted",
+    phrase: { key: "blocklists.deleted", values: { id: "ours" } },
+    revision: 14,
+  })
+  assert.deepEqual(deleteAnswer({ kind: "failed", problem: of(404, "/problems/not-found") }, "ours"), {
+    kind: "gone",
+    phrase: { key: "blocklists.deleteGone", values: { id: "ours" } },
+  })
+  assert.deepEqual(deleteAnswer({ kind: "conflict", problem: of(409, "/problems/stale-revision") }, "ours"), {
+    kind: "notice",
+    phrase: { key: "blocklists.deleteStale", values: {} },
+    readAgain: false,
+  })
+  assert.deepEqual(deleteAnswer({ kind: "unknown", problem: of(503, "/problems/still-writing") }, "ours"), {
+    kind: "notice",
+    phrase: { key: "blocklists.deleteUnknown", values: {} },
+    readAgain: true,
+  })
+  const shared = of(409, "/problems/list-shared")
+  assert.deepEqual(deleteAnswer({ kind: "failed", problem: shared }, "ours"), { kind: "refused", problem: shared })
+  const group = of(422, "/problems/invalid-configuration")
+  assert.deepEqual(deleteAnswer({ kind: "refused", problem: group, replay: false }, "ours"), {
+    kind: "refused",
+    problem: group,
+  })
+  assert.deepEqual(deleteAnswer({ kind: "aborted" }, "ours"), { kind: "aborted" })
+})
+
+// The tests run no browser, so they read the source: the review of "Delete" opens alone, with the
+// destructive button, and a delete that removed the row puts the focus on "Add a list". A close
+// with no delete gives it back to the menu button of the row.
+test("the review of Delete opens alone, and the focus goes to Add a list after the row went", () => {
+  const parts = readFileSync(`${ROOT}/features/blocklists/edit-parts.tsx`, "utf8")
+  assert.match(parts, /from=\{\{ kind: "alone", open, onClose, finalFocus \}\}/)
+  assert.match(parts, /action="blocklists\.askDeleteButton"\s+destructive/)
+  assert.match(parts, /onGone\(\)\s+onClose\(\)/)
+  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
+  assert.match(page, /<Button ref=\{addButton\}/)
+  assert.match(page, /if \(after \|\| key === null\) return addButton\.current \?\? true/)
+  assert.match(page, /return control\(key, "menu"\) \?\? addButton\.current \?\? true/)
+})
+
+// UL-A-001: the key of a delete with an unknown outcome goes once a read shows that the delete
+// landed, so a delete of a new list of the same name never replays the old 200.
+test("deleteKept drops the key of a delete once a read holds no uploaded list of its id", () => {
+  const kept = { key: "key-1", request: { id: "ours" }, etag: '"r2"' }
+  const ours = { id: "ours", path: "blocklists/ours.txt" }
+  const at = (entries: Entry[], etag: string | undefined = '"r2"') => ({ entries, etag })
+  // The read of the key holds the list, so the key stays, also before a read and while one runs.
+  assert.equal(deleteKept(kept, at([ours, OTHER_PATH])), kept)
+  assert.equal(deleteKept(kept, null), kept)
+  assert.equal(deleteKept(kept, at([ours], undefined)), kept)
+  // A read without the list: the delete landed, and the key goes.
+  const after = deleteKept(kept, at([OTHER_PATH]))
+  assert.equal(after, null)
+  // A read where ours reads another file holds no uploaded ours either.
+  assert.equal(deleteKept(kept, at([{ id: "ours", path: "lists/ours.txt" }])), null)
+  // A new upload of ours, then its delete: the send takes a new key and the new tag.
+  assert.equal(deleteKept(after, at([ours], '"r4"')), null)
+  const next = nextSend(after, { id: "ours" }, '"r4"')
+  assert.notEqual(next.key, "key-1")
+  assert.equal(next.etag, '"r4"')
+  // The hook sends with the kept key, and the page gives it the entries and the tag of the read.
+  const hook = readFileSync(`${ROOT}/features/blocklists/use-delete.ts`, "utf8")
+  assert.match(hook, /const kept = deleteKept\(pending, read\)/)
+  assert.match(hook, /const sent = nextSend\(kept, \{ id \}, etag\)/)
+  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
+  assert.match(
+    page,
+    /state\.loaded \? \{ entries: draft\.base\.map\(\(item\) => item\.entry\), etag: state\.etag \} : null/,
+  )
+})
+
+// UL-A-001R: another session can upload a new ours between the delete that landed and the next read
+// of this page. That read still holds an uploaded ours, but its tag moved, so the key goes.
+test("deleteKept drops the key of a delete once the read moved from its tag", () => {
+  const kept = { key: "key-1", request: { id: "ours" }, etag: '"r5"' }
+  const ours = { id: "ours", path: "blocklists/ours.txt" }
+  assert.equal(deleteKept(kept, { entries: [ours], etag: '"r7"' }), null)
+  const next = nextSend(deleteKept(kept, { entries: [ours], etag: '"r7"' }), { id: "ours" }, '"r7"')
+  assert.notEqual(next.key, "key-1")
+  assert.equal(next.etag, '"r7"')
+})
+
+// UL-A-003: a delete that ended after its review closed does not send the focus of the next review
+// to "Add a list": the item that opens a review clears the mark, so its Back gives the focus back
+// to the menu button of its row.
+test("each review of Delete starts with no mark of an earlier delete", () => {
+  const page = readFileSync(`${ROOT}/features/blocklists/page.tsx`, "utf8")
+  const opener = page.slice(page.indexOf("delete: () => {"), page.indexOf("setDeleting(row.key)"))
+  assert.match(opener, /deleteRow\.current = row\.key[\s\S]*deleted\.current = false/)
 })

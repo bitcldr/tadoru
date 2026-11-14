@@ -193,9 +193,9 @@ it, so you can make several changes and save them together.
   file from this computer", sends a file of your computer to the server and saves it at once, as
   "Upload a list from this computer" below says.
 - The menu of a row, the button with three dots, holds "Edit", "Move up", "Move down" and "Remove".
-  A list in a file also has "Download the file", and an uploaded list has "Upload a new version",
-  as "The file of a list" below says. An uploaded list has no "Remove", because a removal leaves its
-  file in the configuration folder.
+  A list in a file also has "Download the file". An uploaded list has "Upload a new version" and
+  "Delete" in place of "Remove", because a removal leaves its file in the configuration folder.
+  "The file of a list" below says how they work.
   - "Edit" opens the same panel. The name of a list that the server already has does not change. To
     rename a list, add a new list, change the groups that name the old one on the Devices page, and
     then remove the old list. For an uploaded list, the panel shows "Where the list is" and the file
@@ -359,6 +359,38 @@ Then click "Upload and save". The rest goes as "Upload a list from this computer
 check of a name that another list has does not apply. It also waits while the page holds changes
 that you did not save, and then says "Save or discard the changes of the list first.". If another
 change deleted the list, the panel says "ours is gone already.", and "Upload and save" is off.
+
+An uploaded list has "Delete", for an `operator` and an `admin`. It removes the list and its file at
+once, as a new revision, which History lists and can roll back. It does not wait for "Save
+changes".
+
+1. Click "Delete" in the menu of the row. A panel opens with the review "Delete ours and its file",
+   with the list, what it does and where its file is.
+2. Read the line under them: "The server stops blocking the names of this list at once. History can
+   roll the delete back.". For a list that allows names, it says that other lists can block them. If
+   a group of devices names the list, the review says so: "The group kids names this list. The
+   server refuses the delete until it stops naming it.".
+3. Click "Delete list and file". While the server deletes, the button says "Saving". When it is
+   done, the panel closes, the row goes, and a message says "ours is deleted.", with "Show in
+   History".
+
+"Back", Escape, a click outside, the close button and a swipe close the panel at once. The delete
+waits for the same causes as the upload, and then the review says why, such as "Save or discard the
+changes of the list first.".
+
+If the server refuses the delete, the review shows its words, for example for a group that names
+the list. For a refusal of `clients.toml`, a link under them says "Open the Devices page". If another
+change of `blocking.toml` came first, the page reads the file again, and the review says "Another
+change of blocking.toml came first. Delete again to delete over it.". If another change deleted the
+list already, the panel closes, and a message says "ours is gone already.". If the server gives no
+answer, the review says "The server did not say whether the delete landed. Read the list again
+before you delete again.", with "Read again". Click "Delete list and file" again: the same delete
+cannot apply twice.
+
+A file of the place of an upload that no list reads blocks nothing, and the page does not list it.
+Such a file stays after a removal through "Save changes". To remove it, send
+`DELETE /api/blocking/sources/ours/list` with `curl` and the token of an `operator` or an `admin`,
+as the API reference of the server says.
 
 ### Save the changes
 

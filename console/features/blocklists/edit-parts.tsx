@@ -1,12 +1,22 @@
 import { useQuery } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
+import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
+import { NavLink } from "@/components/nav/link"
 import { devicesQuery } from "@/lib/api/devices"
+import type { Problem } from "@/lib/api/problem"
+import { historyHref } from "@/lib/drafts/form"
+import type { Entry } from "@/lib/drafts/list-changes"
+import { info, saved } from "@/lib/feedback/toast"
+import type { Phrase } from "@/lib/phrase"
+import { aboutDevices } from "@/features/blocklists/edits"
 import { type Action, actionWords, shownGroups } from "@/features/blocklists/sources"
-import type { RowItem } from "@/features/blocklists/view"
+import type { Deletes } from "@/features/blocklists/use-delete"
+import { deleteAnswer, deleteReview, type RowItem } from "@/features/blocklists/view"
 
 type RowMenuProps = {
   id: string
@@ -23,6 +33,7 @@ const ITEM_WORDS: Readonly<Record<RowItem, string>> = {
   download: "blocklists.download",
   uploadNew: "blocklists.uploadNew",
   remove: "blocklists.remove",
+  delete: "blocklists.delete",
 }
 
 // The menu of one source, with the items of rowMenu, such as "Edit", "Move
@@ -33,7 +44,7 @@ export function SourceMenu({ id, items, on }: RowMenuProps) {
   const menu: MenuItem[] = items.map((item) => ({
     label: t(ITEM_WORDS[item]),
     onClick: on[item],
-    destructive: item === "remove",
+    destructive: item === "remove" || item === "delete",
   }))
   return <EntryMenu label={t("blocklists.rowActions", { id })} items={menu} />
 }
@@ -77,5 +88,109 @@ export function RemoveQuestion({ id, action, onClose, onRemove, finalFocus }: Re
         </p>
       ) : null}
     </Ask>
+  )
+}
+
+type DeleteProps = {
+  // The uploaded list to delete, or null for a closed review.
+  entry: Entry | null
+  deletes: Deletes
+  // Why the delete waits (writeWaits), or null.
+  waits: Phrase | null
+  onReadAgain: () => void
+  onClose: () => void
+  // The delete removed the row, or another change did, so the focus goes to
+  // "Add a list".
+  onGone: () => void
+  finalFocus: () => HTMLElement | boolean | null
+}
+
+// What the last send of the review gave.
+type DeleteSent = { kind: "notice"; notice: WriteNotice } | { kind: "refused"; problem: Problem } | null
+
+// The review of "Delete" of an uploaded list, in a drawer of its own, with
+// no form before it (ADR-069.2). It names the list, what it does, its file,
+// what the delete stops and the groups that name the list, which it reads as
+// it opens. "Delete list and file" sends the delete at once, as its own
+// revision. "Back" and each close close it, because it holds nothing that
+// the user typed. A refusal of clients.toml links to the Devices page. The
+// design is in docs/07-parity/03-blocklists.md, "The row of an uploaded
+// list".
+export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGone, finalFocus }: DeleteProps) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  // The review keeps its last list while it closes, and each open starts
+  // with no answer.
+  const open = entry !== null
+  const [wasOpen, setWasOpen] = useState(open)
+  const [last, setLast] = useState<Entry>(entry ?? {})
+  const [sent, setSent] = useState<DeleteSent>(null)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (entry !== null) {
+      setLast(entry)
+      setSent(null)
+    }
+  }
+  const shown = entry ?? last
+  const id = String(shown.id ?? "")
+  // Each open reads the groups again (shownGroups).
+  const devices = useQuery({ ...devicesQuery(), enabled: open })
+  const review = deleteReview(shown, shownGroups(open ? id : null, devices))
+
+  async function send() {
+    if (deletes.sending) return
+    const outcome = await deletes.send(id)
+    if (outcome === null) return
+    const answer = deleteAnswer(outcome, id)
+    if (answer.kind === "deleted") {
+      saved(t(answer.phrase.key, answer.phrase.values), {
+        label: t("settings.showInHistory"),
+        onClick: () => void navigate(historyHref(answer.revision)),
+      })
+    } else if (answer.kind === "gone") {
+      info(t(answer.phrase.key, answer.phrase.values))
+      onReadAgain()
+    } else if (answer.kind === "notice") {
+      setSent({
+        kind: "notice",
+        notice: { phrase: answer.phrase, onReadAgain: answer.readAgain ? onReadAgain : undefined },
+      })
+      return
+    } else if (answer.kind === "refused") {
+      setSent({ kind: "refused", problem: answer.problem })
+      return
+    } else return
+    onGone()
+    onClose()
+  }
+
+  const refusal: WriteRefusal | null =
+    sent?.kind !== "refused"
+      ? null
+      : {
+          problem: sent.problem,
+          field: false,
+          phrase: null,
+          action: aboutDevices({ problem: sent.problem, key: null }) ? (
+            <NavLink to="/devices/" className="text-sm underline underline-offset-4">
+              {t("blocklists.toDevices")}
+            </NavLink>
+          ) : undefined,
+        }
+  return (
+    <WriteReview
+      from={{ kind: "alone", open, onClose, finalFocus }}
+      line={review.line}
+      facts={review.facts}
+      notes={review.notes}
+      action="blocklists.askDeleteButton"
+      destructive
+      sending={deletes.sending}
+      blocked={waits}
+      refusal={refusal}
+      notice={sent?.kind === "notice" ? sent.notice : null}
+      onSend={() => void send()}
+    />
   )
 }

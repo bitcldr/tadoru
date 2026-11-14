@@ -9,22 +9,22 @@ of a page, such as a tab, a range, a filter or a name of the cache, stays in the
 
 ## The sidebar
 
-| Group    | Page         | Path                   | What the API allows today                                                                     |
-| -------- | ------------ | ---------------------- | --------------------------------------------------------------------------------------------- |
-| Monitor  | Overview     | `/`                    | Health, hourly statistics, top lists                                                          |
-| Monitor  | Query log    | `/queries/`            | Read, filter by time and device, clear names or addresses                                     |
-| Monitor  | Cache        | `/cache/`              | Browse and flush                                                                              |
-| Monitor  | Server log   | `/logs/`               | The recent lines of the log, by level and by time, for an operator or admin                   |
-| Filter   | Blocklists   | `/blocklists/`         | Sources: read, refresh, accept, add, add a known list, change, move, remove, upload, download |
-| Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove                                                 |
-| Filter   | Devices      | `/devices/`            | Read devices, names and groups                                                                |
-| Serve    | Zones        | `/zones/`              | Zones, their state and their records                                                          |
-| Tools    | Search lists | `/tools/search-lists/` | Which list or rule blocks a name for a device                                                 |
-| Settings | DNS          | `/settings/dns/`       | `server.toml`, shared by every node: resolver, cache, DNSSEC                                  |
-| Settings | This node    | `/settings/node/`      | `node.toml` of this node: listeners, TLS, logging, privacy                                    |
-| Settings | Blocking     | `/settings/blocking/`  | The single settings of `blocking.toml`: answers, lists                                        |
-| Settings | Accounts     | `/settings/accounts/`  | Accounts, roles, tokens and their history (administrator)                                     |
-| Settings | History      | `/settings/history/`   | Every revision of the settings, and the rollback                                              |
+| Group    | Page         | Path                   | What the API allows today                                                                             |
+| -------- | ------------ | ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| Monitor  | Overview     | `/`                    | Health, hourly statistics, top lists                                                                  |
+| Monitor  | Query log    | `/queries/`            | Read, filter by time and device, clear names or addresses                                             |
+| Monitor  | Cache        | `/cache/`              | Browse and flush                                                                                      |
+| Monitor  | Server log   | `/logs/`               | The recent lines of the log, by level and by time, for an operator or admin                           |
+| Filter   | Blocklists   | `/blocklists/`         | Sources: read, refresh, accept, add, add a known list, change, move, remove, upload, download, delete |
+| Filter   | Rules        | `/rules/`              | Names and patterns: read, add, change, remove                                                         |
+| Filter   | Devices      | `/devices/`            | Read devices, names and groups                                                                        |
+| Serve    | Zones        | `/zones/`              | Zones, their state and their records                                                                  |
+| Tools    | Search lists | `/tools/search-lists/` | Which list or rule blocks a name for a device                                                         |
+| Settings | DNS          | `/settings/dns/`       | `server.toml`, shared by every node: resolver, cache, DNSSEC                                          |
+| Settings | This node    | `/settings/node/`      | `node.toml` of this node: listeners, TLS, logging, privacy                                            |
+| Settings | Blocking     | `/settings/blocking/`  | The single settings of `blocking.toml`: answers, lists                                                |
+| Settings | Accounts     | `/settings/accounts/`  | Accounts, roles, tokens and their history (administrator)                                             |
+| Settings | History      | `/settings/history/`   | Every revision of the settings, and the rollback                                                      |
 
 A user who is not an administrator does not see Accounts. A viewer cannot open the Server log,
 because its lines can name accounts.

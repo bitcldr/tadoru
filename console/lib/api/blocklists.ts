@@ -1,6 +1,6 @@
 // GET /api/blocking/sources, the refresh and accept of one source, the
-// refresh of every source, the catalog of the known lists, and the upload and
-// the read of a list file. A server that
+// refresh of every source, the catalog of the known lists, and the upload,
+// the read and the delete of a list file. A server that
 // keeps no lists answers 503 to the reads of the sources. Tests
 // give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
@@ -9,6 +9,7 @@ import { call, type Result, unwrap } from "./client.ts"
 import {
   acceptBlocklistSource,
   blockingSources,
+  deleteListFile,
   readCatalog as readCatalogRoute,
   readListFile as readListFileRoute,
   refreshAll,
@@ -16,7 +17,7 @@ import {
   upload,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
-import type { Guard } from "./settings.ts"
+import type { Applied, Guard } from "./settings.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import { keys } from "./keys.ts"
 
@@ -89,6 +90,19 @@ export async function readListFile(id: string, signal?: AbortSignal, send?: type
   if (!result.ok) return result
   const data: unknown = result.data
   return { ok: true, data: data instanceof Blob ? data : new Blob([]), etag: result.etag }
+}
+
+// DELETE /api/blocking/sources/{id}/list: removes the file of an uploaded
+// list and its source, in one revision. It sends the tag of the read of
+// GET /api/blocking in If-Match, and a key, whose command the server names by
+// the id alone.
+export function deleteList(
+  id: string,
+  { ifMatch, idempotencyKey, signal }: Guard,
+  send?: typeof fetch,
+): Promise<Result<Applied>> {
+  const headers = { "if-match": ifMatch, "idempotency-key": idempotencyKey }
+  return call(deleteListFile({ path: { id }, headers, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads
