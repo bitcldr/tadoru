@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, answers the challenges, and writes pki/acme/. Nothing on the query path depends on it."
+description = "Gets and renews the certificate of the encrypted listeners from an ACME authority, such as Let's Encrypt. It speaks HTTPS to the authority, keeps the tokens and certificates of the challenges that the listeners of the server answer, and writes pki/acme/. Nothing on the query path depends on it."
 
 [dependencies]
 # ECDSA P-256 keys, the ES256 signature and SHA-256 (ADR-001 names ring for crypto primitives).
@@ -22,8 +22,6 @@ toml.workspace = true
 # The binary hands over the roots of the trust store, so this crate reads no file.
 tokio.workspace = true
 tokio-rustls.workspace = true
-# The socket of the http-01 responder, which is IPv6 only before its bind (`IPV6_V6ONLY`).
-socket2.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true

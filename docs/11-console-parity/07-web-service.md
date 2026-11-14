@@ -248,10 +248,45 @@ the sender.
 - **The namespace.** An `http_path` under `/.well-known/acme-challenge/` is refused, so the two
   paths cannot overlap.
 - Each mode keeps its bounds on the one socket. The 64 connections of the responder count the
-  untrusted senders of the shared mode.
+  untrusted senders of the shared mode. A connection that waits for its PROXY header is not yet a
+  sender, so it waits among 64 places of its own (as built, review SH-A-001).
 
 The schema says that the two lists can share an address. `manual/configuration.md` drops the refusal
 of today, and `manual/encrypted-dns.md` gives the example of port 80.
+
+**As built (task 5, after the plan pass of decision 592).**
+
+- One listener kind serves an address of `http_listen`, of the HTTP-01 responder, or of both
+  (`tadoru/src/listeners.rs`). The bind takes the entry of `http_listen`, with its device, or the
+  address with no device. So `tcp_backlog` applies to an address of `acme_http_listen`, and its
+  connections count in the gauge of the plain listener. A served address keeps its device until a
+  restart, as every served address does.
+- The binary hands `server` a table of the mode of each address and a lookup over
+  `acme::Http01Tokens` (`server::https::Http::with_modes`). `server::https::plain` reads the mode
+  and the trust of the peer from one load of that table in the accept loop, before the task of
+  the connection starts (review SH-P-001). An address that a published table does not hold closes
+  its connections; only an `Http` that no revision gave a table serves DoH alone (SH-P-003).
+- In the shared mode, a peer of `proxy_protocol_from` waits for its PROXY header in one of 64
+  places of its own, taken before a byte is read (SH-P-002). The header gives the place back. A
+  header that names a sender outside `http_trust` then takes a place of the responder, or the
+  connection closes, so strangers that hold the 64 places of the responder never close the
+  header of a load balancer that relays a proxy (SH-A-001). The responder of the challenge alone reads no PROXY header and counts no client
+  against the limits of connections, so an authority whose budget is spent still reaches a token;
+  its 64 places bound it (SH-P-004). A stranger of the shared mode is held to the limits of a
+  client.
+- The responder (`server::https::challenge`) refuses HTTP/1.0 with 505, a body past 1 KiB with
+  413, and a body that stalls with 408, and reads a head of 16 KiB at most. Its answers do not
+  count in `dns_https_responses_total`; the 403 of a stranger does (SH-P-005).
+- Each request of a proxy reads the mode of the revision that answers it: the challenge path where
+  the address answers it, and no answer where the address no longer answers DoH.
+- A revision that removes a proxy resets its next request on the open connection before its body
+  is read, as `07-proxy-protocol.md` says. Its next connection gets 403 (Q2 of decision 592).
+- `acme::responder` keeps the table alone. Its socket, its serving loop and its tests moved to
+  `server`, and the ignored Pebble test answers HTTP-01 from the table itself (Q1).
+- The refusal of a wildcard of `http_listen` on the port of an entry of `acme_http_listen` (O1)
+  needs no code: `http_listen` refuses a wildcard already, and a test holds that.
+- The fuzz target `plain_route` holds the choices of the mode, the trust and the path, and the
+  answer of the challenge (SH-P-008).
 
 ### A certificate from a PKCS #12 file (decisions 325 and 329)
 
@@ -858,7 +893,7 @@ brackets.
       and a closed gate, and the page of a proxy door with no port and no `Alt-Svc`. [about 500]
 - [x] 4c. `config`, `api` and `tadoru`: `http_help_page`, its schema, the pages of each revision,
       and the manual. Tests: the setting, its schema, and the pages of a revision. [about 120]
-- [ ] 5. `config`, `server` and `tadoru`: the shared mode of one address. The sender of
+- [x] 5. `config`, `server` and `tadoru`: the shared mode of one address. The sender of
       `Peer::sender`, the lookup of tokens that the binary hands `server`, the trusted and the
       untrusted sender, and the reserved path. `manual/configuration.md`, `manual/encrypted-dns.md`
       and `manual/troubleshooting.md`. Tests:
@@ -869,7 +904,8 @@ brackets.
         trusted
       - the 65th untrusted connection, a request past 10 seconds, and a body past 1 KiB: refused
       - a revision between each two of the three modes, on a served address, with no new bind
-      - a revision that removes a proxy: its next request gets 403
+      - a revision that removes a proxy: its next request on its open connection gets the reset
+        or the end, before its body is read, and its next connection gets 403 (decision 592)
       - an `http_path` under the challenge path: refused [about 400]
 
       It lands in two parts (decision 592):
@@ -878,7 +914,7 @@ brackets.
       the tests of task 5 on the listener, a revision between an accept and its task, stalled
       PROXY headers past 64, HTTP/1.0, a long head, a second request, a PROXY header on the
       responder alone, and the responder alone that counts no client.
-- [ ] 5b. `config`, `acme` and `tadoru`: the shared address, the reserved path, one listener kind
+- [x] 5b. `config`, `acme` and `tadoru`: the shared address, the reserved path, one listener kind
       for both lists, the table of each revision, and the removal of the socket responder of
       `acme`. The manual. Tests: the config, six moves between the modes, a removed proxy, and a
       start in the shared mode.

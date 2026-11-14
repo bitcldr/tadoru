@@ -183,7 +183,8 @@ Inside the crate, the protocol part has no IO, in the shape of ADR-044:
 The IO part drives it:
 
 - `client.rs` sends a request over HTTPS and keeps the nonce.
-- `responder.rs` serves HTTP-01 on its own listener.
+- `responder.rs` holds the table of the HTTP-01 tokens, which the plain HTTP listener of `server`
+  reads.
 - `store.rs` reads and writes `pki/acme/`.
 - `task.rs` is the renewal task, which the binary spawns.
 
@@ -430,10 +431,14 @@ resumed client keeps the old identity.
 
 ### HTTP-01
 
-`responder.rs` serves HTTP/1.1 through `hyper` on the addresses of `acme_http_listen`. It answers
-one path. A GET of `/.well-known/acme-challenge/<token>` with a pending token returns 200, the key
-authorization as the body, and `Content-Type: application/octet-stream`. Every other request gets
-404, and nothing else is served.
+The plain HTTP listener of `server` serves the addresses of `acme_http_listen`, with a lookup over
+the table of `responder.rs` that the binary hands it (`11-console-parity/07-web-service.md`, "One
+port for plain DoH and HTTP-01"). Before 11.07 task 5, `responder.rs` served them on a listener of
+its own. It answers one path. A GET of `/.well-known/acme-challenge/<token>` with a pending token returns 200, the key
+authorization as the body, and `Content-Type: application/octet-stream`. On an address of
+`acme_http_listen` alone, every other request gets 404, and nothing else is served. On an address
+that `http_listen` names too, a request outside the path gets 403 from a sender outside
+`http_trust`, and a proxy of `http_trust` gets DoH there as well.
 
 The token table is `acme::Http01Tokens`, an `ArcSwap` of a map from token to key authorization. The
 order task writes a token before it posts the challenge. It takes every token of an order away
@@ -446,8 +451,10 @@ The listener is bound for the life of the revision, through the preflight of
 `tadoru/src/listeners.rs`, as every other listener is. A port that another program holds is then a
 refused revision, at once, rather than a failed renewal two months later.
 
-Bounds: 64 connections at once, a 10 second deadline to read the request, and no keep-alive. A
-body of at most 1 KiB is read and thrown away. The authority sends one small request per check.
+Bounds: 64 connections at once, 10 seconds for the head of the request, then 10 more for its
+body, and no keep-alive. A body of at most 1 KiB is read and thrown away. The authority sends one
+small request per check. Since 11.07 task 5, a longer body gets 413, a body that stalls gets 408,
+HTTP/1.0 gets 505, and a head past 16 KiB gets 431.
 
 Port 80 is privileged. ADR-035 holds here as for port 53: the platform grants
 `CAP_NET_BIND_SERVICE`. Behind a router, the operator forwards port 80 to the address and port of

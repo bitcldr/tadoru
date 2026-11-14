@@ -179,6 +179,23 @@ challenges are built. Two of them ask a port of this server:
 The third, `dns-01`, asks the DNS instead. A wildcard name, such as `*.example.net`, needs it.
 "The challenge over DNS" below sets it up.
 
+### Port 80 for the challenge and a reverse proxy
+
+Port 80 of a host often has to serve the challenge and plain DoH from a reverse proxy at once. Name
+the address in both lists, and the proxy in `http_trust`:
+
+```toml
+http_listen = ["192.168.1.2:80"]
+acme_http_listen = ["192.168.1.2:80"]
+http_trust = ["192.168.1.10"]
+```
+
+The proxy at 192.168.1.10 gets DoH there, as on any address of `http_listen`. Everybody else, the
+authority too, gets the challenge alone, and 403 for any other path. Behind a load balancer in
+`proxy_protocol_from`, the sender is the source that its PROXY header names, so the load balancer
+itself makes nobody a proxy. [Configuration](configuration.md#dns-over-https) gives the bounds of a
+connection that is not the proxy's.
+
 ### The challenge over DNS
 
 With `dns-01`, the authority reads a TXT record at `_acme-challenge.` and the name. The server

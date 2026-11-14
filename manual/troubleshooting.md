@@ -2249,7 +2249,8 @@ The refusal names `node.toml` and the setting. The old revision keeps serving.
 | `acme_directory` `which is not "letsencrypt"`                                           | Write `letsencrypt`, `letsencrypt-staging` or an `https://` URL. The refusal shows the URL as its scheme and host alone                                                                         |
 | `acme_directory` `names a URL with a user or a password in it`                          | Take the user and the password out of the URL. Configuration holds no secrets                                                                                                                   |
 | `acme_contact` `is not a mailto: address`                                               | Write `mailto:` and the address                                                                                                                                                                 |
-| `acme_http_listen` `is also in`                                                         | Choose another address or port. One TCP port serves one protocol                                                                                                                                |
+| `acme_http_listen` `is also in`                                                         | Choose another address or port. One TCP port serves one protocol. An address of `http_listen` can be here too                                                                                    |
+| `http_path` `is under /.well-known/acme-challenge/`                                     | Choose another path, such as `/dns-query`. The path of the challenge of ACME is not one of DoH                                                                                                   |
 
 ## An ACME order that fails
 
@@ -2341,6 +2342,15 @@ prefix that holds the proxy decides. The address in that list must be the addres
 sees the proxy connect from. A proxy on the same machine that connects to `127.0.0.1` comes from
 `127.0.0.1`, and one that connects to the machine's own address comes from that address. The socket `doh.sock` never sends 403. A proxy that cannot open it gets
 an error from its own system, `permission denied`, and its log shows it.
+
+On an address of both `http_listen` and `acme_http_listen`, a sender outside `http_trust` gets the
+challenge of ACME alone. Its other requests get 403 once their head is read. Its challenge gets
+404 for a token that no order waits on, 505 for a request older than HTTP/1.1, 413 for a body past
+1 KiB, and 408 for a body that does not arrive in 10 seconds. A head past 16 KiB gets 431, and a
+request that is not HTTP gets 400, such as one that starts with a PROXY header on an address of
+`acme_http_listen` alone, which reads none. A head that does not arrive in 10
+seconds, or a 65th connection at once, closes with no answer. A proxy whose address left
+`http_listen` gets no answer to its next DoH request, and its connection ends.
 
 400 has three common causes. A trusted proxy sent no `X-Forwarded-For`, or the header named in
 `http_client_header`. nginx needs a `proxy_set_header` line for it. The header holds something

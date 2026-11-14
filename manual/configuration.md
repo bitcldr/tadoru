@@ -107,7 +107,9 @@ with no device takes no query that arrives in a VRF, unless `net.ipv4.udp_l3mdev
   can share one, as before, such as `tls_listen` and `quic_listen`.
 - A device needs Linux 5.7 or later ([Install](install.md#a-listener-on-a-device)).
 - `console_listen`, `api_listen`, `metrics_listen` and `acme_http_listen` take no device. Nor do
-  the queries that this server sends: forwarders and the walk keep the routing of the host.
+  the queries that this server sends: forwarders and the walk keep the routing of the host. An
+  address of both `http_listen` and `acme_http_listen` is one socket, with the device of its entry
+  of `http_listen`. It keeps that device while it is served, also after it leaves `http_listen`.
 
 A revision checks each device before it is applied. For a new entry with a device, and for a
 change of the device of an address that is served, its removal too, the server binds a socket of
@@ -246,7 +248,8 @@ sockets that serve, with no restart, and an address that a revision adds takes t
 | `udp_receive_buffer_kib` | The kernel default | 64 to 65536 KiB | The receive buffer of each UDP socket of a DNS listener               |
 | `udp_send_buffer_kib`    | The kernel default | 64 to 65536 KiB | The send buffer of each UDP socket of a DNS listener                  |
 
-`tcp_backlog` applies to `listen`, `tls_listen`, `https_listen` and `http_listen`. Past it, the
+`tcp_backlog` applies to `listen`, `tls_listen`, `https_listen`, `http_listen` and
+`acme_http_listen`. Past it, the
 kernel drops a new handshake and the client sends it again. `quic_backlog` stays the backlog of
 QUIC. The kernel cuts the backlog at `net.core.somaxconn` with no word, so the server writes a
 warning where the setting is higher.
@@ -415,7 +418,8 @@ The server refuses these values:
 - `acme_challenge = "tls-alpn-01"` with an address of `console_listen` or `api_listen` on port
   443. The authority asks on port 443, and a door of the API answers no challenge.
 - An entry of `acme_http_listen` that breaks a rule of `tls_listen`, or that another TCP listener,
-  `metrics_listen`, `console_listen` or `api_listen` names. A port left out defaults to 80.
+  `metrics_listen`, `console_listen` or `api_listen` names. A port left out defaults to 80. An
+  address of `http_listen` can be here too (see below).
 - An `acme_directory` that is not one of the two names and not an `https://` URL, or a URL with a
   user or a password in it.
 - An entry of `acme_contact` that is not a `mailto:` address.
@@ -445,9 +449,30 @@ port can. An address in `https_listen` needs the two certificate files of DNS ov
 server serves the same certificate on both.
 
 `http_listen` and `doh.sock` are for a reverse proxy that holds the TLS session with the client.
-They answer only a proxy in `http_trust`, or one that can open the socket. Any other peer of
-`http_listen` gets 403 the moment it connects, and nothing it sends is read. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
+They answer only a proxy in `http_trust`, or one that can open the socket. Any other peer of an
+address of `http_listen` alone gets 403 the moment it connects, and nothing it sends is read. An
+address that `acme_http_listen` names too reads the request of such a peer, as below. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
 mode lets the server's own group connect, so add the proxy's user to that group.
+
+One address can be in `http_listen` and in `acme_http_listen`, such as port 80 of a host where the
+authority of ACME checks and a reverse proxy sends DoH. One socket then serves both:
+
+- A sender in `http_trust` is the proxy. It gets DoH as on `http_listen`, over HTTP/1.1 or HTTP/2,
+  and the challenge too.
+- Any other sender gets the challenge alone: a GET of a token that an order waits on. It speaks
+  HTTP/1.1, one request on a connection, its head in 10 seconds and its body in 10 more, of 1 KiB
+  at most. At most 64 such connections are open on the address at once. Any other path gets 403
+  once the head is read, and the connection closes.
+- The sender is the source that a PROXY header names, where the peer is in `proxy_protocol_from`.
+  So a load balancer that is not in `http_trust` makes nobody behind it a proxy. At most 64 of its
+  connections wait for their header at once, apart from the 64 of the challenge, and one whose
+  header names a sender outside `http_trust` takes a place of the challenge then, or is closed.
+
+An address of `acme_http_listen` alone serves the challenge to everybody, reads no PROXY header,
+and counts no client against the limits of connections. A revision that moves an address between
+`http_listen`, `acme_http_listen` and both keeps its socket. A connection keeps what it got at its
+accept, and each request of a proxy reads the revision that answers it, so a proxy whose address
+leaves `http_listen` gets no answer to its next DoH request.
 
 A proxy names the client in a header, and the server reads the last address of the last
 `http_client_header` field. A proxy appends the address it saw, so the last entry is its own. The
@@ -502,11 +527,13 @@ http_trust = ["10.0.0.0/30", "10.0.0.4", "10.0.0.6/31"]
 
 Where that takes more than 64 entries, name fewer proxies, or write `[]` to trust none.
 
-`http_path` starts with `/` and holds no `?`, `#` or space. A client asks
+`http_path` starts with `/` and holds no `?`, `#` or space. It is not under
+`/.well-known/acme-challenge/`, the path of the challenge of ACME. A client asks
 `https://dns.example.net/dns-query` with the default.
 
 The counter `dns_https_responses_total` counts the responses of the HTTP listeners by `status`
-and by `version`, which is `1.1`, `2` or `3`.
+and by `version`, which is `1.1`, `2` or `3`. The answers of the challenge of ACME do not count,
+and the 403 of a sender outside `http_trust` on an address of `acme_http_listen` too does.
 A run of 403 or 400 is most often a client or a proxy set up wrong. 403 is a peer outside
 `http_trust`, or one that a deny entry of that list holds, so check the entries that start with
 `!`. 400 is a request the server cannot use, for example a trusted proxy that names no

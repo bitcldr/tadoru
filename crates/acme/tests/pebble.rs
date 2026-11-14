@@ -58,56 +58,49 @@ fn challenge_config(certificate: Vec<u8>, key: Vec<u8>) -> Result<rustls::Server
 /// The names whose TLS-ALPN-01 handshake finished, and the HTTP-01 paths the authority asked for.
 type Seen = Arc<Mutex<Vec<String>>>;
 
-/// Relay 127.0.0.1:5002 to the responder at `responder`, and record the path of each request, so
-/// the test knows that the authority reached the responder.
-async fn relay_http(
-    listener: tokio::net::TcpListener,
-    responder: std::net::SocketAddr,
-    seen: Seen,
-) {
+/// Answer HTTP-01 on 127.0.0.1:5002 from `tokens`, and record the path of each request, so the
+/// test knows that the authority reached it. The listener of the server serves the challenge in
+/// `server`, which this crate does not depend on, so the test answers the one GET itself.
+async fn answer_http(listener: tokio::net::TcpListener, tokens: Http01Tokens, seen: Seen) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     loop {
         let Ok((mut client, _)) = listener.accept().await else {
             continue;
         };
         let seen = Arc::clone(&seen);
+        let tokens = tokens.clone();
         tokio::spawn(async move {
-            // Read up to the end of the request line, which one read need not hold whole.
+            // Read up to the end of the head, which one read need not hold whole.
             let mut head = Vec::new();
             let mut chunk = [0u8; 1024];
-            while !head.windows(2).any(|pair| pair == b"\r\n") && head.len() < 8192 {
+            while !head.windows(4).any(|four| four == b"\r\n\r\n") && head.len() < 8192 {
                 match client.read(&mut chunk).await {
                     Ok(0) | Err(_) => return,
                     Ok(read) => head.extend_from_slice(&chunk[..read]),
                 }
             }
-            if let Some(path) = String::from_utf8_lossy(&head).split_whitespace().nth(1) {
-                seen.lock().unwrap().push(path.to_owned());
-            }
-            let Ok(mut server) = tokio::net::TcpStream::connect(responder).await else {
-                return;
+            let path = String::from_utf8_lossy(&head)
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            seen.lock().unwrap().push(path.clone());
+            let found = path
+                .strip_prefix("/.well-known/acme-challenge/")
+                .and_then(|token| tokens.get(token));
+            let reply = match found {
+                Some(body) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+                None => String::from(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
             };
-            if server.write_all(&head).await.is_ok() {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-            }
+            let _ = client.write_all(reply.as_bytes()).await;
         });
     }
-}
-
-/// The status of a GET of `path` from the responder at `responder`.
-async fn status_of(responder: std::net::SocketAddr, path: &str) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::net::TcpStream::connect(responder).await.unwrap();
-    stream
-        .write_all(format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
-    let mut text = String::new();
-    stream.read_to_string(&mut text).await.unwrap();
-    text.split_whitespace()
-        .nth(1)
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// Answer TLS-ALPN-01 on 127.0.0.1:5001 from `table`, by the server name of each ClientHello, and
@@ -151,9 +144,6 @@ async fn pebble_issues_with_both_challenges() {
     let client = acme::client::Client::new(roots, "pebble-test");
 
     let tokens = Http01Tokens::default();
-    let responder = acme::responder::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let responder_address = responder.address();
-    tokio::spawn(acme::responder::serve(responder, tokens.clone()));
     let http_paths: Seen = Arc::default();
     // Both ports are bound here, before any order, so a port another program holds fails the
     // test at once rather than as a failed validation.
@@ -163,7 +153,7 @@ async fn pebble_issues_with_both_challenges() {
     let tls = tokio::net::TcpListener::bind("127.0.0.1:5001")
         .await
         .expect("port 5001 is free for TLS-ALPN-01");
-    tokio::spawn(relay_http(http, responder_address, Arc::clone(&http_paths)));
+    tokio::spawn(answer_http(http, tokens.clone(), Arc::clone(&http_paths)));
     let table: Table = Arc::default();
     let handshakes: Seen = Arc::default();
     tokio::spawn(serve_tls_alpn(
@@ -294,7 +284,10 @@ async fn pebble_issues_with_both_challenges() {
         "the authority never asked for the HTTP-01 token: {paths:?}"
     );
     for path in &paths {
-        assert_eq!(status_of(responder_address, path).await, "404", "{path}");
+        let token = path
+            .strip_prefix("/.well-known/acme-challenge/")
+            .unwrap_or_default();
+        assert_eq!(tokens.get(token), None, "{path}");
     }
     assert!(
         handshakes

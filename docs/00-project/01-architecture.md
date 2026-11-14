@@ -119,7 +119,9 @@ Dependency rules that prevent cycles (from external review):
 - `acme` gets and renews the certificate of the encrypted listeners (RFC 8555). It depends on
   `config`, for the checked node configuration, and on `tadoru-core`, for the clock gate. It does
   not depend on `server`, and `server` does not depend on it: the binary hands the certificate
-  that `acme` writes to the listeners. Nothing on the query path depends on it. Its protocol part
+  that `acme` writes to the listeners, and hands `server` a lookup over the table of HTTP-01
+  tokens that `acme` keeps, so the plain HTTP listener answers that challenge
+  (`11-console-parity/07-web-service.md`). Nothing on the query path depends on it. Its protocol part
   (`jws.rs`, `der.rs`, `order.rs`) has no IO, in the shape of ADR-044
   (`08-encrypted-transports/06-acme.md`).
 - `config` holds the reader of a PKCS #12 file (`config/src/pkcs12.rs`), over the parts of

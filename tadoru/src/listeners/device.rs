@@ -36,8 +36,10 @@ fn probes(list: ListenList) -> &'static [(&'static str, Probe)] {
 }
 
 impl Kind {
-    /// The DNS listen list that a listener of this kind serves, or `None` for `doh.sock`, the
-    /// responder of ACME and the doors, which take no device.
+    /// The DNS listen list that a listener of this kind serves, or `None` for `doh.sock` and the
+    /// doors, which take no device. A plain HTTP listener is of `http_listen` in each of its modes,
+    /// so an address of `acme_http_listen` alone is there too, with no device; `waits_for_restart`
+    /// reads the entries of the list alone.
     pub(super) fn list(self) -> Option<ListenList> {
         match self {
             Self::Plain => Some(ListenList::Listen),
@@ -46,7 +48,7 @@ impl Kind {
             Self::Http => Some(ListenList::HttpListen),
             Self::Quic => Some(ListenList::QuicListen),
             Self::Http3 => Some(ListenList::Http3Listen),
-            Self::Socket | Self::Acme | Self::Api | Self::Console => None,
+            Self::Socket | Self::Api | Self::Console => None,
         }
     }
 }

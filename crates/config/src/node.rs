@@ -1045,11 +1045,12 @@ impl Node {
                 http_listen: raw.acme_http_listen,
                 dns01_skip: raw.acme_dns01_skip,
             },
+            // `http_listen` is not here: an address of both lists serves DoH from a proxy and the
+            // challenge on one socket (`11-console-parity/07-web-service.md`).
             &[
                 ("listen", &listen_at),
                 ("tls_listen", &tls_at),
                 ("https_listen", &https_at),
-                ("http_listen", &http_at),
                 ("console_listen", &console_listen),
                 ("api_listen", &api_listen),
             ],
@@ -1785,8 +1786,13 @@ fn server_name(file: &Path, text: &str) -> Result<dns_proto::Name<'static>, Conf
     Ok(name)
 }
 
-/// `http_path`, checked: a path that starts with `/` and holds no `?`, `#` or space, which would
-/// make it a query, a fragment or two words rather than a path.
+/// The path that every ACME http-01 challenge lives under (RFC 8555 section 8.3), which
+/// `http_path` cannot be under.
+const ACME_CHALLENGE_PATH: &str = "/.well-known/acme-challenge/";
+
+/// `http_path`, checked: a path that starts with `/`, is not under the path of the ACME http-01
+/// challenge, and holds no `?`, `#` or space, which would make it a query, a fragment or two words
+/// rather than a path.
 fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
     let refused = |why: &str| {
         Err(ConfigError::invalid(
@@ -1797,6 +1803,13 @@ fn url_path(file: &Path, path: String) -> Result<String, ConfigError> {
     };
     if !path.starts_with('/') {
         return refused("does not start with /");
+    }
+    // The path of the ACME http-01 challenge, which an address of `http_listen` and of
+    // `acme_http_listen` answers before DoH. Compared as written, as the listener compares a path.
+    if path.starts_with(ACME_CHALLENGE_PATH) {
+        return refused(&format!(
+            "is under {ACME_CHALLENGE_PATH}, the path of the ACME http-01 challenge"
+        ));
     }
     if let Some(bad) = path
         .chars()
@@ -3196,6 +3209,46 @@ mod tests {
         refused("tls_listen = [\"192.168.1.2\"]\n", "or acme_names");
     }
 
+    /// One address of `http_listen` and of `acme_http_listen` reads, and serves both
+    /// (`11-console-parity/07-web-service.md`). The control: `https_listen` on that address is
+    /// still refused, and so is a wildcard of `http_listen`, which would hold the address of the
+    /// challenge on another socket.
+    #[test]
+    fn an_address_of_http_listen_can_answer_the_challenge() {
+        let acme = "tls_listen = [\"192.168.1.2\"]\nacme_terms_agreed = true\n\
+                    acme_names = [\"dns.example.net\"]\n";
+        let with = |http: &str, challenge: &str| {
+            parse(&format!(
+                "{acme}http_listen = [{http}]\nacme_http_listen = [{challenge}]\n"
+            ))
+        };
+        let shared = with("\"192.168.1.2:80\"", "\"192.168.1.2:80\"").unwrap();
+        assert_eq!(
+            shared.http_listen()[0].address(),
+            "192.168.1.2:80".parse().unwrap()
+        );
+        assert_eq!(
+            shared.acme().map(crate::Acme::challenge),
+            Some(&crate::AcmeChallenge::Http01 {
+                listen: vec!["192.168.1.2:80".parse().unwrap()]
+            })
+        );
+        let error = parse(&format!(
+            "{acme}https_listen = [\"192.168.1.2:80\"]\nacme_http_listen = [\"192.168.1.2\"]\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("also in https_listen"), "{error}");
+
+        // A wildcard of `http_listen` holds no address of the challenge: the list refuses a
+        // wildcard, so an address of both lists is always the same one (O1 of the plan pass).
+        let error = with("\"0.0.0.0:80\"", "\"192.168.1.2:80\"")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("listens on every address"), "{error}");
+        assert!(with("\"192.168.1.3:80\"", "\"192.168.1.2:80\"").is_ok());
+    }
+
     /// Each refusal of the Configuration section of `08-encrypted-transports/01-dot.md`, by the
     /// words its message carries.
     #[test]
@@ -3430,6 +3483,24 @@ mod tests {
         refused(r#"http_path = "/dns-query?x=1""#, "holds '?'");
         refused(r#"http_path = "/dns query""#, "holds ' '");
         refused(r#"http_path = "/dns#query""#, "holds '#'");
+        // The path of the ACME http-01 challenge, as written, with its last slash.
+        for path in [
+            "/.well-known/acme-challenge/",
+            "/.well-known/acme-challenge/x",
+        ] {
+            refused(
+                &format!("http_path = \"{path}\""),
+                "is under /.well-known/acme-challenge/, the path of the ACME http-01 challenge",
+            );
+        }
+        for path in [
+            "/.well-known/acme-challenge",
+            "/.well-known/x",
+            "/.Well-Known/acme-challenge/x",
+        ] {
+            let node = parse(&format!("http_path = \"{path}\"")).unwrap();
+            assert_eq!(node.http_path(), path);
+        }
 
         refused(r#"http_client_header = """#, "is not a header name");
         refused(
