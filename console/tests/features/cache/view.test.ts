@@ -321,3 +321,104 @@ test("nameFlushes gives both flushes of a name, and only Flush this name at the 
   assert.deepEqual(nameFlushes("com."), ["name", "below"])
   assert.deepEqual(nameFlushes("www.example.com."), ["name", "below"])
 })
+
+// The server writes a dot inside a label as `\.`, a backslash as `\\`, and a
+// byte outside printable ASCII as `\032`. A split on every dot read such a
+// name wrong, so the page reads its labels (the maintainer, 2026-11-13).
+const ROOT_CRUMB = { label: ".", name: "." }
+
+test("crumbsOf keeps a label that holds an escaped dot, a backslash or a byte", () => {
+  assert.deepEqual(crumbsOf("a\\.b.com."), [
+    ROOT_CRUMB,
+    { label: "com", name: "com." },
+    { label: "a\\.b", name: "a\\.b.com." },
+  ])
+  assert.deepEqual(crumbsOf("a\\\\b.com."), [
+    ROOT_CRUMB,
+    { label: "com", name: "com." },
+    { label: "a\\\\b", name: "a\\\\b.com." },
+  ])
+  assert.deepEqual(crumbsOf("a\\032b.example."), [
+    ROOT_CRUMB,
+    { label: "example", name: "example." },
+    { label: "a\\032b", name: "a\\032b.example." },
+  ])
+})
+
+test("crumbsOf gives one crumb for a label whose whole text is an escape", () => {
+  assert.deepEqual(crumbsOf("\\..com."), [
+    ROOT_CRUMB,
+    { label: "com", name: "com." },
+    { label: "\\.", name: "\\..com." },
+  ])
+  assert.deepEqual(crumbsOf("\\046\\092."), [ROOT_CRUMB, { label: "\\046\\092", name: "\\046\\092." }])
+})
+
+// The page refuses such a name before it reads it, so the breadcrumb of one
+// shows the root alone rather than crumbs of its own making.
+test("crumbsOf gives the root alone for a name that the text form refuses", () => {
+  for (const name of ["a..com.", ".com.", "ab\\", "a\\1.com."]) {
+    assert.deepEqual(crumbsOf(name), [ROOT_CRUMB], name)
+  }
+})
+
+// The name of a service that the maintainer met in the cache. Its labels
+// hold no escape, so each crumb is the label between two dots.
+test("crumbsOf gives a crumb for each label of the name of a service", () => {
+  const name = "dnssd://brother%20mfc-j995dw._ipp._tcp.local./?uuid=e3248000-80ce-11db-8000-3c2af4791834."
+  assert.deepEqual(
+    crumbsOf(name).map((crumb) => crumb.label),
+    [".", "/?uuid=e3248000-80ce-11db-8000-3c2af4791834", "local", "_tcp", "_ipp", "dnssd://brother%20mfc-j995dw"],
+  )
+  assert.equal(crumbsOf(name).at(-1)?.name, name)
+  assert.deepEqual(serverName(name), { ok: true, name })
+})
+
+test("serverName keeps a name whose label holds an escaped dot or a backslash", () => {
+  for (const text of ["\\..com.", "a\\.b.com.", "a\\\\b.com.", "\\046\\092."]) {
+    assert.deepEqual(serverName(text), { ok: true, name: text }, text)
+  }
+})
+
+test("serverName refuses a name that the text form refuses", () => {
+  // A backslash with nothing after it, a byte escape that is not three
+  // digits or is over 255, and a label of more than 63 octets.
+  for (const text of ["ab\\", "a\\1.com.", "a\\256.com.", `${"a".repeat(64)}.com.`]) {
+    assert.deepEqual(serverName(text), INVALID, text)
+  }
+})
+
+// The page counts a name in the octets of the wire form, as the server does
+// (decision 555). A name of escapes is longer in characters than in octets,
+// so the server can write one of more than 253 characters.
+test("serverName counts a name of escapes in the octets of the wire form", () => {
+  // 127 labels of one escaped dot: 1 + 127 * 2 = 255 octets, in 381
+  // characters with the trailing dot.
+  const escaped = (count: number) => `${Array.from({ length: count }, () => "\\.").join(".")}.`
+  assert.equal(escaped(127).length, 381)
+  assert.deepEqual(serverName(escaped(127)), { ok: true, name: escaped(127) })
+  // Three labels of 63 byte escapes and one of 61: 1 + 4 + 250 = 255 octets,
+  // in 1,004 characters with the trailing dot.
+  const bytes = (count: number) => "\\032".repeat(count)
+  const longest = `${[bytes(63), bytes(63), bytes(63), bytes(61)].join(".")}.`
+  assert.equal(longest.length, 1_004)
+  assert.deepEqual(serverName(longest), { ok: true, name: longest })
+  // One octet more is 256 octets, and fails.
+  assert.deepEqual(serverName(`${[bytes(63), bytes(63), bytes(63), bytes(62)].join(".")}.`), INVALID)
+  assert.deepEqual(serverName(escaped(128)), INVALID)
+})
+
+// Each label holds 63 octets at most, so these names reach the count of the
+// whole name and not the count of a label.
+test("serverName keeps a plain name of 253 characters and refuses one of 254, without the trailing dot", () => {
+  const plain = (...sizes: number[]) => sizes.map((size) => "a".repeat(size)).join(".")
+  const longest = plain(63, 63, 63, 61)
+  assert.equal(longest.length, 253)
+  assert.deepEqual(serverName(longest), { ok: true, name: longest })
+  assert.deepEqual(serverName(`${longest}.`), { ok: true, name: `${longest}.` })
+  // 251 octets of labels, 4 octets of lengths and 1 of the root make 256.
+  const over = plain(63, 63, 63, 62)
+  assert.equal(over.length, 254)
+  assert.deepEqual(serverName(over), INVALID)
+  assert.deepEqual(serverName(`${over}.`), INVALID)
+})

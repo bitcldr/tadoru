@@ -54,6 +54,10 @@ Under the field, the page shows the names above the open name, from the root dow
 `www.example.com.`, they are "All names", `com` and `example`. Click one to open that name. The
 heading under them is the open name. At the root, nothing is above, so this line does not show.
 
+A name holds a dot inside a label as `\.`, and a backslash as `\\`. The page reads those as the
+server writes them. So for `a\.b.com.`, the names above are "All names" and `com`, and the
+heading is `a\.b.com.`.
+
 ## Whole cache
 
 This box counts what the whole cache holds, whatever name is open. The first line says how many

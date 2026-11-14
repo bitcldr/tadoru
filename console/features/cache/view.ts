@@ -7,7 +7,7 @@
 import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
 import type { Problem } from "../../lib/api/problem.ts"
 import type { Translate } from "../../lib/feedback/problem-message.ts"
-import { type AsciiName, MAX_NAME, ROOT, toAsciiName } from "../../lib/dns-name.ts"
+import { type AsciiName, nameLabels, ROOT, toAsciiName } from "../../lib/dns-name.ts"
 import { spanParts } from "../../lib/format.ts"
 import { textKeys } from "../../lib/nav-target.ts"
 import type { Phrase } from "../../lib/phrase.ts"
@@ -27,21 +27,29 @@ const PRESENTATION = /^[\x21-\x7e]+$/
 // server writes a byte that is not printable as an escape such as \032, and
 // a label can hold a character that toAsciiName refuses. Such a name goes to
 // the server as it is, with no URL API, so nothing changes it. A name of
-// printable ASCII with no empty label and at most 254 characters passes, the
-// root and a trailing dot included. The server checks the rest.
+// printable ASCII whose labels read in the text form passes, the root and a
+// trailing dot included. The server checks the rest.
+//
+// The length of the name is the count of nameLabels, in the octets of the
+// wire form, as the server counts it (decision 555). A name with no escape
+// passes at 253 characters without the trailing dot, and fails at 254, as
+// before. A name with escapes is longer
+// in characters than in octets, and passes up to its 255 octets.
 export function serverName(text: string): AsciiName {
   if (text === ROOT) return { ok: true, name: ROOT }
-  const bare = text.endsWith(".") ? text.slice(0, -1) : text
-  if (!PRESENTATION.test(text) || bare.length > MAX_NAME || bare.split(".").some((label) => label === "")) {
+  if (!PRESENTATION.test(text) || !nameLabels(text).ok) {
     return INVALID
   }
   return { ok: true, name: text }
 }
 
 // The crumbs of a name from the root down. Each crumb opens its own name,
-// with a trailing dot, as the server writes names.
+// with a trailing dot, as the server writes names. A name that the text form
+// refuses has no labels, so it gives the root alone: the page refuses such a
+// name before it reads it.
 export function crumbsOf(name: string): Crumb[] {
-  const labels = name.split(".").filter((label) => label !== "")
+  const read = nameLabels(name)
+  const labels = read.ok ? read.labels : []
   const crumbs: Crumb[] = [{ label: ROOT, name: ROOT }]
   for (let i = labels.length - 1; i >= 0; i--) {
     crumbs.push({ label: labels[i] ?? "", name: `${labels.slice(i).join(".")}.` })
@@ -197,6 +205,8 @@ export function cacheHref(name: string, fromServer = false) {
 }
 
 // The name of a label below `parent`, as the list "Names below" opens it.
+// The label comes from the server with its escapes, and a dot inside it is
+// `\.`, so a dot in front of the parent still names one label.
 export function childName(parent: string, label: string): string {
   return parent === ROOT ? `${label}.` : `${label}.${parent}`
 }
