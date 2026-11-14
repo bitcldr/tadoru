@@ -23,6 +23,9 @@ export function pageRead(filters: LogFilters, before: string | null, now: number
   Object.assign(read, nameRead(filters))
   if (filters.type !== null) read.types = typeRead(filters.type)
   if (filters.result !== null) Object.assign(read, RESULT_READS[filters.result])
+  if (filters.code !== null) read.codes = [filters.code]
+  if (filters.policy !== null) read.policies = [filters.policy]
+  if (filters.group !== null) read.group = filters.group
   read.limit = size
   if (!newestFirst({ sort, order })) {
     read.sort = sort

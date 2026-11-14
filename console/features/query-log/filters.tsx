@@ -32,15 +32,17 @@ import {
   offerText,
   takesText,
 } from "@/features/query-log/address"
+import { codeInfoKey, groupNames, POLICY_KEYS, RESULT_KEYS } from "@/features/query-log/choices"
 import { offeredQuery } from "@/features/query-log/reads"
 import { devicesQuery } from "@/lib/api/devices"
 import { recordTypeInfoKey, QUERY_TYPES } from "@/lib/query-rows"
 import {
+  LOG_CODES,
+  LOG_POLICIES,
   LOG_RANGES,
   LOG_RESULTS,
   type LogFilters,
   type LogRange,
-  type LogResult,
   logHref,
   nameOf,
 } from "@/lib/polling/log-filters"
@@ -168,73 +170,117 @@ function TextFilters({ filters, errorIds }: { filters: LogFilters; errorIds: Err
   )
 }
 
-// The choices of a type and a result. Each one applies at once, as "Rows per
-// page" does, and keeps the text that the fields hold. The type has the plain
-// description of the type under it. A result is a word of the table, so the
-// tip of the column Result says what it means.
+// The choices of a type, a result, a response code, a policy and a group.
+// Each one applies at once, as "Rows per page" does, and keeps the text that
+// the fields hold. A type and a code have their plain description under them.
+// A result is a word of the table, so the tip of the column Result says what
+// it means. The groups come from GET /api/clients, under the key that the
+// devices page reads too.
 function ChoiceFilters({ filters }: { filters: LogFilters }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const id = useId()
+  const { data: policy = null } = useQuery(devicesQuery())
   const apply = (next: Partial<LogFilters>) =>
     void navigate({ ...logHref({ ...filters, ...next }), resetScroll: false })
   const typeInfo = filters.type === null ? null : recordTypeInfoKey(filters.type)
+  const codeInfo = filters.code === null ? null : codeInfoKey(filters.code)
   return (
     <div className="flex flex-wrap items-start gap-3">
-      <Field className="w-36 sm:w-48">
-        <FieldLabel htmlFor={`${id}-type`}>{t("queries.type")}</FieldLabel>
-        <NativeSelect
-          id={`${id}-type`}
-          value={filters.type ?? ""}
-          onChange={(event) => apply({ type: chosen(QUERY_TYPES, event.target.value) })}
-          className={filters.type === null ? "w-full" : "w-full font-mono"}
-          aria-describedby={typeInfo === null ? undefined : `${id}-type-info`}
-        >
-          <NativeSelectOption value="" className="font-sans">
-            {t("queries.typeAny")}
-          </NativeSelectOption>
-          {QUERY_TYPES.map((type) => (
-            <NativeSelectOption key={type} value={type} className="font-mono">
-              {type}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-        {typeInfo === null ? null : <FieldDescription id={`${id}-type-info`}>{t(typeInfo)}</FieldDescription>}
-      </Field>
-      <Field className="w-36 sm:w-48">
-        <FieldLabel htmlFor={`${id}-result`}>{t("queries.resultLabel")}</FieldLabel>
-        <NativeSelect
-          id={`${id}-result`}
-          value={filters.result ?? ""}
-          onChange={(event) => apply({ result: chosen(LOG_RESULTS, event.target.value) })}
-          className="w-full"
-        >
-          <NativeSelectOption value="">{t("queries.resultAny")}</NativeSelectOption>
-          {LOG_RESULTS.map((result) => (
-            <NativeSelectOption key={result} value={result}>
-              {t(RESULT_KEYS[result])}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </Field>
+      <Choice
+        id={`${id}-type`}
+        label={t("queries.type")}
+        any={t("queries.typeAny")}
+        value={filters.type}
+        options={QUERY_TYPES.map((type) => ({ value: type, text: type }))}
+        mono
+        info={typeInfo === null ? null : t(typeInfo)}
+        onPick={(value) => apply({ type: chosen(QUERY_TYPES, value) })}
+      />
+      <Choice
+        id={`${id}-result`}
+        label={t("queries.resultLabel")}
+        any={t("queries.resultAny")}
+        value={filters.result}
+        options={LOG_RESULTS.map((result) => ({ value: result, text: t(RESULT_KEYS[result]) }))}
+        onPick={(value) => apply({ result: chosen(LOG_RESULTS, value) })}
+      />
+      <Choice
+        id={`${id}-code`}
+        label={t("queries.code")}
+        any={t("queries.codeAny")}
+        value={filters.code}
+        options={LOG_CODES.map((code) => ({ value: code, text: code }))}
+        mono
+        info={codeInfo === null ? null : t(codeInfo)}
+        onPick={(value) => apply({ code: chosen(LOG_CODES, value) })}
+      />
+      <Choice
+        id={`${id}-policy`}
+        label={t("queries.policyLabel")}
+        any={t("queries.policyAny")}
+        value={filters.policy}
+        options={LOG_POLICIES.map((each) => ({ value: each, text: t(POLICY_KEYS[each]) }))}
+        onPick={(value) => apply({ policy: chosen(LOG_POLICIES, value) })}
+      />
+      <Choice
+        id={`${id}-group`}
+        label={t("queries.group")}
+        any={t("queries.groupAny")}
+        value={filters.group}
+        options={groupNames(policy, filters.group).map((group) => ({ value: group, text: group }))}
+        mono
+        onPick={(value) => apply({ group: value === "" ? null : value })}
+      />
     </div>
+  )
+}
+
+type ChoiceProps = {
+  id: string
+  label: string
+  // The words of the first option, which gives any value.
+  any: string
+  value: string | null
+  options: readonly { value: string; text: string }[]
+  // The values are names, such as AAAA or a group, so they show in the mono face.
+  mono?: boolean
+  // The plain description of the picked value, under the choice.
+  info?: string | null
+  onPick: (value: string) => void
+}
+
+// One choice: a native select with its label, "Any" first, and the plain
+// description of the picked value under it. It is as wide as its longest
+// option, and its description wraps at 12rem.
+function Choice({ id, label, any, value, options, mono = false, info = null, onPick }: ChoiceProps) {
+  return (
+    <Field className="w-fit max-w-48">
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <NativeSelect
+        id={id}
+        value={value ?? ""}
+        onChange={(event) => onPick(event.target.value)}
+        className={mono && value !== null ? "w-full font-mono" : "w-full"}
+        aria-describedby={info === null ? undefined : `${id}-info`}
+      >
+        <NativeSelectOption value="" className="font-sans">
+          {any}
+        </NativeSelectOption>
+        {options.map((option) => (
+          <NativeSelectOption key={option.value} value={option.value} className={mono ? "font-mono" : undefined}>
+            {option.text}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {info === null ? null : <FieldDescription id={`${id}-info`}>{info}</FieldDescription>}
+    </Field>
   )
 }
 
 // The value of a choice, or null for "Any".
 function chosen<Value extends string>(values: readonly Value[], text: string): Value | null {
   return values.find((each) => each === text) ?? null
-}
-
-// The words of the results. The table says "Failed: SERVFAIL", and the
-// filter "Failed", for any code.
-const RESULT_KEYS: Readonly<Record<LogResult, string>> = {
-  answered: "queries.result.answered",
-  cached: "queries.result.cached",
-  local: "queries.result.local",
-  blocked: "queries.result.blocked",
-  failed: "queries.resultFailed",
-  stale: "queries.result.stale",
 }
 
 // One IP address, in the combobox of shadcn. The list offers the busiest

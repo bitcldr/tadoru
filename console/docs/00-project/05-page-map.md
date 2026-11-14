@@ -163,7 +163,7 @@ and the alias chain.
 
 ### The filters
 
-The server filters by time, device, name, type and result. The console does not filter the
+The server filters by time, device, name, type, result, response code, blocking and group. The console does not filter the
 loaded rows in the browser (ADR-015). Such a filter covers only the rows on the page. Its answer
 looks complete, but it is not.
 

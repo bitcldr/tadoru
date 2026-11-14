@@ -3,9 +3,9 @@
 ## What
 
 The query log is a table of the queries that the server answered, newest first. The user filters
-it by time, device, name, type and result, moves through the rows one page at a time, and sees
-new rows arrive. A click on a row opens the path of one answer: the device, its group and
-policy, the decision, and the answer. The page polls with `01-polling.md`.
+it by time, device, name, type, result, response code, blocking and group, moves through the
+rows one page at a time, and sees new rows arrive. A click on a row opens the path of one answer:
+the device, its group and policy, the decision, and the answer. The page polls with `01-polling.md`.
 
 ## Why
 
@@ -27,9 +27,10 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
   `limit` is 1,000 at most, and 1,000 by default. A bad parameter answers 400. A query log that
   does not run answers 503.
 - The filters of the rows: `name` is one name in any case, in ASCII, and `subtree=true` adds the
-  names under it. The server refuses `subtree` without `name` or with the root. `qtype` and
-  `source` take a list with commas, and any value of the list matches. `failure=true` finds the
-  failed answers: a query, not blocked, with a code other than NOERROR and NXDOMAIN.
+  names under it. The server refuses `subtree` without `name` or with the root. `qtype`, `rcode`,
+  `source` and `policy` take a list with commas, and any value of the list matches. `group` is
+  one group, as the row names it in `client_group`. `failure=true` finds the failed answers: a
+  query, not blocked, with a code other than NOERROR and NXDOMAIN.
   `failure=false` finds every other row. Two filters match together.
 - `before` reads the next page of a walk, newest first the older rows. It holds the place that the
   walk reached and the newest row that it can give. So the same `before` gives the same rows, and
@@ -62,9 +63,10 @@ These do not exist yet. Each one has a row in `docs/99-reference/server-requests
 
 ### The route functions
 
-- `readQueries({ from, to, device, name, subtree, types, failure, sources, limit }, signal?, send?)`
-  in `lib/api/queries.ts`. It sends `device` as `client`, `types` as `qtype` and `sources` as
-  `source`, and leaves out each parameter that the caller does not give.
+- `readQueries({ from, to, device, name, subtree, types, codes, failure, sources, policies, group,
+limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`, `types` as
+  `qtype`, `codes` as `rcode`, `sources` as `source` and `policies` as `policy`, and leaves out
+  each parameter that the caller does not give.
 - `readDevices(signal?, send?)` in `lib/api/devices.ts`.
 
 ### The layout
@@ -82,8 +84,8 @@ the range. The page does not scroll to the side at 360 px.
 |                                                Read at 21:40:12 [Pause] [Read now]    |
 | Device            Name                                                                |
 | [Any device  v]   [Any name       ]  [ ] And the names under it  [Apply]              |
-| Type              Result                                                              |
-| [Any type    v]   [Any result    v]                                                   |
+| Type        Result         Response code  Blocking       Group                        |
+| [Any type v] [Any result v] [Any code v]  [Any       v]  [Any group v]                |
 | IPv6 address                                                                          |
 | 3 new queries. Show the newest                                                        |
 | Time      Device          Name                     Type  Result          Time taken   |
@@ -118,7 +120,9 @@ the range. The page does not scroll to the side at 360 px.
   name field"). `?subtree=` holds only with a name.
 - `?type=` is one record type of `QUERY_TYPES` in `lib/query-rows.ts`, by its name, such as
   `AAAA`. `?result=` is one result word: `answered`, `cached`, `local`, `blocked`, `failed` or
-  `stale`. Another value gives any type or any result ("The choices").
+  `stale`. `?code=` is one name of `LOG_CODES`, such as `NXDOMAIN`, and `?policy=` one of
+  `applied`, `bypassed`, `disabled` and `group-off`. Another value gives any ("The choices").
+  `?group=` is one group, as typed in `clients.toml`.
 - The page reads the query string inside `<Suspense>`, as the login page reads `next`.
 - The server filters the rows. Each read of a page and each count of new rows sends every filter
   (`pageRead` in `features/query-log/paging.ts`), so the count holds only rows that the page can
@@ -148,16 +152,18 @@ the range. The page does not scroll to the side at 360 px.
 
 ### The choices
 
-- "Type" and "Result" are native selects under the fields, `w-36` on a phone and `w-48` wider,
-  as "Rows per page" is a native select. A pick applies at once, with no "Apply", and keeps the
-  text of the fields. The select keeps the focus.
+- "Type", "Result", "Response code", "Blocking" and "Group" are native selects in one row under
+  the fields, as "Rows per page" is a native select. `Choice` of `features/query-log/filters.tsx`
+  draws each one. A select is as wide as its longest option, and the description under it wraps
+  at `max-w-48`. The row wraps on a narrow screen. A pick applies at once, with no "Apply", and
+  keeps the text of the fields. The select keeps the focus. Each one starts with "Any", and the
+  console sends one value of each, though the server takes 16.
 - "Type" offers "Any type", then the names of `QUERY_TYPES`, in the order of the alphabet, in the
   mono face. OPT is not one, because it carries the options of a message and no device asks for
-  it. The console sends one type, though the server takes 16. Under a picked type, a gray line
-  gives its plain description, such as "IPv6 address", from `recordTypeInfoKey`. Each offered
-  type has one. The read sends the type by its number (`typeNumber` in `lib/query-rows.ts`), such
-  as `qtype=99` for SPF, because the server does not know each name of the table. The address and
-  the select keep the name.
+  it. Under a picked type, a gray line gives its plain description, such as "IPv6 address", from
+  `recordTypeInfoKey`. Each offered type has one. The read sends the type by its number
+  (`typeNumber` in `lib/query-rows.ts`), such as `qtype=99` for SPF, because the server does not
+  know each name of the table. The address and the select keep the name.
 - "Result" offers "Any result", then the words of the table: Answered, Cached, Local, Blocked,
   Failed and Stale. The tip of the column Result says what each one means. `RESULT_READS` in
   `features/query-log/paging.ts` gives what each word asks of the server, by the rules of
@@ -175,6 +181,20 @@ the range. The page does not scroll to the side at 360 px.
 - Update is not a word of the choice, because the server has no filter by the kind of a row. An
   update has the source `local`, so "Local" holds the updates too, and the table names each one
   "Update".
+- "Response code" offers "Any code", then the codes of RFC 1035 and RFC 2136 in their order,
+  NOERROR to NOTZONE, in the mono face (`LOG_CODES`). Under a picked code, a gray line gives its
+  plain description, such as "The name does not exist.", from `codeInfoKey` of
+  `features/query-log/choices.ts`. A code with "Result" Failed asks for both, so NXDOMAIN with
+  Failed shows no row.
+- "Blocking" offers "Any", then the four policies in the words of the path: "Blocking ran", "The
+  device skips blocking", "Blocking was off" and "The group blocks nothing" (`POLICY_KEYS`). An
+  update has the policy `applied`, so "Blocking ran" holds the updates too.
+- "Group" offers "Any group", then the groups of `GET /api/clients`, `default` first, in the mono
+  face (`groupNames`). The read is `devicesQuery()`, which the device field reads too. While it
+  reads or after it fails, the choice offers the group of the query string alone. A group of
+  the query string that the file no longer has stays in the list, so the choice shows it. A row
+  written with "Store the clients" off holds no group, and the server does not find it. Neither
+  does a row written before the column `client_group`, by an older build.
 
 ### The device field
 
@@ -606,6 +626,16 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.resultLabel`               | Result                                                   |
 | `queries.resultAny`                 | Any result                                               |
 | `queries.resultFailed`              | Failed                                                   |
+| `queries.code`                      | Response code                                            |
+| `queries.codeAny`                   | Any code                                                 |
+| `queries.policyLabel`               | Blocking                                                 |
+| `queries.policyAny`                 | Any                                                      |
+| `queries.policy.applied`            | Blocking ran                                             |
+| `queries.policy.bypassed`           | The device skips blocking                                |
+| `queries.policy.disabled`           | Blocking was off                                         |
+| `queries.policy.group-off`          | The group blocks nothing                                 |
+| `queries.group`                     | Group                                                    |
+| `queries.groupAny`                  | Any group                                                |
 | `queries.time`                      | Time                                                     |
 | `queries.elapsed`                   | Time taken                                               |
 | `queries.hidden`                    | Hidden by privacy settings                               |
@@ -795,6 +825,14 @@ The lines that say what a result, a code or a step of the path means, with an ex
       server takes lists, because one value is the plainest form. The poll bar moved to the row of the range,
       because the fields and the bar did not fit on one row. The waiting chips and their probes
       went: the server of this console has the filters, and it builds the console (ADR-071).
+- [x] Filter the log on the server by response code, blocking and group, in the row of the
+      choices (request #340 of server phase 10).
+      As built: each one is a native select beside "Type" and "Result", because each takes one
+      word of a short list. "Blocking" uses the words of the path of one answer, so the choice
+      and the panel say the same thing. "Group" offers the groups of `GET /api/clients`, and keeps
+      a group of the query string that the file no longer has. The selects take the width of their
+      longest option, so the five fit on one row of a wide screen. The filter by `client_name`
+      is not built, because "Device" filters by the address and offers the names already.
 
 ## Testing
 
@@ -803,12 +841,15 @@ The lines that say what a result, a code or a step of the path means, with an ex
 - `tests/features/query-log/clear.test.ts`: the words of each column, the toast with and without newer
   rows, and when the page reads the rows again.
 - `tests/lib/polling/log-filters.test.ts`: the filters of the query string, `logSpan` and
-  `logHref`. `?name=`, `?subtree=`, `?type=` and `?result=` read and write back, a value that the
+  `logHref`. `?name=`, `?subtree=`, `?type=`, `?result=`, `?code=`, `?policy=` and `?group=` read
+  and write back, a value that the
   page does not offer gives any, `?subtree=` needs a name, `isLogName` and `nameOf`, and the order
-  of `QUERY_TYPES`.
+  of `QUERY_TYPES` and `LOG_CODES`.
 - Filters: `tests/lib/api/queries.test.ts` checks the words of the request, with commas in a
   list. `tests/features/query-log/paging.test.ts` checks the name with and without the box, the
-  root with the box, the type, and the request of each result word.
+  root with the box, the type, the request of each result word, and the code, the policy and the
+  group. `tests/features/query-log/choices.test.ts` checks `groupNames`, `codeInfoKey` and the
+  words of each result and policy.
   `tests/features/query-log/log.test.ts` checks that a count sends the filters, and
   `tests/features/query-log/reads.test.ts` that a page and its count send them and that each
   filter has its own keys.
@@ -864,8 +905,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
   the rows stay, and the line counts. A page with no row and `before`, the last page with no row, a
   failed read of a page, and a refused cursor after a restore of the query log.
 - By hand, the filters: a name with and without the box, a name in other letters, Enter in the
-  name field, a pick of a device with a typed name, each choice of Type and Result, and a typed
-  name that stays across a choice. Each one at 360 px and wide, in both themes.
+  name field, a pick of a device with a typed name, each of the five choices, a group that the
+  file does not hold, and a typed name that stays across a choice. Each one at 360 px and wide, in both themes.
 - By hand, the device field: the list of the busiest devices, a typed address that the list does
   not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
   that does not parse. A named device shows its name over its address, a typed part of a name

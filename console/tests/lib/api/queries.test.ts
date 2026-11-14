@@ -117,3 +117,13 @@ test("readQueries sends the name, the subtree, the types, the sources and the fa
   assert.equal(calls[1]?.url, "/api/queries?failure=false&source=cache")
   assert.equal(calls[2]?.url, "/api/queries?failure=true")
 })
+
+test("readQueries sends the codes, the policies and the group", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries(
+    { codes: ["NXDOMAIN", "SERVFAIL"], policies: ["group-off"], group: "kids", limit: 50 },
+    undefined,
+    send,
+  )
+  assert.equal(calls[0]?.url, "/api/queries?rcode=NXDOMAIN,SERVFAIL&policy=group-off&group=kids&limit=50")
+})

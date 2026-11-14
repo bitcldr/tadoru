@@ -109,6 +109,18 @@ test("the filters go together with the device, the sort and the cursor", () => {
   })
 })
 
+test("the code, the policy and the group go as one value each", () => {
+  assert.deepEqual(
+    pageRead(filters({ range: "all", code: "NXDOMAIN", policy: "bypassed", group: "kids" }), null, NOW),
+    {
+      codes: ["NXDOMAIN"],
+      policies: ["bypassed"],
+      group: "kids",
+      limit: 100,
+    },
+  )
+})
+
 test("a refused cursor shows the newest page and restarts the log, and any other problem keeps the walk", () => {
   const walk = ["a", "b"]
   assert.deepEqual(afterProblem(walk, problem(BAD_CURSOR_PROBLEM_TYPE)), { walk: NEWEST, restart: true })

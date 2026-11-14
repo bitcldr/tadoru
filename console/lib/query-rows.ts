@@ -116,6 +116,10 @@ export const QUERY_TYPES: readonly string[] = Object.entries(TYPES)
   .map(([, name]) => name)
   .toSorted()
 
+// The response codes that the code filter of the query log offers, by
+// number, in the order of the RFCs.
+export const RESPONSE_CODES: readonly number[] = Object.keys(RCODES).map(Number)
+
 // The number of a type of QUERY_TYPES, or null for a name that it does not
 // hold. The query log filters by the number, because the server does not
 // know each name of the table, such as SPF.

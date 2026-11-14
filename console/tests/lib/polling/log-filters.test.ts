@@ -4,6 +4,8 @@ import { test } from "node:test"
 import { parseSearch, stringifySearch } from "../../../lib/nav-target.ts"
 import {
   isLogName,
+  LOG_CODES,
+  LOG_POLICIES,
   type LogFilters,
   logHref,
   logSearch,
@@ -48,6 +50,9 @@ test("parseFilters gives the last hour, any device, name, type and result by def
     subtree: false,
     type: null,
     result: null,
+    code: null,
+    policy: null,
+    group: null,
     sort: "time",
     order: "desc",
     size: 100,
@@ -100,6 +105,9 @@ test("logHref gives back the filters that parseFilters reads", () => {
   const filters = withParts({ range: "7d", device: "2001:db8::7", size: 250 })
   assert.deepEqual(read(stringifySearch(logHref(filters).search)), filters)
   const named = withParts({ name: "example.com", subtree: true, type: "AAAA", result: "blocked", sort: "duration" })
+  assert.deepEqual(read(stringifySearch(logHref(named).search)), named)
+  const coded = withParts({ code: "NXDOMAIN", policy: "group-off", group: "kids" })
+  assert.deepEqual(read(stringifySearch(logHref(coded).search)), coded)
   assert.deepEqual(read(stringifySearch(logHref(named).search)), named)
 })
 
@@ -190,4 +198,35 @@ test("a name keeps its text, and the page checks that it is ASCII with no space"
   for (const name of ["b\u00fccher.example", "two words", "tab\there", ""]) {
     assert.ok(!isLogName(name), name)
   }
+})
+
+test("the code, the policy and the group live in the query string", () => {
+  const filters = read("code=SERVFAIL&policy=bypassed&group=kids")
+  assert.deepEqual(filters, withParts({ code: "SERVFAIL", policy: "bypassed", group: "kids" }))
+  assert.equal(stringifySearch(logHref(filters).search), "?code=SERVFAIL&policy=bypassed&group=kids")
+  assert.equal(stringifySearch(logHref(withParts({ code: null, policy: null, group: null })).search), "")
+})
+
+test("a code or a policy that the page does not offer gives any, and an empty group gives any group", () => {
+  for (const text of ["nxdomain", "RCODE23", "3", ""]) assert.equal(read(`code=${text}`).code, null, text)
+  for (const text of ["blocked", "Applied", "group_off", ""]) assert.equal(read(`policy=${text}`).policy, null, text)
+  assert.equal(read("group=").group, null)
+  assert.equal(read("group=Kids%20Room").group, "Kids Room")
+})
+
+test("the code filter offers the codes of RFC 1035 and RFC 2136 in their order", () => {
+  assert.deepEqual(LOG_CODES, [
+    "NOERROR",
+    "FORMERR",
+    "SERVFAIL",
+    "NXDOMAIN",
+    "NOTIMP",
+    "REFUSED",
+    "YXDOMAIN",
+    "YXRRSET",
+    "NXRRSET",
+    "NOTAUTH",
+    "NOTZONE",
+  ])
+  assert.deepEqual(LOG_POLICIES, ["applied", "bypassed", "disabled", "group-off"])
 })

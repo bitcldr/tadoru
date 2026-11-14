@@ -1638,6 +1638,18 @@
     "resultLabel": "Result",
     "resultAny": "Any result",
     "resultFailed": "Failed",
+    "code": "Response code",
+    "codeAny": "Any code",
+    "policyLabel": "Blocking",
+    "policyAny": "Any",
+    "policy": {
+      "applied": "Blocking ran",
+      "bypassed": "The device skips blocking",
+      "disabled": "Blocking was off",
+      "group-off": "The group blocks nothing"
+    },
+    "group": "Group",
+    "groupAny": "Any group",
     "time": "Time",
     "elapsed": "Time taken",
     "hidden": "Hidden by privacy settings",
