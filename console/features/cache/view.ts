@@ -119,6 +119,14 @@ export function entryPart(entry: { forward?: string | null }, name: { forward?: 
   return own ? { kind: "forward", name: own } : { kind: "main" }
 }
 
+// The SOA that came with a denial of the whole name, as one master file
+// line, or null where the denial came with none. The server leaves the key
+// out for such a denial (11.05 task 11 of the server). An empty line counts
+// as none, so the page never draws a label over an empty record.
+export function denialSoa(denial: { soa?: string | null }): string | null {
+  return denial.soa || null
+}
+
 // Each DNSSEC state, in the order of the tip of the column DNSSEC, which
 // says what each one means (the maintainer, 2026-11-07).
 export const VALIDATION_STATES = [

@@ -214,6 +214,9 @@ The list is the main way to move through the cache, so it now has a tab of its o
 
 - The entries table uses TanStack Table. Its columns are the type, what the entry holds (Records,
   No records, Failed), the time to live, and DNSSEC. The records are last, one line each.
+- For an entry "No records", the records cell shows the SOA that came with the answer, in gray.
+  Where the answer came with no SOA, the cell is empty. The server stores such an entry from 11.05
+  task 12 on.
 - Each record line labels each part, "Name", "TTL" with its tip, "Type" with the tip of the type,
   and "Data" for the whole data. "Record lines" of `01-foundation/01-shell.md` holds the part and
   its words. The labels are in the interface face, and the values in the mono face. The name
@@ -250,6 +253,10 @@ The list is the main way to move through the cache, so it now has a tab of its o
 - A denial of the whole name, `denied_by` and the answers for client networks are short sections
   of "Answers". The zone cut has its own tab. The page shows only the sections that the answer
   holds.
+- A denial of the whole name shows its SOA row only where the denial has an SOA (`denialSoa` of
+  `features/cache/view.ts`). Where the server sends a denial with no SOA, the key `soa` is absent,
+  and the section shows the line of the denial, its TTL and its DNSSEC state, with no SOA row and
+  no label. The server stores such a denial from 11.05 task 12 on.
 - "Names below" lists each label with its count. A click opens that name. "Show more" reads the
   next page with `after`. If `names_hidden` is true, the tab says "Hidden by privacy settings".
 - The first line of "Whole cache" uses `totals.answers`. The other three stores show as small text
@@ -432,6 +439,9 @@ in the form of the language, such as "4,120".
       name whose label is an escaped dot, which the server can write. The page reads the labels as
       the server does, and the tests cover a dot, a backslash and a byte escape such as `\032` in
       a label, in the breadcrumb and in the name field. The maintainer reported it on 2026-11-13.
+- [x] Show the SOA row of a denial of the whole name only where the denial has an SOA. From 11.05
+      task 11 of the server on, `NameDenied.soa` of `GET /api/cache` is absent for a denial with
+      no SOA, and the row would show its label over an empty line.
 
 ## Testing
 
@@ -448,6 +458,10 @@ in the form of the language, such as "4,120".
   and below another name, the default tab of the root, of a name with answers and of a name with
   none, the tab of the address, a bad tab, and the layout with no tab, one tab and two.
   `tests/features/cache/view.test.ts` also holds `cacheSearch` and a `cacheHref` with no tab.
+- `tests/features/cache/view.test.ts` holds `denialSoa` with an SOA, with no SOA and with an empty
+  line. It reads the source of the entries too: the label and the line of the SOA sit inside the
+  one guard on `denialSoa`. `tests/features/cache/tabs.test.ts` counts a denial with no SOA in
+  "Answers".
 - `tests/lib/format.test.ts` holds `spanParts`: two units, a second part of 0, and a time under one
   second. `tests/features/cache/view.test.ts` holds `spanPhrases` and the words of `spanText`.
   `tests/features/cache/times.test.ts` reads the source: each read of a TTL in the entries goes

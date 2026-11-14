@@ -117,6 +117,8 @@ test("Answers counts the entries, the answers for client networks and each denia
   assert.equal(answerCount(view({ entries: [ENTRY, { ...ENTRY, type: "AAAA" }] })), 2)
   assert.equal(answerCount(view({ tailored: [TAILORED] })), 1)
   assert.equal(answerCount(view({ does_not_exist: DENIAL })), 1)
+  // A denial with no SOA still tells that the name does not exist.
+  assert.equal(answerCount(view({ does_not_exist: { ttl: 60, stale: false, validation: "insecure" } })), 1)
   assert.equal(answerCount(view({ denied_by: "com." })), 1)
   assert.equal(answerCount(view({ entries: [ENTRY], tailored: [TAILORED], does_not_exist: DENIAL })), 3)
   // A denial alone is something in the tab, so the tab shows.

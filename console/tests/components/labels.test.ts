@@ -70,10 +70,10 @@ test("the records of the cache label each part", () => {
   assert.ok(source.includes(staleTip("stale")), "the lines of an entry do not follow stale")
   assert.match(source, /<RecordList lines=\{lines\} muted=\{entry\.kind !== "records"\} stale=\{entry\.stale\} \/>/)
   assert.match(source, /<RecordList lines=\{answer\.records\} \/>/)
-  assert.match(source, /<LabeledRecord\s+record=\{splitRecord\(denial\.soa, null\)\}/)
+  assert.match(source, /<LabeledRecord\s+record=\{splitRecord\(soa, null\)\}/)
   assert.ok(source.includes(staleTip("denial.stale")), "the SOA of a denial does not follow stale")
   assert.doesNotMatch(source, /\{line\}<\/div>/)
-  assert.doesNotMatch(source, /\{denial\.soa\}/)
+  assert.doesNotMatch(source, /\{(denial\.)?soa\}/)
 })
 
 test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
