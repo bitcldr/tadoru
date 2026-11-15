@@ -9,12 +9,15 @@ import { PollBar } from "@/components/polling/poll-bar"
 import { ClearLog } from "@/features/query-log/clear-log"
 import { Filters } from "@/features/query-log/filters"
 import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
+import type { FilterHead } from "@/features/query-log/choices"
+import type { HeadFocus } from "@/features/query-log/heads"
 import { NavLink } from "@/components/nav/link"
 import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePolling } from "@/hooks/use-polling"
 import type { Problem } from "@/lib/api/problem"
+import type { Query } from "@/lib/api/queries"
 import { pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/address-form"
 import { NEWEST, newerWalk, olderWalk, type Walk } from "@/lib/page-walk"
@@ -59,8 +62,10 @@ export function QueryLog() {
 // So a new poll does not mount the fields again, and their text stays. A new
 // sort mounts a new poll too, so the cursor of the old sort goes, and the page
 // reads the first page of the new one. A new size mounts a new panel too. The
-// select of the old panel goes with it, so the select of the new panel takes
-// the focus when it mounts (`sizing`).
+// box of the size of the old panel goes with it, so the box of the new panel
+// takes the focus when it mounts (`sizing`). A pick in a head mounts a new
+// panel the same way, so the head of the new panel takes the focus
+// (`heads`), whether the panel reads or shows a refused text.
 function FilteredLog() {
   const filters = parseFilters(useSearch({ from: "/dashboard/queries" }))
   const navigate = useNavigate()
@@ -79,6 +84,8 @@ function FilteredLog() {
       void navigate({ ...logHref({ ...filters, size }), resetScroll: false })
     },
   }
+  const [focusHead, setFocusHead] = useState<FilterHead | null>(null)
+  const heads: HeadFocus = { head: focusHead, onFocused: () => setFocusHead(null), onMove: setFocusHead }
   const onSort = (sort: LogSort) =>
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
@@ -91,6 +98,7 @@ function FilteredLog() {
           pollPlace={pollPlace}
           onSort={onSort}
           sizing={sizing}
+          heads={heads}
         />
       ) : null}
     </>
@@ -109,13 +117,14 @@ type LogPanelProps = {
   pollPlace: HTMLDivElement | null
   onSort: (sort: LogSort) => void
   sizing: Sizing
+  heads: HeadFocus
 }
 
 // The choice of a size. `focus` says that the user just picked a size, so the
-// select of the new panel takes the focus, and `onFocused` ends that.
+// box of the size of the new panel takes the focus, and `onFocused` ends that.
 type Sizing = { focus: boolean; onFocused: () => void; onSize: (size: PageSize) => void }
 
-function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
+function LogPanel({ filters, pollPlace, onSort, sizing, heads }: LogPanelProps) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   const client = useQueryClient()
@@ -196,17 +205,21 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
   const byTime = newestFirst(filters)
   const reading = newest?.isFetching ?? false
 
-  let body: React.ReactNode
+  // The lines over the table and the state in the place of the rows. The
+  // table shows in each state, so its head with the filters is always there.
+  let lines: React.ReactNode = null
+  let state: React.ReactNode = null
   const data = page?.data
   if (data === undefined) {
-    body = page?.error ? (
+    state = page?.error ? (
       <Failure problem={page.error} onRetry={() => void page.refetch()} busy={page.isFetching} />
     ) : (
       <Loading rows={8} className="h-10" />
     )
   } else {
     const parts = pageParts(data, onNewest)
-    body = (
+    if (parts !== "rows") state = <Empty title={t(PART_KEYS[parts])} />
+    lines = (
       <>
         {data.dropped > 0 ? (
           <p role="status" className="text-ochre text-sm">
@@ -215,16 +228,24 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
         ) : null}
         <FreshLine page={top} filters={filters} busy={reading} onShow={showNewest} />
         {/* The heads show the sort on a wide screen. A phone has no heads,
-            and an empty page has no table, so a line names the sort. */}
-        {!byTime && (phone || data.rows.length === 0) ? <SortLine filters={filters} /> : null}
-        {parts === "rows" ? (
-          <QueryTable rows={data.rows} box={box} range={filters.range} sort={filters} onSort={onSort} />
-        ) : (
-          <Empty title={t(PART_KEYS[parts])} />
-        )}
+            so a line names the sort. */}
+        {!byTime && phone ? <SortLine filters={filters} /> : null}
       </>
     )
   }
+  const body = (
+    <>
+      {lines}
+      <QueryTable
+        rows={data?.rows ?? NO_ROWS}
+        state={state}
+        box={box}
+        filters={filters}
+        focus={heads}
+        onSort={onSort}
+      />
+    </>
+  )
   const pager = !(onNewest && data !== undefined && pageParts(data, true) === "empty")
 
   return (
@@ -256,6 +277,9 @@ function LogPanel({ filters, pollPlace, onSort, sizing }: LogPanelProps) {
     </>
   )
 }
+
+// The rows of a page that shows a state.
+const NO_ROWS: Query[] = []
 
 // The words of a page with no row.
 const PART_KEYS = { empty: "queries.empty", next: "queries.pages.empty", end: "queries.pages.end" } as const

@@ -2,9 +2,18 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { codeInfoKey, groupNames, POLICY_KEYS, RESULT_KEYS } from "../../../features/query-log/choices.ts"
+import {
+  codeInfoKey,
+  groupNames,
+  type HeadItem,
+  itemMatches,
+  movesFilters,
+  POLICY_KEYS,
+  RESULT_INFO_KEYS,
+  RESULT_KEYS,
+} from "../../../features/query-log/choices.ts"
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
-import { LOG_CODES, LOG_POLICIES, LOG_RESULTS } from "../../../lib/polling/log-filters.ts"
+import { LOG_CODES, LOG_POLICIES, LOG_RESULTS, parseFilters } from "../../../lib/polling/log-filters.ts"
 import { english } from "../../helpers.ts"
 
 const POLICY = {
@@ -41,4 +50,40 @@ test("each result and each policy of the choice has its words", () => {
   for (const policy of LOG_POLICIES) assert.equal(typeof english(POLICY_KEYS[policy]), "string", policy)
   assert.equal(english(RESULT_KEYS.failed), "Failed")
   assert.equal(english(POLICY_KEYS["group-off"]), "The group blocks nothing")
+})
+
+// The list of a header filter has the meaning of each result, so the name of the column says
+// what each word means (decision 241), as the tip of the column did.
+test("each result of the header filter has its meaning", () => {
+  for (const result of LOG_RESULTS) assert.equal(typeof english(RESULT_INFO_KEYS[result]), "string", result)
+  assert.equal(RESULT_INFO_KEYS.failed, "queries.resultInfo.failed")
+  // Local holds the dynamic updates too, so its words in the list say so (decision 625).
+  assert.equal(RESULT_INFO_KEYS.local, "queries.resultLocalFilter")
+  assert.match(String(english(RESULT_INFO_KEYS.local)), /The dynamic updates show here too\./)
+})
+
+// The search box of a header filter finds an item by its words or by its description, in any
+// case, so "mail" finds MX. An empty search shows every item, "Any" too.
+test("itemMatches finds an item by its words or its description", () => {
+  const mx: HeadItem = { value: "MX", text: "MX", info: "Mail server" }
+  const any: HeadItem = { value: null, text: "Any type", info: null }
+  assert.equal(itemMatches(mx, "mx"), true)
+  assert.equal(itemMatches(mx, " MAIL "), true)
+  assert.equal(itemMatches(mx, "aaaa"), false)
+  assert.equal(itemMatches(any, ""), true)
+  assert.equal(itemMatches(any, "mail"), false)
+  assert.equal(itemMatches(any, "any"), true)
+})
+
+// A pick in a head gives the focus to the head of the new panel (HD-A-001), but only where the
+// filters change, because the same filters mount no new panel to take it.
+test("movesFilters says whether a change of a head gives new filters", () => {
+  const filters = parseFilters({ type: "AAAA" })
+  assert.equal(movesFilters(filters, { type: "MX" }), true)
+  assert.equal(movesFilters(filters, { type: null }), true)
+  assert.equal(movesFilters(filters, { type: "AAAA" }), false)
+  assert.equal(movesFilters(filters, { code: null }), false)
+  // The box of the names under a name holds only with a name, so alone it changes nothing.
+  assert.equal(movesFilters(filters, { subtree: true }), false)
+  assert.equal(movesFilters(parseFilters({ name: "example.com" }), { subtree: true }), true)
 })

@@ -1,7 +1,7 @@
 // The word DNSSEC of the cache opens what DNSSEC tells, and then each state
 // with what it means, one line each (the maintainer, 2026-11-07). The tip has
-// the form of the tip of the column Result of the query log. The tests run no
-// browser, so they read the source.
+// the form of a popup of help text (03-design-system.md, "Words"). The tests
+// run no browser, so they read the source.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"

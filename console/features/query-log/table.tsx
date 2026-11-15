@@ -1,11 +1,11 @@
 import { RiArrowDownLine, RiArrowUpDownLine, RiArrowUpLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
-import { type KeyboardEvent, type MouseEvent, type RefObject, useMemo, useRef, useState } from "react"
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ColumnHead, type HeadFocus, PhoneHeads } from "@/features/query-log/heads"
 import { PathPanel } from "@/features/query-log/path-panel"
-import { ResultTip } from "@/features/query-log/result-tip"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
@@ -36,7 +36,7 @@ const COLUMN_CLASS: Readonly<Record<ColumnId, { head: string; cell: string }>> =
   device: { head: "w-44", cell: "" },
   name: { head: "", cell: "" },
   type: { head: "w-24", cell: "font-mono" },
-  result: { head: "w-40", cell: "" },
+  result: { head: "w-48", cell: "" },
   elapsed: { head: "w-32 text-right", cell: "text-right tabular-nums" },
 }
 
@@ -174,19 +174,27 @@ const ROW_CLASS =
 
 type QueryTableProps = {
   rows: readonly Query[]
+  // What shows in the place of the rows, under the head: the loading, empty
+  // or error state, or the errors of a refused text. Null shows the rows.
+  state: ReactNode
   // The scroll box of the table. The page reads it to know whether the reader
   // is at the top.
   box: RefObject<HTMLDivElement | null>
-  // The time range of the page, for the link "Show queries of this device".
-  range: LogRange
-  // The sort of the rows, and the click on the head of a column that sorts.
-  sort: SortState
+  // The filters of the page, for the filters in the head of the table and
+  // the link "Show queries of this device".
+  filters: LogFilters
+  // The head that takes the focus when the table mounts after a move.
+  focus: HeadFocus
+  // The click on the head of a column that sorts.
   onSort: (sort: LogSort) => void
 }
 
 // The rows of the query log, newest first, and the path panel of the row that
-// the user opens. A click or Enter on a row opens the panel.
-export function QueryTable({ rows, box, range, sort, onSort }: QueryTableProps) {
+// the user opens. A click or Enter on a row opens the panel. The head with
+// its filters shows in every state, so a filter that leaves no row can go
+// again. A phone has no head, so the filters of the columns are a row of
+// buttons over the rows.
+export function QueryTable({ rows, state, box, filters, focus, onSort }: QueryTableProps) {
   const phone = useIsMobile()
   const [open, setOpen] = useState<Query | null>(null)
   // The time of the last open, so "2 minutes ago" is fresh from the first
@@ -198,24 +206,31 @@ export function QueryTable({ rows, box, range, sort, onSort }: QueryTableProps) 
     setOpen(row)
     setOpenedAt(Date.now())
   }
+  const range = filters.range
   return (
     <>
-      {/* A new layout counts new row heights, so the table mounts again. */}
-      <RowTable
-        key={phone ? "phone" : "wide"}
-        rows={rows}
-        box={box}
-        phone={phone}
-        range={range}
-        sort={sort}
-        onSort={onSort}
-        onOpen={onOpen}
-      />
+      {phone ? <PhoneHeads filters={filters} focus={focus} /> : null}
+      {phone && state !== null ? (
+        state
+      ) : (
+        // A new layout counts new row heights, so the table mounts again.
+        <RowTable
+          key={phone ? "phone" : "wide"}
+          rows={rows}
+          state={state}
+          box={box}
+          phone={phone}
+          filters={filters}
+          focus={focus}
+          onSort={onSort}
+          onOpen={onOpen}
+        />
+      )}
       <PathPanel
         row={open}
         openedAt={openedAt}
         range={range}
-        sort={sort}
+        sort={filters}
         opener={opener}
         onClose={() => setOpen(null)}
       />
@@ -225,10 +240,11 @@ export function QueryTable({ rows, box, range, sort, onSort }: QueryTableProps) 
 
 type RowTableProps = {
   rows: readonly Query[]
+  state: ReactNode
   box: RefObject<HTMLDivElement | null>
   phone: boolean
-  range: LogRange
-  sort: SortState
+  filters: LogFilters
+  focus: HeadFocus
   onSort: (sort: LogSort) => void
   onOpen: (row: Query, element: HTMLElement) => void
 }
@@ -236,9 +252,11 @@ type RowTableProps = {
 // The rows in a real table. Only the rows near the view are drawn. A spacer
 // row above and one below them hold the height of the other rows. Names and
 // addresses use the mono face. On a phone, each row shows two lines in one
-// cell (PhoneCell).
-function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTableProps) {
+// cell (PhoneCell). A state in the place of the rows fills one row under the
+// head.
+function RowTable({ rows, state, box, phone, filters, focus, onSort, onOpen }: RowTableProps) {
   const { t, i18n } = useTranslation()
+  const { range } = filters
   const lang = i18n.language
   const columns = useMemo(
     () =>
@@ -265,8 +283,7 @@ function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTablePro
         }),
         helper.display({
           id: "result" satisfies ColumnId,
-          // The name of the column opens what each result word means (decision 241).
-          header: () => <ResultTip />,
+          header: t("queries.resultLabel"),
           cell: ({ row }) => <ResultCell row={row.original} />,
         }),
         helper.display({
@@ -325,24 +342,29 @@ function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTablePro
                 {group.headers.map((header) => {
                   const id = header.column.id as ColumnId
                   const by = SORT_OF[id]
-                  const active = by === sort.sort
+                  const active = by === filters.sort
                   return (
                     <th
                       key={header.id}
                       scope="col"
-                      aria-sort={active ? (sort.order === "desc" ? "descending" : "ascending") : undefined}
+                      aria-sort={active ? (filters.order === "desc" ? "descending" : "ascending") : undefined}
+                      // The head of Result holds two filters, so it gets its
+                      // name from the column, not from their buttons.
+                      aria-label={id === "result" ? t("queries.resultLabel") : undefined}
                       className={`px-3 font-normal ${headClass(id, range)}`}
                     >
-                      {by === undefined ? (
-                        <table.FlexRender header={header} />
-                      ) : (
+                      {by !== undefined ? (
                         <SortButton
                           label={String(header.column.columnDef.header)}
                           active={active}
-                          order={sort.order}
+                          order={filters.order}
                           end={id === "elapsed"}
                           onClick={() => onSort(by)}
                         />
+                      ) : id === "type" || id === "result" ? (
+                        <ColumnHead column={id} filters={filters} focus={focus} chip={false} />
+                      ) : (
+                        <table.FlexRender header={header} />
                       )}
                     </th>
                   )
@@ -352,6 +374,13 @@ function RowTable({ rows, box, phone, range, sort, onSort, onOpen }: RowTablePro
           </thead>
         )}
         <tbody>
+          {state === null ? null : (
+            <tr>
+              <td colSpan={span} className="p-3">
+                {state}
+              </td>
+            </tr>
+          )}
           <tr aria-hidden="true">
             <td ref={aboveRef} colSpan={span} className="p-0" />
           </tr>

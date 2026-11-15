@@ -39,7 +39,7 @@ const BUILT = [
   "queries.group",
   "queries.result.",
   "queries.resultInfo.",
-  "queries.resultTip",
+  "queries.head.",
   "queries.time",
   "queries.elapsed",
   "queries.hidden",
