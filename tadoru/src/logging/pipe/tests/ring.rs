@@ -482,6 +482,7 @@ fn logged_by(pipe: &Pipe, value: &str, format: LogFormat) -> (Dispatch, crate::l
     assert!(filter.is_some(), "{value} reads as a filter");
     let (subscriber, log) =
         crate::logging::build_from(filter, None, (LogLevel::Info, format), pipe.clone());
+    crate::logging::registered_beside();
     let dispatch = Dispatch::new(subscriber);
     pipe.shared().dispatch.set(dispatch.downgrade()).unwrap();
     (dispatch, log)

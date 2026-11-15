@@ -310,6 +310,7 @@ fn draining(pipe: &Pipe) -> Receiver<Drained> {
 /// the log also writes its warning through.
 fn logged(pipe: &Pipe, level: LogLevel, format: LogFormat) -> (Dispatch, crate::logging::Log) {
     let (subscriber, log) = crate::logging::build_from(None, None, (level, format), pipe.clone());
+    crate::logging::registered_beside();
     let dispatch = Dispatch::new(subscriber);
     pipe.shared().dispatch.set(dispatch.downgrade()).unwrap();
     (dispatch, log)

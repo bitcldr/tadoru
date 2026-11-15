@@ -228,24 +228,30 @@ fn reply(query: &Message<'_>, act: Act) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Keep a second subscriber registered for the whole run of the tests, once. Every capture of a
+/// test of this crate that reads a log calls it first (task 31 of
+/// `11-console-parity/02-allow-and-block-lists.md`).
+///
+/// A line remembers whether any subscriber wants it, from the moment it is first met. Where the
+/// subscriber of a capture is the only one that exists, tracing asks only the subscriber of the
+/// thread that meets a line first. A test on another thread has none, so a line that it meets
+/// first during the capture is remembered as wanted by nobody, and the capture misses it. A
+/// second subscriber that wants nothing, made before the first capture and alive for the whole
+/// run of the tests, makes tracing ask every subscriber, the one of the capture included.
+/// Without it, the debug line of a fallback of the walk went missing in runs of the whole suite
+/// under load.
+pub(crate) fn registered_beside() {
+    static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+}
+
 /// The log of `run` at `level` and above, as text. The subscriber is the one of this thread, so
 /// the test runs on a current-thread runtime.
 pub(crate) async fn logged(
     level: tracing::Level,
     run: impl std::future::Future<Output = ()>,
 ) -> String {
-    // A line remembers whether any subscriber wants it, from the moment it is first met. Where the
-    // subscriber of a capture is the only one that exists, tracing asks only the subscriber of the
-    // thread that meets a line first. A test on another thread has none, so a line that it meets
-    // first during the capture is remembered as wanted by nobody, and the capture misses it. A
-    // second subscriber that wants nothing, made before the first capture and alive for the whole
-    // run of the tests, makes tracing ask every subscriber, the one of the capture included.
-    // Without it, the debug line of a fallback of the walk went missing in runs of the whole suite
-    // under load.
-    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
-        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
-    });
-    std::sync::LazyLock::force(&SECOND);
+    registered_beside();
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {
@@ -304,4 +310,50 @@ async fn a_capture_hears_a_line_that_another_thread_met_first() {
         1,
         "{log}"
     );
+}
+
+/// The capture hears a line that another thread met first, in a child process of this binary with
+/// one test thread, so the capture of `logged` is the first subscriber that the child registers,
+/// whatever other tests of this run hold. The child runs the test above. Break: take
+/// `registered_beside` out of `logged`.
+#[test]
+fn a_capture_holds_a_line_that_another_thread_met_first() {
+    use std::io::Read;
+    let test = "scripted::a_capture_hears_a_line_that_another_thread_met_first";
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1", "--nocapture"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The output of the child is small, so its pipes never fill while the parent polls.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child of {test} did not end within a minute");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let mut text = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert!(status.success(), "{status}: {text}");
+    // The child ran the test, rather than a filter that matched nothing.
+    assert!(text.contains("1 passed; 0 failed"), "{text}");
 }

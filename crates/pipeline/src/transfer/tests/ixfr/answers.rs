@@ -186,38 +186,10 @@ async fn the_counter_of_transfers_keeps_its_kinds() {
 /// What `run` logs at the level of debug and above, with no colours. The future runs on this
 /// thread alone, as a test of one thread runs it.
 pub(super) async fn logged<F: std::future::Future<Output = ()>>(run: F) -> String {
-    #[derive(Clone, Default)]
-    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Kept {
-        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("the log").extend_from_slice(buffer);
-            Ok(buffer.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    let kept = Kept::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(kept.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let (kept, guard) = crate::capture::logging(tracing::Level::DEBUG);
     run.await;
     drop(guard);
-    String::from_utf8_lossy(&kept.0.lock().expect("the log")).into_owned()
+    kept.text()
 }
 
 /// The lines of `logs` that say `message`.

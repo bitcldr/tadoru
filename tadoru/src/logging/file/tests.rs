@@ -173,6 +173,7 @@ impl Hooks {
 
     /// Write the events of the worker's thread to `trace`, while the guard lives.
     pub(super) fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        crate::logging::registered_beside();
         let trace = Arc::clone(&self.trace);
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)

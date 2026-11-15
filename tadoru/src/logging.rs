@@ -787,6 +787,24 @@ impl Log {
     }
 }
 
+/// Keep a second subscriber registered for the whole run of the tests, once. Every capture of a
+/// test of this binary that reads a log calls it first (task 31 of
+/// `11-console-parity/02-allow-and-block-lists.md`): `logged_as`, `Captured` of this file, `capture`
+/// of `logging/file/tests.rs`, `log_in` of `logging/zone/tests.rs`, the two pipe captures and
+/// `wait_for_warns_once_and_waits_on` of `main.rs`. The captures of `aname.rs` and `listeners.rs`
+/// hold a second subscriber of their own.
+///
+/// `tracing` keeps one interest per log line for the whole process. Where one subscriber alone is
+/// registered, the first thread that meets a line decides that interest by its own subscriber. A
+/// thread of another test has none, so it decides "never", and the capture of a test then loses
+/// the line. With a second subscriber that never goes, every live subscriber, the capture
+/// included, decides each line met after the first capture registers.
+#[cfg(test)]
+pub(crate) fn registered_beside() {
+    static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+}
+
 /// The log under `run`, at `info`, through the real forms of this binary in `format`, for a test
 /// of another module that holds a line of its own to the rule of task 8s: no value from outside
 /// the code in a log line.
@@ -806,12 +824,7 @@ pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
             Ok(())
         }
     }
-    // A second dispatcher for the whole binary, so a callsite that another thread met first still
-    // reads as wanted here.
-    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
-        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
-    });
-    std::sync::LazyLock::force(&SECOND);
+    registered_beside();
     let kept = Kept::default();
     let writer = {
         let kept = kept.clone();
@@ -832,9 +845,79 @@ pub(crate) fn logged_as(format: LogFormat, run: impl FnOnce()) -> String {
 mod tests {
     use super::*;
 
+    /// A capture holds a line that another thread met first, and not the line of that thread
+    /// (task 31 of `11-console-parity/02-allow-and-block-lists.md`). The body runs in a child
+    /// process of this binary with one test thread, so its capture is the first subscriber that
+    /// the child registers, whatever other tests of this run hold. Break: empty
+    /// `registered_beside`.
+    #[test]
+    fn a_capture_holds_a_line_that_another_thread_met_first() {
+        use std::io::Read;
+        const CHILD: &str = "TADORU_TEST_CAPTURE_CHILD";
+        const LINE: &str = "a line that another thread met first";
+        if std::env::var_os(CHILD).is_some() {
+            fn warn() {
+                tracing::warn!("a line that another thread met first");
+            }
+            let text = logged_as(LogFormat::Text, || {
+                // The first sight of the line is on a thread with no subscriber of its own.
+                std::thread::spawn(warn).join().unwrap();
+                warn();
+            });
+            assert_eq!(text.matches(LINE).count(), 1, "{text}");
+            return;
+        }
+        let test = "logging::tests::a_capture_holds_a_line_that_another_thread_met_first";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The output of the child is small, so its pipes never fill while the parent polls.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the child of {test} did not end within a minute");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut text = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(status.success(), "{status}: {text}");
+        // The child ran the test, rather than a filter that matched nothing.
+        assert!(text.contains("1 passed; 0 failed"), "{text}");
+    }
+
     /// A writer that keeps what the log writes, for a test to read.
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Default for Captured {
+        /// Every capture of this module starts here, so it holds the second subscriber first.
+        fn default() -> Self {
+            registered_beside();
+            Self(Arc::default())
+        }
+    }
 
     impl std::io::Write for Captured {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

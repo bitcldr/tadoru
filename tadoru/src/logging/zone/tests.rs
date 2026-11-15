@@ -47,6 +47,7 @@ fn log_in(
     crate::logging::Log,
     Kept,
 ) {
+    crate::logging::registered_beside();
     let kept = Kept::default();
     let sink = kept.clone();
     let (subscriber, log) =

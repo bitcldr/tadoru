@@ -1187,6 +1187,7 @@ mod tests {
             });
         assert!(reason.to_string().contains("hunter2"), "{reason}");
         for json in [false, true] {
+            crate::scripted::registered_beside();
             let kept = Kept::default();
             let writer = {
                 let kept = kept.clone();
@@ -1346,6 +1347,7 @@ mod tests {
             ),
         ] {
             for json in [false, true] {
+                crate::scripted::registered_beside();
                 let kept = Kept::default();
                 let writer = {
                     let kept = kept.clone();

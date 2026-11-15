@@ -1683,13 +1683,26 @@ AB-A-021).
       line that another thread met first, in a child process of the test binary, so its capture is
       the first subscriber there. Under a busy loop on each core, the tests of the crate at main
       db7920953 failed this test in 2 of 10 runs, and with this change passed 30 of 30 runs.
-- [ ] 31. `pipeline`, `resolver` and `tadoru`: the fix of task 30 for the other tests that capture a
+- [x] 31. `pipeline`, `resolver` and `tadoru`: the fix of task 30 for the other tests that capture a
       log with one subscriber alone, with one shared pattern (decision 607). The tests are in
       `crates/pipeline/src/lib.rs` (near lines 20917, 24345 and 24430),
       `crates/pipeline/src/transfer/tests/ixfr/answers.rs` (line 212),
       `crates/resolver/src/connections.rs` (lines 1185 and 1344), `tadoru/src/logging/file/tests.rs`
       (line 177) and `tadoru/src/logging/zone/tests.rs`. It changes no code that runs. Tests: in
       each crate, a capture holds a line that another thread met first, in a child process.
+      As built: each crate keeps one function, `registered_beside`, that holds a second subscriber
+      for the whole run, as task 30 did in `blocklist-sources`, and each capture of a test calls it
+      first. In `pipeline` it is in the new test file `src/capture.rs`, with `logging(level)`, which
+      the four captures use in place of four copies of a writer. In `resolver` it is in
+      `scripted.rs`, which `logged` and the two captures of `connections.rs` call. In `tadoru` it
+      is in `logging.rs`, which `logged_as`, `capture` of `logging/file/tests.rs` and `log_in` of
+      `logging/zone/tests.rs` call. The test `a_capture_holds_a_line_that_another_thread_met_first`
+      runs in a child process of its test binary in each of the three crates, with a deadline of a
+      minute. In `resolver` the child runs the existing test of `scripted.rs` through `logged`. Without
+      the second subscriber, it fails in each crate. In `tadoru`, `Captured` of the tests of
+      `logging.rs`, the two pipe captures and `wait_for_warns_once_and_waits_on` of `main.rs` call
+      `registered_beside` too. The captures through `aname`, and `Logged` of `listeners.rs`, hold
+      a second subscriber of their own.
 
 Notes for Zeus:
 
