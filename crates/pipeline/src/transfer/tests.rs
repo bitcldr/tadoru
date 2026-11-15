@@ -951,6 +951,30 @@ mod limits {
         drop(six);
     }
 
+    /// The limits of a transfer keep their `/24` and `/56` whatever the grouping of the policy says, because they
+    /// limit the peers of this server, not its clients (`11-console-parity/06-transport-settings.md`,
+    /// "The prefix"). With `"32/128"` in force, a transfer of 192.0.2.1 holds a place of the prefix
+    /// of 192.0.2.2 and none of 192.0.3.1, and one of `2001:db8:0:1::1` a place of the prefix of
+    /// `2001:db8:0:ff::2` and none of `2001:db8:0:100::1`. Break: `Key::of` of the transfer limits
+    /// that groups by the setting.
+    #[tokio::test]
+    async fn the_limits_of_a_transfer_keep_the_24_under_any_rate_prefix() {
+        let service = of_example(roomy());
+        let mut settings = service.settings();
+        settings.rate_prefix = crate::rate::Grouping::of_lengths(32, 128);
+        service.reload(service.revision() + 1, settings);
+        let places = |client: &str| service.transfer_places(ip(client));
+        let read = |address, prefix| crate::TransferPlaces { address, prefix };
+        let four = transfer(from(&service, "192.0.2.1").await);
+        assert_eq!(places("192.0.2.1"), read(1, 1));
+        assert_eq!(places("192.0.2.2"), read(0, 1));
+        assert_eq!(places("192.0.3.1"), read(0, 0));
+        let six = transfer(from(&service, "2001:db8:0:1::1").await);
+        assert_eq!(places("2001:db8:0:ff::2"), read(0, 1));
+        assert_eq!(places("2001:db8:0:100::1"), read(0, 0));
+        drop((four, six));
+    }
+
     /// The places count every transfer that runs, whatever it holds: a place alone, a place that
     /// holds a run of differences of an incremental transfer, and one that holds a version of its
     /// zone. Each reads 1 for the address and the prefix, and two read 2. Another address of the

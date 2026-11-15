@@ -886,6 +886,38 @@ prefix entry. It builds new ones from the address entries.
   shard can hold more than its bound for a while, by at most the prefixes with a live count. The
   caps of resolutions and of connections bound those.
 
+**As built (tasks 16a1 and 16a2).** The plan had a Codex pass (decision 597, reviews RP-P-001 to
+RP-P-008).
+
+- The grouping is `pipeline::rate::Grouping`, two lengths held to 8 to 32 and 32 to 128. The lock
+  of the table holds a `Shape`: the window, the grouping and the epoch. `RateTable::with_shape` and
+  `RateTable::set_shape_and` replace `with_window` and `set_window_and`.
+- A `Permit` holds its client, where its two charges landed and the epoch, and no key. In the epoch
+  of its charge the grouping is the same, so the drop finds the key that it charged.
+- The drop of a counted permit takes the read side, before the lock of any shard, and holds it to
+  its end. So it gives back wholly before a regroup or wholly after it. Without it, a drop that read
+  the epoch before a regroup and gave back after it left a count in the new prefix for ever.
+- No permit drops while its thread holds the lock of its table. Each public call makes its
+  permit after it lets go of the read. In a debug build, each guard marks its table on its thread.
+  Outside an unwind, the drop of a counted permit panics where it finds the mark, in place of a
+  hang. During an unwind, it skips its release and keeps its counts, so the first panic is the one
+  reported (review RP-C-002). The mark is a guard of its own, so it goes on unwind too.
+- `set_shape_and` runs under one write guard, in this order: the window, the regroup with the limits
+  of the new policy and the next epoch, the grouping of the suppression, and the publication of the
+  policy (review RP-P-003). So a query that sees the new revision sees the new grouping everywhere.
+  A reload that keeps the grouping does not regroup, and keeps the epoch.
+- In a full shard, the new prefixes with counts of their window alone go in this order: first those
+  that eviction cannot take under the new limits, then the latest used.
+- A new entry goes in a shard only where the shard holds fewer than its bound after the one eviction
+  of the charge (review RP-P-001). Before, an eviction in a shard that a regroup left past its bound
+  made no room. So that shard grew at each regroup.
+- `Suppressed` keeps its grouping under the mutex of its holds. A change of the grouping clears the
+  holds. A builder gives the service that it builds a `Suppressed` of its own, as it gives it a table.
+- `Over` carries the length of its key, and the warning line of a limit names it as `length`. A
+  regroup writes one info line after the write guard goes, with the two groupings and the counts of
+  the prefixes kept and dropped.
+- `pipeline::rate::prefix_of` keeps its `/24` and `/56` for the transfers and NOTIFY.
+
 #### UDP and the other transports (decision 313)
 
 One count, and two bars.
@@ -1512,7 +1544,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - `10.0.0.0/8` and `10.0.0.0/24` are two keys, and masks of lengths that are not whole octets
       - with `"32/128"`, two addresses of one `/24` are suppressed apart
       - the warning line of a refusal names its length [about 230]
-- [ ] 16a2. `pipeline`: the grouping with its epoch behind one lock, the regroup, the release of a
+- [x] 16a2. `pipeline`: the grouping with its epoch behind one lock, the regroup, the release of a
       permit, the tripwire of debug builds, and `Settings::rate_prefix`. The default grouping is
       the one of before, so nothing changes yet. Tests:
       - with `"32/128"`, two addresses of one `/24` are counted apart

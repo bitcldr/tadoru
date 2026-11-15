@@ -2371,6 +2371,9 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The window those limits count over, which `config` held to 1 to 60 minutes
         // (`11-console-parity/06-transport-settings.md`).
         rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
+        // The grouping of the clients of those limits: the /24 and the /56 of before
+        // (`11-console-parity/06-transport-settings.md`, "The prefix").
+        rate_prefix: pipeline::rate::Grouping::DEFAULT,
         // The largest answer over UDP, and the size that each answer offers, which `handle` takes
         // under the cap of the listener (`11-console-parity/06-transport-settings.md`).
         edns_answer_payload: settings.edns_answer_payload(),
