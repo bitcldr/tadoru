@@ -80,6 +80,9 @@ rustls-native-certs.workspace = true
 ring.workspace = true
 # The id of a thread in the system, which a panic message names as std does (ADR-327).
 rustix = { workspace = true, features = ["thread"] }
+# The buffer of a secret of the node that is read from its file, wiped from its allocation onward
+# (`11-console-parity/07-web-service.md`, "The value").
+zeroize.workspace = true
 # The offset of the time zone of the machine, for `log_local_time` (`logging/zone.rs`).
 time.workspace = true
 thiserror.workspace = true
