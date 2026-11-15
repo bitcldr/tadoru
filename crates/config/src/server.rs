@@ -47,6 +47,7 @@ pub struct Server {
     rate_resolutions_in_flight: u16,
     rate_connections: u16,
     rate_window_minutes: u8,
+    rate_prefix: RatePrefix,
     edns_answer_payload: u16,
     edns_upstream_payload: u16,
     ecs_send: Option<tadoru_core::SendBits>,
@@ -282,6 +283,12 @@ impl Server {
     /// counts that many times over it (`11-console-parity/06-transport-settings.md`).
     pub fn rate_window_minutes(&self) -> u8 {
         self.rate_window_minutes
+    }
+
+    /// The two prefix lengths that group the clients of the rate limits
+    /// (`11-console-parity/06-transport-settings.md`, "The prefix").
+    pub fn rate_prefix(&self) -> RatePrefix {
+        self.rate_prefix
     }
 
     /// The largest answer over UDP that this server sends to a client, and the size that the OPT
@@ -750,6 +757,8 @@ impl Server {
         ),
         Rule::of("rate_connections", &[between(Self::RATE_CONNECTIONS)]),
         Rule::of("rate_window_minutes", &[between(Self::RATE_WINDOW)]),
+        // The form alone: the pattern takes "7/56", and the read refuses its range.
+        Rule::of("rate_prefix", &[Limit::Pattern(RatePrefix::PATTERN)]),
         Rule::of("edns_answer_payload", &[between(Self::EDNS_PAYLOAD)]),
         Rule::of("edns_upstream_payload", &[between(Self::EDNS_PAYLOAD)]),
         // `off` or a pair of prefix lengths, which is open text.
@@ -1606,6 +1615,10 @@ impl Server {
                     u8::try_from(minutes).unwrap_or(u8::MAX)
                 }
             },
+            rate_prefix: match raw.rate_prefix.as_deref() {
+                None => defaults.rate_prefix,
+                Some(text) => RatePrefix::read(file, text)?,
+            },
             edns_answer_payload: match raw.edns_answer_payload {
                 None => defaults.edns_answer_payload,
                 Some(bytes) => {
@@ -2286,6 +2299,8 @@ impl Default for Server {
             rate_connections: tadoru_core::RateLimits::DEFAULT_CONNECTIONS,
             // One minute, the window of the limits before the setting.
             rate_window_minutes: 1,
+            // The /24 and the /56 of the limits before the setting.
+            rate_prefix: RatePrefix::DEFAULT,
             // The value of DNS Flag Day 2020, which avoids IP fragmentation on most paths.
             edns_answer_payload: dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
             // The size of RFC 6891 and DNS Flag Day 2020 that `UpstreamClient` offers by default.
@@ -2393,10 +2408,70 @@ fn root_hints(file: &Path, entries: &[String]) -> Result<Vec<IpAddr>, ConfigErro
     Ok(hints)
 }
 
-/// The domain value back in the shape of the file, every field written.
-///
-/// Used to prove the default file names every setting this type has. A setting
-/// added here and not documented there shows up as a missing key.
+/// The two prefix lengths of `rate_prefix`, IPv4 then IPv6, which group the clients of the rate
+/// limits beside their address (`11-console-parity/06-transport-settings.md`, "The prefix").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RatePrefix {
+    v4: u8,
+    v6: u8,
+}
+
+impl RatePrefix {
+    /// A /24 and a /56, the grouping before the setting.
+    pub const DEFAULT: Self = Self { v4: 24, v6: 56 };
+
+    /// The form of the value: one to three ASCII digits, a `/`, and one to three again. The
+    /// schema gives it, and [`RatePrefix::read`] takes this form alone before it checks the
+    /// ranges.
+    pub const PATTERN: &'static str = "^[0-9]{1,3}/[0-9]{1,3}$";
+
+    /// The length of an IPv4 prefix, from 8 to 32.
+    pub fn v4(self) -> u8 {
+        self.v4
+    }
+
+    /// The length of an IPv6 prefix, from 32 to 128.
+    pub fn v6(self) -> u8 {
+        self.v6
+    }
+
+    /// `text` as `V4/V6`, in the form of [`RatePrefix::PATTERN`], with 8 to 32 for IPv4 and 32
+    /// to 128 for IPv6. A sign, a space and a digit that is not ASCII are refused, so the read
+    /// takes what the pattern takes and no more. Leading zeros are read, and the value is written
+    /// back without them.
+    fn read(file: &Path, text: &str) -> Result<Self, ConfigError> {
+        let refuse = || {
+            ConfigError::invalid(
+                file,
+                "rate_prefix",
+                format!(
+                    "is \"{text}\", and it takes two prefix lengths such as \"24/56\": 8 to 32 \
+                     bits of an IPv4 address and 32 to 128 of an IPv6 one"
+                ),
+            )
+        };
+        let length = |part: &str| {
+            let digits =
+                !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse::<u8>().ok()).flatten()
+        };
+        let (four, six) = text.split_once('/').ok_or_else(refuse)?;
+        let (Some(v4), Some(v6)) = (length(four), length(six)) else {
+            return Err(refuse());
+        };
+        if !(8..=32).contains(&v4) || !(32..=128).contains(&v6) {
+            return Err(refuse());
+        }
+        Ok(Self { v4, v6 })
+    }
+}
+
+impl std::fmt::Display for RatePrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.v4, self.v6)
+    }
+}
+
 /// `ecs_send` as `IPV4/IPV6`: the bits of each family, 1 to 32 and 1 to 128. Zero is refused,
 /// because an option of no bits sends nothing, which `"off"` says.
 fn send_bits(file: &Path, text: &str) -> Result<tadoru_core::SendBits, ConfigError> {
@@ -2534,6 +2609,10 @@ fn forwarder(
     })
 }
 
+/// The domain value back in the shape of the file, every field written.
+///
+/// Used to prove the default file names every setting this type has. A setting
+/// added here and not documented there shows up as a missing key.
 impl From<&Server> for raw::Server {
     fn from(server: &Server) -> Self {
         Self {
@@ -2569,6 +2648,7 @@ impl From<&Server> for raw::Server {
             rate_resolutions_in_flight: Some(u32::from(server.rate_resolutions_in_flight)),
             rate_connections: Some(u32::from(server.rate_connections)),
             rate_window_minutes: Some(u32::from(server.rate_window_minutes)),
+            rate_prefix: Some(server.rate_prefix.to_string()),
             edns_answer_payload: Some(u32::from(server.edns_answer_payload)),
             edns_upstream_payload: Some(u32::from(server.edns_upstream_payload)),
             ecs_send: Some(match server.ecs_send {
@@ -3476,6 +3556,10 @@ mod tests {
             case("rate_window_minutes", "1", Some("0"), ""),
             case("rate_window_minutes", "60", Some("61"), ""),
             case("rate_window_minutes", "60", Some("256"), ""),
+            case("rate_prefix", "\"8/32\"", Some("\"7/32\""), ""),
+            case("rate_prefix", "\"32/128\"", Some("\"33/128\""), ""),
+            case("rate_prefix", "\"24/32\"", Some("\"24/31\""), ""),
+            case("rate_prefix", "\"24/128\"", Some("\"24/129\""), ""),
             case("edns_answer_payload", "512", Some("511"), ""),
             case("edns_answer_payload", "4096", Some("4097"), ""),
             case("edns_upstream_payload", "512", Some("511"), ""),
@@ -3535,6 +3619,63 @@ mod tests {
             assert!(
                 text.contains(&format!("{outside} minutes is outside 1 to 60 minutes")),
                 "{text}"
+            );
+        }
+    }
+
+    /// `rate_prefix` reads two lengths in the form of its pattern, 24/56 where it is absent, and
+    /// writes them back without leading zeros. It refuses each value outside the form or the ranges
+    /// with the setting named and the words of both ranges (review RP-P-005). Breaks: `1..=32` for
+    /// `8..=32`; a read by `u8::from_str` alone, which takes `+24` and ` 24`.
+    #[test]
+    fn the_rate_prefix_reads_two_lengths() {
+        let read = |value: &str| {
+            parse(&format!("rate_prefix = \"{value}\""))
+                .map(|server| (server.rate_prefix().v4(), server.rate_prefix().v6()))
+        };
+        assert_eq!(parse("").unwrap().rate_prefix(), RatePrefix::DEFAULT);
+        assert_eq!(read("32/128").unwrap(), (32, 128));
+        assert_eq!(read("8/32").unwrap(), (8, 32));
+        assert_eq!(read("20/44").unwrap(), (20, 44));
+        assert_eq!(read("024/056").unwrap(), (24, 56));
+        let written = |value: &str| {
+            parse(&format!("rate_prefix = \"{value}\""))
+                .unwrap()
+                .rate_prefix()
+                .to_string()
+        };
+        assert_eq!(written("024/056"), "24/56");
+        assert_eq!(written("32/128"), "32/128");
+        for refused in [
+            "7/56",
+            "33/56",
+            "24/31",
+            "24/129",
+            "256/56",
+            "24",
+            "24/",
+            "/56",
+            "a/56",
+            "+24/56",
+            " 24/56",
+            "24/56 ",
+            "24 /56",
+            "24/56/1",
+            "",
+            "0024/56",
+            "24/0056",
+            "\u{ff12}4/56",
+            "24/\u{0665}6",
+        ] {
+            let error = read(refused).expect_err(refused);
+            assert_eq!(error.setting.as_deref(), Some("rate_prefix"), "{refused:?}");
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!(
+                    "is \"{refused}\", and it takes two prefix lengths such as \"24/56\": 8 to 32 \
+                     bits of an IPv4 address and 32 to 128 of an IPv6 one"
+                )),
+                "{refused:?}: {text}"
             );
         }
     }

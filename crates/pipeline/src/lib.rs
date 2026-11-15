@@ -589,8 +589,9 @@ pub struct Settings {
     /// (`11-console-parity/06-transport-settings.md`, "The window"). One minute by default. A reload
     /// puts it in the rate table, which every reader of the window reads.
     pub rate_window: rate::Window,
-    /// The two prefix lengths that group clients beside their address: a `/24` and a `/56` by
-    /// default (`11-console-parity/06-transport-settings.md`, "The prefix"). A reload that changes
+    /// The two prefix lengths that group clients beside their address, from `rate_prefix` in
+    /// `server.toml`: a `/24` and a `/56` by default (`11-console-parity/06-transport-settings.md`,
+    /// "The prefix"). A reload that changes
     /// it regroups the rate table and the suppression, under the write guard of the table.
     pub rate_prefix: rate::Grouping,
     /// The largest answer over UDP that this server sends, and the size that the OPT record of

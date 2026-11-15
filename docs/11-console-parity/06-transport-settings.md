@@ -918,6 +918,19 @@ RP-P-008).
   the prefixes kept and dropped.
 - `pipeline::rate::prefix_of` keeps its `/24` and `/56` for the transfers and NOTIFY.
 
+**As built (task 16b).**
+
+- `config::Server::rate_prefix` gives a `config::RatePrefix`, with private lengths. The binary turns
+  it into a `Grouping` with `Grouping::of_lengths`, as it turns the window with `Window::of_minutes`.
+- The rule of `rate_prefix` has the pattern `^[0-9]{1,3}/[0-9]{1,3}$`, which the console asked for.
+  The read takes that form alone, then checks the two ranges. So a sign, a space or a digit that is
+  not ASCII is refused, and the pattern and the read agree. The pattern takes `"7/56"`, and the
+  range refuses it.
+- Leading zeros are read, and the value is written back without them: `"024/056"` reads back as
+  `"24/56"`.
+- The refusal names `rate_prefix`, and reads `is "7/56", and it takes two prefix lengths such as
+  "24/56": 8 to 32 bits of an IPv4 address and 32 to 128 of an IPv6 one`.
+
 #### UDP and the other transports (decision 313)
 
 One count, and two bars.
@@ -1559,7 +1572,7 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       - the limits of a transfer keep the `/24` and the `/56`
       - property: after a regroup, the counts in flight of each prefix equal the sum of its
         addresses [about 720]
-- [ ] 16b. `config`, `tadoru` and `api`: the setting `rate_prefix`, its pattern, its check and its
+- [x] 16b. `config`, `tadoru` and `api`: the setting `rate_prefix`, its pattern, its check and its
       default, `build_settings`, and `manual/configuration.md`. Tests: the refusal words and the
       grammar, the read-back, the schema, and the setting that reaches the policy [about 150]
 - [ ] 17. `config`, `core`, `pipeline` and `server`: `rate_udp_queries_per_minute`, one count with

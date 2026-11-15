@@ -100,7 +100,7 @@ pub use tadoru_core::Clients;
 pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type (`06-config-cli.md`).
-pub use server::{Ipv6, Minimization, Resolving, Server, Sha1};
+pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
 pub use state::Owner;
 
 /// The mode a config file is created with.

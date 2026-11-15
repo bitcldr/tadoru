@@ -663,6 +663,32 @@ mod tests {
         assert_eq!(at("ServerPatch", "default"), None);
     }
 
+    /// `rate_prefix` of `GET` and `PATCH /api/server` is a string of the form of two lengths, with
+    /// the example 24/56 in its description, "24/56" by default in the read and no default in a
+    /// body, and waits for no restart (11.06 task 16b, review RP-P-005). Break: no pattern in the
+    /// rule of `config`.
+    #[test]
+    fn the_schema_of_the_rate_prefix() {
+        let document = document();
+        let at = |component: &str, keyword: &str| {
+            node(&document, component, "rate_prefix")
+                .get(keyword)
+                .cloned()
+        };
+        let pattern = Some(json!("^[0-9]{1,3}/[0-9]{1,3}$"));
+        assert_eq!(at("Server", "pattern"), pattern);
+        assert_eq!(at("Server", "default"), Some(json!("24/56")));
+        assert_eq!(at("Server", "x-restart"), None);
+        assert!(
+            at("Server", "description")
+                .and_then(|text| text.as_str().map(|text| text.contains("\"24/56\"")))
+                .unwrap_or(false),
+            "the description gives the example"
+        );
+        assert_eq!(at("ServerPatch", "pattern"), pattern);
+        assert_eq!(at("ServerPatch", "default"), None);
+    }
+
     /// The values of `blocking.toml` in the schema, written by hand from the checks of
     /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
     #[test]

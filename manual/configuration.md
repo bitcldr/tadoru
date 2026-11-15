@@ -726,8 +726,9 @@ it, and the answer to that is a rule on the router.
 ### How much one client can ask
 
 A client on the list can send `rate_queries_per_minute` queries in a minute, 1000 by default, and
-that many times `rate_window_minutes` in its window. The subnet around it, a /24 for IPv4 and a /56
-for IPv6, can send eight times as many. Past either limit, the server drops that client's queries
+that many times `rate_window_minutes` in its window. The subnet around it can send eight times as
+many. `rate_prefix` sets the lengths of that subnet, IPv4 then IPv6: `"24/56"` by default, a /24
+for IPv4 and a /56 for IPv6. Past either limit, the server drops that client's queries
 until its window ends. Over UDP the client gets no answer at all. Over TCP it gets REFUSED, and the
 connection closes.
 
@@ -766,6 +767,22 @@ entry of a client at or over half of a limit is not dropped before its window en
 can stay for up to an hour from the start of its window. An entry with a question waiting or a
 connection open is not dropped while they last. A client outside `allow_recursion` is not counted,
 because it gets REFUSED for every name this server does not hold anyway.
+
+`rate_prefix = "32/128"` makes the subnet the address, so two addresses are never counted together,
+and the SERVFAIL of one second is for the address that asked. Write `"16/48"` to count a larger
+network as one. A change of `rate_prefix` applies at once:
+
+- Each subnet starts a new window from the counts of its addresses. The questions waiting and the
+  connections open stay counted.
+- The counts that the change carries can still refuse a query for one window. For example, an
+  address sent 1000 queries, and its new subnet keeps them. With a lower limit, that subnet then
+  refuses until its window ends, though the address alone is under its limit again.
+- The names held off for one second are let go.
+- Where the table of counts is full, a subnet with only the counts of its window can lose its entry
+  and start afresh. Its addresses keep their own limits.
+
+The limits of a zone transfer and the TLS sessions keep a /24 and a /56 whatever `rate_prefix`
+says.
 
 `rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
@@ -860,6 +877,7 @@ it is about one machine.
 | `rate_resolutions_in_flight`  | `100`              | 0 to 1000                                | Such questions one client address can have waiting at once                                                                      |
 | `rate_connections`            | `20`               | 0 to 1000                                | TCP connections one client address can hold open at once                                                                        |
 | `rate_window_minutes`         | `1`                | 1 to 60 min                              | How many minutes one count of a client runs over. Each limit of a minute holds that many times as much, and it can all come at once: with 60, 60000 queries in the first minute and then nothing for an hour |
+| `rate_prefix`                 | `"24/56"`          | IPv4 8 to 32, IPv6 32 to 128             | The prefix around a client that is counted beside its address. `"32/128"` counts each address alone, and a change starts each prefix window again from the counts of its addresses |
 | `edns_answer_payload`         | `1232`             | 512 to 4096 bytes                        | The largest answer over UDP that this server sends, and the size its answers offer. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `edns_upstream_payload`       | `1232`             | 512 to 4096 bytes                        | The size that each query to a forwarder or a server of the walk offers. Above 1232 an answer can be fragmented on the way, and a fragment can be lost or forged |
 | `ecs_send`                    | `"off"`            | `"off"` or two lengths such as `"24/56"` | Whether queries this server sends carry part of the client's address                                                            |

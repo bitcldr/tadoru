@@ -361,7 +361,8 @@ pub struct Server {
     /// How many queries one client address can send in a minute, times `rate_window_minutes` in
     /// its window, before this server drops the rest until the window ends. 0 to 1000000, and
     /// 1000 by default. Zero turns the limit off.
-    /// The subnet around the address, a /24 or a /56, is allowed eight times as many.
+    /// The subnet of `rate_prefix` around the address, a /24 or a /56 by default, is allowed eight
+    /// times as many.
     pub rate_queries_per_minute: Option<u32>,
     /// How many resolutions one client address can start in a minute, times `rate_window_minutes`
     /// in its window. A resolution is a question the cache could not answer, which costs this
@@ -383,6 +384,14 @@ pub struct Server {
     /// counts is full, the entry of a client at or over half of a limit is not dropped to make room
     /// before its window ends. 1 to 60, and 1 by default. A change applies to every client at once.
     pub rate_window_minutes: Option<u32>,
+    /// The two prefix lengths that group the clients of the limits, as `"V4/V6"`, such as
+    /// `"24/56"`, which is the default. The subnet of those lengths around each client address is
+    /// allowed eight times the limits of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128.
+    /// `"32/128"` makes the subnet the address, so two addresses are never counted together. A
+    /// change applies at once: each subnet starts its window again from the counts of its
+    /// addresses, and the failures held off for a second are let go. The limits of a zone
+    /// transfer keep a /24 and a /56.
+    pub rate_prefix: Option<String>,
     /// The largest answer over UDP that this server sends to a client, in bytes, and the size that
     /// its answers offer in their OPT record. 512 to 4096, and 1232 by default. A client that
     /// offers less gets that much, and never less than 512, and a client with no OPT record gets

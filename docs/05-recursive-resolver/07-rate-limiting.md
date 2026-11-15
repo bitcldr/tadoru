@@ -139,7 +139,7 @@ around it. Both have to pass.
 
 ```
 address      one /32 or one /128
-prefix       a /24 for IPv4, a /56 for IPv6
+prefix       a /24 for IPv4, a /56 for IPv6, or the lengths of rate_prefix
 ```
 
 The prefix is the shape Response Rate Limiting uses. On its own it lets one infected machine
