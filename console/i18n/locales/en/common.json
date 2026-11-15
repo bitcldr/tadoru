@@ -1529,6 +1529,9 @@
       },
       "failed_one": "{{count, number}} query failed with SERVFAIL, so its device got no records, only the code of an error.",
       "failed": "{{count, number}} queries failed with SERVFAIL, so their devices got no records, only the code of an error.",
+      "failures_one": "{{count, number}} query failed, so its device got no records, only the code of an error, such as SERVFAIL or REFUSED.",
+      "failures": "{{count, number}} queries failed, so their devices got no records, only the code of an error, such as SERVFAIL or REFUSED.",
+      "showFailed": "Show failed queries",
       "missing_one": "{{count, number}} query has no source. An older Tadoru release counted it, but not by source.",
       "missing": "{{count, number}} queries have no source. An older Tadoru release counted them, but not by source."
     },

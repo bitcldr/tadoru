@@ -35,6 +35,8 @@ type DonutProps<Key extends string> = {
   missingKey?: string
   // A line under the legend, such as the parts that wait for the server.
   note?: React.ReactNode
+  // A link under the note, such as the one to the failed queries in the query log.
+  link?: React.ReactNode
   // Reads again after a failed first read.
   retry: Retry
 }
@@ -57,7 +59,7 @@ type Active = { key: string; on: "ring" | "legend" } | null
 // misses nothing that the tip of the ring shows. Recharts writes style attributes, which the
 // content security policy refuses in the HTML (ADR-017). So the ring draws
 // only in the browser, after its data arrives.
-export function Donut<Key extends string>({ title, panel, looks, missingKey, note, retry }: DonutProps<Key>) {
+export function Donut<Key extends string>({ title, panel, looks, missingKey, note, link, retry }: DonutProps<Key>) {
   const { t } = useTranslation()
   const missing = panel.data?.missing ?? 0
   const line = missingKey ? missingPhrase(missingKey, missing) : null
@@ -78,6 +80,7 @@ export function Donut<Key extends string>({ title, panel, looks, missingKey, not
         )}
       </PanelState>
       {note ? <p className="text-muted-foreground text-sm">{note}</p> : null}
+      {link}
     </PanelSection>
   )
 }

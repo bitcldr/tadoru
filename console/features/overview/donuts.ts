@@ -125,9 +125,10 @@ export const SOURCE_LOOKS: Readonly<Record<SourceKey, PartLook>> = {
 
 const SOURCE_KEYS = Object.keys(SOURCE_LOOKS) as SourceKey[]
 
-// The donut by source, and `failed`, the SERVFAIL answers of the range. Failed is a response code,
-// not a source, so it is a line under the ring and not a part.
-export type SourcesDonut = CountedDonut<SourceKey> & { failed: number }
+// The donut by source, `failed`, the SERVFAIL answers of the range, and `failures`, the answers of
+// the range with any code of a failure, or null where an hour that an older build counted has none.
+// A failure is a response code, not a source, so it is a line under the ring and not a part.
+export type SourcesDonut = CountedDonut<SourceKey> & { failed: number; failures: number | null }
 
 // The three kinds of answer that Cached holds, in the order of its popover: in its time to live
 // (`cached`), past it (`stale`), and made from a denial proved before (`synthesized`).
@@ -143,12 +144,14 @@ export function sourcesDonut(hours: readonly Hour[]): SourcesDonut {
   const add = (key: SourceKey, count: number) => counts.set(key, (counts.get(key) ?? 0) + count)
   let missing = 0
   let failed = 0
+  let failures: number | null = 0
   // The rows of Cached, where an hour of the range has sources. An older hour has its cached
   // answers alone, and they are all in their time to live.
   const cachedKinds = { fresh: 0, stale: 0, synthesized: 0 }
   let sourced = false
   for (const hour of hours) {
     failed += hour.failed
+    failures = failures !== null && typeof hour.failures === "number" ? failures + hour.failures : null
     cachedKinds.fresh += hour.cached
     cachedKinds.stale += hour.stale ?? 0
     cachedKinds.synthesized += hour.synthesized ?? 0
@@ -171,7 +174,7 @@ export function sourcesDonut(hours: readonly Hour[]): SourcesDonut {
     }
     missing += Math.max(0, hour.queries - counted)
   }
-  const donut = { ...countedDonut(counts, missing), failed }
+  const donut = { ...countedDonut(counts, missing), failed, failures }
   if (!sourced || (counts.get("cached") ?? 0) === 0) return donut
   const rows = CACHED_KINDS.map((kind) => ({
     label: phrase(`overview.parts.cachedKinds.${kind}`),
@@ -180,8 +183,10 @@ export function sourcesDonut(hours: readonly Hour[]): SourcesDonut {
   return { ...donut, groups: { cached: rows } }
 }
 
-// The line of the failed queries under the ring, or null where none failed.
-export function failedPhrase(failed: number): Phrase | null {
+// The line of the failed queries under the ring, or null where none failed. It counts every code
+// of a failure, where each hour of the range has `failures`, and SERVFAIL alone where not.
+export function failedPhrase({ failed, failures }: Pick<SourcesDonut, "failed" | "failures">): Phrase | null {
+  if (failures !== null) return failures > 0 ? { key: "overview.parts.failures", values: { count: failures } } : null
   return failed > 0 ? { key: "overview.parts.failed", values: { count: failed } } : null
 }
 
@@ -373,7 +378,9 @@ export const SOURCES_DONUT = { looks: SOURCE_LOOKS, missingKey: "overview.parts.
 // The donut that "How answered" shows. While the OpenAPI document loads, it shows gray bars. A
 // server without the sources (the probe `answerParts` waits) gives the four parts of the chart, with
 // the line that names the parts that wait. Otherwise the parts by source, with the line of the
-// failed queries where some failed. `donut` is undefined until the hours are read.
+// failed queries where some failed. `failedLink` is true where that line counts every failure, so
+// the page links it to the failed queries of the query log. `donut` is undefined until the hours
+// are read.
 export type HowAnswered =
   | { kind: "loading" }
   | { kind: "chart"; donut: Donut<SeriesKey> | undefined; looks: typeof ANSWER_LOOKS; note: Phrase }
@@ -383,6 +390,7 @@ export type HowAnswered =
       looks: typeof SOURCE_LOOKS
       missingKey: string
       note: Phrase | null
+      failedLink: boolean
     }
 
 export function howAnswered(view: "loading" | "waiting" | "ready", hours: readonly Hour[] | undefined): HowAnswered {
@@ -396,7 +404,8 @@ export function howAnswered(view: "loading" | "waiting" | "ready", hours: readon
     }
   }
   const donut = hours && sourcesDonut(hours)
-  return { kind: "sources", donut, ...SOURCES_DONUT, note: donut ? failedPhrase(donut.failed) : null }
+  const note = donut ? failedPhrase(donut) : null
+  return { kind: "sources", donut, ...SOURCES_DONUT, note, failedLink: note?.key === "overview.parts.failures" }
 }
 
 // A donut of categories: its parts, the queries in its hole, which are the sum of its parts, and

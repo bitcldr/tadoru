@@ -47,7 +47,7 @@ cover a range one hour later than the hours. The next poll reads them all again 
   hour, or an hour a short time after a restart. `behind` is never `true` without `counting`.
   `hour` is the start of a UTC hour in epoch milliseconds. A `from` after `to` answers 400. A
   query log that does not run answers 503. The page also uses `devices`, `qtypes`, `rcodes`, `transports`,
-  and the sources `stale`, `synthesized`,
+  `failures`, and the sources `stale`, `synthesized`,
   `forwarded`, `recursed`, `local` and `authoritative`, the part of `local` with the AA bit. The
   schema `Hour` of `manual/api.md` in the server repository says what each one counts. A query has
   one source, so `cached`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` and `blocked`
@@ -455,8 +455,18 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 - A question of an older build has no AA bit. So in the hour of an upgrade, answers from a zone
   can show as Written by this server, not as Authoritative.
 - Failed is a response code, not a source: a SERVFAIL can come from a forwarded, a resolved or a
-  written answer. So it is no part. `failedPhrase(failed)` gives a line under the ring, "3 queries
-  failed with SERVFAIL.", where some failed.
+  written answer. So it is no part. `failedPhrase(donut)` gives a line under the ring where some
+  failed. `failures` of an hour counts every code of a failure: not blocked, with a code other than
+  NOERROR and NXDOMAIN, such as SERVFAIL, REFUSED or NOTIMP. `failed` counts SERVFAIL alone. Where
+  each hour of the range has `failures`, the line gives their sum, "12 queries failed, so their
+  devices got no records, only the code of an error, such as SERVFAIL or REFUSED.", and the link
+  "Show failed queries" under it opens the query log with the result Failed (`?result=failed`,
+  which asks the server for `failure=true`) over the same choice of range. The log can hold fewer
+  rows than the line counts: it keeps its rows for less time than the hourly counts
+  (`retention_days` and `retention_mib`), and its range starts that long before now, not at the
+  start of an hour. Where an hour that an older build counted has no `failures`, the line counts SERVFAIL alone, "3
+  queries failed with SERVFAIL.", as before, with no link. `sourcesDonut` gives `failures` as null
+  then.
 - An hour that an older build counted has no sources. Its cached and blocked queries keep their
   parts, and the rest of its queries are `missing`, with the line "120 queries have no source."
   under the legend, as for the record types (`SOURCES_DONUT`).
@@ -866,6 +876,9 @@ lists:
 | `overview.parts.written.meaning`               | An answer that this server wrote itself, such as a refusal                                                                                                                       |
 | `overview.parts.failed_one`                    | {{count, number}} query failed with SERVFAIL, so its device got no records, only the code of an error.                                                                           |
 | `overview.parts.failed`                        | {{count, number}} queries failed with SERVFAIL, so their devices got no records, only the code of an error.                                                                      |
+| `overview.parts.failures_one`                  | {{count, number}} query failed, so its device got no records, only the code of an error, such as SERVFAIL or REFUSED.                                                            |
+| `overview.parts.failures`                      | {{count, number}} queries failed, so their devices got no records, only the code of an error, such as SERVFAIL or REFUSED.                                                       |
+| `overview.parts.showFailed`                    | Show failed queries                                                                                                                                                              |
 | `overview.parts.missing_one`                   | {{count, number}} query has no source. An older Tadoru release counted it, but not by source.                                                                                    |
 | `overview.parts.missing`                       | {{count, number}} queries have no source. An older Tadoru release counted them, but not by source.                                                                               |
 | `overview.donut.queries_one`                   | query                                                                                                                                                                            |
@@ -1120,6 +1133,15 @@ The second line of each problem of the status icon, in the muted color under it 
       as Failed. The four donuts stand two to a row on a wide screen, in place of three to a row,
       so no row holds one donut alone. The new donut comes right after the record types in the
       order of the page, so in a row of two it sits under "How answered".
+- [x] Count every failed query in the line under "How answered", from `failures` of
+      `GET /api/stats/hourly`, and link the line to the query log with the result Failed over the
+      same range (the last field of server phase 10, issues #345, #347 and #348). As built: the
+      docs named no place, so the plainest form is the line that already explains failed queries,
+      with a link under it, "Show failed queries", in the form of the links of the cards. The chart
+      and the donut of the codes keep SERVFAIL as Failed. Where an hour of the range has no
+      `failures`, the line counts SERVFAIL alone, with no link, as before. A sum of `failures` and
+      of the SERVFAIL of the older hours would leave out their other codes, so the line would give
+      too few failed queries.
 
 ## Testing
 
@@ -1190,7 +1212,10 @@ The second line of each problem of the status icon, in the muted color under it 
   below 0, Cached is more than the cached answers of the chart, Cached and Blocked keep the looks
   of the chart, and no other part takes a color of the chart. `howAnswered` gives gray bars while
   the document loads, the four parts with the waiting line on an older server, and the parts by
-  source with or without the line of the failed queries. The transports sum the hours in their order, with the
+  source with or without the line of the failed queries. `sourcesDonut` sums `failures`, and gives
+  null where one hour has none. `failedPhrase` counts every failure, or SERVFAIL alone where
+  `failures` is null, and `howAnswered` gives the link of the failed queries only with the line of
+  every failure. The transports sum the hours in their order, with the
   queries of no transport apart, and their looks, words, colors and whole swatches. The record
   types sum the hours in their order, with
   Other last, the queries with no part, the looks with their words, meanings and
@@ -1209,7 +1234,8 @@ The second line of each problem of the status icon, in the muted color under it 
   `openedAfter` opens a part, closes it, gives the place to a second row in either order of the
   two events, and `openPart` and `litPart` light nothing for a part that left the ring.
 - `tests/features/overview/donut.test.ts`, from the source: a row of the legend opens its popover
-  from a button, not on a resting pointer.
+  from a button, not on a resting pointer. The link of the failed queries keeps the range of the
+  page, picks the result Failed, and sits under the line of "How answered".
 - `tests/features/overview/card-data.test.ts`: the sums of the cards and the rule count. The
   response times are the three bands of the answer, a range with no queries is empty, a range
   whose hours keep no bands has no figures, `since` shows only where hours were left out and it is

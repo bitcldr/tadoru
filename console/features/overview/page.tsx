@@ -11,6 +11,7 @@ import { HealthStatus } from "@/features/overview/health-status"
 import { QueriesChart } from "@/features/overview/queries-chart"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
 import { WaitingPanel } from "@/features/overview/waiting-panel"
+import { NavLink } from "@/components/nav/link"
 import { PollBar } from "@/components/polling/poll-bar"
 import { useApi } from "@/contexts/api"
 import { RangeControl } from "@/components/polling/range-control"
@@ -44,6 +45,7 @@ import {
   topQuery,
   type TopRead,
 } from "@/features/overview/reads"
+import { logHref } from "@/lib/polling/log-filters"
 import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
 import { chartBehind, hourlySeries } from "@/features/overview/series"
 import { PANEL_PROBES, panelReady } from "@/features/overview/waiting"
@@ -167,6 +169,17 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   const answerView = probeView(api, PANEL_PROBES.answerParts)
   const how = useMemo(() => howAnswered(answerView, hoursData?.hours), [answerView, hoursData])
   const howNote = how.kind === "loading" || how.note === null ? undefined : t(how.note.key, how.note.values)
+  // Where the line counts every failure, it links to the query log with the result Failed over
+  // the same choice of range. The log can hold fewer rows, as the design says.
+  const failedLink =
+    how.kind === "sources" && how.failedLink ? (
+      <NavLink
+        {...logHref({ range, device: null, result: "failed" })}
+        className="self-start text-sm underline underline-offset-4"
+      >
+        {t("overview.parts.showFailed")}
+      </NavLink>
+    ) : undefined
 
   return (
     <>
@@ -235,6 +248,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
             looks={SOURCE_LOOKS}
             missingKey={how.kind === "sources" ? how.missingKey : undefined}
             note={howNote}
+            link={failedLink}
             retry={retry}
           />
         )}

@@ -345,8 +345,16 @@ An answer that fails the DNSSEC check, the check of the signatures that prove th
 real, goes out as SERVFAIL. It counts in "Forwarded" or "Resolved", where its answer came from.
 
 A failed query is in the part of its source, because a failure can come from any of them. A line
-under the list gives the number of queries that failed, for example "3 queries failed with
-SERVFAIL, so their devices got no records, only the code of an error.".
+under the list gives the number of queries that failed, for example "12 queries failed, so their
+devices got no records, only the code of an error, such as SERVFAIL or REFUSED.". A failed query
+is one that was not blocked and got a code other than NOERROR and NXDOMAIN. "Show failed queries"
+under the line opens the Query log with "Result" on "Failed", over the same choice of time range.
+The Query log can show fewer queries than the line counts. It keeps its queries for less time than
+the hourly counts, and its range starts that long before now, not at the start of an hour.
+
+Where an older Tadoru release counted an hour of the range, the line counts only the queries that
+failed with SERVFAIL, for example "3 queries failed with SERVFAIL, so their devices got no records,
+only the code of an error.". It then has no link.
 
 The hole of the ring gives the number of queries in the time range, the same number as the card
 "Queries". A part that is less than 0.1% shows "<0.1%".

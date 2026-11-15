@@ -600,7 +600,7 @@ test("sourcesDonut counts the queries of an hour of an older build that have no 
   assert.equal(donut.total, 115)
   assert.equal(donut.missing, 25)
   assert.equal(donut.failed, 6)
-  assert.deepEqual(sourcesDonut([]), { parts: [], total: 0, missing: 0, failed: 0 })
+  assert.deepEqual(sourcesDonut([]), { parts: [], total: 0, missing: 0, failed: 0, failures: 0 })
   assert.equal(donutSummary(donut, SOURCE_LOOKS, donut.missing, "en")?.total.key, "overview.donut.counted")
 })
 
@@ -612,9 +612,37 @@ test("sourcesDonut never gives a part below 0, where local is less than authorit
   )
 })
 
+// `failures` counts every code of a failure, and `failed` SERVFAIL alone. An hour that an older build
+// counted has no `failures`, so the range then has none, and the line counts SERVFAIL alone.
+test("sourcesDonut sums the failures of the range, or gives null where an hour has none", () => {
+  const counted = sourcesDonut([hour(0, { ...BY_SOURCE, failures: 7 }), hour(1, { ...BY_SOURCE, failures: 0 })])
+  assert.equal(counted.failures, 7)
+  assert.equal(counted.failed, 8)
+  const older = sourcesDonut([hour(0, { ...BY_SOURCE, failures: 7 }), hour(1, BY_SOURCE)])
+  assert.equal(older.failures, null)
+  assert.equal(older.failed, 8)
+  assert.equal(sourcesDonut([hour(0, BY_SOURCE), hour(1, { ...BY_SOURCE, failures: 7 })]).failures, null)
+  assert.equal(sourcesDonut([hour(0, { ...BY_SOURCE, failures: null })]).failures, null)
+})
+
+test("failedPhrase counts every failure where the range has them, and SERVFAIL alone where not", () => {
+  assert.deepEqual(failedPhrase({ failed: 4, failures: 12 }), { key: "overview.parts.failures", values: { count: 12 } })
+  assert.equal(failedPhrase({ failed: 0, failures: 0 }), null)
+  assert.deepEqual(failedPhrase({ failed: 4, failures: null }), { key: "overview.parts.failed", values: { count: 4 } })
+  assert.equal(
+    english("overview.parts.failures_one"),
+    "{{count, number}} query failed, so its device got no records, only the code of an error, such as SERVFAIL or REFUSED.",
+  )
+  assert.equal(
+    english("overview.parts.failures"),
+    "{{count, number}} queries failed, so their devices got no records, only the code of an error, such as SERVFAIL or REFUSED.",
+  )
+  assert.equal(english("overview.parts.showFailed"), "Show failed queries")
+})
+
 test("failedPhrase gives the line of the failed queries only where some failed", () => {
-  assert.equal(failedPhrase(0), null)
-  assert.deepEqual(failedPhrase(3), { key: "overview.parts.failed", values: { count: 3 } })
+  assert.equal(failedPhrase({ failed: 0, failures: null }), null)
+  assert.deepEqual(failedPhrase({ failed: 3, failures: null }), { key: "overview.parts.failed", values: { count: 3 } })
   assert.equal(
     english("overview.parts.failed_one"),
     "{{count, number}} query failed with SERVFAIL, so its device got no records, only the code of an error.",
@@ -783,11 +811,29 @@ test("howAnswered gives the parts by source, with the line of the failed queries
   assert.equal(failing.looks, SOURCE_LOOKS)
   assert.equal(failing.missingKey, SOURCES_DONUT.missingKey)
   assert.deepEqual(failing.note, { key: "overview.parts.failed", values: { count: 4 } })
+  // Without `failures`, the line counts SERVFAIL alone, and no link goes to the failed queries.
+  assert.equal(failing.failedLink, false)
   const fine = howAnswered("ready", [hour(0, { ...BY_SOURCE, failed: 0 })])
   assert.equal(fine.kind === "sources" ? fine.note : "no", null)
+  assert.equal(fine.kind === "sources" ? fine.failedLink : "no", false)
   // Before the hours are read, the donut has no data and shows its gray bars.
   const unread = howAnswered("ready", undefined)
   assert.equal(unread.kind === "sources" ? unread.donut : "no", undefined)
+})
+
+// Where every hour counts `failures`, the line counts every failure, and a link opens the failed
+// queries in the query log.
+test("howAnswered links to the failed queries where the line counts every failure", () => {
+  const failing = howAnswered("ready", [hour(0, { ...BY_SOURCE, failures: 12 })])
+  assert.equal(failing.kind, "sources")
+  if (failing.kind !== "sources") return
+  assert.deepEqual(failing.note, { key: "overview.parts.failures", values: { count: 12 } })
+  assert.equal(failing.failedLink, true)
+  const fine = howAnswered("ready", [hour(0, { ...BY_SOURCE, failed: 0, failures: 0 })])
+  assert.equal(fine.kind === "sources" ? fine.note : "no", null)
+  assert.equal(fine.kind === "sources" ? fine.failedLink : "no", false)
+  const unread = howAnswered("ready", undefined)
+  assert.equal(unread.kind === "sources" ? unread.failedLink : "no", false)
 })
 
 // The response codes of the range: NOERROR, NXDOMAIN, SERVFAIL, REFUSED and FORMERR, and Other for
