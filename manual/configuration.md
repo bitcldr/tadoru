@@ -2845,6 +2845,11 @@ trail. [When something is refused](troubleshooting.md) shows what a refusal look
 Each file you save is its own change, and the zones are the exception. Every zone change waiting
 to be applied is one change, for the reason the zone section above gives.
 
+Files that you save together are applied one after the other. A stop of the server between two of
+them loses none of them: the next start takes the rest of the files that it still finds changed.
+One case is still open. A list that is not text, saved with a change of `blocking.toml` that takes
+its source away, stays out after such a stop, because no source names it.
+
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [The command line](cli.md) has both.
 
