@@ -974,12 +974,15 @@ release. It proves neither the license nor that the list still suits.
 `tadoru blocklist import` and `export` work on the config root today, and the import refuses
 while the server runs. Their code is in `tadoru/src/cli.rs`. It moves into `config::list_import`
 with no change of behavior, so the route and the offline command share it: `names_in`, `rules_in`,
-`with_names`, `with_rules`, `exported` and their helpers. Two signatures change as they move
+`with_names`, `with_rules`, `exported` and their helpers. Four signatures change as they move
 (review AB-A-019). `names_in` and `rules_in` answer a typed `list_import::Refused`, in place of a
 `String` that holds the line. It holds the reason, and the line where one line is at fault. The
 command line prints it as today. `exported` takes `&Blocking` and the list, in place of the roots.
 So the route gives the entries of the running snapshot, and the command line those of the config
 root. The route builds the detail of its `422` with `Refused::said_of`.
+`with_names` and `with_rules` answer a typed `list_import::Untaken`, `TooMany { total, bound }` or
+`Unreadable(String)`, in place of a `String` (decision 590). The route builds the detail of its
+`422` for those with `said_of_names` or `said_of_rules`.
 
 **`POST /api/blocking/import?into=allow|block|regex`**
 
@@ -1629,10 +1632,18 @@ AB-A-021).
       calls them until task 24. The texts of a type and an address and `sorted` moved with
       `Same` and stay private. Two new tests pin the order of the keys of an entry and the
       comparison of a held rule with a rule to write.
-- [ ] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as
+- [x] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as
       today, and the bound of 200 patterns at 200 and 201. `with_names` and `with_rules` then answer a
       typed error, `TooMany { total, bound }` or `Unreadable(String)`, in place of a `String`, so
-      the route of task 26 picks its `422` by type and not by text (decision 590).
+      the route of task 26 picks its `422` by type and not by text (decision 590). As built: the error is
+      `config::list_import::Untaken`. `Unreadable` holds the whole message of the old `String`.
+      `TooMany` holds the two numbers only, and the two words of it differ by the list, so the
+      command line asks `said_of_names(which)` or `said_of_rules()`, and prints what it printed.
+      `tadoru` no longer holds the writer: it only reads the file, calls `list_import` and prints.
+      `fields`, `Same` and `parsed` are private again, because nothing outside `list_import` calls them.
+      The name `Untaken` avoids `zone_clock::Unwritten`, which `config` already has.
+      New tests in `config` pin each message, the bound at 200 and 201, and a held entry written
+      twice, which counts twice against the bound.
 - [ ] 25. `config`: a new fuzz target `list_import`, which changes no code that runs. It reads any
       file into each list. Its oracle: a refusal of one line names a line of the file. A refusal of
       the whole file names none. A file that the import takes, imported again into its result, adds
