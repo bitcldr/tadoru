@@ -15,11 +15,12 @@
     not(test),
     expect(
         dead_code,
-        reason = "task 8 of 07-web-service.md sends the changes, and task 15 reads the book"
+        reason = "task 15 of 07-web-service.md reads the book under its guards"
     )
 )]
 
 mod files;
+pub(crate) mod routes;
 
 use std::sync::{Arc, PoisonError, RwLock};
 

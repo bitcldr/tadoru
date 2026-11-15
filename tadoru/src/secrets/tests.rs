@@ -13,9 +13,9 @@ use super::*;
 /// The hook of a test: what a try and a reload answer, and each call, in order.
 #[derive(Default)]
 pub(crate) struct Script {
-    refuse: Mutex<Option<Refusal>>,
+    pub(super) refuse: Mutex<Option<Refusal>>,
     panic: Mutex<bool>,
-    reload: Mutex<Option<Reload>>,
+    pub(super) reload: Mutex<Option<Reload>>,
     tries: Mutex<Vec<Option<String>>>,
     reloads: Mutex<Vec<(NodeSecret, u64)>>,
 }
@@ -50,16 +50,16 @@ impl Script {
 
 const SECRET: NodeSecret = NodeSecret::TlsPkcs12Password;
 
-/// A task over `root`, with the script of a test as its hook.
-struct Running {
-    secrets: Secrets,
-    stopper: Stopper,
+/// A task over `root`, with the script of a test as its hook. The tests of the routes use it too.
+pub(super) struct Running {
+    pub(super) secrets: Secrets,
+    pub(super) stopper: Stopper,
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
-    files: Files,
-    script: Arc<Script>,
+    pub(super) files: Files,
+    pub(super) script: Arc<Script>,
 }
 
-fn started(root: &Path) -> Running {
+pub(super) fn started(root: &Path) -> Running {
     let files = Files::new(root.to_owned());
     let script = Arc::new(Script::default());
     let book = open(&files);
@@ -92,7 +92,7 @@ fn value(entry: &Entry) -> Option<String> {
     }
 }
 
-fn on_disk(root: &Path) -> Option<Vec<u8>> {
+pub(super) fn on_disk(root: &Path) -> Option<Vec<u8>> {
     std::fs::read(root.join("secrets/node/tls_pkcs12_password")).ok()
 }
 

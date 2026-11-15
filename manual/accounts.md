@@ -28,8 +28,8 @@ as the line of a failed login or of a change, so an operator can learn who exist
 The secrets of the node, such as the password of a PKCS #12 file, have three routes.
 `GET /api/node/secrets` says which secrets are set and readable, and needs an operator or an admin.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. All three want
-a token or a session, on the socket too, and no route returns a value. This build has nothing
-behind them yet, so all three answer 503 `unavailable`.
+a token or a session, on the socket too, and no route returns a value. The log names the account
+of each change, never the value.
 
 The recent lines of the log, `GET /api/logs`, need an operator or an admin, with a token or a
 session on the socket too. The lines hold the names of accounts, the addresses of clients and the
