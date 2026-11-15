@@ -33,3 +33,15 @@ test("the facts of a part come before what it holds", () => {
   const holds = source.indexOf('{t("overview.donut.info.holds")}')
   assert.ok(facts > 0 && holds > facts)
 })
+
+// The link under "How answered" opens the query log over the range of the page, with its Result
+// filter on Failed, which asks the server for `failure=true`. The log can hold fewer rows than the
+// line counts, because it keeps its rows for less time and its range does not start at an hour.
+test("the link of the failed queries keeps the range and picks the result Failed", () => {
+  const page = readFileSync(`${ROOT}/features/overview/page.tsx`, "utf8")
+  assert.match(page, /how\.kind === "sources" && how\.failedLink/)
+  assert.match(page, /logHref\(\{ range, device: null, result: "failed" \}\)/)
+  assert.match(page, /t\("overview\.parts\.showFailed"\)/)
+  const donut = readFileSync(`${ROOT}/features/overview/donut.tsx`, "utf8")
+  assert.match(donut, /\{note \? <p className="text-muted-foreground text-sm">\{note\}<\/p> : null\}\s*\{link\}/)
+})
