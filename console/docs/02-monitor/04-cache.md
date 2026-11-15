@@ -239,10 +239,9 @@ The list is the main way to move through the cache, so it now has a tab of its o
 - A stale entry shows "Stale" in `ochre`. DNSSEC shows Secure in `pine`, Bogus in `crimson`, and
   the other states as words.
 - The word DNSSEC, in the header of the table and beside the DNSSEC of a denial, opens
-  `DnssecTip` of `features/cache/dnssec-tip.tsx`. It has the form of the tip of the column Result
-  of the query log: a popup of help text with the line `cache.dnssecTip` as its title, then one
-  line for each state, its word and what it means, in the order of `VALIDATION_STATES` of
-  `features/cache/view.ts`. The maintainer asked for a line for each state on 2026-11-07, in place
+  `DnssecTip` of `features/cache/dnssec-tip.tsx`. It is a popup of help text, as the design system
+  says ("Words"), with the line `cache.dnssecTip` as its title, then one line for each state, its
+  word and what it means, in the order of `VALIDATION_STATES` of `features/cache/view.ts`. The maintainer asked for a line for each state on 2026-11-07, in place
   of one paragraph in `CodeTip`. A tap, a click, Enter or Space opens it, and a resting pointer
   opens nothing, as for every popup of help (decision 536).
 - A name under a validating forwarder shows a line with the suffix of that forwarder, above the

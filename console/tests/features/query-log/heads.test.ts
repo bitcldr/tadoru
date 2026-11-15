@@ -1,0 +1,88 @@
+// The filters in the head of the table of the query log (decision 620), and decision 241: the
+// list of the header Result says what each result word means, and the path panel says beside the
+// result of a row what it means. The tests run no browser, so they read the source.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+
+import { ROOT } from "../../helpers.ts"
+
+const source = (path: string) => readFileSync(`${ROOT}/${path}`, "utf8")
+const table = source("features/query-log/table.tsx")
+const heads = source("features/query-log/heads.tsx")
+
+test("the heads of Type and Result hold their filters", () => {
+  assert.match(table, /\) : id === "type" \|\| id === "result" \? \(\s*<ColumnHead column=\{id\}/)
+  // Response code sits in the head of Result, beside it.
+  assert.match(heads, /<ResultHead \{\.\.\.props\} \/>\s*<CodeHead \{\.\.\.props\} \/>/)
+  // A phone has no head, so the same filters stand over the rows.
+  assert.match(table, /\{phone \? <PhoneHeads filters=\{filters\} focus=\{focus\} \/> : null\}/)
+  for (const head of ["TypeHead", "ResultHead", "CodeHead"]) {
+    assert.match(heads, new RegExp(`<${head} \\{\\.\\.\\.props\\} chip />`), head)
+  }
+})
+
+test("a filtered header has a dot, and its name says filtered", () => {
+  assert.match(
+    heads,
+    /\{filtered \? <span aria-hidden="true" className="bg-foreground size-1\.5 shrink-0 rounded-full" \/> : null\}/,
+  )
+  assert.match(heads, /filtered \? t\("queries\.head\.filtered", \{ name \}\) : name/)
+  assert.match(heads, /const filtered = value !== null/)
+})
+
+test("each header filter opens on a click, never on a resting pointer", () => {
+  assert.doesNotMatch(heads, /openOnHover|delay=/)
+  // The trigger of a choice is the button of the header, and its search box is in the list.
+  assert.match(heads, /<ComboboxTrigger\s+render=\{<button type="button"/)
+  assert.match(heads, /<ComboboxContent align="start" className="w-72">\s*<ComboboxInput showTrigger=\{false\}/)
+})
+
+test("the list of the header Result gives the meaning of each word", () => {
+  assert.match(heads, /text: t\(RESULT_KEYS\[result\]\), info: t\(RESULT_INFO_KEYS\[result\]\)/)
+  assert.match(
+    heads,
+    /\{item\.info === null \? null : <span className="text-muted-foreground text-xs">\{item\.info\}<\/span>\}/,
+  )
+})
+
+test("the page has no native select of a column filter", () => {
+  const bar = source("features/query-log/filters.tsx")
+  for (const key of ["queries.type", "queries.resultLabel", "queries.code"]) {
+    assert.doesNotMatch(bar, new RegExp(`t\\("${key.replace(".", "\\.")}"\\)`), key)
+  }
+})
+
+// HD-A-001: the keyed panel mounts again after a pick, so the head that the user used takes the
+// focus once, as the box of the size does after "Rows per page".
+test("the head of a move takes the focus once in the new panel", () => {
+  const page = source("features/query-log/page.tsx")
+  assert.match(page, /const \[focusHead, setFocusHead\] = useState<FilterHead \| null>\(null\)/)
+  assert.match(page, /onFocused: \(\) => setFocusHead\(null\), onMove: setFocusHead/)
+  assert.match(page, /<LogPanel[^>]*heads=\{heads\}/)
+  assert.match(page, /focus=\{heads\}/)
+  assert.match(heads, /autoFocus: focus\.head === head, onFocus: focus\.head === head \? focus\.onFocused : undefined/)
+  assert.match(heads, /if \(!movesFilters\(filters, next\)\) return\s*focus\.onMove\(head\)/)
+  assert.match(heads, /\{\.\.\.focusProps\(head, focus\)\}/)
+})
+
+// HD-A-002: the cell of Result holds two buttons, so it takes its own name.
+test("the head of Result is named Result", () => {
+  assert.match(table, /aria-label=\{id === "result" \? t\("queries\.resultLabel"\) : undefined\}/)
+})
+
+// HD-A-004: the state shows under the head, so a filter that leaves no row can change again.
+test("the table draws the state in one row under its head", () => {
+  assert.match(table, /<td colSpan=\{span\} className="p-3">\s*\{state\}\s*<\/td>/)
+  assert.match(
+    source("features/query-log/page.tsx"),
+    /<QueryTable\s+rows=\{data\?\.rows \?\? NO_ROWS\}\s+state=\{state\}/,
+  )
+})
+
+test("the path panel says what the result of its row means, beside the result", () => {
+  const panel = source("features/query-log/path-panel.tsx")
+  const result = panel.indexOf('{t("queries.resultLabel")}</dt>')
+  const info = panel.indexOf("{t(resultInfoKey(result))}")
+  assert.ok(result > 0 && info > result)
+})

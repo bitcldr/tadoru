@@ -194,11 +194,11 @@ test("recordTypeInfoKey gives the key of the description of a type by its name, 
   assert.equal(recordTypeInfoKey("OPT"), null)
 })
 
-// Decision 241: each result word has its plain description, which the path panel shows beside it
-// and the tip of the column lists. RESULT_WORDS holds every word that resultOf gives.
-test("each result word has its description, and the tip lists every word", () => {
+// Decision 241: each result word has its plain description, which the path panel shows beside it.
+// RESULT_WORDS holds every word that resultOf gives.
+test("each result word has its description", () => {
   // Every source of the generated union, so a source that a newer server adds fails the type check
-  // here until this list, and so the tip, has it.
+  // here until this list has it.
   const sources = {
     blocked: true,
     stale: true,
@@ -221,8 +221,6 @@ test("each result word has its description, and the tip lists every word", () =>
     assert.equal(key, `queries.resultInfo.${word}`)
     assert.equal(typeof english(key), "string", key)
   }
-  assert.equal(typeof english("queries.resultTip"), "string")
-  assert.equal(typeof english("queries.resultTipFailed"), "string")
 })
 
 // The query log and the donut of response codes of the overview describe a code with one table.

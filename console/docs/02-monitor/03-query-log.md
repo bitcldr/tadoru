@@ -81,7 +81,7 @@ limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`
 
 From top to bottom: the title with "Clear", one row with the time range and the poll bar, the
 row of the fields that the user types, the row of the choices, the line of dropped rows, the
-line of new rows, the rows, and the pager. The range is at the left of its row, and the poll bar
+line of new rows, the table, and the pager. The range is at the left of its row, and the poll bar
 at the right, as on the overview. Each row wraps, so on a narrow screen the poll bar goes under
 the range. The page does not scroll to the side at 360 px.
 
@@ -92,16 +92,17 @@ the range. The page does not scroll to the side at 360 px.
 |                                                Read at 21:40:12 [Pause] [Read now]    |
 | Device            Name                                                                |
 | [Any device  v]   [Any name       ]  [ ] And the names under it  [Apply]              |
-| Type        Result         Response code  Blocking       Group                        |
-| [Any type v] [Any result v] [Any code v]  [Any       v]  [Any group v]                |
-| IPv6 address                                                                          |
+| Blocking       Group                                                                  |
+| [Any       v]  [Any group v]                                                          |
 | 3 new queries. Show the newest                                                        |
-| Time      Device          Name                     Type  Result          Time taken   |
+| Time v   Device       Name                     Type * v  Result v  Code v  Time taken |
 | ...                                                                                   |
 | Rows per page [100 v]                        [Back to newest] [< Newer] [Older >]     |
 +---------------------------------------------------------------------------------------+
 ```
 
+- Type, Result and Code are in the head of the table (decision 620, "The heads"). `*` is the dot
+  of a filtered head.
 - The poll bar belongs to the poll, and a new poll mounts for new filters and after a clear. So
   the filters keep an empty place at the end of the row of the range, and the poll puts its bar
   there with a portal. The fields do not mount again, and a typed text that is not applied yet
@@ -141,6 +142,41 @@ the range. The page does not scroll to the side at 360 px.
 - Each filter is in the key of the panel and of each page, so a new filter mounts a new panel and
   reads the newest page of its rows.
 
+### The heads
+
+The maintainer chose this on 2026-11-14 (decision 620). Each filter that has a column is in the
+head of that column, as the shadcn guide of the data table puts the controls of a column in its
+head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them. Type, Result and
+Code are there. Device and Name follow in the next commit of the task.
+
+- The head of a filter is a button with the name of the column and the arrow of a list, in the
+  look of the button of a sort: gray, and in the color of the text where its filter holds a value.
+  A small dot after the name marks a filtered head. The dot is `bg-foreground`, not a state
+  color, because it marks no state of a query. The name of the button says it too, such as
+  "Type, filtered".
+- Each one is the combobox of shadcn in its pattern "Popup": the head is the trigger, and the
+  search field is at the top of the list (`ComboboxInput` with `showTrigger={false}` in
+  `ComboboxContent`).
+- "Code" is the response code. It has no column, so it sits in the head of Result, beside it,
+  because the column Result names the code of a failure ("Failed: SERVFAIL"). Its button says
+  "Code", and its name is "Response code". The column Result is `w-48`, so both fit.
+- "Time" and "Time taken" sort, and have no filter.
+- A popup opens on a click, a tap, Enter or Space, never on a resting pointer. Escape closes it and
+  gives the focus back to the head.
+- A pick that gives new filters mounts a new panel, because the page keys its panel by the
+  filters. So the head that the user used takes the focus once the new panel mounts, and the
+  focus does not fall to the body (`HeadFocus` of `heads.tsx`, kept in `FilteredLog`, as `sizing`
+  keeps "Rows per page"). A pick of the value that applies already moves nothing
+  (`movesFilters` of `choices.ts`), and the closed list gives the focus back to its head.
+- The head of Result holds two buttons, so the header cell takes its name, "Result", from
+  `aria-label`.
+- The table shows its head while the page loads, after a failed read, and on a page with no row.
+  So a filter that leaves no row can change again. The state fills one row under the head.
+- A phone has no head, so the filters are small outline buttons in one row over the rows, with
+  the same lists, in the order of the columns. The row is a group named "Filters of the columns".
+- Each popup is at most as wide as the screen (`max-w-(--available-width)`), so it works at
+  360 px.
+
 ### The name field
 
 - The field has the label "Name", the placeholder "Any name", the mono face and the width
@@ -160,20 +196,24 @@ the range. The page does not scroll to the side at 360 px.
 
 ### The choices
 
-- "Type", "Result", "Response code", "Blocking" and "Group" are native selects in one row under
-  the fields, as "Rows per page" is a native select. `Choice` of `features/query-log/filters.tsx`
-  draws each one. A select is as wide as its longest option, and the description under it wraps
-  at `max-w-48`. The row wraps on a narrow screen. A pick applies at once, with no "Apply", and
-  keeps the text of the fields. The select keeps the focus. Each one starts with "Any", and the
-  console sends one value of each, though the server takes 16.
+- "Type", "Result" and "Code" are in the heads ("The heads"). "Blocking" and "Group" have no
+  column, so they stay native selects in one row under the fields, as "Rows per page" is a native
+  select. `Choice` of `features/query-log/filters.tsx` draws each one. A select is as wide as its
+  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply", and
+  keeps the text of the fields. Each list starts with "Any", and the console sends one value of
+  each, though the server takes 16.
+- The search field of a head finds an item by its words or by its description, in any case
+  (`itemMatches` in `features/query-log/choices.ts`). So "mail" finds MX. Where nothing matches,
+  the list says "Nothing matches."
 - "Type" offers "Any type", then the names of `QUERY_TYPES`, in the order of the alphabet, in the
   mono face. OPT is not one, because it carries the options of a message and no device asks for
-  it. Under a picked type, a gray line gives its plain description, such as "IPv6 address", from
+  it. Under each type, a gray line gives its plain description, such as "IPv6 address", from
   `recordTypeInfoKey`. Each offered type has one. The read sends the type by its number
   (`typeNumber` in `lib/query-rows.ts`), such as `qtype=99` for SPF, because the server does not
-  know each name of the table. The address and the select keep the name.
+  know each name of the table. The address and the list keep the name.
 - "Result" offers "Any result", then the words of the table: Answered, Cached, Local, Blocked,
-  Failed and Stale. The tip of the column Result says what each one means. `RESULT_READS` in
+  Failed and Stale, each with what it means under it (`RESULT_INFO_KEYS`, decision 241). Local
+  says that it holds the dynamic updates too. `RESULT_READS` in
   `features/query-log/paging.ts` gives what each word asks of the server, by the rules of
   `resultOf`:
 
@@ -189,9 +229,9 @@ the range. The page does not scroll to the side at 360 px.
 - Update is not a word of the choice, because the server has no filter by the kind of a row. An
   update has the source `local`, so "Local" holds the updates too, and the table names each one
   "Update".
-- "Response code" offers "Any code", then the codes that the server names in their order: those
+- "Code" offers "Any code", then the codes that the server names in their order: those
   of RFC 1035 and RFC 2136, NOERROR to NOTZONE, then BADVERS of RFC 6891, in the mono face
-  (`LOG_CODES`). Under a picked code, a gray line gives its
+  (`LOG_CODES`). Under each code, a gray line gives its
   plain description, such as "The name does not exist.", from `codeInfoKey` of
   `features/query-log/choices.ts`. A code with "Result" Failed asks for both, so NXDOMAIN with
   Failed shows no row.
@@ -507,12 +547,11 @@ of the time taken.
   device outside `allow_recursion` or `encrypted_allow_recursion`, and NOTIMP for a request of another kind.
 - The result word has a plain description, `resultInfoKey(result)` in `lib/query-rows.ts`, the
   key of the word under `queries.resultInfo` (decision 241). The path panel shows it in gray under
-  the result. The name of the column Result is `ResultTip` of `features/query-log/result-tip.tsx`:
-  a popover that lists each word of `RESULT_WORDS` with its description. A tap, a click, Enter
-  or Space opens it, and a resting pointer opens nothing, as for every popup of help (decision
-  536). A phone has no column names, so its path panel is where it reads the meaning. A
-  tip on each result cell was rejected: the row is a button that opens the path panel, and a
-  second button in each row would put two stops of the keyboard in it.
+  the result. The filter in the head of the column Result lists each word that it offers with its
+  description (`RESULT_INFO_KEYS`, "The heads"). Until decision 620, a popover on the name of the
+  column did it. A phone has the same filter over the rows, and its path panel reads the meaning
+  of a row, Update too. A tip on each result cell was rejected: the row is a button that opens
+  the path panel, and a second button in each row would put two stops of the keyboard in it.
 - Each type that the type filter offers has a description, so AXFR, DNAME, HINFO, IXFR, NAPTR,
   NSEC, NSEC3, NSEC3PARAM, RRSIG, SPF and TLSA have one too.
 - The short descriptions of the types SOA, SVCB, CAA, DS and DNSKEY say more in the same few
@@ -647,7 +686,12 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.resultAny`                 | Any result                                               |
 | `queries.resultFailed`              | Failed                                                   |
 | `queries.code`                      | Response code                                            |
+| `queries.codeShort`                 | Code                                                     |
 | `queries.codeAny`                   | Any code                                                 |
+| `queries.head.label`                | Filters of the columns                                   |
+| `queries.head.filtered`             | {{name}}, filtered                                       |
+| `queries.head.search`               | Search                                                   |
+| `queries.head.none`                 | Nothing matches.                                         |
 | `queries.policyLabel`               | Blocking                                                 |
 | `queries.policyAny`                 | Any                                                      |
 | `queries.policy.applied`            | Blocking ran                                             |
@@ -799,11 +843,10 @@ The lines that say what a result, a code or a step of the path means, with an ex
 | `queries.nameInvalid`                | Type one name with no space, such as example.com. Write a name with other letters in its xn-- form.                                                                              |
 | `queries.dropped`                    | The log is missing {{count}} queries of this time range. A burst filled the queue of the log, so their rows were not written. The devices still got their answers.               |
 | `queries.dropped_one`                | The log is missing {{count}} query of this time range. A burst filled the queue of the log, so its row was not written. The device still got its answer.                         |
-| `queries.resultTip`                  | What each result means                                                                                                                                                           |
-| `queries.resultTipFailed`            | Failed: SERVFAIL, REFUSED or another code                                                                                                                                        |
 | `queries.resultInfo.answered`        | Another server gave the answer: an upstream server that this server asks, or the name servers that it walks to from the root.                                                    |
 | `queries.resultInfo.cached`          | From the cache, the answers that this server got before, with no question to another server.                                                                                     |
 | `queries.resultInfo.local`           | This server answered from its own data: a zone of yours, its own names such as localhost, or signed proofs that it checked before, such as a proof that the name does not exist. |
+| `queries.resultLocalFilter`          | This server answered from its own data: a zone of yours or its own names, such as localhost. The dynamic updates show here too.                                                  |
 | `queries.resultInfo.blocked`         | A blocklist or a rule matched the name, so the device got the blocked answer.                                                                                                    |
 | `queries.resultInfo.failed`          | The answer holds the code of an error, so the device got no records.                                                                                                             |
 | `queries.resultInfo.stale`           | From the cache, past its time to live (TTL), because no new answer came in time. Many of them can show that your internet link was down.                                         |
@@ -891,6 +934,18 @@ The lines that say what a result, a code or a step of the path means, with an ex
       says the state of each reply. Its lines follow the exchange, and `left_out` is a line of the
       decision. The upstream line of the decision stays: where a hedge or a retry asked more
       than one server, it names the server whose reply the device got.
+- [ ] Put each filter that has a column in the head of that column, at the request of the
+      maintainer (decision 620), in three commits:
+  - [x] Type, Result and Code in the heads of the table, and over the rows on a phone. As built:
+        each one is the combobox of shadcn in its pattern "Popup", with the head as the trigger,
+        because each one picks from a list and the search field finds a type by what it holds.
+        "Code" shares the head of Result, because the code has no column and Result names the
+        code of a failure. The list of Result says what each word means, so the tip of the column
+        went (decision 241 stays met). The table shows its head in every state that reads, so a
+        filter that leaves no row can change again.
+  - [ ] Device and Name in the heads, with the errors of a refused text in the place of the rows.
+  - [ ] Blocking and Group in the bar as the choice box of the console, so no native select is
+        left on the page.
 
 ## Testing
 
@@ -908,6 +963,12 @@ The lines that say what a result, a code or a step of the path means, with an ex
   root with the box, the type, the request of each result word, and the code, the policy and the
   group. `tests/features/query-log/choices.test.ts` checks `groupNames`, `codeInfoKey` and the
   words of each result and policy.
+  `choices.test.ts` also checks `itemMatches`, `movesFilters` and the meaning of each result of the
+  head Result.
+  `tests/features/query-log/heads.test.ts` reads the source: the filters in the heads and over the
+  rows of a phone, the dot and the name "filtered", the popups that open on a click, and no native
+  select of a column filter, the focus of a head after a move, the name of the head Result, and
+  the state under the head.
   `tests/features/query-log/log.test.ts` checks that a count sends the filters, and
   `tests/features/query-log/reads.test.ts` that a page and its count send them and that each
   filter has its own keys.

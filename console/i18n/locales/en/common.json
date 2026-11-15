@@ -1671,8 +1671,16 @@
     "resultLabel": "Result",
     "resultAny": "Any result",
     "resultFailed": "Failed",
+    "resultLocalFilter": "This server answered from its own data: a zone of yours or its own names, such as localhost. The dynamic updates show here too.",
     "code": "Response code",
+    "codeShort": "Code",
     "codeAny": "Any code",
+    "head": {
+      "label": "Filters of the columns",
+      "filtered": "{{name}}, filtered",
+      "search": "Search",
+      "none": "Nothing matches."
+    },
     "policyLabel": "Blocking",
     "policyAny": "Any",
     "policy": {
@@ -1737,8 +1745,6 @@
       "stale": "From the cache, past its time to live (TTL), because no new answer came in time. Many of them can show that your internet link was down.",
       "update": "A dynamic update: a program asked to change a zone, such as a DHCP server, the program that gives each device its address that adds the name of a new device."
     },
-    "resultTip": "What each result means",
-    "resultTipFailed": "Failed: SERVFAIL, REFUSED or another code",
     "path": {
       "title": "Path of this answer",
       "description": "The query for {{name}}, record type {{type}}",

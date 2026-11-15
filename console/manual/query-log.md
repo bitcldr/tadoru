@@ -7,6 +7,11 @@ From top to bottom, the page shows the time range, the filter bar, the rows and 
 poll bar is at the right end of the row of the time range. On a narrow screen, such as a phone,
 the poll bar goes under the time range.
 
+Some filters are in the names of the columns: "Type", "Result" and "Code". Click or tap the name
+of a column, or move to it with Tab and press Enter or Space, to open its filter. A small dot
+beside the name of a column says that its filter is on. A phone has no column names, so there
+the same filters are buttons over the rows.
+
 ## Choose the time range
 
 At the top are five buttons: "Last hour", "Last 24 hours", "Last 7 days", "Last 30 days" and "Everything". The page starts with "Last hour". Click a button to show the queries of that time
@@ -84,15 +89,19 @@ wrote while that setting was on has no name, so the field does not find it.
 
 ## Show one type, result, code, blocking or group
 
-Under the fields are five lists. A pick shows its queries at once, with no "Apply".
+"Type", "Result" and "Code" are names of columns. Each one opens a list with a search field at
+its top. Type in the field to find an item by its words or by the line under it, for example
+"mail" finds MX. "Blocking" and "Group" are lists under the fields. A pick shows its queries at
+once, with no "Apply".
 
-- "Type": the type of the question, such as A, AAAA or HTTPS. Under the list, a gray line says
+- "Type": the type of the question, such as A, AAAA or HTTPS. Under each type, a gray line says
   what the type holds, for example "IPv6 address" for AAAA.
 - "Result": one of the result words of the rows: Answered, Cached, Local, Blocked, Failed or
-  Stale. See "The result words" below. "Failed" shows every failed query, whatever its code.
-- "Response code": the code of the answer, such as NOERROR, NXDOMAIN or SERVFAIL. Under the
-  list, a gray line says what the code means, for example "The name does not exist." for
-  NXDOMAIN.
+  Stale, each with what it means. See "The result words" below. "Failed" shows every failed
+  query, whatever its code.
+- "Code", beside "Result": the response code of the answer, such as NOERROR, NXDOMAIN or
+  SERVFAIL. Under each code, a gray line says what it means, for example "The name does not
+  exist." for NXDOMAIN.
 - "Blocking": what blocking did for the query. "Blocking ran", "The device skips blocking"
   (the device is in "Clients that are never blocked"), "Blocking was off", or "The group blocks
   nothing". These are the words of the path of one answer below.
@@ -104,6 +113,9 @@ Under the fields are five lists. A pick shows its queries at once, with no "Appl
 "Local" and "Blocking ran" also show the dynamic updates, because the server keeps them as
 answers from this server, with blocking that ran. Their rows say "Update". To show every value
 again, pick the first item of the list, such as "Any type" or "Any group".
+
+A filter that leaves no row keeps the names of the columns on the page, so you can open it again
+and change it.
 
 The filters work together. For example, the device `192.168.1.20`, the name `example.com` with
 the names under it, and "Blocked" show the names under `example.com` that the server blocked for
@@ -200,10 +212,9 @@ An answer that says the name does not exist (NXDOMAIN) is an answer, not a failu
 "Answered" or "Cached". Every other error code is a failure, for example "Failed: REFUSED" or
 "Failed: FORMERR".
 
-To read what each word means, click or tap the name of the column "Result", or move to it with
-Tab and press Enter or Space. A box lists each word with a plain line, for example "Stale": from the cache, past its
-time to live (TTL), because no new answer came in time. A phone has no column names, so open the
-path of a row there: it says what its result means.
+To read what each word means, open the filter "Result": each word has a plain line under it, for
+example "Stale": from the cache, past its time to live (TTL), because no new answer came in time.
+The path of a row also says what its result means.
 
 ## The path of one answer
 
@@ -312,7 +323,8 @@ press Escape.
 
 On a narrow screen, such as a phone, each row has two lines. The top line gives the name and the
 result word. The line under it gives the device, the type and the time, each with its label, for
-example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names.
+example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names, so the
+filters "Type", "Result" and "Code" are buttons over the rows.
 
 The panel "Path of this answer" takes the whole width of the screen.
 

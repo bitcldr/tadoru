@@ -18,7 +18,7 @@ import {
   ComboboxTrigger,
 } from "@/components/ui/combobox"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { InputGroupAddon, InputGroupButton } from "@/components/ui/input-group"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -32,20 +32,10 @@ import {
   offerText,
   takesText,
 } from "@/features/query-log/address"
-import { codeInfoKey, groupNames, POLICY_KEYS, RESULT_KEYS } from "@/features/query-log/choices"
+import { groupNames, POLICY_KEYS } from "@/features/query-log/choices"
 import { offeredQuery } from "@/features/query-log/reads"
 import { devicesQuery } from "@/lib/api/devices"
-import { recordTypeInfoKey, QUERY_TYPES } from "@/lib/query-rows"
-import {
-  LOG_CODES,
-  LOG_POLICIES,
-  LOG_RANGES,
-  LOG_RESULTS,
-  type LogFilters,
-  type LogRange,
-  logHref,
-  nameOf,
-} from "@/lib/polling/log-filters"
+import { LOG_POLICIES, LOG_RANGES, type LogFilters, type LogRange, logHref, nameOf } from "@/lib/polling/log-filters"
 
 // The texts of the query string that the page refuses: a device that is not
 // an address, and a name that is not one in ASCII. The page then reads
@@ -62,8 +52,8 @@ type FiltersProps = {
 
 // The filter bar: the time range with the poll bar at its end, as the range
 // and the poll bar of the overview do. Under it, one row with the device and
-// the name, which the user types, and one row of the choices of a type and a
-// result, which apply at once. The server filters the rows, and the filters
+// the name, which the user types, and one row of the choices of a policy and
+// a group, which apply at once. The server filters the rows, and the filters
 // live in the query string. On a narrow screen, each row wraps.
 export function Filters({ filters, refused, pollPlace }: FiltersProps) {
   const { t } = useTranslation()
@@ -170,12 +160,10 @@ function TextFilters({ filters, errorIds }: { filters: LogFilters; errorIds: Err
   )
 }
 
-// The choices of a type, a result, a response code, a policy and a group.
-// Each one applies at once, as "Rows per page" does, and keeps the text that
-// the fields hold. A type and a code have their plain description under them.
-// A result is a word of the table, so the tip of the column Result says what
-// it means. The groups come from GET /api/clients, under the key that the
-// devices page reads too.
+// The choices of a policy and a group, which have no column. Each one applies
+// at once, as "Rows per page" does, and keeps the text that the fields hold.
+// The groups come from GET /api/clients, under the key that the devices page
+// reads too. Type, Result and Code are in the head of the table (heads.tsx).
 function ChoiceFilters({ filters }: { filters: LogFilters }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -183,38 +171,8 @@ function ChoiceFilters({ filters }: { filters: LogFilters }) {
   const { data: policy = null } = useQuery(devicesQuery())
   const apply = (next: Partial<LogFilters>) =>
     void navigate({ ...logHref({ ...filters, ...next }), resetScroll: false })
-  const typeInfo = filters.type === null ? null : recordTypeInfoKey(filters.type)
-  const codeInfo = filters.code === null ? null : codeInfoKey(filters.code)
   return (
     <div className="flex flex-wrap items-start gap-3">
-      <Choice
-        id={`${id}-type`}
-        label={t("queries.type")}
-        any={t("queries.typeAny")}
-        value={filters.type}
-        options={QUERY_TYPES.map((type) => ({ value: type, text: type }))}
-        mono
-        info={typeInfo === null ? null : t(typeInfo)}
-        onPick={(value) => apply({ type: chosen(QUERY_TYPES, value) })}
-      />
-      <Choice
-        id={`${id}-result`}
-        label={t("queries.resultLabel")}
-        any={t("queries.resultAny")}
-        value={filters.result}
-        options={LOG_RESULTS.map((result) => ({ value: result, text: t(RESULT_KEYS[result]) }))}
-        onPick={(value) => apply({ result: chosen(LOG_RESULTS, value) })}
-      />
-      <Choice
-        id={`${id}-code`}
-        label={t("queries.code")}
-        any={t("queries.codeAny")}
-        value={filters.code}
-        options={LOG_CODES.map((code) => ({ value: code, text: code }))}
-        mono
-        info={codeInfo === null ? null : t(codeInfo)}
-        onPick={(value) => apply({ code: chosen(LOG_CODES, value) })}
-      />
       <Choice
         id={`${id}-policy`}
         label={t("queries.policyLabel")}
@@ -243,17 +201,14 @@ type ChoiceProps = {
   any: string
   value: string | null
   options: readonly { value: string; text: string }[]
-  // The values are names, such as AAAA or a group, so they show in the mono face.
+  // The values are names, such as a group, so they show in the mono face.
   mono?: boolean
-  // The plain description of the picked value, under the choice.
-  info?: string | null
   onPick: (value: string) => void
 }
 
-// One choice: a native select with its label, "Any" first, and the plain
-// description of the picked value under it. It is as wide as its longest
-// option, and its description wraps at 12rem.
-function Choice({ id, label, any, value, options, mono = false, info = null, onPick }: ChoiceProps) {
+// One choice: a native select with its label, and "Any" first. It is as wide
+// as its longest option, up to 12rem.
+function Choice({ id, label, any, value, options, mono = false, onPick }: ChoiceProps) {
   return (
     <Field className="w-fit max-w-48">
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
@@ -262,7 +217,6 @@ function Choice({ id, label, any, value, options, mono = false, info = null, onP
         value={value ?? ""}
         onChange={(event) => onPick(event.target.value)}
         className={mono && value !== null ? "w-full font-mono" : "w-full"}
-        aria-describedby={info === null ? undefined : `${id}-info`}
       >
         <NativeSelectOption value="" className="font-sans">
           {any}
@@ -273,7 +227,6 @@ function Choice({ id, label, any, value, options, mono = false, info = null, onP
           </NativeSelectOption>
         ))}
       </NativeSelect>
-      {info === null ? null : <FieldDescription id={`${id}-info`}>{info}</FieldDescription>}
     </Field>
   )
 }
