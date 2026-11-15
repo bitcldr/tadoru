@@ -437,7 +437,10 @@ and `pki/` included, encrypted (`state/src/backup.rs`).
 
 **The value.** It is `tadoru_core::Secret`, the type that exists, whose `Debug` prints `<redacted>`.
 It gains a drop that overwrites its bytes, where it does not yet have one. No other type holds the
-value.
+value. The drop wipes a value that the process lets go. It does not keep a value that the process
+still holds out of a core dump. Whether the server can dump core is the choice of the operator
+(decision 608). The server changes nothing, and `manual/troubleshooting.md` says how to turn dumps
+off (task 7f).
 
 **Who writes it.** An API handler never writes a file. A route sends the value to the secret task of
 the binary over a channel, as the cache routes reach the cache. The task is the one writer of
@@ -925,17 +928,56 @@ brackets.
       As built: the code of `state/src/backup.rs` already did all of it, because it takes every
       directory of `SECRET_DIRECTORIES` (`secrets`, `pki`, `cluster`), so the task adds tests and
       docs only. `crates/state/tests/node_secrets.rs` holds the four tests. No `tadoru` file changed.
-- [ ] 7. `core` and `tadoru`: the secret task, its files and their checks at a start, and the order
-      of a write and of a clear. The generation of each name, the reload after every commit, the
-      hook that tries a value first, and the cleanup of a temporary file. `tadoru_core::Secret`
-      gains its drop. No route yet. Tests:
-      - a write, a read and a clear, with mode 0600 and the directory 0700
-      - a failure before the rename keeps the value of before, and a failure of the sync after it
-        reports uncertain and still reloads
-      - a clear moves the generation of its name, and a write of one name moves no other
-      - a retry of the same write ends in the same state
-      - a file of the wrong owner or mode is unreadable, not absent, and the health says why
-      - a temporary file that a stopped write left is removed at a start [about 350]
+- [x] 7a. `core`: the drop of `tadoru_core::Secret` that wipes its bytes, with `Zeroizing` from
+      each allocation onward, `generate` too, and `Secret::from_utf8`. The closed sets of
+      `node_secret.rs`: the names, the rule of a value, the words of an unreadable secret, of a
+      refusal and of a reload. Tests: the bounds of a value, the names, the words, and bytes that
+      are not UTF-8 [about 320]
+- [ ] 7b. `tadoru`: the files of `secrets/node/`, the read side. Each directory and each file is
+      judged on its no-follow descriptor: the account that runs the server, mode 0700 or 0600, and
+      for a file 1 to 1024 bytes and the rule of a value, read into one wiped buffer. The removal
+      at a start of a temporary file that a stopped write left. Tests:
+      - a file of the wrong kind, owner, mode, size or content is unreadable, not absent
+      - a directory of the wrong kind, owner or mode makes every name unreadable, and is not
+        repaired
+      - a start removes a temporary file, never reads it as the value, and leaves a file it does
+        not know [about 400]
+- [ ] 7c. `tadoru`: the write and the clear of `secrets/node/`, each with three results: committed,
+      uncommitted and unknown, checked by device and inode through no-follow metadata. The sync of
+      the whole chain of directories at each write. A missing directory is made with mode 0700 and
+      judged as every directory is, and no directory is changed or removed (decision 610). Tests:
+      - a write, a read and a clear, with mode 0600 and the directories 0700
+      - each failure before the rename keeps the value of before; a failure of a sync after it is a
+        commit with its error; a rename or a removal that took after an error is a commit, and one
+        that a look cannot see is unknown
+      - a retry of the same write ends in the same state, and a write after a failed attempt syncs
+        the whole chain
+      - a write into a directory that fails its check writes nothing and repairs nothing, also
+        one with mode 0755 or 0500 that another process puts there after the mkdir
+      - a failure after the mkdir leaves the directory
+      - a temporary file that a failed clean-up left is removed at a start
+      - each fault, from each start state, leaves the old state or the new one [about 300]
+- [ ] 7d. `tadoru`: the secret task. The book holds the generation of each name behind the lock
+      that a publish of task 15 takes. The hook tries a value first, the reload follows every
+      commit, an unknown result makes the name `unsettled`, and the stop waits for a change in
+      progress. No route yet. Tests:
+      - a write and a clear move the generation of their name, and a clear of a secret that is not
+        set moves nothing and tries nothing
+      - a refusal comes before any change on the disk, and a clear tries the empty password
+      - a failure of the sync after the commit is uncertain and still reloads, and a failed reload
+        keeps the committed value
+      - an unknown result makes the name `unsettled` until the next change reads the disk
+      - the stop waits for a write that it holds, and refuses the rest
+      - a marker in a value is in no answer and no log line, the lines of blocking threads too
+        [about 470]
+- [ ] 7e. `tadoru` and `api`: the read at the start under the owner lock, the stop of the task
+      before the runtime and the owner lock, and the entry `secrets` of the health, a name and a
+      word for each unreadable secret, for a caller with a credential. `manual/api.md`, regenerated,
+      and `manual/troubleshooting.md`. Tests: the health with no credential, a bad credential, a
+      credential and the socket, and each word of the schema [about 230]
+- [ ] 7f. `manual/troubleshooting.md`: a core dump of the server can hold a secret of the node, and
+      an operator turns dumps off with `LimitCORE=0` in the service unit or with `ulimit -c 0`. No
+      code and no ADR: the server changes nothing (decision 608).
 - [ ] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
       reload with its four values, `next_request` included, and the log line. `manual/api.md`,
       regenerated with the four values, and `manual/accounts.md`. Tests:
@@ -1001,7 +1043,9 @@ brackets.
       - an unreadable secret: refused, with no try of the empty password
       - an hourly reload that read the old password before a write: it does not publish
       - a file replaced, and a revision changed, between the try and the publish: 200 with
-        `reload: failed`, the old certificate serves, and the health names it [about 400]
+        `reload: failed`, the old certificate serves, and the health names it
+      - a reload held between its last check of the generation of the secret and its publish,
+        while a write of the secret commits: it does not publish [about 400]
 - [ ] 16. `tadoru`: the store of a self-signed generation, `current` under the lock of the slots,
       the order of a commit, the two generations kept, and the checks at a start, with no source
       yet. `manual/troubleshooting.md`. Tests:

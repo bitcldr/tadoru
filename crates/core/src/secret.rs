@@ -4,9 +4,15 @@
 //! It prints as `<redacted>` in both `Debug` and `Display`, because the way a
 //! secret escapes is a log line somebody added while debugging something else.
 //!
+//! Its drop overwrites the bytes before the memory goes back to the allocator
+//! (`11-console-parity/07-web-service.md`, "The value"). That covers a value the
+//! process lets go. It does not keep a value that is still held out of a core
+//! dump, which is a policy of the process and not of this type.
+//!
 //! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
 use subtle::ConstantTimeEq as _;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// A value that must not be printed, compared without a timing signal.
 ///
@@ -24,17 +30,37 @@ impl Secret {
     /// unpredictable value in this server comes from. Hexadecimal rather than
     /// base64 so that a token is one word to a shell, an editor and a log
     /// grep: no padding, no slashes, no case to get wrong.
+    ///
+    /// The random bytes and the text are wiped from the moment they are made, so an early return
+    /// or an unwind leaves no copy, and the text is made at its final size, so no growth frees a
+    /// part of it unwiped.
     pub fn generate(bytes: usize) -> Self {
         use rand::Rng as _;
 
-        let mut random = vec![0u8; bytes];
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut random = Zeroizing::new(vec![0u8; bytes]);
         rand::rng().fill(&mut random[..]);
-        Self(
-            random
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>(),
-        )
+        let mut text = Zeroizing::new(String::with_capacity(bytes.saturating_mul(2)));
+        for byte in random.iter() {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        }
+        Self(std::mem::take(&mut *text))
+    }
+
+    /// A secret from bytes that were read, such as a file, or `None` where they are not UTF-8.
+    ///
+    /// The buffer moves into the secret with no copy. Bytes that are not UTF-8 are wiped before
+    /// the answer, and nothing of them is in it.
+    pub fn from_utf8(mut bytes: Zeroizing<Vec<u8>>) -> Option<Self> {
+        match String::from_utf8(std::mem::take(&mut *bytes)) {
+            Ok(text) => Some(Self(text)),
+            Err(refused) => {
+                // Back under the guard, which wipes it at the end of this arm.
+                *bytes = refused.into_bytes();
+                None
+            }
+        }
     }
 
     /// A secret that came from somewhere else, such as a request header.
@@ -59,6 +85,16 @@ impl Secret {
         self.0.len()
     }
 }
+
+/// The whole capacity is overwritten, the spare part too, and then the text is empty. Every copy
+/// that `Clone` made wipes its own buffer.
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for Secret {}
 
 /// What every formatter prints instead of the value.
 pub const REDACTED: &str = "<redacted>";
@@ -128,6 +164,16 @@ mod tests {
         assert_eq!(first.len(), 64, "32 bytes is 64 hexadecimal characters");
         assert_ne!(first, second);
         assert!(first.expose().chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// UTF-8 makes a secret, and bytes that are not UTF-8 make none.
+    /// Break: return a lossy string for the bytes that are not UTF-8.
+    #[test]
+    fn a_secret_from_bytes_takes_utf8_alone() {
+        let made = Secret::from_utf8(Zeroizing::new("pässword".as_bytes().to_vec()));
+        assert_eq!(made.as_ref().map(Secret::expose), Some("pässword"));
+        assert!(Secret::from_utf8(Zeroizing::new(vec![b'a', 0xff, b'b'])).is_none());
+        assert!(Secret::from_utf8(Zeroizing::new(vec![0xc3])).is_none());
     }
 
     /// Equality is by value, and a difference in length is not equal.
