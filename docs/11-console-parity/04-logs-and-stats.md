@@ -1474,15 +1474,27 @@ top. The estimate of each is in brackets.
       - with the setting false, none of them reaches a sink, and a line about the server itself
         still does
       - with `TADORU_LOG` set, the setting changes nothing, and one warning says so [about 250]
-- [ ] 14. `state` and `config`: the place of the store as a value, the requested and the effective
-      place, the bound of the data in memory and the check across files of ADR-320 point 3, with no
-      public setting yet. Tests:
+- [x] 14a. `state`: the place of the store as a value: the requested place (`Storage`, `Room`), the
+      effective place (`Place`, `Root`, `StoreId`), and the bound of the data in memory
+      (`Retention::at`, with the reason `Unfit`). A part of a day counts as a day, to the nanosecond
+      (review SP-P-005). Task 14 is split into 14a and 14b (decision 605). Tests:
       - the bound is the smaller of `retention_mib` and three quarters of the room
-      - 1826 days refused at 64 MiB in a change of `node.toml`, with the days that fit. 204 days
-        taken, and 205 refused (review LG-A-012).
-      - a change of `stats_retention_days` in `server.toml` that does not fit a node in memory mode:
-        taken, and that node gives telemetry off with the reason (review LG-A-017).
-      - the check on the requested place of a revision that waits for a restart [about 300]
+      - at 64 MiB, 204 days fit and 205 do not, and 1826 days need 571 MiB. At 80 MiB, 256 days
+        fill the share to the octet and 257 do not (reviews LG-A-012 and SP-P-004).
+      - the days that fit and the room needed are tight, for every room and every day of the setting
+      - the text of a `StoreId` is 32 lowercase hexadecimal digits, and nothing else reads
+        [about 300]
+- [ ] 14b. `config`: the check across files of ADR-320 point 3, judged on the node, in
+      `ConfigManager::judge`, with no public setting yet: every `node.toml` asks for the disk and 64
+      MiB until task 19. Tests:
+      - 1826 days refused at 64 MiB in a change of `node.toml`, with the days that fit and the room
+        that they need. 204 days taken, and 205 refused (review LG-A-012).
+      - a change of `stats_retention_days` in `server.toml` that outgrows a node in memory mode:
+        taken, and `Retention::at` gives that node `Unfit` with 204 days that fit (review LG-A-017).
+        The start that then runs with telemetry off is task 15.
+      - the check on the requested place of a revision that waits for a restart
+      - a running place that does not read, `Adopt` and a rollback pass. A refused save keeps its
+        row, and a dry run keeps none (reviews SP-P-001, SP-P-002 and SP-P-006) [about 300]
 - [ ] 15. `tadoru` and `state`: the start of the store at its place, 1 of 2. It checks the memory
       mount on the held directory, counts the room with the store that the mount holds, and refuses
       `ramfs`. It makes the directory `telemetry-<id>`, compares the identities of the two roots,
