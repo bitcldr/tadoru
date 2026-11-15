@@ -1623,8 +1623,12 @@ AB-A-021).
       reason of a refused line ends in `, so nothing was imported`, and `holds no rules` has no
       line. New tests pin the text of each refusal. The refusal of a pattern that does not compile is
       pinned by its start and its end, because the middle is the message of `blocklist`.
-- [ ] 23. `config` and `tadoru`: the writer of patterns moves, 1 of 2: `fields`, `Same` and the
-      texts of a type and an address. Tests: as today.
+- [x] 23. `config` and `tadoru`: the writer of patterns moves, 1 of 2: `fields`, `Same` and the
+      texts of a type and an address. Tests: as today. As built: `fields`, `Same` (with `of` and
+      `of_rule`) are public in `config::list_import`, because `with_rules` in `tadoru/src/cli.rs`
+      calls them until task 24. The texts of a type and an address and `sorted` moved with
+      `Same` and stay private. Two new tests pin the order of the keys of an entry and the
+      comparison of a held rule with a rule to write.
 - [ ] 24. `config` and `tadoru`: the writer of patterns moves, 2 of 2: `with_rules`. Tests: as
       today, and the bound of 200 patterns at 200 and 201. `with_names` and `with_rules` then answer a
       typed error, `TooMany { total, bound }` or `Unreadable(String)`, in place of a `String`, so
