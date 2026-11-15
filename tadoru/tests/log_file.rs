@@ -105,10 +105,9 @@ fn a_start_with_the_setting_writes_the_file_of_the_day() {
     let began = Instant::now();
     let found = loop {
         let found = files(&logs);
-        if found
-            .iter()
-            .any(|(_, text)| text.contains("the log file starts with"))
-        {
+        if found.iter().any(|(_, text)| {
+            text.contains("the log file starts with") && text.contains("tadoru started")
+        }) {
             break found;
         }
         assert!(
@@ -132,7 +131,14 @@ fn a_start_with_the_setting_writes_the_file_of_the_day() {
         text.starts_with(&first),
         "the file starts with the first line of the start:\n{first}\n---\n{text}"
     );
-    assert!(!text.contains("setup token"), "{text}");
+    let token = api::setup::read(&api::setup::path(&dir.0.join("state")))
+        .expect("the first start wrote a setup token");
+    let presented =
+        tadoru_core::Presented::parse(token.expose()).expect("the token has both parts");
+    assert!(
+        !text.contains(presented.secret.expose()),
+        "the setup token secret must not reach the log file"
+    );
     let replayed = text
         .lines()
         .position(|line| line.contains("the log file starts with"))
