@@ -1,8 +1,8 @@
 // The choices of the filters of the query log: the words of each result and
 // each policy, the meaning of a result, the plain description of a code, the
-// groups that the group choice offers, the search of a header filter, and
-// whether a pick moves the page. The page calls `t`, so this file gives keys
-// of common.json and no English.
+// groups that the group choice offers, the search of a header filter, its
+// dot, and whether a pick moves the page. The page calls `t`, so this file
+// gives keys of common.json and no English.
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { QueryPolicy } from "../../lib/api/queries.ts"
 import { type LogFilters, type LogResult, logHref, parseFilters } from "../../lib/polling/log-filters.ts"
@@ -78,4 +78,10 @@ export type FilterHead = "device" | "name" | "type" | "result" | "code"
 export function movesFilters(filters: LogFilters, next: Partial<LogFilters>): boolean {
   const target = parseFilters(logHref({ ...filters, ...next }).search)
   return JSON.stringify(target) !== JSON.stringify(filters)
+}
+
+// Whether the filter of a header holds a value, so its header has the dot.
+// The box of the names under a name counts only with the name.
+export function headFiltered(head: FilterHead, filters: LogFilters): boolean {
+  return filters[head] !== null
 }

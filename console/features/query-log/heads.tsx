@@ -1,36 +1,58 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useMemo } from "react"
+import { type FormEvent, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { buttonVariants } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Combobox,
+  ComboboxCollection,
   ComboboxContent,
   ComboboxEmpty,
+  ComboboxGroup,
   ComboboxInput,
   ComboboxItem,
+  ComboboxLabel,
   ComboboxList,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
 import {
+  appliedText,
+  deviceOf,
+  type OfferedDevice,
+  offeredDevices,
+  offerLines,
+  offerMatches,
+  offerText,
+  takesText,
+} from "@/features/query-log/address"
+import {
   codeInfoKey,
   type FilterHead,
   type HeadItem,
+  headFiltered,
   itemMatches,
   movesFilters,
   RESULT_INFO_KEYS,
   RESULT_KEYS,
 } from "@/features/query-log/choices"
+import { offeredQuery } from "@/features/query-log/reads"
+import { devicesQuery } from "@/lib/api/devices"
 import type { Translate } from "@/lib/feedback/problem-message"
-import { LOG_CODES, LOG_RESULTS, type LogFilters, logHref } from "@/lib/polling/log-filters"
+import { LOG_CODES, LOG_RESULTS, type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { QUERY_TYPES, recordTypeInfoKey } from "@/lib/query-rows"
 import { cn } from "@/lib/utils"
 
-// What each filter of a header needs: the filters of the page, and the look.
-// In the head of the table a filter is the name of its column. On a phone the
-// table has no head, so the same filters are small buttons over the rows
-// (`chip`).
-type HeadProps = { filters: LogFilters; focus: HeadFocus; chip: boolean }
+// The ids of the errors of a refused device and a refused name, or null where
+// the text is not refused. The errors show in the place of the rows. The
+// name field names its error from the bar (filters.tsx).
+export type Refusals = { device: string | null; name: string | null }
+
+// What each filter of a header needs: the filters of the page, the ids of the
+// errors, the head that takes the focus, and the look. In the head of the
+// table a filter is the name of its column. On a phone the table has no head,
+// so the same filters are small buttons over the rows (`chip`).
+type HeadProps = { filters: LogFilters; refusals: Refusals; focus: HeadFocus; chip: boolean }
 
 // The head that takes the focus when the panel mounts. A pick in a head moves
 // the page to new filters, and the page keys its panel by them, so the head
@@ -47,9 +69,10 @@ function focusProps(head: FilterHead, focus: HeadFocus) {
 
 // The filters in the head of a column of the wide table. Response code sits
 // in the head of Result, beside it, because the column Result names the code
-// of a failure. Time and Time taken sort, so they have no filter. Device and
-// Name are in the bar over the table.
-export function ColumnHead({ column, ...props }: HeadProps & { column: "type" | "result" }) {
+// of a failure. Time and Time taken sort, so they have no filter. Name is in
+// the bar over the table.
+export function ColumnHead({ column, ...props }: HeadProps & { column: "device" | "type" | "result" }) {
+  if (column === "device") return <DeviceHead {...props} />
   if (column === "type") return <TypeHead {...props} />
   return (
     <span className="flex items-center gap-3">
@@ -65,6 +88,7 @@ export function PhoneHeads(props: Omit<HeadProps, "chip">) {
   const { t } = useTranslation()
   return (
     <div role="group" aria-label={t("queries.head.label")} className="flex flex-wrap gap-2">
+      <DeviceHead {...props} chip />
       <TypeHead {...props} chip />
       <ResultHead {...props} chip />
       <CodeHead {...props} chip />
@@ -263,3 +287,128 @@ function CodeHead({ filters, focus, chip }: HeadProps) {
     />
   )
 }
+
+// "Device": the combobox of shadcn with its field inside the list. The list
+// offers the busiest devices of the range, each with its name where
+// clients.toml gives one, and the user can type any address. The text matches
+// the name or the address (offerMatches). The field keeps the text that the
+// user typed (takesText). A pick applies the address at once (offerText).
+// Enter with no device highlighted, and "Apply", apply the text, or the
+// address of the one offered device with that name (appliedText), and the page
+// checks it before a read. An empty field gives any device. A close without a
+// pick or an Apply drops the typed text.
+function DeviceHead({ filters, refusals, focus, chip }: HeadProps) {
+  const { t } = useTranslation()
+  const apply = useApply(filters, "device", focus)
+  const id = useId()
+  const offered = useOfferedDevices(filters.range)
+  const groups = useMemo(() => [{ value: "busiest", items: offered }], [offered])
+  const shown = filters.device ?? ""
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState(shown)
+  const filtered = headFiltered("device", filters)
+  const name = headName(t, t("queries.device"), filtered)
+  const errorId = refusals.device
+
+  function applyText(applied: string) {
+    setText(applied)
+    setOpen(false)
+    apply({ device: deviceOf(applied) })
+  }
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    applyText(appliedText(text, offered))
+  }
+
+  return (
+    <Combobox
+      items={groups}
+      value={null}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) setText(shown)
+      }}
+      itemToStringLabel={offerText}
+      filter={offerMatches}
+      onValueChange={(device: OfferedDevice | null) => {
+        if (device !== null) applyText(offerText(device))
+      }}
+      inputValue={text}
+      onInputValueChange={(value, details) => {
+        if (takesText(details.reason)) setText(value)
+      }}
+    >
+      <ComboboxTrigger
+        render={<button type="button" className={headClass(chip, filtered)} aria-label={name} />}
+        {...focusProps("device", focus)}
+      >
+        <HeadLabel label={t("queries.device")} filtered={filtered} />
+      </ComboboxTrigger>
+      <ComboboxContent align="start" className="w-80">
+        {/* The form holds the field and Apply, so Enter in the field applies
+            the text. The field is not a child of the list, so it takes the
+            margins of a search box of the list here. */}
+        <form onSubmit={onSubmit}>
+          <ComboboxInput
+            id={`${id}-device`}
+            showTrigger={false}
+            placeholder={t("queries.deviceAny")}
+            aria-label={t("queries.device")}
+            autoComplete="off"
+            spellCheck={false}
+            className="border-input/30 bg-input/30 m-1 mb-0 h-8 w-auto font-mono shadow-none"
+            aria-invalid={errorId === null ? undefined : true}
+            aria-describedby={errorId ?? undefined}
+          />
+          <ComboboxEmpty>{t("queries.offered.none")}</ComboboxEmpty>
+          <ComboboxList>
+            {(group: { value: string; items: OfferedDevice[] }) => (
+              <ComboboxGroup key={group.value} items={group.items}>
+                <ComboboxLabel>{t("queries.offered.label")}</ComboboxLabel>
+                <ComboboxCollection>
+                  {(device: OfferedDevice) => <OfferedItem key={device.address} device={device} />}
+                </ComboboxCollection>
+              </ComboboxGroup>
+            )}
+          </ComboboxList>
+          <div className="flex justify-end border-t p-1">
+            <Button type="submit" size="sm">
+              {t("queries.deviceApply")}
+            </Button>
+          </div>
+        </form>
+      </ComboboxContent>
+    </Combobox>
+  )
+}
+
+// One offered device: the name, and the address under it as its description,
+// both in the mono face, as the device column of the table shows them. A
+// device with no name shows its address alone. A long name or IPv6 address
+// wraps, and never loses a part, because the address is what a pick applies.
+function OfferedItem({ device }: { device: OfferedDevice }) {
+  const { label, description } = offerLines(device)
+  return (
+    <ComboboxItem value={device} className="font-mono">
+      <span className="flex min-w-0 flex-col wrap-anywhere">
+        <span>{label}</span>
+        {description === null ? null : <span className="text-muted-foreground text-xs">{description}</span>}
+      </span>
+    </ComboboxItem>
+  )
+}
+
+// The busiest devices of the range, with their names from GET /api/clients
+// (devicesQuery, under the key that the devices page reads too). A failed
+// read of the top list offers none. A failed read of the devices, or one in
+// flight, offers the addresses alone. A new range keeps the offer of the
+// range before until its own read comes.
+function useOfferedDevices(range: LogRange): OfferedDevice[] {
+  const { data: addresses = NO_ADDRESSES } = useQuery(offeredQuery(range))
+  const { data: policy = null } = useQuery(devicesQuery())
+  return useMemo(() => offeredDevices(addresses, policy), [addresses, policy])
+}
+
+const NO_ADDRESSES: string[] = []
