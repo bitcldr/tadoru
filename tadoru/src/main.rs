@@ -1503,8 +1503,12 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     runtime.spawn(search_route::answer(service.clone(), search_asks));
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
-    let (_secrets, secret_task, secret_health) =
+    let (secrets, secret_task, secret_health) =
         secrets::spawn(runtime.handle(), secret_files, secret_book);
+    // The routes of the secrets reach the secret task through a task of their own, which logs each
+    // change with its actor and is stopped before the secret task.
+    let (secret_control, secret_asks) = api::node_secrets::SecretControl::channel();
+    let secret_routes = secrets::routes::spawn(runtime.handle(), secrets, secret_asks);
 
     let outcome = match going_on {
         Err(error) => Err(error),
@@ -1527,6 +1531,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 certificates: listeners.certificate_report(),
                 discovery: listeners.discovery_report(),
                 secrets: secret_health,
+                node_secrets: secret_control,
                 listeners: &listeners,
                 zones: zone_handles(&service, aname_read),
                 started,
@@ -1566,8 +1571,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     snapshots.stop(&runtime);
     // The secret task before the runtime and the owner lock: it refuses what waits, and the file
     // work of the change in progress ends, so none outlives the lock.
+    // The task of its routes first: it answers what waits and joins each change that it took, so
+    // each change is logged with its actor before the runtime goes.
     runtime.block_on(wait_for(
-        secret_task.stop(),
+        async {
+            secret_routes.stop().await;
+            secret_task.stop().await;
+        },
         "the stop waits for a change of a secret of the node to finish",
         WRITERS_STOPPING,
     ));
@@ -2968,6 +2978,8 @@ struct Parts<'a> {
     discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
     /// Each unreadable secret of the node, which the secret task publishes, for the health report.
     secrets: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
+    /// The channel to the task that hands the changes of a secret of the node to the secret task.
+    node_secrets: api::node_secrets::SecretControl,
     /// The listener set, which serves the doors of the API once the API exists.
     listeners: &'a Arc<listeners::Listeners>,
     /// What `GET /api/zones/{id}` reads beside the view of the zones ([`zone_handles`]).
@@ -3037,6 +3049,7 @@ async fn run(
         certificates,
         discovery,
         secrets,
+        node_secrets,
         listeners,
         zones: (stubs_in_force, anames),
         started,
@@ -3135,9 +3148,7 @@ async fn run(
         certificates: Some(certificates),
         discovery: Some(discovery),
         secrets: Some(api::Published::new(secrets)),
-        // No channel yet: task 8d of `11-console-parity/07-web-service.md` hands the secret task to
-        // the routes, and until then the three routes of the secrets answer 503.
-        node_secrets: None,
+        node_secrets: Some(node_secrets),
         stubs_in_force,
         anames,
         info: Some(Arc::new(process(started))),

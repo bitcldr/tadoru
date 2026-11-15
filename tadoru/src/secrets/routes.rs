@@ -1,0 +1,249 @@
+//! The task that hands the asks of the routes of the secrets of the node to the secret task
+//! (`11-console-parity/07-web-service.md`, task 8d, ADR-343 point 6).
+//!
+//! The API holds one end of a channel, `api::node_secrets::SecretControl`, and this task the other,
+//! as for the cache routes. A list is answered at once from the book, never behind a change. A
+//! change runs as a task of its own in a [`JoinSet`], which awaits the secret task, writes the one
+//! log line of the change with its actor, drops the permit, and answers. So the line is written
+//! also where the client went away, and no second change starts before the first is logged.
+//!
+//! The stop closes the intake, answers each ask that waits, a list from the book and a change with
+//! `Stopping`, and joins each change that it took, so none ends unlogged at the stop of the runtime
+//! (review SR-P-002).
+
+use std::time::UNIX_EPOCH;
+
+use api::node_secrets::{
+    ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, SecretAsk, SecretChange, SecretListing,
+    SecretState,
+};
+use tadoru_core::NodeSecret;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{JoinError, JoinSet};
+
+use super::{Answer, Book, Done, Failure, Held, Secrets};
+
+/// The stop of the task, which the start holds.
+pub(crate) struct Forwarder {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Forwarder {
+    /// Close the intake, answer what waits, and join each change that the task took. The start
+    /// awaits it before the stop of the secret task.
+    pub(crate) async fn stop(self) {
+        let _ = self.stop.send(());
+        if let Err(error) = self.task.await {
+            tracing::error!(error = %crate::ended(&error), "the task of the routes of the secrets of the node did not stop cleanly");
+        }
+    }
+}
+
+/// Start the task over the handle of the secret task and the binary's end of the channel.
+pub(crate) fn spawn(
+    runtime: &tokio::runtime::Handle,
+    secrets: Secrets,
+    asks: mpsc::Receiver<SecretAsk>,
+) -> Forwarder {
+    let (stop, stopped) = oneshot::channel();
+    let task = runtime.spawn(run(secrets, asks, stopped));
+    Forwarder { stop, task }
+}
+
+async fn run(
+    secrets: Secrets,
+    mut asks: mpsc::Receiver<SecretAsk>,
+    mut stopped: oneshot::Receiver<()>,
+) {
+    let mut changes = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stopped => break,
+            Some(joined) = changes.join_next() => ended(joined),
+            ask = asks.recv() => match ask {
+                Some(SecretAsk::List(reply)) => {
+                    let _ = reply.send(listing(&secrets.book().load()));
+                }
+                Some(SecretAsk::Change(ask)) => {
+                    changes.spawn(change(secrets.clone(), ask));
+                }
+                None => break,
+            },
+        }
+    }
+    asks.close();
+    while let Ok(ask) = asks.try_recv() {
+        match ask {
+            SecretAsk::List(reply) => {
+                let _ = reply.send(listing(&secrets.book().load()));
+            }
+            SecretAsk::Change(ask) => {
+                let ChangeAsk {
+                    secret,
+                    change,
+                    actor,
+                    reply,
+                    permit,
+                } = ask;
+                let answer = Err(ChangeFailed::Stopping);
+                logged(secret, &actor, Kind::of(&change), &answer);
+                drop(permit);
+                let _ = reply.send(answer);
+            }
+        }
+    }
+    while let Some(joined) = changes.join_next().await {
+        ended(joined);
+    }
+}
+
+/// A change that ended without its answer. Its permit went with it, and its reply too, which the
+/// route reads as 503 `secret-uncertain`.
+fn ended(joined: Result<(), JoinError>) {
+    if let Err(error) = joined {
+        tracing::error!(error = %crate::ended(&error), "a change of a secret of the node ended before it was logged");
+    }
+}
+
+/// Which change, for the log line.
+#[derive(Clone, Copy)]
+enum Kind {
+    Write,
+    Clear,
+}
+
+impl Kind {
+    fn of(change: &SecretChange) -> Self {
+        match change {
+            SecretChange::Write(_) => Self::Write,
+            SecretChange::Clear => Self::Clear,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Write => "write",
+            Self::Clear => "clear",
+        }
+    }
+}
+
+/// One change, to its end: the secret task, the log line, the permit, the answer.
+async fn change(secrets: Secrets, ask: ChangeAsk) {
+    let ChangeAsk {
+        secret,
+        change,
+        actor,
+        reply,
+        permit,
+    } = ask;
+    let mut reply = reply;
+    let kind = Kind::of(&change);
+    let mut work = std::pin::pin!(async {
+        match change {
+            SecretChange::Write(value) => secrets.write(secret, value).await,
+            SecretChange::Clear => secrets.clear(secret).await,
+        }
+    });
+    // A caller that goes away does not stop the change: the line says so, and the work goes on.
+    let answered = tokio::select! {
+        answered = &mut work => answered,
+        () = reply.closed() => {
+            tracing::debug!(%secret, change = kind.word(), "the caller of a change of a secret of the node went away, and the change goes on");
+            work.await
+        }
+    };
+    let answer = answer_of(answered);
+    logged(secret, &actor, kind, &answer);
+    // The permit goes before the answer, so a caller who asks again the moment it is answered is
+    // not refused as though this change still ran.
+    drop(permit);
+    // An error is a caller that stopped waiting. The line above already says what happened.
+    let _ = reply.send(answer);
+}
+
+/// What the secret task answered, in the words of the API.
+fn answer_of(answered: Answer) -> ChangeAnswer {
+    match answered {
+        Ok(Done::Committed { reload }) => Ok(ChangeDone {
+            reload,
+            durable: true,
+        }),
+        Ok(Done::Uncertain { reload, .. }) => Ok(ChangeDone {
+            reload,
+            durable: false,
+        }),
+        Err(Failure::BadValue(bad)) => Err(ChangeFailed::BadValue(bad)),
+        Err(Failure::Refused(refusal)) => Err(ChangeFailed::Refused(refusal)),
+        Err(Failure::Unwritten(_)) => Err(ChangeFailed::Unwritten),
+        Err(Failure::Unknown(_)) => Err(ChangeFailed::Unknown),
+        Err(Failure::Stopping) => Err(ChangeFailed::Stopping),
+    }
+}
+
+/// The one line of a change: the secret, the actor, and the result in words. Never the value.
+fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
+    let change = kind.word();
+    match answer {
+        Ok(ChangeDone {
+            reload,
+            durable: true,
+        }) => tracing::info!(
+            %secret, caller = %actor, change, reload = reload.word(),
+            "a change of a secret of the node is in place"
+        ),
+        Ok(ChangeDone {
+            reload,
+            durable: false,
+        }) => tracing::warn!(
+            %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",
+            "a change of a secret of the node is in place, and a crash can still lose it"
+        ),
+        // Unknown: the change may be in place. Every other failure left the value of before
+        // (review SR-A-002).
+        Err(failed @ ChangeFailed::Unknown) => tracing::warn!(
+            %secret, caller = %actor, change, result = failed_word(*failed),
+            "a change of a secret of the node is not certain"
+        ),
+        Err(failed) => tracing::warn!(
+            %secret, caller = %actor, change, result = failed_word(*failed),
+            "a change of a secret of the node was not made"
+        ),
+    }
+}
+
+fn failed_word(failed: ChangeFailed) -> &'static str {
+    match failed {
+        ChangeFailed::BadValue(_) => "bad_value",
+        ChangeFailed::Refused(_) => "refused",
+        ChangeFailed::Unwritten => "unwritten",
+        ChangeFailed::Unknown => "unknown",
+        ChangeFailed::Stopping => "stopping",
+    }
+}
+
+/// What each name of the book holds, with no value.
+fn listing(book: &Book) -> Vec<SecretListing> {
+    NodeSecret::ALL
+        .into_iter()
+        .map(|secret| {
+            let state = match &book.entry(secret).held {
+                Held::Unset => SecretState::Unset,
+                Held::Set { changed_at, .. } => SecretState::Set {
+                    changed_at: changed_at.and_then(|time| {
+                        let since = time.duration_since(UNIX_EPOCH).ok()?;
+                        i64::try_from(since.as_secs()).ok()
+                    }),
+                },
+                Held::Unreadable(fault) => SecretState::Unreadable(*fault),
+            };
+            SecretListing { secret, state }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

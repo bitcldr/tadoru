@@ -595,6 +595,42 @@ routes. Each prints the result of the reload.
 - No answer of the task holds text: a step and a code of the system, or a word. The test of a write
   of one name that leaves another name alone waits for the second name, in feature 08 task 13.
 
+**As built (task 8, after the plan pass of decision 618).** Four parts, 8a to 8d, land as one stack.
+
+- `api::node_secrets` holds the three routes and `SecretControl`, the API's end of a channel of
+  `SecretAsk`. `ApiState::node_secrets` carries it, beside `secrets` of the health. In the binary,
+  `secrets::routes` holds the other end. It answers a list at once from the book. Each change
+  runs as a task of its own, which awaits the secret task, logs the change and answers.
+- One change runs at a time: the control has one permit, and a second change gets 429 `busy`. The
+  permit goes with the ask, and the binary drops it after the line of the change. So a route that
+  gave up at its wait of 20 seconds lets no second change in beside the first.
+- The reader of a body is a visitor of a map alone (review SR-P-001). An array is refused, as is a
+  second `value`, another member, a value that is not a string, and trailing input. Each refusal
+  is one fixed 400 `unreadable-body`. The value goes into a `Secret` at the first copy that this
+  code makes. The fuzz target `secret_body` holds the reader to a second reader that keeps each
+  member.
+- The wipe holds for the buffers of `Secret` alone. Decision 608 leaves these copies unwiped:
+  - the buffer that the guard of the body grows, and the `Bytes` of the body
+  - the buffers of `hyper`
+  - the scratch of `serde_json` for a string with escapes
+  - the text of an error of `serde_json`, which the route drops unread
+- The answers: 200 with `reload` and, for `failed`, `reason`. 413 `secret-too-long`, 422
+  `invalid-secret` and `secret-refused`. 503 `secret-unwritten` for a failure before the commit,
+  for a stop, and for a change that the channel did not take: after the stop of `secrets::routes`
+  while the API still serves, or with the channel full for the whole wait (reviews SR-C-001 and
+  SR-K-002). 503 `secret-uncertain` for a failed sync, an unknown result, and a change that the
+  channel took with no result: the wait passed, or the reply was dropped (review SR-K-001).
+- `secrets::routes` watches the reply of a change while the change runs. A caller that goes away
+  gets a `debug` line, and the change goes on (review SR-K-003).
+  A retry writes the value of the retry, also over a change of another admin in between.
+- The guard refuses an admin row with one sentence for every such row, and each handler checks its
+  caller again, with the forgery token of a session (review SR-P-010). The rows take no socket
+  until task 9. A `DELETE` keeps a limit of 16 KiB, so the guard reads and drops its body.
+- The line of a change is the binary's, so it is written also where the client went away. It names
+  the secret, the account and the result, never the value. The stop of the start stops
+  `secrets::routes` first: it answers what waits, `Stopping` for a change, and joins each change
+  that it took, and then the secret task stops (review SR-P-002).
+
 ### A certificate that the server makes (decisions 326 and 330)
 
 `tls_self_signed = true` in `node.toml` is a fourth source. The check refuses it beside another
@@ -1009,7 +1045,7 @@ brackets.
       code and no ADR: the server changes nothing (decision 608).
       As built: the section "A secret of the node in a core dump" follows "A secret of the node
       that is unreadable". `packaging/tadoru.service` is not changed.
-- [ ] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
+- [x] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
       reload with its four values, `next_request` included, and the log line. `manual/api.md`,
       regenerated with the four values, and `manual/accounts.md`. Tests:
       - a value with a marker, in each bad body and in each failure of the task: the marker is in no
@@ -1030,7 +1066,7 @@ brackets.
       `manual/accounts.md`. Tests: the grammar of a body apart from the redaction, the marker at
       `trace` over a real connection, the roles, the forgery token and the checks of each handler
       with no guard, and each answer of a scripted task. [about 550]
-- [ ] 8d. `tadoru`: the task that hands the asks of the routes to the secret task, with its stop
+- [x] 8d. `tadoru`: the task that hands the asks of the routes to the secret task, with its stop
       and its log line with the actor, and the wiring of the start. `manual/troubleshooting.md`.
       Tests: each answer of the real task, a held write past the wait of its route, a client that
       goes away, and the stop with a held write. [about 300]

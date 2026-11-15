@@ -2258,6 +2258,47 @@ secret. The server does not turn core dumps off. That is the choice of the opera
 A core dump that the system already wrote, such as under `/var/lib/systemd/coredump/`, can hold a
 secret too. Delete it, or keep it as you keep the secret.
 
+## A change of a secret of the node that is refused
+
+`PUT /api/node/secrets/{name}` writes a secret of the node, and `DELETE` clears it. Both need an
+admin. The answer never holds the value, and neither does the log.
+
+The route checks a change before it hands it on: the role, the name, the body and the value, and
+whether another change runs. A change that one of these checks refuses writes no line. A change
+that passes them goes to the writer of the secrets. It writes one line, with the name of the
+secret, the account that asked and the result:
+
+```
+INFO tadoru::secrets::routes: a change of a secret of the node is in place secret=tls_pkcs12_password caller=7f3a9c01 change="write" reload="none"
+WARN tadoru::secrets::routes: a change of a secret of the node was not made secret=tls_pkcs12_password caller=7f3a9c01 change="write" result="refused"
+WARN tadoru::secrets::routes: a change of a secret of the node is not certain secret=tls_pkcs12_password caller=7f3a9c01 change="write" result="unknown"
+WARN tadoru::secrets::routes: a change of a secret of the node is in place, and a crash can still lose it secret=tls_pkcs12_password caller=7f3a9c01 change="write" reload="none" result="uncertain"
+```
+
+The refusals of the route, which write no line:
+
+| Answer                | Means                                                    | What to do                                                                                       |
+| --------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 400 `unreadable-body` | The body is not `{"value": "..."}`: one member, a string | Send that body, with `content-type: application/json`                                            |
+| 413 `secret-too-long` | The value is longer than 1024 bytes                      | Use a shorter value                                                                              |
+| 422 `invalid-secret`  | The value is empty, or holds a NUL or a line break       | Send 1 to 1024 bytes with no NUL and no line break. A value copied from a file often ends with one |
+| 429 `busy`            | Another change of a secret is running                    | Send it again after a second                                                                     |
+
+The answers of the writer of the secrets:
+
+| Answer                 | Means                                                                 | What to do                                                                                                   |
+| ---------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 422 `secret-refused`   | The file of a running certificate source does not open with the value | Check the value against the file. The value of before stays, and so does the certificate that serves          |
+| 503 `secret-unwritten` | A step before the change took failed                                  | The value of before stands. A `warn` line of `tadoru::secrets` names the step and the code of the system      |
+| 503 `secret-unwritten` | The change did not reach the writer: the server is stopping, or the writer was busy for 20 seconds | The value of before stands, and no line is written. The detail says which. Send it again, after the start where the server stopped |
+| 503 `secret-uncertain` | It is not known whether the change took, or whether it lasts a crash  | Read `GET /api/node/secrets`, and send the change again                                                       |
+| 503 `secret-uncertain` | The writer took the change, and its result did not come: 20 seconds passed, or the task that hands it on ended | Read `GET /api/node/secrets`. The change may still finish, with its line, or it may not |
+
+The list shows what is in place, but not which value: it holds no value, and its time has a
+precision of a second. The same change again ends with its own value. Where another admin changed
+the secret in between, the change sent again writes over that change. A secret listed with
+`readable: false` and the reason `unsettled` stays so until the next change reads the disk again.
+
 ## An ACME setting the server will not take
 
 The settings that start with `acme_` are checked when a revision is applied, as every setting is.
