@@ -145,9 +145,10 @@ type ChoiceHeadProps = {
 
 // A header filter that picks one value of a list: the combobox of shadcn,
 // with the button of the header as its trigger and its search box inside the
-// list, as the pattern "Popup" of the shadcn docs has it. "Any" comes first.
-// The search finds an item by its words or its description (itemMatches). A
-// pick applies at once.
+// list, as the pattern "Popup" of the shadcn docs has it and as the choice box
+// of the console does (ADR-076), with its words. "Any" comes first. The search
+// finds an item by its words or its description (itemMatches), and marks the
+// first match, so Enter picks it. A pick applies at once.
 function ChoiceHead({
   head,
   focus,
@@ -174,6 +175,7 @@ function ChoiceHead({
       itemToStringLabel={(item: HeadItem) => item.text}
       isItemEqualToValue={(item: HeadItem, other: HeadItem) => item.value === other.value}
       filter={itemMatches}
+      autoHighlight
     >
       <ComboboxTrigger
         render={<button type="button" className={headClass(chip, filtered)} aria-label={headName(t, name, filtered)} />}
@@ -182,8 +184,8 @@ function ChoiceHead({
         <HeadLabel label={label} filtered={filtered} />
       </ComboboxTrigger>
       <ComboboxContent align="start" className="w-72">
-        <ComboboxInput showTrigger={false} placeholder={t("queries.head.search")} aria-label={name} />
-        <ComboboxEmpty>{t("queries.head.none")}</ComboboxEmpty>
+        <ComboboxInput showTrigger={false} placeholder={t("forms.choice.search")} aria-label={name} />
+        <ComboboxEmpty>{t("forms.choice.none")}</ComboboxEmpty>
         <ComboboxList>
           {(item: HeadItem) => (
             <ComboboxItem key={item.value ?? ""} value={item}>

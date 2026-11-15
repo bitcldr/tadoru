@@ -3,9 +3,9 @@ import { useNavigate } from "@tanstack/react-router"
 import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { RangeControl } from "@/components/polling/range-control"
 import { Field, FieldLabel } from "@/components/ui/field"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { groupNames, POLICY_KEYS } from "@/features/query-log/choices"
 import { devicesQuery } from "@/lib/api/devices"
 import { LOG_POLICIES, LOG_RANGES, type LogFilters, logHref } from "@/lib/polling/log-filters"
@@ -44,9 +44,10 @@ export function Filters({ filters, pollPlace }: FiltersProps) {
   )
 }
 
-// The choices of a policy and a group, which have no column. Each one applies
-// at once, as "Rows per page" does. The groups come from GET /api/clients,
-// under the key that the devices page reads too.
+// The choices of a policy and a group, which have no column. Each one is the
+// choice box of the console (ADR-076), with "Any" first, and applies at once.
+// The groups come from GET /api/clients, under the key that the devices page
+// reads too, in the mono face.
 function ChoiceFilters({ filters }: { filters: LogFilters }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -56,65 +57,30 @@ function ChoiceFilters({ filters }: { filters: LogFilters }) {
     void navigate({ ...logHref({ ...filters, ...next }), resetScroll: false })
   return (
     <div className="flex flex-wrap items-start gap-3">
-      <Choice
-        id={`${id}-policy`}
-        label={t("queries.policyLabel")}
-        any={t("queries.policyAny")}
-        value={filters.policy}
-        options={LOG_POLICIES.map((each) => ({ value: each, text: t(POLICY_KEYS[each]) }))}
-        onPick={(value) => apply({ policy: chosen(LOG_POLICIES, value) })}
-      />
-      <Choice
-        id={`${id}-group`}
-        label={t("queries.group")}
-        any={t("queries.groupAny")}
-        value={filters.group}
-        options={groupNames(policy, filters.group).map((group) => ({ value: group, text: group }))}
-        mono
-        onPick={(value) => apply({ group: value === "" ? null : value })}
-      />
+      <Field className="w-fit max-w-full">
+        <FieldLabel htmlFor={`${id}-policy`}>{t("queries.policyLabel")}</FieldLabel>
+        <ChoiceBox
+          id={`${id}-policy`}
+          value={filters.policy ?? ""}
+          choices={[
+            { value: "", label: t("queries.policyAny") },
+            ...LOG_POLICIES.map((each) => ({ value: each, label: t(POLICY_KEYS[each]) })),
+          ]}
+          onValueChange={(value) => apply({ policy: LOG_POLICIES.find((each) => each === value) ?? null })}
+        />
+      </Field>
+      <Field className="w-fit max-w-full">
+        <FieldLabel htmlFor={`${id}-group`}>{t("queries.group")}</FieldLabel>
+        <ChoiceBox
+          id={`${id}-group`}
+          value={filters.group ?? ""}
+          choices={[
+            { value: "", label: t("queries.groupAny") },
+            ...groupNames(policy, filters.group).map((group) => ({ value: group, label: group, mono: true })),
+          ]}
+          onValueChange={(value) => apply({ group: value === "" ? null : value })}
+        />
+      </Field>
     </div>
   )
-}
-
-type ChoiceProps = {
-  id: string
-  label: string
-  // The words of the first option, which gives any value.
-  any: string
-  value: string | null
-  options: readonly { value: string; text: string }[]
-  // The values are names, such as a group, so they show in the mono face.
-  mono?: boolean
-  onPick: (value: string) => void
-}
-
-// One choice: a native select with its label, and "Any" first. It is as wide
-// as its longest option, up to 12rem.
-function Choice({ id, label, any, value, options, mono = false, onPick }: ChoiceProps) {
-  return (
-    <Field className="w-fit max-w-48">
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <NativeSelect
-        id={id}
-        value={value ?? ""}
-        onChange={(event) => onPick(event.target.value)}
-        className={mono && value !== null ? "w-full font-mono" : "w-full"}
-      >
-        <NativeSelectOption value="" className="font-sans">
-          {any}
-        </NativeSelectOption>
-        {options.map((option) => (
-          <NativeSelectOption key={option.value} value={option.value} className={mono ? "font-mono" : undefined}>
-            {option.text}
-          </NativeSelectOption>
-        ))}
-      </NativeSelect>
-    </Field>
-  )
-}
-
-// The value of a choice, or null for "Any".
-function chosen<Value extends string>(values: readonly Value[], text: string): Value | null {
-  return values.find((each) => each === text) ?? null
 }
