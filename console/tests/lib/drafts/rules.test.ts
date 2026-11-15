@@ -58,6 +58,14 @@ test("rulesOf counts the entries of a list and the characters of a text", () => 
   assert.deepEqual(NODE.get("name"), { restart: false, least: 1, most: 63 })
 })
 
+// 07.01 task 10a: the window of the rate limits is 1 to 60 minutes, 1 by
+// default, and the network of a client is a text of two lengths, 24/56 by
+// default. The server checks the lengths, so the form takes no limit of a text.
+test("rulesOf gives the window and the network of the rate limits from the schema", () => {
+  assert.deepEqual(SERVER.get("rate_window_minutes"), { restart: false, least: 1, most: 60, fallback: 1, initial: 1 })
+  assert.deepEqual(SERVER.get("rate_prefix"), { restart: false, fallback: "24/56", initial: "24/56" })
+})
+
 test("rulesOf keeps the default of any type as initial, and none where there is none", () => {
   assert.deepEqual(NODE.get("listen")?.initial, ["127.0.0.1:5300"])
   assert.equal(SERVER.get("hedge")?.initial, true)

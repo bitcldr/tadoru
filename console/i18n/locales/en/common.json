@@ -649,12 +649,12 @@
       "rate_queries_per_minute": {
         "label": "Queries per minute",
         "short": "How many queries one client address can send in a minute.",
-        "help": "How many queries one client address can send in a minute. The server drops the rest until the minute ends. 0 turns the limit off. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
+        "help": "How many queries one client address can send in a minute, on average over \"Minutes in one count\". Past the limit, the server drops the rest until the count ends. The network of \"Network of a client\" around the address can send eight times as many. 0 turns the limit off. For example, an app that asks for the same name again and again reaches the limit, and the other devices still get their answers. A router that sends the questions of many devices from one address can need a higher limit, or a place in \"No rate limit for\" in This node."
       },
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
         "short": "How many questions that the cache cannot answer one client address can start in a minute.",
-        "help": "How many questions that the cache cannot answer one client address can start in a minute. The client still gets answers from the cache. 0 turns the limit off."
+        "help": "How many questions that the cache cannot answer one client address can start in a minute, on average over \"Minutes in one count\". The network of \"Network of a client\" around the address can start eight times as many. The client still gets answers from the cache. 0 turns the limit off."
       },
       "rate_resolutions_in_flight": {
         "label": "Resolutions at the same time for a client",
@@ -664,7 +664,17 @@
       "rate_connections": {
         "label": "TCP connections",
         "short": "How many TCP connections one client address can keep open at the same time.",
-        "help": "How many TCP connections one client address can keep open at the same time. It can open five times as many in a minute. 0 turns both limits off."
+        "help": "How many TCP connections one client address can keep open at the same time. It can open five times as many in a minute, on average over \"Minutes in one count\". 0 turns both limits off."
+      },
+      "rate_window_minutes": {
+        "label": "Minutes in one count",
+        "short": "How many minutes one count of the rate limits runs over.",
+        "help": "How many minutes one count of the rate limits runs over. The count of a client starts at its first query. Each limit \"per minute\" stays an average, so with 5 a client address can send five times \"Queries per minute\" in its count. The new connections of \"TCP connections\", five times its value in a minute, count the same way. A client can spend its whole count at once, so a long count allows a long burst. For example, with 60 and 1000 \"Queries per minute\", a client can send 60000 queries in its first minute and then nothing for an hour. The resolutions that run and the connections that are open at the same time are counts of now, so this setting does not change them. 1 by default. A change applies to every client at once."
+      },
+      "rate_prefix": {
+        "label": "Network of a client",
+        "short": "The prefix lengths that group the addresses of clients for the limits.",
+        "help": "The prefix lengths that group the addresses of clients for the limits, IPv4 first and IPv6 second, such as 24/56, the default. A prefix length is the count of the first bits of an address that name its network. The server counts the network around each client address beside the address, and that network can use eight times each limit of one address. IPv4 takes 8 to 32, and IPv6 takes 32 to 128. 32/128 counts each address alone, and 16/48 counts a larger network as one. A change applies at once, and each network starts its count again from the counts of its addresses. For example, with 24/56, the addresses 192.168.1.10 and 192.168.1.20 also count together as 192.168.1.0/24."
       },
       "store_names": {
         "label": "Store the names",

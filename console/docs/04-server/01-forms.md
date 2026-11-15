@@ -775,6 +775,11 @@ These are the words of the frame of the form. The words of each page, section an
       the read of the newest revisions. Keep "Read again" and the tag of the save. Test that the
       words hold no `settings.header` and that no query key reads the newest revisions. The
       maintainer asked for this in feedback on 2026-11-06 (decision 225).
+- [ ] Keep a short value whole in the column "Old value" of the review table. A narrow column
+      breaks a value inside its token, such as `24/5` and `6` for the `24/56` of "Network of a
+      client" next to a refusal (review RF-A-004 of 07.01 task 10a, screenshot
+      `/tmp/tadoru-review/console-rate-fields/v2/shots/edit-1-bad-prefix-review.png`). Break a
+      long value only where it must, and test it at 1280 px and 360 px.
 
 ## Testing
 

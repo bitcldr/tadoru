@@ -124,6 +124,8 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "rate_resolutions_per_minute",
       "rate_resolutions_in_flight",
       "rate_connections",
+      "rate_window_minutes",
+      "rate_prefix",
     ],
     privacy: ["store_names", "store_clients", "retention_days", "retention_mib", "stats_retention_days"],
     zones: [
@@ -205,7 +207,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // Until its entry lands, the page shows the setting read-only in "Other
 // settings" (ADR-022). The task that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: { rate_window_minutes: "07.01 task 10" },
+  server: {},
   node: {},
   blocking: {},
 }
@@ -362,6 +364,23 @@ test("the section sockets holds the TCP waits, the backlog and the UDP buffers, 
       ["tcp_backlog", "whole", undefined, false],
       ["udp_receive_buffer_kib", "whole", "KiB", false],
       ["udp_send_buffer_kib", "whole", "KiB", false],
+    ],
+  )
+})
+
+// 07.01 task 10a: "Rate limits" ends with the window in minutes and the
+// network of a client as text, whose lengths the server checks.
+test("the section rateLimits ends with the window in minutes and the network of a client as text", () => {
+  const limits = fieldsOf("server").filter((field) => field.section === "rateLimits")
+  assert.deepEqual(
+    limits.map((field) => [field.key, field.kind, field.unit]),
+    [
+      ["rate_queries_per_minute", "whole", undefined],
+      ["rate_resolutions_per_minute", "whole", undefined],
+      ["rate_resolutions_in_flight", "whole", undefined],
+      ["rate_connections", "whole", undefined],
+      ["rate_window_minutes", "whole", "minutes"],
+      ["rate_prefix", "text", undefined],
     ],
   )
 })

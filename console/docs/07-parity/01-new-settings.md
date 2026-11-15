@@ -118,7 +118,8 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.06          | `tcp_idle_timeout_seconds`, `tcp_read_timeout_seconds`, `tcp_write_timeout_seconds`                                              | 10           | Yes            |
 | 11.06          | `tcp_backlog`, `udp_receive_buffer_kib`, `udp_send_buffer_kib`                                                                   | 12           | Yes            |
 | 11.06          | A device in an entry of the six listen lists, `address@device`                                                                   | 13, 14       | Yes            |
-| 11.06          | `rate_window_minutes`, `rate_prefix`, `rate_udp_queries_per_minute`                                                              | 15, 16, 17   | No             |
+| 11.06          | `rate_window_minutes`, `rate_prefix`                                                                                             | 15, 16       | Yes            |
+| 11.06          | `rate_udp_queries_per_minute`                                                                                                    | 17           | No             |
 | 11.07          | `http_help_page`                                                                                                                 | 4            | Yes            |
 | 11.07          | `http_listen` and `acme_http_listen` share an address, new help                                                                  | 5            | Yes            |
 | 11.07          | The three secret routes, and `tls_pkcs12_password`                                                                               | 7, 8         | No             |
@@ -978,9 +979,30 @@ Server feature 11.06:
     `tadoru/manual/troubleshooting.md`. No field and no rule of the form changes. The fixture of
     server a57bb2e6f also holds `log_local_time` of 11.04 task 12 and `http_help_page` of 11.07
     task 4, so `WAITING` of `tests/lib/drafts/fields.test.ts` names them for tasks 1 and 11.
-- [ ] 10. The three settings of the rate limits, after 11.06 tasks 15, 16 and 17, with `inherits`
-      on `rate_udp_queries_per_minute`. The new help of `rate_queries_per_minute` and
-      `rate_resolutions_per_minute`. About 150 lines. Tests:
+- [x] 10a. `rate_window_minutes` (minutes) and `rate_prefix` (text) at the end of "Rate limits",
+      after 11.06 tasks 15 and 16, with the new help of `rate_queries_per_minute` and
+      `rate_resolutions_per_minute`. About 100 lines. Tests:
+  - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - `tests/lib/drafts/rules.test.ts`: the limits and the defaults of both from the schema
+  - `tests/features/settings/words.test.ts`: the labels in the help
+  - As built: the fixture and `lib/api/gen/` come from the document of server db875bdbd, and
+    `WAITING` of `tests/lib/drafts/fields.test.ts` is empty. The window takes 1 to 60 and the
+    default 1 from the schema. The network is one text field, `24/56` by default, and the form
+    checks no length: the review gives the refusal of the server under its row (ADR-036). Neither
+    has a restart mark. The help of the two limits of questions says that each is an average over
+    "Minutes in one count", and that the network of "Network of a client" gets eight times as
+    many. The help of `rate_queries_per_minute` says that the server drops the rest until the
+    count ends, in place of the end of the minute. The window also multiplies the new connections
+    of `rate_connections`, so its help says "on average over "Minutes in one count"" too. The help
+    of the window names both limits that it multiplies and gives the burst of a long count, and
+    the help of the network defines a prefix length and gives `32/128` and `16/48`.
+    `manual/settings.md` alone says what each limit does past its count, how a change of either
+    setting acts on the counts that run, and that a zone transfer and the TLS sessions keep a /24
+    and a /56.
+- [ ] 10b. `rate_udp_queries_per_minute` after `rate_queries_per_minute`, with `inherits` on
+      `rate_queries_per_minute`, after 11.06 task 17. With it set, the help of
+      `rate_queries_per_minute` names the bar of the other transports alone, DoQ and DoH over
+      HTTP/3 among them. About 50 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
   - `tests/lib/drafts/values.test.ts`: the inherited line of `rate_udp_queries_per_minute`
 
