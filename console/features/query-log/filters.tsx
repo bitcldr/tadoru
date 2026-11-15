@@ -1,33 +1,28 @@
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useId, useState } from "react"
+import { useId } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RangeControl } from "@/components/polling/range-control"
-import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { groupNames, POLICY_KEYS } from "@/features/query-log/choices"
 import { devicesQuery } from "@/lib/api/devices"
-import { LOG_POLICIES, LOG_RANGES, type LogFilters, logHref, nameOf } from "@/lib/polling/log-filters"
+import { LOG_POLICIES, LOG_RANGES, type LogFilters, logHref } from "@/lib/polling/log-filters"
 
 type FiltersProps = {
   filters: LogFilters
-  // The id of the error of a refused name, in the place of the rows, or null.
-  nameError: string | null
   // Gets the place at the end of the row of the range, where the page puts
   // its poll bar.
   pollPlace: (node: HTMLDivElement | null) => void
 }
 
 // The filter bar: the time range with the poll bar at its end, as the range
-// and the poll bar of the overview do, the name field, and the filters that
-// have no column: Blocking and Group. The other filters of the columns sit in
-// the head of the table (heads.tsx). The server filters the rows, and the filters live in
+// and the poll bar of the overview do, and under it the filters that have no
+// column: Blocking and Group. The filters of the columns sit in the head of
+// the table (heads.tsx). The server filters the rows, and the filters live in
 // the query string. On a narrow screen, each row wraps.
-export function Filters({ filters, nameError, pollPlace }: FiltersProps) {
+export function Filters({ filters, pollPlace }: FiltersProps) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-4">
@@ -44,52 +39,8 @@ export function Filters({ filters, nameError, pollPlace }: FiltersProps) {
             the page then reads nothing. */}
         <div ref={pollPlace} className="flex min-h-8 items-center empty:hidden" />
       </div>
-      <NameFilter key={`${filters.name ?? ""} ${filters.subtree}`} filters={filters} errorId={nameError} />
       <ChoiceFilters filters={filters} />
     </div>
-  )
-}
-
-// The name field, with "And the names under it", in one form. Enter in the
-// field and "Apply" apply both. An empty field gives any name. The form
-// mounts again for each new name or box of the query string.
-function NameFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
-  const id = useId()
-  const [name, setName] = useState(filters.name ?? "")
-  const [subtree, setSubtree] = useState(filters.subtree)
-
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    void navigate({ ...logHref({ ...filters, name: nameOf(name), subtree }), resetScroll: false })
-  }
-
-  return (
-    <form onSubmit={onSubmit} className="flex flex-wrap items-end gap-3">
-      <Field data-invalid={errorId === null ? undefined : true} className="w-64">
-        <FieldLabel htmlFor={`${id}-name`}>{t("queries.name")}</FieldLabel>
-        <Input
-          id={`${id}-name`}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder={t("queries.nameAny")}
-          autoComplete="off"
-          spellCheck={false}
-          className="font-mono"
-          aria-invalid={errorId === null ? undefined : true}
-          aria-describedby={errorId ?? undefined}
-        />
-      </Field>
-      {/* The box has the height of a field, so it lines up with the field. */}
-      <Field orientation="horizontal" className="h-8 w-auto">
-        <Checkbox id={`${id}-subtree`} checked={subtree} onCheckedChange={(next) => setSubtree(next === true)} />
-        <FieldLabel htmlFor={`${id}-subtree`}>{t("queries.subtree")}</FieldLabel>
-      </Field>
-      <Button type="submit" variant="outline">
-        {t("queries.deviceApply")}
-      </Button>
-    </form>
   )
 }
 

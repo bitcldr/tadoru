@@ -94,7 +94,7 @@ function FilteredLog() {
     void navigate({ ...logHref({ ...filters, ...nextSort(filters, sort) }), resetScroll: false })
   return (
     <>
-      <Filters filters={filters} nameError={refusals.name} pollPlace={setPollPlace} />
+      <Filters filters={filters} pollPlace={setPollPlace} />
       {valid ? (
         <LogPanel
           key={JSON.stringify(filters)}

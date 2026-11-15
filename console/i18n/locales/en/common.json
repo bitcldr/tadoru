@@ -1665,7 +1665,7 @@
     "name": "Name",
     "nameAny": "Any name",
     "nameInvalid": "Type one name with no space, such as example.com. Write a name with other letters in its xn-- form.",
-    "subtree": "And the names under it",
+    "subtree": "Include subdomains (www.example.com for example.com)",
     "type": "Type",
     "typeAny": "Any type",
     "resultLabel": "Result",

@@ -3,14 +3,14 @@
 The query log lists the DNS queries that the server answered, newest first. Use it to find out
 what a device asked, and what answer it got. To open it, click "Query log" in the sidebar.
 
-From top to bottom, the page shows the time range, the field "Name", the lists "Blocking" and
-"Group", the rows and the pager. The poll bar is at the right end of the row of the time range. On a narrow screen, such
+From top to bottom, the page shows the time range, the lists "Blocking" and "Group", the rows and
+the pager. The poll bar is at the right end of the row of the time range. On a narrow screen, such
 as a phone, the poll bar goes under the time range.
 
-The other filters are in the names of the columns: "Device", "Type", "Result" and "Code".
+The other filters are in the names of the columns: "Device", "Name", "Type", "Result" and "Code".
 Click or tap the name of a column, or move to it with Tab and press Enter or Space, to open its
 filter. A small dot beside the name of a column says that its filter is on. A phone has no column
-names, so there the same four filters are buttons over the rows.
+names, so there the same five filters are buttons over the rows.
 
 ## Choose the time range
 
@@ -66,20 +66,22 @@ in "Top devices" opens the query log with that device.
 
 ## Show the queries of one name
 
-1. In the field "Name", type the name, for example `example.com`. Capital letters and small
-   letters match the same name, and the last dot does not matter.
-2. To also show the names under it, such as `www.example.com` and `cdn.example.com`, select
-   "And the names under it".
-3. Click "Apply", or press Enter.
+1. Click "Name", the name of the column.
+2. In the field, type the whole name, for example `example.com`. Capital letters and small letters
+   match the same name, and the last dot does not matter. A part of a name finds nothing.
+3. To also show the names under it, such as `www.example.com` and `cdn.example.com`, select
+   "Include subdomains (www.example.com for example.com)".
+4. Click "Apply", or press Enter.
 
-The page then shows only the queries for that name. To show the queries of all names again,
-clear the field, and click "Apply".
+The page then shows only the queries for that name. To show the queries of all names again, open
+"Name", clear the field, and click "Apply". A text that you did not apply goes when the filter
+closes.
 
 The field takes one name with no space. A name with letters outside ASCII, such as
-`bücher.example`, goes in its `xn--` form, here `xn--bcher-kva.example`. Otherwise the field
-turns red, the page says what is wrong in the place of the rows, and it reads nothing until you
-fix the name. If the server cannot read the name, for example because one of its labels is longer
-than 63 letters, the page shows the words of the server in the place of the rows.
+`bücher.example`, goes in its `xn--` form, here `xn--bcher-kva.example`. Otherwise the page says
+what is wrong in the place of the rows, and reads nothing until you fix the name. If the server
+cannot read the name, for example because one of its labels is longer than 63 letters, the page
+shows the words of the server in the place of the rows.
 
 A privacy setting of the server can stop it from keeping the names. A query that the server
 wrote while that setting was on has no name, so the field does not find it.
@@ -88,7 +90,7 @@ wrote while that setting was on has no name, so the field does not find it.
 
 "Type", "Result" and "Code" are names of columns. Each one opens a list with a search field at
 its top. Type in the field to find an item by its words or by the line under it, for example
-"mail" finds MX. "Blocking" and "Group" are lists under the field "Name". A pick shows its queries at
+"mail" finds MX. "Blocking" and "Group" are lists under the time range. A pick shows its queries at
 once, with no "Apply".
 
 - "Type": the type of the question, such as A, AAAA or HTTPS. Under each type, a gray line says
@@ -321,7 +323,7 @@ press Escape.
 On a narrow screen, such as a phone, each row has two lines. The top line gives the name and the
 result word. The line under it gives the device, the type and the time, each with its label, for
 example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names, so the
-filters "Device", "Type", "Result" and "Code" are buttons over the rows.
+filters "Device", "Name", "Type", "Result" and "Code" are buttons over the rows.
 
 The panel "Path of this answer" takes the whole width of the screen.
 
