@@ -529,6 +529,42 @@ So the denial can live with no end, and a name that comes into being stays denie
 this server forwards to a resolver that can forward back to it. Keep 0 also where another resolver
 that keeps such denials forwards to this one. Elsewhere, keep it short, such as 30 to 60 seconds.
 
+### A fixed client network
+
+"Send client subnet" makes each query of the walk carry a part of the address of the client. The
+servers of a zone can then pick an answer near the client. "Fixed client network" in "Client
+subnet" names the network that a query carries for a client that sent no client subnet of its own.
+It stands after "Send client subnet". Put one network on each line, at most one for IPv4 and one
+for IPv6, such as `93.184.216.0/24`. The list is empty by default.
+
+The list is for a server whose walk leaves through a network that is not the network of its
+clients, such as a tunnel, a hosted network or a second line. It is also for a house whose devices
+are on private addresses, which no query carries. These rules apply:
+
+- A client of that family that sent no client subnet then sends this network, on a private
+  address or on a public one. All such clients share one cached answer.
+- A client whose client subnet the server ignores, or that sends a SOURCE of 0, still sends
+  nothing. A sender of "Trusted client subnet senders" that names its own subnet still sends that
+  subnet.
+- Each network must route on the internet. The server refuses a private range, such as
+  `192.168.0.0/16`, `10.0.0.0/8` or `fc00::/7`, and the documentation ranges, such as
+  `192.0.2.0/24` and `2001:db8::/32`. So `172.0.0.0/8` passes, and `172.16.0.0/12` does not.
+- A network is no longer than the bits of "Send client subnet" for its family. With `24/56`, a
+  `/25` is refused, and a `/20` goes out as a `/20`.
+- The list needs "Send client subnet" on. To turn that off, empty the list first, or in the same
+  save.
+- A change needs no restart. It empties the cache of answers, because the answers that it holds
+  were picked for the old network.
+
+If the server refuses the list, the reason shows under it. The manual of the server lists each
+refusal.
+
+The cost is privacy. Each authoritative server that the walk asks learns the network, for each
+question of each client of its family, and so can anyone who watches that traffic. Where the walk
+leaves through a tunnel, the query tells that server what the tunnel hides. The servers of the
+root, of the top-level domains, of the public suffixes and of "Zones without client subnet" never
+get it. Leave the list empty if the servers of each zone must not learn where your clients are.
+
 ### The lifetime of the NS records
 
 An NS record names a name server of a zone. "Lifetime of the NS records" in "Zone defaults" sets

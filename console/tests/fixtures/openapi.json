@@ -15356,9 +15356,18 @@
             "default": [],
             "maxItems": 64
           },
+          "ecs_network": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks that queries of the recursive mode carry in place of the address of a client\nthat sent no option, at most one of each family, such as `[\"93.184.216.0/24\"]`. Empty by\ndefault. For a server whose walk leaves through a network that is not its clients', such as\na tunnel, or a house whose clients are on private addresses. Every client of the family\nwith no option then sends this network, and shares one cached answer. A client whose option\nis ignored, or that sends a SOURCE of 0, still sends nothing. Each network routes on the\ninternet, and is no longer than the bits of `ecs_send` for its family. It needs `ecs_send`:\nturning `ecs_send` off needs `ecs_network` empty, or an empty `ecs_network` in the same\nbody. Each refusal names `ecs_network`. Each authoritative server that the walk asks, outside\nthe root, the top-level domains, the public suffixes and `ecs_exclude`, learns the network.",
+            "default": [],
+            "maxItems": 2
+          },
           "ecs_send": {
             "type": ["string", "null"],
-            "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries.",
+            "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries, unless `ecs_network` names its\npublic network. Turning it off needs `ecs_network` empty, or an empty `ecs_network` in the\nsame body.",
             "default": "off"
           },
           "edns_answer_payload": {
@@ -15764,9 +15773,17 @@
             "description": "Zones whose servers never hear part of a client's address, beside the root, every\ntop-level domain and the common public suffixes such as `co.uk`, which this server already\nleaves out. A name per entry, up to 64, and empty by default.",
             "maxItems": 64
           },
+          "ecs_network": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks that queries of the recursive mode carry in place of the address of a client\nthat sent no option, at most one of each family, such as `[\"93.184.216.0/24\"]`. Empty by\ndefault. For a server whose walk leaves through a network that is not its clients', such as\na tunnel, or a house whose clients are on private addresses. Every client of the family\nwith no option then sends this network, and shares one cached answer. A client whose option\nis ignored, or that sends a SOURCE of 0, still sends nothing. Each network routes on the\ninternet, and is no longer than the bits of `ecs_send` for its family. It needs `ecs_send`:\nturning `ecs_send` off needs `ecs_network` empty, or an empty `ecs_network` in the same\nbody. Each refusal names `ecs_network`. Each authoritative server that the walk asks, outside\nthe root, the top-level domains, the public suffixes and `ecs_exclude`, learns the network.",
+            "maxItems": 2
+          },
           "ecs_send": {
             "type": ["string", "null"],
-            "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries."
+            "description": "Whether queries this server sends carry part of the client's address (RFC 7871), as\n`\"off\"` or a pair of prefix lengths such as `\"24/56\"`: the bits of an IPv4 client and of an\nIPv6 one. Off by default. It gives a server behind one public address nothing, because its\nclients are on private addresses, which no option carries, unless `ecs_network` names its\npublic network. Turning it off needs `ecs_network` empty, or an empty `ecs_network` in the\nsame body."
           },
           "edns_answer_payload": {
             "type": ["integer", "null"],

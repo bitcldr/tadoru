@@ -4641,10 +4641,25 @@ export type Server = {
      */
     ecs_exclude?: Array<string> | null;
     /**
+     * The networks that queries of the recursive mode carry in place of the address of a client
+     * that sent no option, at most one of each family, such as `["93.184.216.0/24"]`. Empty by
+     * default. For a server whose walk leaves through a network that is not its clients', such as
+     * a tunnel, or a house whose clients are on private addresses. Every client of the family
+     * with no option then sends this network, and shares one cached answer. A client whose option
+     * is ignored, or that sends a SOURCE of 0, still sends nothing. Each network routes on the
+     * internet, and is no longer than the bits of `ecs_send` for its family. It needs `ecs_send`:
+     * turning `ecs_send` off needs `ecs_network` empty, or an empty `ecs_network` in the same
+     * body. Each refusal names `ecs_network`. Each authoritative server that the walk asks, outside
+     * the root, the top-level domains, the public suffixes and `ecs_exclude`, learns the network.
+     */
+    ecs_network?: Array<string> | null;
+    /**
      * Whether queries this server sends carry part of the client's address (RFC 7871), as
      * `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
      * IPv6 one. Off by default. It gives a server behind one public address nothing, because its
-     * clients are on private addresses, which no option carries.
+     * clients are on private addresses, which no option carries, unless `ecs_network` names its
+     * public network. Turning it off needs `ecs_network` empty, or an empty `ecs_network` in the
+     * same body.
      */
     ecs_send?: string | null;
     /**
@@ -5015,10 +5030,25 @@ export type ServerPatch = {
      */
     ecs_exclude?: Array<string> | null;
     /**
+     * The networks that queries of the recursive mode carry in place of the address of a client
+     * that sent no option, at most one of each family, such as `["93.184.216.0/24"]`. Empty by
+     * default. For a server whose walk leaves through a network that is not its clients', such as
+     * a tunnel, or a house whose clients are on private addresses. Every client of the family
+     * with no option then sends this network, and shares one cached answer. A client whose option
+     * is ignored, or that sends a SOURCE of 0, still sends nothing. Each network routes on the
+     * internet, and is no longer than the bits of `ecs_send` for its family. It needs `ecs_send`:
+     * turning `ecs_send` off needs `ecs_network` empty, or an empty `ecs_network` in the same
+     * body. Each refusal names `ecs_network`. Each authoritative server that the walk asks, outside
+     * the root, the top-level domains, the public suffixes and `ecs_exclude`, learns the network.
+     */
+    ecs_network?: Array<string> | null;
+    /**
      * Whether queries this server sends carry part of the client's address (RFC 7871), as
      * `"off"` or a pair of prefix lengths such as `"24/56"`: the bits of an IPv4 client and of an
      * IPv6 one. Off by default. It gives a server behind one public address nothing, because its
-     * clients are on private addresses, which no option carries.
+     * clients are on private addresses, which no option carries, unless `ecs_network` names its
+     * public network. Turning it off needs `ecs_network` empty, or an empty `ecs_network` in the
+     * same body.
      */
     ecs_send?: string | null;
     /**

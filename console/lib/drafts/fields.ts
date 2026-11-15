@@ -195,7 +195,15 @@ export const FIELDS: readonly Field[] = [
     flag("aggressive_nsec"),
     table("negative_trust_anchor"),
   ]),
-  ...section("server", "subnet", [choice("ecs_accept"), text("ecs_send"), list("ecs_exclude")]),
+  ...section("server", "subnet", [
+    choice("ecs_accept"),
+    text("ecs_send"),
+    // The network that a query carries for a client that sent no client
+    // subnet, at most one of each family. The limit of 2 entries comes from
+    // the schema. The server refuses it while ecs_send is off.
+    list("ecs_network"),
+    list("ecs_exclude"),
+  ]),
   ...section("server", "rebinding", [
     flag("rebind_protection"),
     list("rebind_allow"),

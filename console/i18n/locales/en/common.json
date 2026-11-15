@@ -608,7 +608,12 @@
       "ecs_send": {
         "label": "Send client subnet",
         "short": "Whether the queries of the server carry a part of the address of the client.",
-        "help": "Whether the queries of the server carry a part of the address of the client. off sends nothing. A pair such as 24/56 sends that many bits of an IPv4 and of an IPv6 address. A server behind one public address gains nothing from it."
+        "help": "Whether the queries of the server carry a part of the address of the client. off sends nothing. A pair such as 24/56 sends that many bits of an IPv4 and of an IPv6 address. A server behind one public address gains nothing from it, unless \"Fixed client network\" names its public network. To turn it off, empty \"Fixed client network\" first, or in the same change."
+      },
+      "ecs_network": {
+        "label": "Fixed client network",
+        "short": "The network that the walk sends as the client subnet, one for each family.",
+        "help": "The network that the queries of the walk carry in place of the address of a client that sent no client subnet. Put one network on each line, at most one for IPv4 and one for IPv6. It is for a server whose walk leaves through a tunnel or another network, or a house whose devices are on private addresses. Each network must route on the internet, and be no longer than the bits of \"Send client subnet\" for its family. It needs \"Send client subnet\" on, so empty this list before you turn that off, or in the same change. Every client of that family that sent no client subnet then shares one cached answer, and a change empties the cache of answers. Each authoritative server that the walk asks learns the network, and so can anyone who watches that traffic. The servers of the root, the top-level domains, the public suffixes and \"Zones without client subnet\" never get it. Empty by default. For example, with \"Send client subnet\" at 24/56, the line 93.184.216.0/24 lets each server that the walk asks answer as for that network."
       },
       "ecs_exclude": {
         "label": "Zones without client subnet",
