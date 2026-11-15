@@ -1506,19 +1506,30 @@ behavior, and a form lands refused until its behavior is complete. Each task is 
       of its shard. Tests: two prefetches at 24 of a half of 25, run in turn between the check and
       the charge with a hook of a test: one passes and one is refused. The same in the shared
       bucket. A refused prefetch charges nothing [about 150]
-- [ ] 16. `config` and `pipeline`: `rate_prefix`, `prefix_within`, the length in `Key::Prefix`, the
-      grouping with its epoch behind one lock, the regroup, the release of a permit, and
-      `Suppressed`. `manual/configuration.md`. Tests:
-      - with `"32/128"`, two addresses of one `/24` are counted apart, and are suppressed apart
-      - `10.0.0.0/8` and `10.0.0.0/24` are two keys
+- [x] 16a1. `pipeline`: `Grouping`, `prefix_within`, the length in `Key::Prefix`, the length in a
+      refusal and its log line, and the grouping of `Suppressed`. The table still groups by the
+      default, so nothing changes yet (decision 623). Tests:
+      - `10.0.0.0/8` and `10.0.0.0/24` are two keys, and masks of lengths that are not whole octets
+      - with `"32/128"`, two addresses of one `/24` are suppressed apart
+      - the warning line of a refusal names its length [about 230]
+- [ ] 16a2. `pipeline`: the grouping with its epoch behind one lock, the regroup, the release of a
+      permit, the tripwire of debug builds, and `Settings::rate_prefix`. The default grouping is
+      the one of before, so nothing changes yet. Tests:
+      - with `"32/128"`, two addresses of one `/24` are counted apart
       - a permit whose prefix was skipped, with no regroup: its drop gives nothing to a later prefix
         entry
-      - the same across a regroup, and a permit of the shared bucket across a regroup
+      - the same across a regroup, across three regroups, and a permit of the shared bucket
       - a regroup to `"32/128"` on a full table, with connections open and resolutions running:
-        every live prefix is kept, and each permit gives back to it
-      - the limits of a transfer keep the `/24`
+        every live prefix is kept, and each permit gives back to it. Then the shard shrinks back to
+        its bound
+      - a drop paused under its read holds off a regroup
+      - a permit dropped under a guard of its table panics in a debug build
+      - the limits of a transfer keep the `/24` and the `/56`
       - property: after a regroup, the counts in flight of each prefix equal the sum of its
-        addresses [about 400]
+        addresses [about 720]
+- [ ] 16b. `config`, `tadoru` and `api`: the setting `rate_prefix`, its pattern, its check and its
+      default, `build_settings`, and `manual/configuration.md`. Tests: the refusal words and the
+      grammar, the read-back, the schema, and the setting that reaches the policy [about 150]
 - [ ] 17. `config`, `core`, `pipeline` and `server`: `rate_udp_queries_per_minute`, one count with
       two bars, the rule of zero and the rule of eviction. `manual/configuration.md`. Tests:
       - a UDP bar of 100 and a bar of 1000: the 101st query over UDP is refused, and a query over

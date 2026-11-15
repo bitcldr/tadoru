@@ -1,13 +1,14 @@
 //! How much each client has asked in its window, and whether it may ask more.
 //!
 //! The access list says who may ask. This table says how much. Each client is counted twice: once
-//! by its own address and once by the prefix around it, a `/24` for IPv4 and a `/56` for IPv6.
-//! Both have to pass. See `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts
+//! by its own address and once by the prefix around it, a `/24` for IPv4 and a `/56` for IPv6,
+//! which [`Grouping::DEFAULT`] holds. Both have to pass. See `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts
 //! `rate_window_minutes` (`docs/11-console-parity/06-transport-settings.md`, "The window").
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,93 @@ impl Default for Window {
     }
 }
 
+/// The two prefix lengths that group the clients of the limits beside their address
+/// (the grouping of the policy): one for IPv4, from 8 to 32, and one for IPv6, from 32 to 128. A length of 32 or
+/// 128 makes the prefix the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grouping {
+    v4: u8,
+    v6: u8,
+}
+
+impl Grouping {
+    /// A `/24` and a `/56`, which is the default and the grouping of the peers of this server.
+    pub const DEFAULT: Self = Self { v4: 24, v6: 56 };
+
+    /// The lengths an IPv4 prefix can take.
+    pub const V4_LENGTHS: RangeInclusive<u8> = 8..=32;
+
+    /// The lengths an IPv6 prefix can take.
+    pub const V6_LENGTHS: RangeInclusive<u8> = 32..=128;
+
+    /// The grouping of `v4` and `v6`, each held to its range. For a caller whose values are
+    /// checked already: `config` refuses a length outside its range before it converts it.
+    #[must_use]
+    pub fn of_lengths(v4: u8, v6: u8) -> Self {
+        Self {
+            v4: v4.clamp(*Self::V4_LENGTHS.start(), *Self::V4_LENGTHS.end()),
+            v6: v6.clamp(*Self::V6_LENGTHS.start(), *Self::V6_LENGTHS.end()),
+        }
+    }
+
+    /// The length of an IPv4 prefix.
+    #[must_use]
+    pub fn v4(self) -> u8 {
+        self.v4
+    }
+
+    /// The length of an IPv6 prefix.
+    #[must_use]
+    pub fn v6(self) -> u8 {
+        self.v6
+    }
+}
+
+impl Default for Grouping {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A prefix around a client: its first address and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Prefix {
+    first: IpAddr,
+    length: u8,
+}
+
+/// The prefix of `grouping` around `client`.
+fn prefix_within(client: IpAddr, grouping: Grouping) -> Prefix {
+    match client {
+        IpAddr::V4(four) => {
+            let mask = u32::MAX
+                .checked_shl(32u32.saturating_sub(u32::from(grouping.v4)))
+                .unwrap_or(0);
+            Prefix {
+                first: IpAddr::V4(Ipv4Addr::from(u32::from(four) & mask)),
+                length: grouping.v4,
+            }
+        }
+        IpAddr::V6(six) => {
+            let mask = u128::MAX
+                .checked_shl(128u32.saturating_sub(u32::from(grouping.v6)))
+                .unwrap_or(0);
+            Prefix {
+                first: IpAddr::V6(Ipv6Addr::from(u128::from(six) & mask)),
+                length: grouping.v6,
+            }
+        }
+    }
+}
+
+/// The length of one address of the family of `client`.
+fn address_length(client: IpAddr) -> u8 {
+    match client {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    }
+}
+
 /// How many times an address's limits a prefix is allowed. A `/24` holds 254 machines and a `/56`
 /// holds 256 networks, so eight times one machine is generous for a home network and still far
 /// below what a flood needs.
@@ -87,8 +175,9 @@ const SAMPLE: usize = 16;
 enum Key {
     /// One address.
     Address(IpAddr),
-    /// The prefix around an address, held as its first address.
-    Prefix(IpAddr),
+    /// The prefix around an address. Its length is part of the key, so `10.0.0.0/8` and
+    /// `10.0.0.0/24` are two keys.
+    Prefix(Prefix),
 }
 
 /// Which of a client's two keys refused a query.
@@ -151,6 +240,9 @@ pub struct Over {
     pub scope: Scope,
     /// The address or the first address of the prefix.
     pub key: IpAddr,
+    /// The length of the key: 32 or 128 for an address, and the length of the grouping in force at
+    /// the refusal for a prefix. A later regroup does not change what a line says.
+    pub length: u8,
     pub first: bool,
 }
 
@@ -587,7 +679,7 @@ impl RateTable {
             return Some(Permit::free(Cost::Resolution));
         }
         let address = Key::Address(client);
-        let prefix = Key::Prefix(prefix_of(client));
+        let prefix = Key::Prefix(prefix_within(client, Grouping::DEFAULT));
         if !self.under_half(address, budget, now) || !self.under_half(prefix, budget, now) {
             return None;
         }
@@ -664,7 +756,7 @@ impl RateTable {
             // The shared bucket stands for the prefix as well, as in a charge.
             Some(Landed::Shared) => true,
             Some(_) => {
-                let prefix = Key::Prefix(prefix_of(client));
+                let prefix = Key::Prefix(prefix_within(client, Grouping::DEFAULT));
                 self.lock(prefix)
                     .admits(prefix, Cost::Connection, budget, Full::Skip, now)
                     .is_some()
@@ -710,6 +802,7 @@ impl RateTable {
                 limit,
                 scope: Scope::Address,
                 key: client,
+                length: address_length(client),
                 first,
             })?;
         #[cfg(test)]
@@ -720,7 +813,8 @@ impl RateTable {
         if landed == Landed::Shared {
             return Ok(held);
         }
-        let prefix = Key::Prefix(prefix_of(client));
+        let around = prefix_within(client, Grouping::DEFAULT);
+        let prefix = Key::Prefix(around);
         // Bound first, so the prefix's lock is gone before the address's is taken again below.
         // Two keys can share a shard, and a lock held across the match locked it twice, which
         // deadlocks, and under the single flight's lock at that. Found by review.
@@ -734,7 +828,8 @@ impl RateTable {
                 return Err(Over {
                     limit,
                     scope: Scope::Prefix,
-                    key: prefix_of(client),
+                    key: around.first,
+                    length: around.length,
                     first,
                 });
             }
@@ -920,14 +1015,12 @@ impl Keys {
     }
 }
 
-/// The prefix a client is counted by beside its own address: a `/24` for IPv4 and a `/56` for
-/// IPv6, held as its first address. The limits of a zone transfer count by it too, and so does the
-/// plan of the NOTIFY rounds of the binary, which keeps near them.
+/// The prefix a peer of this server is counted by beside its own address: a `/24` for IPv4 and a
+/// `/56` for IPv6, held as its first address. The limits of a zone transfer count by it, and so
+/// does the plan of the NOTIFY rounds of the binary, which keeps near them. They limit the peers of
+/// this server, not its clients, so the grouping of the policy does not change it.
 pub fn prefix_of(client: IpAddr) -> IpAddr {
-    match client {
-        IpAddr::V4(four) => IpAddr::V4(Ipv4Addr::from(u32::from(four) & 0xffff_ff00)),
-        IpAddr::V6(six) => IpAddr::V6(Ipv6Addr::from(u128::from(six) & !((1u128 << 72) - 1))),
-    }
+    prefix_within(client, Grouping::DEFAULT).first
 }
 
 /// A number to index the slot list with. Not from a random generator, for the reason the
@@ -996,17 +1089,32 @@ pub const SUPPRESSION: Duration = Duration::from_secs(1);
 /// fills it, and then the entry closest to its end goes.
 const MOST_SUPPRESSED: usize = 4096;
 
+/// The key of one held failure: the prefix that asked, the name and the type.
+type HeldKey = (Prefix, Name<'static>, RecordType);
+
 /// The names whose resolution failed at a cost a moment ago, per client prefix.
 ///
 /// A failure this server caused is not cached, because it says nothing about the name. So a client
 /// asking one name that spends the walk's budget each time walks again each time, and a rate limit
 /// catches the hundredth of those and not the second. This holds one such failure for one second,
-/// for the prefix that asked: the name is denied to nobody else. The scope is the prefix rather
-/// than the address, so a client with a whole `/64` cannot walk the same failing name once per
-/// address (`05-recursive-resolver/07-rate-limiting.md`).
+/// for the prefix that asked: the name is denied to nobody else. The scope is the prefix of the
+/// grouping in force rather than the address, so a client with a whole `/64` cannot walk the same
+/// failing name once per address (`05-recursive-resolver/07-rate-limiting.md`). With `"32/128"` the
+/// prefix is the address.
+///
+/// The grouping sits under the one mutex of the holds, so a hold always reads the grouping in force,
+/// whichever policy its query loaded. No call here takes another lock, and none holds the mutex
+/// across an await.
 #[derive(Debug, Default)]
 pub struct Suppressed {
-    held: Mutex<HashMap<(IpAddr, Name<'static>, RecordType), Hold>>,
+    held: Mutex<Holds>,
+}
+
+/// The held failures, and the grouping their prefixes are of.
+#[derive(Debug, Default)]
+struct Holds {
+    grouping: Grouping,
+    map: HashMap<HeldKey, Hold>,
 }
 
 /// One held failure.
@@ -1018,18 +1126,27 @@ struct Hold {
 }
 
 impl Suppressed {
+    /// An empty table of holds whose prefixes are of `grouping`, for a service a builder makes.
+    /// Only a test calls it until the reload regroups the clients, in task 16a2.
+    #[allow(dead_code)]
+    pub(crate) fn grouped(grouping: Grouping) -> Self {
+        Self {
+            held: Mutex::new(Holds {
+                grouping,
+                map: HashMap::new(),
+            }),
+        }
+    }
+
     /// Hold the failure of `question` for `client`'s prefix until [`SUPPRESSION`] from `now`.
     pub fn hold(&self, client: IpAddr, question: &Question<'_>, now: Instant) {
+        let name = question.name.clone().into_owned();
         let mut held = lock_held(&self.held);
-        let key = (
-            prefix_of(client),
-            question.name.clone().into_owned(),
-            question.qtype,
-        );
-        if held.len() >= MOST_SUPPRESSED && !held.contains_key(&key) {
-            forget_held(&mut held, now);
+        let key = (prefix_within(client, held.grouping), name, question.qtype);
+        if held.map.len() >= MOST_SUPPRESSED && !held.map.contains_key(&key) {
+            forget_held(&mut held.map, now);
         }
-        held.insert(
+        held.map.insert(
             key,
             Hold {
                 until: now + SUPPRESSION,
@@ -1040,21 +1157,30 @@ impl Suppressed {
 
     /// Whether `client`'s prefix is held off `question` at `now`.
     pub fn holds(&self, client: IpAddr, question: &Question<'_>, now: Instant) -> bool {
-        let key = (
-            prefix_of(client),
-            question.name.clone().into_owned(),
-            question.qtype,
-        );
+        let name = question.name.clone().into_owned();
         let mut held = lock_held(&self.held);
-        let Some(hold) = held.get_mut(&key) else {
+        let key = (prefix_within(client, held.grouping), name, question.qtype);
+        let Some(hold) = held.map.get_mut(&key) else {
             return false;
         };
         hold.used = now;
         hold.until > now
     }
 
+    /// Group the holds by `grouping`. A change clears them: a hold lasts one second, so the cost
+    /// is one more walk of a failing name for each prefix at most, just after the change. Only a
+    /// test calls it until the reload regroups the clients, in task 16a2.
+    #[allow(dead_code)]
+    pub(crate) fn regroup(&self, grouping: Grouping) {
+        let mut held = lock_held(&self.held);
+        if held.grouping != grouping {
+            held.grouping = grouping;
+            held.map.clear();
+        }
+    }
+
     pub fn len(&self) -> usize {
-        lock_held(&self.held).len()
+        lock_held(&self.held).map.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1066,7 +1192,7 @@ impl Suppressed {
 /// recently used half. Half at once, so a flood of new failures pays one pass for thousands of
 /// entries rather than one for each. The first version scanned the table for every new entry and
 /// took the one closest to its end, however often it was met. Found by review.
-fn forget_held(held: &mut HashMap<(IpAddr, Name<'static>, RecordType), Hold>, now: Instant) {
+fn forget_held(held: &mut HashMap<HeldKey, Hold>, now: Instant) {
     held.retain(|_, hold| hold.until > now);
     if held.len() < MOST_SUPPRESSED {
         return;
@@ -2255,5 +2381,182 @@ mod tests {
         );
         assert!(late.is_ok(), "the reload did not end after the call");
         assert_eq!((service.revision(), service.rates.window()), (1, five()));
+    }
+
+    // The grouping of the clients (`06-transport-settings.md`, "The prefix", decision 315).
+
+    fn grouped(v4: u8, v6: u8) -> Grouping {
+        Grouping::of_lengths(v4, v6)
+    }
+
+    /// The key of the prefix of `client` under `grouping`.
+    fn prefix_key(client: &str, grouping: Grouping) -> Key {
+        Key::Prefix(prefix_within(ip(client), grouping))
+    }
+
+    /// Lengths that are not whole octets mask both sides of their edge, in both families, and the
+    /// length is kept. `prefix_of` keeps its `/24` and `/56`, and `of_lengths` holds each length
+    /// to its range. The expected prefixes are written by hand (review RP-P-006). Breaks: a mask of
+    /// `32 - length` ones from the right; `prefix_of` through a grouping other than the default.
+    #[test]
+    fn a_prefix_masks_lengths_that_are_not_whole_octets() {
+        let cases: [(&str, (u8, u8), &str, u8); 14] = [
+            ("192.0.31.255", (20, 56), "192.0.16.0", 20),
+            ("192.0.32.0", (20, 56), "192.0.32.0", 20),
+            ("192.0.15.255", (20, 56), "192.0.0.0", 20),
+            ("10.127.255.255", (9, 56), "10.0.0.0", 9),
+            ("10.128.0.0", (9, 56), "10.128.0.0", 9),
+            ("10.200.1.1", (8, 56), "10.0.0.0", 8),
+            ("192.0.2.7", (32, 56), "192.0.2.7", 32),
+            ("2001:db8:abcf:ffff::1", (24, 44), "2001:db8:abc0::", 44),
+            ("2001:db8:abd0::", (24, 44), "2001:db8:abd0::", 44),
+            ("2001:db8:7fff:ffff::", (24, 33), "2001:db8::", 33),
+            ("2001:db8:8000::", (24, 33), "2001:db8:8000::", 33),
+            ("2001:db8:ffff::1", (24, 32), "2001:db8::", 32),
+            ("2001:db8::1:7", (24, 128), "2001:db8::1:7", 128),
+            ("2001:db8:0:1ff::", (24, 63), "2001:db8:0:1fe::", 63),
+        ];
+        for (client, (v4, v6), first, length) in cases {
+            assert_eq!(
+                prefix_within(ip(client), grouped(v4, v6)),
+                Prefix {
+                    first: ip(first),
+                    length,
+                },
+                "{client} at {v4}/{v6}"
+            );
+        }
+        assert_eq!(prefix_of(ip("192.0.2.255")), ip("192.0.2.0"));
+        assert_eq!(prefix_of(ip("192.0.3.0")), ip("192.0.3.0"));
+        assert_eq!(prefix_of(ip("2001:db8:0:ff::1")), ip("2001:db8::"));
+        assert_eq!(prefix_of(ip("2001:db8:0:100::")), ip("2001:db8:0:100::"));
+        let held = Grouping::of_lengths(7, 31);
+        assert_eq!((held.v4(), held.v6()), (8, 32));
+        let held = Grouping::of_lengths(33, 129);
+        assert_eq!((held.v4(), held.v6()), (32, 128));
+    }
+
+    /// At `"32/128"` a hold is for its address alone, and at the default for its `/24`. A regroup
+    /// clears the holds, and a costly failure that ends after it holds under the new grouping, as
+    /// old work does that finishes after a reload (review RP-P-003). A regroup to the grouping in
+    /// force keeps them. Break: `hold` keys by `prefix_of`.
+    #[test]
+    fn with_32_128_two_addresses_are_suppressed_apart() {
+        let now = Instant::now();
+        let asked = question("slow.example.com");
+        let apart = Suppressed::grouped(grouped(32, 128));
+        apart.hold(ip("192.0.2.1"), &asked, now);
+        assert!(apart.holds(ip("192.0.2.1"), &asked, now));
+        assert!(!apart.holds(ip("192.0.2.2"), &asked, now), "its neighbour");
+
+        let together = Suppressed::default();
+        together.hold(ip("192.0.2.1"), &asked, now);
+        assert!(together.holds(ip("192.0.2.2"), &asked, now), "the control");
+        together.regroup(Grouping::DEFAULT);
+        assert!(together.holds(ip("192.0.2.2"), &asked, now), "no change");
+        together.regroup(grouped(32, 128));
+        assert!(!together.holds(ip("192.0.2.1"), &asked, now), "cleared");
+        together.hold(ip("192.0.2.1"), &asked, now);
+        assert!(together.holds(ip("192.0.2.1"), &asked, now));
+        assert!(
+            !together.holds(ip("192.0.2.2"), &asked, now),
+            "a late hold reads the grouping in force"
+        );
+    }
+
+    /// `10.0.0.0/8` and `10.0.0.0/24` have one first address and are two keys: the `/24` at its
+    /// limit leaves the `/8` its whole budget. Break: a `Key::Prefix` of the first address alone.
+    #[test]
+    fn ten_slash_eight_and_ten_slash_twenty_four_are_two_keys() {
+        let table = RateTable::holding(16, 1);
+        let now = Instant::now();
+        let narrow = prefix_key("10.0.0.1", grouped(24, 56));
+        let wide = prefix_key("10.0.0.1", grouped(8, 56));
+        let (Key::Prefix(one), Key::Prefix(two)) = (narrow, wide) else {
+            panic!("two prefixes");
+        };
+        assert_eq!(one.first, two.first);
+        let charge = |key: Key| {
+            (0..100)
+                .filter(|_| {
+                    table
+                        .lock(key)
+                        .charge(key, Cost::Query, queries(10), Full::Skip, now)
+                        .is_ok()
+                })
+                .count()
+        };
+        assert_eq!(charge(narrow), 80);
+        assert_eq!(charge(wide), 80, "a key of its own");
+    }
+
+    /// The warning line of a refusal names its length: 24 for the `/24` of the default, and 32 for
+    /// an address (review RP-A-007). The capture keeps a second subscriber registered, so a thread
+    /// of another test that meets the line first cannot make its interest "never" for this
+    /// capture. Break: take `length` out of the line in `note_limited`.
+    #[test]
+    fn the_line_of_a_refusal_names_its_length() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Kept(Arc<Mutex<Vec<u8>>>);
+        impl Write for Kept {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                lock_held(&self.0).extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self {
+                self.clone()
+            }
+        }
+        static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+
+        let table = RateTable::default();
+        let now = Instant::now();
+        for host in 1..=8 {
+            charge_times(&table, &format!("192.0.2.{host}"), 10, 10, now);
+        }
+        let prefix = table
+            .charge_query(ip("192.0.2.9"), &limits(10), now)
+            .unwrap_err();
+        let address = table
+            .charge_query(ip("192.0.2.1"), &limits(10), now)
+            .unwrap_err();
+        assert!(
+            prefix.first && address.first,
+            "both are the first of their window"
+        );
+        let kept = Kept::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(kept.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            crate::note_limited(prefix);
+            crate::note_limited(address);
+        });
+        let logged = String::from_utf8_lossy(&lock_held(&kept.0)).into_owned();
+        let lines: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("a client reached a rate limit"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert!(
+            lines[0].contains("key=192.0.2.0") && lines[0].contains("length=24"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("key=192.0.2.1") && lines[1].contains("length=32"),
+            "{}",
+            lines[1]
+        );
     }
 }
