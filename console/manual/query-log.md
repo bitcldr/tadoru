@@ -90,8 +90,8 @@ wrote while that setting was on has no name, so the field does not find it.
 
 "Type", "Result" and "Code" are names of columns. Each one opens a list with a search field at
 its top. Type in the field to find an item by its words or by the line under it, for example
-"mail" finds MX. "Blocking" and "Group" are lists under the time range. A pick shows its queries at
-once, with no "Apply".
+"mail" finds MX. "Blocking" and "Group" are lists under the time range, with a search field too.
+Enter picks the first item that matches. A pick shows its queries at once, with no "Apply".
 
 - "Type": the type of the question, such as A, AAAA or HTTPS. Under each type, a gray line says
   what the type holds, for example "IPv6 address" for AAAA.

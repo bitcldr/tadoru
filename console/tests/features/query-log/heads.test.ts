@@ -42,6 +42,10 @@ test("each header filter opens on a click, never on a resting pointer", () => {
   assert.equal(heads.match(/<ComboboxTrigger\s+render=\{<button type="button"/g)?.length, 2)
   assert.match(heads, /<ComboboxContent align="start" className="w-72">\s*<ComboboxInput showTrigger=\{false\}/)
   assert.match(heads, /<PopoverTrigger\s+render=\{<button type="button"/)
+  // The search of a head has the words of the choice box, and Enter picks its first match.
+  assert.match(heads, /placeholder=\{t\("forms\.choice\.search"\)\}/)
+  assert.match(heads, /<ComboboxEmpty>\{t\("forms\.choice\.none"\)\}<\/ComboboxEmpty>/)
+  assert.match(heads, /filter=\{itemMatches\}\s*autoHighlight/)
 })
 
 test("the list of the header Result gives the meaning of each word", () => {
@@ -52,11 +56,17 @@ test("the list of the header Result gives the meaning of each word", () => {
   )
 })
 
-test("the page has no native select of a column filter", () => {
+test("the bar holds no filter of a column, and the filters no native select", () => {
   const bar = source("features/query-log/filters.tsx")
   for (const key of ["queries.type", "queries.resultLabel", "queries.code", "queries.device", "queries.name"]) {
     assert.doesNotMatch(bar, new RegExp(`t\\("${key.replace(".", "\\.")}"\\)`), key)
   }
+  // Blocking and Group are the choice box of the console (ADR-076), with "Any" first.
+  assert.equal(bar.match(/<ChoiceBox\b/g)?.length, 2)
+  assert.match(bar, /\{ value: "", label: t\("queries\.policyAny"\) \}/)
+  assert.match(bar, /\{ value: "", label: t\("queries\.groupAny"\) \}/)
+  assert.match(bar, /label: group, mono: true/)
+  for (const file of [bar, heads]) assert.doesNotMatch(file, /NativeSelect|<select/)
 })
 
 // HD-A-001: the keyed panel mounts again after a pick, so the head that the user used takes the

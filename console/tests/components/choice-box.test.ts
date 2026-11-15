@@ -16,7 +16,7 @@ const FOLDERS = ["app", "components", "features", "hooks"]
 
 // The files that still draw a native select. The query log moves to the
 // Combobox in its own task (decision 620).
-const WAITING = ["features/query-log/filters.tsx"].map((path) => path.split("/").join(sep))
+const WAITING: string[] = []
 
 function scanned(): string[] {
   return FOLDERS.flatMap((folder) => sourceFiles(join(ROOT, folder)))

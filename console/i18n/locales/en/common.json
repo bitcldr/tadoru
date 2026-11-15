@@ -1677,9 +1677,7 @@
     "codeAny": "Any code",
     "head": {
       "label": "Filters of the columns",
-      "filtered": "{{name}}, filtered",
-      "search": "Search",
-      "none": "Nothing matches."
+      "filtered": "{{name}}, filtered"
     },
     "policyLabel": "Blocking",
     "policyAny": "Any",

@@ -197,13 +197,15 @@ head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
 ### The choices
 
 - "Type", "Result" and "Code" are in the heads ("The heads"). "Blocking" and "Group" have no
-  column, so they stay native selects in one row under the range, as "Rows per page" is a native
-  select. `Choice` of `features/query-log/filters.tsx` draws each one. A select is as wide as its
-  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply".
-  Each list starts with "Any", and the console sends one value of each, though the server takes 16.
+  column, so they stay in one row under the range, each the choice box of the console
+  (`ChoiceBox` of `components/forms/choice-box.tsx`, ADR-076) with its label. A box is as wide as
+  its longest choice. The row wraps on a narrow screen. No native select is left in the filters.
+- A pick applies at once, with no "Apply". Each list starts with "Any", and the console sends one
+  value of each, though the server takes 16.
 - The search field of a head finds an item by its words or by its description, in any case
-  (`itemMatches` in `features/query-log/choices.ts`). So "mail" finds MX. Where nothing matches,
-  the list says "Nothing matches."
+  (`itemMatches` in `features/query-log/choices.ts`). So "mail" finds MX. A text marks the first
+  match, so Enter picks it, as in the choice box. The search field and the line where nothing
+  matches, "No choice matches.", have the words of the choice box.
 - "Type" offers "Any type", then the names of `QUERY_TYPES`, in the order of the alphabet, in the
   mono face. OPT is not one, because it carries the options of a message and no device asks for
   it. Under each type, a gray line gives its plain description, such as "IPv6 address", from
@@ -338,10 +340,10 @@ The pager sits under the table, in a `<nav>` with the label "Pages of queries". 
 `components/tables/pager.tsx`, and it follows the pager of the records of a zone
 (`docs/06-serve/01-zones.md`).
 
-- At the left, "Rows per page" with 50, 100 and 250, in the native select of the records of a zone.
-  A new size puts `?size=` in the address, with `resetScroll: false`, and opens the newest page.
-  The new size mounts a new panel, so the select of the new panel takes the focus when it mounts,
-  and the keyboard stays on "Rows per page".
+- At the left, "Rows per page" with 50, 100 and 250, in the choice box of the records of a zone
+  (ADR-076). A new size puts `?size=` in the address, with `resetScroll: false`, and opens the
+  newest page. The new size mounts a new panel, so the box of the new panel takes the focus when it
+  mounts, and the keyboard stays on "Rows per page".
 - At the right, "Back to newest", then "Newer" and "Older" with their arrows. The buttons stay in
   place on every page.
 - "Back to newest" and "Newer" are off on the newest page, and "Back to newest" also while the
@@ -683,8 +685,6 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.codeAny`                   | Any code                                                 |
 | `queries.head.label`                | Filters of the columns                                   |
 | `queries.head.filtered`             | {{name}}, filtered                                       |
-| `queries.head.search`               | Search                                                   |
-| `queries.head.none`                 | Nothing matches.                                         |
 | `queries.policyLabel`               | Blocking                                                 |
 | `queries.policyAny`                 | Any                                                      |
 | `queries.policy.applied`            | Blocking ran                                             |
@@ -926,7 +926,7 @@ The lines that say what a result, a code or a step of the path means, with an ex
       says the state of each reply. Its lines follow the exchange, and `left_out` is a line of the
       decision. The upstream line of the decision stays: where a hedge or a retry asked more
       than one server, it names the server whose reply the device got.
-- [ ] Put each filter that has a column in the head of that column, at the request of the
+- [x] Put each filter that has a column in the head of that column, at the request of the
       maintainer (decision 620), in four commits:
   - [x] Type, Result and Code in the heads of the table, and over the rows on a phone. As built:
         each one is the combobox of shadcn in its pattern "Popup", with the head as the trigger,
@@ -946,8 +946,11 @@ The lines that say what a result, a code or a step of the path means, with an ex
         typed. The box keeps its job under plainer words, because the name stays an exact match
         until the server has a match of a part (`server-requests.md`). A close without "Apply"
         drops what the popover holds, as the list of Device does.
-  - [ ] Blocking and Group in the bar as the choice box of the console, so no native select is
-        left on the page.
+  - [x] Blocking and Group in the bar as the choice box of the console, so no native select is
+        left in the filters. As built: each one is `ChoiceBox` with its label, "Any" first and the
+        groups in the mono face, as every other choice of the console is (ADR-076). The heads take
+        the words of its search field and its first match on Enter, so the page has one way to
+        pick from a list.
 
 ## Testing
 
