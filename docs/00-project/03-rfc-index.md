@@ -79,7 +79,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [7646](https://datatracker.ietf.org/doc/html/rfc7646)                                              | Definition and Use of DNSSEC Negative Trust Anchors    | 07         | partial |
 | [7671](https://datatracker.ietf.org/doc/html/rfc7671)                                              | DANE Updates and Operational Guidance                  | 09         | planned |
 | [7686](https://datatracker.ietf.org/doc/html/rfc7686)                                              | The `onion` Special-Use Domain Name                    | 04, 11     | partial |
-| [7766](https://datatracker.ietf.org/doc/html/rfc7766)                                              | DNS Transport over TCP                                 | 01         | done    |
+| [7766](https://datatracker.ietf.org/doc/html/rfc7766)                                              | DNS Transport over TCP (departures in 11.05)           | 01, 11     | partial |
 | [7793](https://datatracker.ietf.org/doc/html/rfc7793)                                              | 100.64.0.0/10 in Locally-Served Zones                  | 04         | partial |
 | [7816](https://datatracker.ietf.org/doc/html/rfc7816)                                              | QNAME Minimisation (obsoleted by 9156)                 | 05         | partial |
 | [7830](https://datatracker.ietf.org/doc/html/rfc7830)                                              | EDNS(0) Padding                                        | 08         | partial |

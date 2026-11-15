@@ -311,7 +311,9 @@ pub struct Server {
     /// are refused as well: neither is somewhere to send a query, and a wildcard means
     /// this machine. An entry that is one of this machine's own listening addresses is
     /// refused as the change is applied. 8 addresses at most, counting each address in the
-    /// parentheses of an encrypted entry. Empty by default, which answers NXDOMAIN for
+    /// parentheses of an encrypted entry. `tcp://` and an address, such as `tcp://192.0.2.1`,
+    /// asks over TCP alone on one kept connection, and comes back as `tcp://192.0.2.1:53`. It is
+    /// not encrypted. Empty by default, which answers NXDOMAIN for
     /// every name this server does not hold.
     pub forwarders: Option<Vec<String>>,
     /// How a question no zone and no `[[forward]]` covers is answered. `forward` hands it to
@@ -681,8 +683,9 @@ pub struct Forward {
     /// that is what `forwarders` already means, and so are `localhost` and `invalid`.
     pub suffix: Option<String>,
     /// Where to send a query for a name inside the suffix. Each destination takes a form of
-    /// `forwarders`. A plain address takes a port after it, or defaults to 53. A `tls://`,
-    /// `https://` or `quic://` entry holds its addresses in parentheses. One destination is
+    /// `forwarders`. A plain address takes a port after it, or defaults to 53, and so does
+    /// `tcp://` and an address, which asks over TCP alone. A `tls://`, `https://` or `quic://`
+    /// entry holds its addresses in parentheses. One destination is
     /// required, and 8 addresses in all. One forward holds plain destinations or encrypted ones,
     /// not both. A wildcard address and a port of zero are refused. So is one of this machine's own
     /// listeners, because a query to it comes back here and waits for itself.

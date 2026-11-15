@@ -692,22 +692,79 @@ datagram first. Its port is 53 by default. It serves a network that blocks UDP t
 - The connection is reused, as RFC 7766 section 6.2.1 asks. Today `UpstreamClient::query_tcp` opens
   a connection for each query, because TCP is the path of a long answer there. That path stays as it
   is.
-- A `tcp://` upstream gets a `Pool<TcpConnection>` of `resolver/src/connections.rs`, keyed by the
+- A `tcp://` upstream gets a `Pool<StreamConnection>`, in the `Streams` of `resolver/src/dot.rs`, keyed by the
   protocol and the address, so a `tcp://` connection and a DoT connection to one address are two
   keys. It shares two parts with the DoT connection: the length of two octets in front of each
   message, and the table of pending queries. A plain TCP connect takes the place of the TLS
   handshake.
 - Several queries can wait on one connection at once, each with its own ID. A reply is matched to
   its query by the ID and the question.
-- A query that its resolution drops stays in the table until its reply comes or its timeout passes,
-  and its late reply is read and thrown away. An entry that `Race::settle` drops does not count
-  toward `DRAIN_AT`, as on DoT (see "A loser on a shared connection").
+- A query that its resolution drops after its write stays in the table until its reply comes or the
+  connection closes, and its late reply is read and thrown away. An entry that `Race::settle` drops
+  does not count toward `DRAIN_AT` before its deadline, as on DoT (see "A loser on a shared
+  connection").
 - A connection that the server closes, or that breaks in the middle of a write, fails each query
-  that waits on it. The next query opens a new connection. An idle connection closes after the idle
-  time of the pool.
+  whose frame the writer took on it, except where the connection had answered a query before that query took
+  its ID. Such a query goes once more on a new connection, within the allowance of its address. A
+  query that finds the connection closed before the writer took its frame moves to a new connection once. An
+  idle connection closes after the idle time of the pool.
 - An upstream over TCP is one entry of the latency table, under the protocol `tcp`, which
   `UpstreamProtocol::Tcp` names today.
 - A `tcp://` entry counts as one address of the 8 of the list.
+
+#### As built (task 14)
+
+Task 14 landed as three commits, after the plan pass of decision 594.
+
+- **The shared connection.** The connection of DoT is `StreamConnection` in `resolver/src/dot.rs`,
+  over any stream, and its loop is `Streams::ask`, which takes the protocol, the step of its first
+  query and the function that opens a connection. DoT and `tcp://` share both. A plain TCP connect
+  in `resolver/src/tcp.rs` takes the place of the TLS handshake. The gauge
+  `dns_upstream_connections_open` names each connection by its protocol, so `tcp` counts a
+  `tcp://` connection.
+- **The match of an answer (reviews TF-P-001 and TF-C-001, decision 599).** The reader hands a
+  frame to the query of its ID only once the writer took the frame of that query, and only where
+  the frame is a reply to it: QR set, the opcode QUERY, one question that is its question (the
+  name without regard to case, the type and the class), and records that parse. A reply to
+  another question is dropped, and the query keeps its ID and its wait. A frame under the ID of a
+  written query that is no reply to it closes the connection, and the queries on it fail at once
+  under the rule of the resend. So no ID is free while its reply can still come, as section 6.2.1
+  asks. RFC 7766 section 7 matches a reply with no question by its ID alone. Here such a frame
+  closes the connection, because it cannot show which question it answers. A FORMERR or NOTIMP
+  without a question then fails its attempt at once rather than at its timeout. DoT has the same
+  rules. The match does not authenticate a plain TCP peer: anybody on the path can write a frame
+  that passes it, as over UDP.
+- **The resend (review TF-P-010).** A query reads whether the connection answered before as it
+  takes its ID (`served`). Where the connection then breaks with its frame out, the query goes once
+  more on a new connection only where `served` was set. Of two queries that got into a new
+  connection together, the one whose answer did not come before the break fails, though the other
+  was answered. RFC 7766 section 6.2.4 asks a client to retry the queries that a closed connection
+  left unanswered, and leaves the way to the client.
+- **Which query uses the pool.** `Upstream::tcp` makes addresses that `UpstreamAddress::reused`
+  marks, and the `Tcp` arm of the client sends those to the pool, with the case sequence and the
+  retry without the OPT record. The stream after a truncated datagram, the case sequence of a UDP
+  forwarder and every TCP query of the walk keep a connection for each query. So RFC 7766 is
+  `partial` in the index: section 6.2.1 says a client SHOULD reuse a connection, and those paths do
+  not.
+- **A pool for each client (decision 594, Q1).** The pool lives in each `UpstreamClient`, and its
+  clones share it, so the ordinary list and each `[[forward]]` of a revision share one connection
+  for each address. A builder that changes the outbound rules or the budget gives the client a new
+  pool. The binary builds a new client for each revision, so each revision opens its own
+  connections, and those of the old revision close once its last query ends. In that overlap both
+  hold sockets of the one budget, so a query can find no socket where the budget is full. A
+  `tcp://` entry needs no trust store.
+- **A drain with a query on it (review TF-P-003).** A connection that holds 16 abandoned entries
+  and a query that still waits refuses a new query, and the pool forgets it. Its socket stays held
+  until that query leaves, so the move opens a new connection where the budget has a place, and
+  fails with `NoSocketsLeft` where it has none. That refusal does not mark the key down. A connection that drained
+  with no query on it is closed, and the move waits for its socket.
+- **The form.** `tadoru_core::Forwarder::Tcp` reads `tcp://` and an IP address with an optional
+  port, 53 by default, and writes it back with its port. Text after `tcp://` that is not such an
+  address is `TcpNotAnAddress`, whose text names no part of the entry. The refusal of another
+  scheme names `tcp` beside the encrypted schemes. The DNS client takes `tcp://` and an address as
+  a plain target over TCP (decision 594, Q2), and `tcp://` with a name is refused until task 21.
+- **Not done here.** No route of the DNS client exists yet, so no manual page lists its forms; the
+  task that writes that page lists `tcp://` and an address. Task 21 adds the named `tcp://` form.
 
 ### DoH over HTTP/3 (decision 297)
 
@@ -991,7 +1048,8 @@ Each new setting has a rule in `Server::RULES`, with its default and its limits.
    its pool, bounded by the connect limit. The connection does not drain for it.
 5. An HTTP/3 handshake that fails: the attempt fails, with no fallback. A GOAWAY: a request at or
    above its stream ID fails its attempt, and the next query opens a new connection.
-6. A `tcp://` connection that breaks: its waiting queries fail, and the next query opens a new one.
+6. A `tcp://` connection that breaks: a waiting query fails, or goes once more on a new connection
+   where the connection had answered before it took its ID, and the next query opens a new one.
 7. A revision that changes a setting during a race: the race ends under the settings it started
    with, and the next question takes the new ones. A revision that lowers `denial_without_soa_ttl`
    drops the bare denials, and the limit of the cache holds a resolution that runs across it.

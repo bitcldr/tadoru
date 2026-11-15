@@ -565,6 +565,11 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: The list holds 8 addresses at most, counting each address in the parentheses
 #: of an encrypted entry.
 #:
+#: An entry such as tcp://192.0.2.1 asks over TCP alone, with no datagram first,
+#: for a network that blocks UDP to a forwarder. It keeps one connection open for
+#: its queries, and the server shows it back with its port, tcp://192.0.2.1:53.
+#: Like a plain entry, it is not encrypted.
+#:
 #: A wildcard address and a port of zero are refused. Neither is somewhere to
 #: send a query, and a wildcard means this machine. An address this machine
 #: listens on is refused as the change is applied: every name no zone holds

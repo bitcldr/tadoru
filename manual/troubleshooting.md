@@ -2010,8 +2010,10 @@ The common refusals come from `server.toml` alone, so `tadoru config validate` r
 | `holds a control character`              | The note. Write one line of plain text                                                                                                 |
 | `mixes plain and encrypted destinations` | Make every destination of the forward encrypted, or every one plain                                                                    |
 | `addresses in all`                       | A forward carries 8 addresses. Each address in the parentheses of an encrypted destination counts                                      |
+| `names no IP address. A tcp entry is`    | A `tcp://` destination. Write `tcp://` and an IP address, with a port or without, as in `tcp://192.168.1.1`. A name is not accepted    |
 
-An encrypted destination in `to` is refused for the reasons an encrypted entry of `forwarders` is.
+An encrypted destination in `to` is refused for the reasons an encrypted entry of `forwarders` is,
+and a `tcp://` destination for the reasons a `tcp://` entry is.
 The refusal names it by its place, such as `forward[0].to[1]`. [Configuration](configuration.md)
 lists those reasons.
 

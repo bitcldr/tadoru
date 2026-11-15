@@ -505,8 +505,8 @@ pub fn no_forward_points_here(
     // An encrypted destination reaches the listener of its own transport: TLS reaches
     // `tls_listen`, HTTPS reaches `https_listen` over TCP, and QUIC reaches `quic_listen`. Each also
     // meets `listen`, which is an address of this machine. The root hints and a plain destination,
-    // of `forwarders` or of `[[forward]]`, are plain, and an encrypted listener does not answer
-    // them, so they meet `listen` alone.
+    // or `tcp://`, of `forwarders` or of `[[forward]]`, are plain, and an encrypted listener does
+    // not answer them, so they meet `listen` alone, which takes TCP too.
     let with = |extra: &[ListenEntry]| -> Vec<(std::net::IpAddr, u16, u32)> {
         node.listen()
             .iter()
@@ -521,7 +521,9 @@ pub fn no_forward_points_here(
     // The first socket of `forwarder` that a listener of its transport on this machine holds.
     let loops = |forwarder: &tadoru_core::Forwarder| -> Option<std::net::SocketAddr> {
         let (sockets, listeners): (Vec<std::net::SocketAddr>, _) = match forwarder {
-            tadoru_core::Forwarder::Plain(address) => (vec![*address], &mine),
+            tadoru_core::Forwarder::Plain(address) | tadoru_core::Forwarder::Tcp(address) => {
+                (vec![*address], &mine)
+            }
             tadoru_core::Forwarder::Encrypted(entry) => (
                 entry.sockets().collect(),
                 match entry.protocol() {
@@ -3948,6 +3950,32 @@ mod tests {
         let said = error.to_string();
         assert!(said.contains("and 4 more"), "{said}");
         assert!(!said.contains("list9"), "{said}");
+    }
+
+    /// A `tcp://` entry at a plain listener of this node is the same loop, in `forwarders` and in
+    /// the `to` of a `[[forward]]`. One at the port of an encrypted listener stays, because that
+    /// listener does not answer plain DNS.
+    #[test]
+    fn a_tcp_forwarder_pointing_at_this_node_is_refused() {
+        let node = node_from(
+            "listen = [\"192.168.1.5:53\"]\ntls_listen = [\"192.168.1.5:853\"]\n\
+             tls_certificate_file = \"/c.pem\"\ntls_private_key_file = \"/k.pem\"\n",
+        );
+        let listed = server("forwarders = [\"192.0.2.1\", \"tcp://192.168.1.5\"]\n");
+        let error = no_forward_points_here(root(), &listed, &node).expect_err("a listener");
+        assert_eq!(error.setting.as_deref(), Some("forwarders[1]"));
+        assert!(error.to_string().contains("192.168.1.5:53"), "{error}");
+        let forward =
+            server("[[forward]]\nsuffix = \"home.lan\"\nto = [\"tcp://192.168.1.5:53\"]\n");
+        let error = no_forward_points_here(root(), &forward, &node).expect_err("a listener");
+        assert_eq!(error.setting.as_deref(), Some("forward[0].to"));
+        for elsewhere in ["tcp://192.168.1.5:853", "tcp://192.168.1.6"] {
+            let other = server(&format!("forwarders = [{elsewhere:?}]\n"));
+            assert!(
+                no_forward_points_here(root(), &other, &node).is_ok(),
+                "{elsewhere}"
+            );
+        }
     }
 }
 

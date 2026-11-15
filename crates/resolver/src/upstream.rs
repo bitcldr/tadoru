@@ -228,6 +228,7 @@ impl Upstream {
     pub fn of(forwarder: &tadoru_core::Forwarder) -> Vec<Self> {
         match forwarder {
             tadoru_core::Forwarder::Plain(address) => vec![Self::udp([*address])],
+            tadoru_core::Forwarder::Tcp(address) => vec![Self::tcp([*address])],
             tadoru_core::Forwarder::Encrypted(entry) => {
                 // `PeerName` holds a host name or an IP address, and both parse. Should one ever
                 // not, the entry is said, rather than left out without a word.
@@ -334,6 +335,24 @@ mod tests {
             by_address.addresses()[0].server_name(),
             Some(ServerName::IpAddress(_))
         ));
+    }
+
+    /// A `tcp://` entry is one upstream over TCP whose address reuses its connection, and a plain
+    /// entry is one over UDP whose address does not.
+    #[test]
+    fn a_tcp_entry_is_one_upstream_over_tcp_with_a_reused_address() {
+        let tcp = Upstream::of(&tadoru_core::Forwarder::parse("tcp://192.0.2.1:5353").unwrap());
+        assert_eq!(tcp.len(), 1);
+        assert_eq!(tcp[0].protocol(), UpstreamProtocol::Tcp);
+        assert_eq!(
+            tcp[0].addresses()[0].socket(),
+            "192.0.2.1:5353".parse::<SocketAddr>().unwrap()
+        );
+        assert!(tcp[0].addresses()[0].reused());
+        let plain = Upstream::of(&tadoru_core::Forwarder::parse("192.0.2.1").unwrap());
+        assert_eq!(plain[0].protocol(), UpstreamProtocol::Udp);
+        assert!(!plain[0].addresses()[0].reused());
+        assert!(!UpstreamAddress::plain("192.0.2.1:53".parse().unwrap()).reused());
     }
 
     /// A metric label is part of the monitoring contract, so it is asserted

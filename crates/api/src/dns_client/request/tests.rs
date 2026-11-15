@@ -88,6 +88,33 @@ fn each_field_reaches_the_request() {
     assert_eq!(request.question.qtype(), RecordType::new(28));
 }
 
+/// `tcp://` and an address is a plain target over TCP, alone or with the transport `tcp`, and
+/// another transport beside it is refused under `transport`, as each scheme that disagrees with
+/// the transport is, with both named.
+#[test]
+fn a_tcp_server_is_asked_over_tcp_alone() {
+    for fields in [
+        json!({"server": "tcp://192.0.2.1:5353"}),
+        json!({"server": "tcp://192.0.2.1:5353", "transport": "tcp"}),
+    ] {
+        let request = checked(fields);
+        let ClientTarget::Plain(plain) = &request.target else {
+            panic!("{:?}", request.target)
+        };
+        assert_eq!(plain.transport(), PlainTransport::Tcp);
+        assert_eq!(
+            plain.address(),
+            "192.0.2.1:5353".parse::<SocketAddr>().unwrap()
+        );
+    }
+    let (field, words) = refused(json!({"server": "tcp://192.0.2.1", "transport": "udp"}));
+    assert_eq!(field, "transport");
+    assert!(
+        words.contains("names the scheme tcp, and the transport udp"),
+        "{words}"
+    );
+}
+
 /// Each refusal of each field, with its field and its words, in the order of the checks.
 #[test]
 fn each_refusal_names_its_field_in_its_words() {
@@ -378,13 +405,15 @@ fn a_secret_of_the_server_never_comes_back() {
         // A scheme that the DNS client does not take is no scheme to show (review CC-001).
         (
             "secret123://dns.example",
-            "server: the server has a scheme other than tls, https and quic, and an encrypted \
-             forwarder takes one of them",
+            "server: the server has a scheme other than tcp, tls, https and quic. tcp:// asks over \
+             plain TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
+             forms",
         ),
         (
             "SECRET://dns.example (192.0.2.1)",
-            "server: the server has a scheme other than tls, https and quic, and an encrypted \
-             forwarder takes one of them",
+            "server: the server has a scheme other than tcp, tls, https and quic. tcp:// asks over \
+             plain TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
+             forms",
         ),
         // A `(` in the userinfo does not start the list (review CC-A-001).
         (

@@ -884,6 +884,62 @@ async fn a_clone_with_other_rules_opens_its_own_connection() {
     assert_eq!(server.accepted(), 2);
 }
 
+/// The DNS client asks a target written `tcp://` and an address over TCP alone: an actual query,
+/// with its answer, through the one entry of the client (review TF-P-011). Break: read
+/// `tcp://addr` as a target over UDP in `ClientTarget::parse`.
+#[tokio::test]
+async fn the_dns_client_asks_a_tcp_target_over_tcp() {
+    use crate::dns_client::{
+        AfterTruncation, AttemptOutcome, ClientQuery, ClientServer, Gate, Lingering, Transports,
+    };
+    let mut server = server().await;
+    let address = server.address.socket();
+    let target = tadoru_core::ClientTarget::parse(&format!("tcp://{address}"), None).unwrap();
+    let query = ClientQuery {
+        question: tadoru_core::ClientQuestion::new(
+            Name::from_text("www.example.com").unwrap(),
+            RecordType::A,
+            Class::IN,
+        )
+        .unwrap(),
+        server: ClientServer::pinned(&target, address.ip()).unwrap(),
+        recursion: crate::request::Recursion::Desired,
+        checking_disabled: false,
+        edns: None,
+        after_truncation: AfterTruncation::AskOverTcp,
+        attempt_time: tadoru_core::AttemptTime::DEFAULT,
+    };
+    let (transports, lingering) = (Transports::new(SocketBudget::new(8)), Lingering::default());
+    let serving = async {
+        let (mut stream, _) = server.next().await;
+        let frame = within(read_frame(&mut stream)).await.unwrap();
+        write_frame(&mut stream, &respond(&frame)).await;
+        stream
+    };
+    let (reply, _stream) = within(async {
+        tokio::join!(
+            crate::dns_client::ask(
+                &query,
+                Gate::Local,
+                &transports,
+                &lingering,
+                Instant::now() + Duration::from_secs(5),
+            ),
+            serving
+        )
+    })
+    .await;
+    let attempts: Vec<_> = reply.attempts().collect();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].transport(), tadoru_core::Transport::Tcp);
+    assert!(
+        matches!(reply.outcome(), AttemptOutcome::Answered(_)),
+        "{:?}",
+        reply.outcome()
+    );
+    assert_eq!(server.accepted(), 1);
+}
+
 /// A frame under the ID of a written query that is no reply to it, here the query itself with QR
 /// clear, closes the connection. The query fails at once with nothing sent again, a second query
 /// for the same question goes on a new connection, and the late reply of the first on the old
