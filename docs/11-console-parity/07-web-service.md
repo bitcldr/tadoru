@@ -1023,7 +1023,7 @@ brackets.
 - [x] 8a. `api`: the reader of the body of a write, a visitor of a map alone, and the fuzz target
       `secret_body` with its oracle, its seeds and its lines of CI. No route reads it yet. Tests:
       the seeds, the oracle and the replay of the regressions. [about 150]
-- [ ] 8b. `api`: the channel to the secret task, `SecretControl` with its one permit, the asks and
+- [x] 8b. `api`: the channel to the secret task, `SecretControl` with its one permit, the asks and
       the answers in words, and the schemas of the answers, dormant until 8c. [about 250]
 - [ ] 8c. `api`: the three routes, their problems and their rows of the guard, dormant until 8d:
       the binary passes no channel, so the three answer 503 `unavailable`. `manual/api.md` and
