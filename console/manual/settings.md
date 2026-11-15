@@ -176,7 +176,9 @@ To save your changes:
 1. In the save bar, click "Review and save". The button waits while a field has an error.
 2. The review "Review your changes" opens in a panel at the right side of the page. On a phone, it
    rises from the bottom. It has one row for each change: the name of the setting, the old value
-   and the new value. A list shows one entry on each line.
+   and the new value. On a phone, the name of the setting is on its own line, over the two
+   values. A value too long for its column goes on to the next line. A list shows one entry on
+   each line, and the next lines of a long entry are set in a little.
 3. The server checks the changes at once, and saves nothing. Above the list, the review says
    "Checking the change with the server", then gives the answer. "The check before the save"
    below tells what each answer means.
@@ -193,7 +195,7 @@ The check runs every test of the save, and makes no revision. The answer shows a
 - "The server accepts this change." The save passes the same tests. One test is left: the server
   opens a new address only when it saves. So an address that another program uses passes the
   check, and the save refuses it.
-- "The server refuses this change." The words of the server show in the row of the setting, in
+- "The server refuses this change." The words of the server show under the row of the setting, in
   red. Click "Back" to go to the field and change the value. The words then show under the
   field, and the tab of the field has a mark. A refusal that names no row shows its words above
   the list. If it names a setting of the page that you did not change, its label comes first,

@@ -475,7 +475,8 @@ stays one click, and no new button comes.
 
 - The lines sit in a region with `role="status"`, so a screen reader reads the answer when it
   comes. The turning circle stops under `prefers-reduced-motion`.
-- A refused field shows the words of the server in its row of the list, under the new value.
+- A refused field shows the words of the server in a row of its own under its change, as wide as
+  the list.
   `shownProblem(check, changes)` gives the problem that shows above the list, with its title and
   its detail: a refusal with no row in the list, and a `failed` check. A setting of the other
   file and a 403 are examples.
@@ -775,11 +776,19 @@ These are the words of the frame of the form. The words of each page, section an
       the read of the newest revisions. Keep "Read again" and the tag of the save. Test that the
       words hold no `settings.header` and that no query key reads the newest revisions. The
       maintainer asked for this in feedback on 2026-11-06 (decision 225).
-- [ ] Keep a short value whole in the column "Old value" of the review table. A narrow column
+- [x] Keep a short value whole in the column "Old value" of the review table. A narrow column
       breaks a value inside its token, such as `24/5` and `6` for the `24/56` of "Network of a
       client" next to a refusal (review RF-A-004 of 07.01 task 10a, screenshot
-      `/tmp/tadoru-review/console-rate-fields/v2/shots/edit-1-bad-prefix-review.png`). Break a
-      long value only where it must, and test it at 1280 px and 360 px.
+      `/tmp/tadoru-review/console-rate-fields/v1/shots/edit-1-bad-prefix-review.png`). Break a
+      long value only where it must, and test it at 1280 px and 360 px. As built: a value breaks at any
+      letter, so with the automatic layout a long refusal or list in one column cut the other
+      columns to one letter. "New value" had the same fault beside a long old list. Now the table
+      has a fixed layout, so on a wide drawer each column takes a third of it, about 15 characters
+      of a value. On a phone, the label takes its own line over the two values, so each value has
+      half of the drawer, about 16 characters. A longer value, such as `192.168.100.10:5353` at
+      360 px, still breaks. A refusal takes its own row under its change. An entry of a list that
+      wraps has a hanging indent in the review only. The label breaks a word only where it does
+      not fit.
 
 ## Testing
 
@@ -860,6 +869,11 @@ These are the words of the frame of the form. The words of each page, section an
   `settings.about`, opens above on a phone, and sets no focus of its own, so Base UI gives the
   focus back after Escape. The popup is as wide as the
   popup of a donut legend.
+- `tests/features/settings/review.test.ts`: the review table has a fixed layout and no column of
+  its own width, with or without a prefix. On a phone, the label takes its own line over the two
+  values. The label of a row breaks a word only where it must. A refusal is a row of its own
+  under its change. An entry of a list has a hanging indent in the review, and not in the
+  viewer or the conflict view. A long list or text still breaks inside its column.
 - `tests/features/settings/words.test.ts`: each field of `FIELDS` has a short text of one sentence
   with at most 16 words, no longer than its help.
 - `tests/features/settings/words.test.ts`: holds `common.json` to the table above.

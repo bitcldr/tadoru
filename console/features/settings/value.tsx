@@ -14,9 +14,16 @@ import { type Input, valueOf, valueShape, type ValueShape } from "@/lib/drafts/v
 // value that a save sends: there a null puts the setting back to its
 // default (C6), so it says "The default".
 // A shape that the caller made, such as the rows of "Your value" in a
-// conflict, takes the place of the shape of the value.
-export function ValueView(props: { value: unknown; field?: Field; sent?: boolean; shape?: ValueShape }) {
-  const { value, field, sent = false } = props
+// conflict, takes the place of the shape of the value. `entry` is a class for
+// each entry of a list, which the review gives a hanging indent.
+export function ValueView(props: {
+  value: unknown
+  field?: Field
+  sent?: boolean
+  shape?: ValueShape
+  entry?: string
+}) {
+  const { value, field, sent = false, entry } = props
   const { t } = useTranslation()
   if (sent && value === null) return <span className="text-muted-foreground">{t("settings.defaultValue")}</span>
   const shape = props.shape ?? valueShape(value, field)
@@ -28,8 +35,10 @@ export function ValueView(props: { value: unknown; field?: Field; sent?: boolean
     case "list":
       return (
         <span className="flex flex-col font-mono break-all">
-          {shape.entries.map((entry, index) => (
-            <span key={index}>{entry}</span>
+          {shape.entries.map((text, index) => (
+            <span key={index} className={entry}>
+              {text}
+            </span>
           ))}
         </span>
       )
@@ -37,7 +46,7 @@ export function ValueView(props: { value: unknown; field?: Field; sent?: boolean
       return (
         <span className="flex flex-col break-words">
           {shape.lines.map(({ key, values }, index) => (
-            <span key={index}>
+            <span key={index} className={entry}>
               <Trans i18nKey={key} values={values} components={{ entry: <span className="font-mono break-all" /> }} />
             </span>
           ))}
@@ -51,7 +60,7 @@ export function ValueView(props: { value: unknown; field?: Field; sent?: boolean
       return (
         <span className="flex flex-col break-words">
           {shape.networks.map((networks, index) => (
-            <span key={index}>
+            <span key={index} className={entry}>
               <Trans
                 i18nKey="settings.table.theRule"
                 values={{ networks }}
