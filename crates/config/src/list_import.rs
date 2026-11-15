@@ -77,6 +77,52 @@ pub struct Written {
     pub address: Option<String>,
 }
 
+/// Why an import could not be written into `blocking.toml`.
+///
+/// A type and not a text, so a caller picks its answer by the kind of the refusal. The words the
+/// command line prints come from [`Untaken::said_of_names`] and [`Untaken::said_of_rules`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Untaken {
+    /// The list would pass its bound: `total` is what it would hold, `bound` what one revision
+    /// carries.
+    TooMany {
+        /// How many entries the list would hold after the import.
+        total: usize,
+        /// How many entries one revision carries.
+        bound: usize,
+    },
+    /// `blocking.toml` cannot take the import as it is, and the text says why, ending in what
+    /// was not done.
+    Unreadable(String),
+}
+
+impl Untaken {
+    /// The message of the command line for the import of names into the list `which`.
+    #[must_use]
+    pub fn said_of_names(&self, which: Which) -> String {
+        match self {
+            Self::TooMany { total, bound } => format!(
+                "this would make {total} entries in the {} list, and the file carries {bound}. \
+                 Nothing was imported",
+                which.key()
+            ),
+            Self::Unreadable(why) => why.clone(),
+        }
+    }
+
+    /// The message of the command line for the import of patterns.
+    #[must_use]
+    pub fn said_of_rules(&self) -> String {
+        match self {
+            Self::TooMany { total, bound } => format!(
+                "this would make {total} pattern rules, and one revision carries {bound}. \
+                 Nothing was imported"
+            ),
+            Self::Unreadable(why) => why.clone(),
+        }
+    }
+}
+
 /// What an export writes: the manual entries of one list, one name per line, sorted.
 ///
 /// The entries only. The names inside a source belong to the source, and writing two million
@@ -198,10 +244,10 @@ pub fn names_in(body: &[u8]) -> Result<Vec<blocklist::Name>, Refused> {
 ///
 /// # Errors
 ///
-/// The text that says why: `blocking.toml` does not read, or the list would pass
-/// [`blocking::MAX_ENTRIES`].
-pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Written, String> {
-    let mut document = parsed(text)?;
+/// [`Untaken::Unreadable`] where `blocking.toml` does not read, and [`Untaken::TooMany`]
+/// where the list would pass [`blocking::MAX_ENTRIES`].
+pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result<Written, Untaken> {
+    let mut document = parsed(text).map_err(Untaken::Unreadable)?;
 
     let key = which.key();
     let held: BTreeSet<String> = match document.get(key) {
@@ -241,18 +287,19 @@ pub fn with_names(text: &str, which: Which, names: &[blocklist::Name]) -> Result
     }
     let total = held.len() + adding.len();
     if total > blocking::MAX_ENTRIES {
-        return Err(format!(
-            "this would make {total} entries in the {key} list, and the file carries {}. \
-             Nothing was imported",
-            blocking::MAX_ENTRIES
-        ));
+        return Err(Untaken::TooMany {
+            total,
+            bound: blocking::MAX_ENTRIES,
+        });
     }
 
     // Added in the shape the file already uses, so an import does not rewrite how somebody
     // chose to write their own file.
     match document.get_mut(key) {
         Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
-            let array = value.as_array_mut().ok_or("an array")?;
+            let array = value
+                .as_array_mut()
+                .ok_or_else(|| Untaken::Unreadable(String::from("an array")))?;
             for name in &adding {
                 let mut entry = toml_edit::InlineTable::new();
                 entry.insert("name", name.as_str().into());
@@ -497,7 +544,7 @@ fn types_in(value: &str, at: usize) -> Result<Vec<blocklist::RecordType>, Refuse
 /// # Errors
 ///
 /// The text that says why the file does not read.
-pub fn parsed(text: &str) -> Result<toml_edit::DocumentMut, String> {
+fn parsed(text: &str) -> Result<toml_edit::DocumentMut, String> {
     crate::toml_text::editable(text).map_err(|error| format!("{}: {error}", blocking::FILE))
 }
 
@@ -513,12 +560,150 @@ pub fn normalized(text: &str) -> String {
     }
 }
 
+/// `blocking.toml` with these rules added to its `[[regex]]` entries.
+///
+/// Through `toml_edit` and in the shape the file already uses, for the reasons `with_names`
+/// gives. A rule the file already holds is counted rather than added, so a second run of the
+/// same list changes nothing.
+///
+/// # Errors
+///
+/// [`Untaken::Unreadable`] for a file that does not read, for a `reply=IP` rule where
+/// `blocking.toml` names no `block_v4` or `block_v6`, and for a `regex` key that is not a list.
+/// [`Untaken::TooMany`] where the file would hold more than [`blocklist::pattern::MAX_PATTERNS`]
+/// rules.
+pub fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, Untaken> {
+    let mut document = parsed(text).map_err(Untaken::Unreadable)?;
+
+    // The address a `;reply=IP` rule answers with is the one this file already answers with.
+    // A rule with `mode = "address"` and no address of its own is refused by the configuration
+    // check, so the import cannot write the mode and leave the address to the group.
+    let file_address = |key: &str| {
+        document
+            .get(key)
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+    };
+    let four = file_address("block_v4");
+    let six = file_address("block_v6");
+    let asking = rules.iter().find(|wanted| wanted.address);
+    if let (Some(wanted), None, None) = (asking, &four, &six) {
+        return Err(Untaken::Unreadable(format!(
+            "line {} asks for `reply=IP`, and {} names no address for a blocked answer. Write \
+             `block_v4` or `block_v6` in it and run this again. Nothing was imported",
+            wanted.at,
+            blocking::FILE
+        )));
+    }
+
+    let key = "regex";
+    // A list rather than a set, because the bound below counts the entries the file writes. Two
+    // entries saying the same thing are one rule to this import and two rules to the bound.
+    let written: Vec<Same> = match document.get(key) {
+        // `[[regex]]`, one table per rule.
+        Some(toml_edit::Item::ArrayOfTables(tables)) => tables
+            .iter()
+            .map(|table| Same::of(|key| table.get(key).and_then(toml_edit::Item::as_value)))
+            .collect(),
+        // `regex = [{ pattern = "..." }]`, which is the same thing written inline.
+        Some(item) if item.as_array().is_some() => item
+            .as_array()
+            .map(|array| {
+                array
+                    .iter()
+                    .filter_map(toml_edit::Value::as_inline_table)
+                    .map(|inline| Same::of(|key| inline.get(key)))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        // Anything else under this key is a file the configuration refuses. Writing over it takes
+        // away what somebody typed and then passes the check, so this refuses and names the key.
+        Some(_) => {
+            return Err(Untaken::Unreadable(format!(
+                "{} writes `{key}` as something other than a list of rules, so this cannot add to \
+                 it. Nothing was imported",
+                blocking::FILE
+            )));
+        }
+        None => Vec::new(),
+    };
+    let there = written.len();
+    let held: std::collections::BTreeSet<Same> = written.into_iter().collect();
+
+    let mut adding: Vec<&Pattern> = Vec::new();
+    let mut already = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for wanted in rules {
+        let same = Same::of_rule(wanted, four.as_deref(), six.as_deref());
+        if held.contains(&same) || !seen.insert(same) {
+            already += 1;
+            continue;
+        }
+        adding.push(wanted);
+    }
+    let total = there + adding.len();
+    if total > blocklist::pattern::MAX_PATTERNS {
+        return Err(Untaken::TooMany {
+            total,
+            bound: blocklist::pattern::MAX_PATTERNS,
+        });
+    }
+
+    // Added in the shape the file already uses, so an import does not rewrite how somebody
+    // chose to write their own file.
+    match document.get_mut(key) {
+        Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
+            let array = value
+                .as_array_mut()
+                .ok_or_else(|| Untaken::Unreadable(String::from("an array")))?;
+            for wanted in &adding {
+                let mut entry = toml_edit::InlineTable::new();
+                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
+                    entry.insert(field, value);
+                }
+                array.push(toml_edit::Value::InlineTable(entry));
+            }
+        }
+        _ => {
+            let mut tables = document
+                .get(key)
+                .and_then(toml_edit::Item::as_array_of_tables)
+                .cloned()
+                .unwrap_or_default();
+            for wanted in &adding {
+                let mut table = toml_edit::Table::new();
+                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
+                    table.insert(field, toml_edit::Item::Value(value));
+                }
+                tables.push(table);
+            }
+            document.insert(key, toml_edit::Item::ArrayOfTables(tables));
+        }
+    }
+
+    // What the added rules answer with, for the report. The added ones rather than every one read,
+    // because a sentence about an address is wrong where the rules that wanted one were there
+    // already and nothing this run wrote answers with it.
+    let asked = adding.iter().any(|wanted| wanted.address);
+    let address = match (asked, &four, &six) {
+        (false, _, _) => None,
+        (true, Some(four), Some(six)) => Some(format!("{four} and {six}")),
+        (true, Some(one), None) | (true, None, Some(one)) => Some(one.clone()),
+        (true, None, None) => None,
+    };
+    Ok(Written {
+        content: document.to_string(),
+        added: adding.len(),
+        already,
+        address,
+    })
+}
+
 /// The keys one `[[regex]]` entry is written with, in the order they are written.
 ///
 /// A default is left out. `action = "block"` is the one exception, because an imported rule
 /// blocks and a reader of this file has no other way to see which of the two it is.
-#[must_use]
-pub fn fields(
+fn fields(
     wanted: &Pattern,
     four: Option<&str>,
     six: Option<&str>,
@@ -563,7 +748,7 @@ pub fn fields(
 /// Without this field the import counts that rule as this one, and the household keeps a rule that
 /// covers one group.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub struct Same {
+struct Same {
     pattern: String,
     action: String,
     qtype: Vec<String>,
@@ -580,8 +765,7 @@ impl Same {
     /// A missing key reads as its default, because a file that writes `action = "block"` and a
     /// file that leaves `action` out say the same thing. Comparing the text of the entry would
     /// add a second rule for one the configuration already holds.
-    #[must_use]
-    pub fn of<'a>(get: impl Fn(&str) -> Option<&'a toml_edit::Value>) -> Self {
+    fn of<'a>(get: impl Fn(&str) -> Option<&'a toml_edit::Value>) -> Self {
         let text = |key: &str| {
             get(key)
                 .and_then(toml_edit::Value::as_str)
@@ -620,8 +804,7 @@ impl Same {
     }
 
     /// The key of a rule this import will write, with the addresses it will write.
-    #[must_use]
-    pub fn of_rule(wanted: &Pattern, four: Option<&str>, six: Option<&str>) -> Self {
+    fn of_rule(wanted: &Pattern, four: Option<&str>, six: Option<&str>) -> Self {
         let mut same = Self {
             pattern: wanted.rule.pattern.clone(),
             action: String::from("block"),
@@ -786,7 +969,22 @@ mod tests {
             .collect();
         let names = names_in(b"one-more.example\n").unwrap();
         let error = with_names(&held, Which::Block, &names).unwrap_err();
-        assert!(error.contains("Nothing was imported"), "{error}");
+        let max = blocking::MAX_ENTRIES;
+        assert_eq!(
+            error,
+            Untaken::TooMany {
+                total: max + 1,
+                bound: max
+            }
+        );
+        assert_eq!(
+            error.said_of_names(Which::Block),
+            format!(
+                "this would make {} entries in the block list, and the file carries {max}. \
+                 Nothing was imported",
+                max + 1
+            )
+        );
         // Another list is not counted against it.
         let other = with_names(&held, Which::Allow, &names).unwrap();
         assert_eq!((other.added, other.already), (1, 0));
@@ -806,7 +1004,10 @@ mod tests {
         assert_eq!((full.added, full.already), (1, 0));
 
         let error = with_names("==\n.=", Which::Allow, &names).unwrap_err();
-        assert!(error.starts_with("blocking.toml: "), "{error}");
+        assert!(
+            matches!(&error, Untaken::Unreadable(why) if why.starts_with("blocking.toml: ")),
+            "{error:?}"
+        );
     }
 
     /// The exact text of each refusal of a line of patterns, as the command printed it.
@@ -900,6 +1101,100 @@ mod tests {
         assert_eq!(rules[0].rule.qtype.as_ref().map(Vec::len), Some(2));
         assert_eq!((rules[1].at, rules[1].address), (5, false));
         assert_eq!(rules[1].rule.mode, Some(tadoru_core::Blocked::NoData));
+    }
+
+    /// The patterns are added in the shape of the file, and a rule held already is only counted.
+    #[test]
+    fn rules_are_added_once_and_counted() {
+        let rules = rules_in(b"^new\\.\n^held\\.\n^new\\.;invert\n").unwrap();
+        let written = with_rules("# mine\n[[regex]]\npattern = \"^held\\\\.\"\n", &rules).unwrap();
+        assert_eq!((written.added, written.already), (2, 1));
+        assert_eq!(written.address, None);
+        assert_eq!(
+            written.content,
+            "# mine\n[[regex]]\npattern = \"^held\\\\.\"\n\n[[regex]]\npattern = '^new\\.'\n\
+             action = \"block\"\n\n[[regex]]\npattern = '^new\\.'\naction = \"block\"\ninvert = true\n"
+        );
+
+        let inline = with_rules("regex = [{ pattern = \"^held\\\\.\" }]\n", &rules).unwrap();
+        assert!(
+            inline
+                .content
+                .starts_with("regex = [{ pattern = \"^held\\\\.\" }, { pattern = "),
+            "{}",
+            inline.content
+        );
+    }
+
+    /// The bound of patterns holds at 200 and refuses at 201, counting the entries the file holds.
+    #[test]
+    fn the_bound_of_patterns_is_checked_on_the_total() {
+        let max = blocklist::pattern::MAX_PATTERNS;
+        assert_eq!(max, 200, "the task names the bound of 200");
+        let held = |count: usize| -> String {
+            (0..count)
+                .map(|at| format!("[[regex]]\npattern = \"^h{at}\\\\.\"\n"))
+                .collect()
+        };
+        let one = rules_in(b"^one\\.\n").unwrap();
+        let full = with_rules(&held(max - 1), &one).unwrap();
+        assert_eq!(full.added, 1);
+        let error = with_rules(&held(max), &one).unwrap_err();
+        assert_eq!(
+            error,
+            Untaken::TooMany {
+                total: max + 1,
+                bound: max
+            }
+        );
+        assert_eq!(
+            error.said_of_rules(),
+            "this would make 201 pattern rules, and one revision carries 200. Nothing was \
+             imported"
+        );
+        // A rule held already adds nothing, so the full file takes it again.
+        let again = rules_in(b"^h0\\.\n").unwrap();
+        assert_eq!(with_rules(&held(max), &again).unwrap().added, 0);
+        // Two entries that say the same thing are two rules to the bound.
+        let twice = format!("{}{}", held(max - 1), "[[regex]]\npattern = \"^h0\\\\.\"\n");
+        assert_eq!(
+            with_rules(&twice, &one).unwrap_err(),
+            Untaken::TooMany {
+                total: max + 1,
+                bound: max
+            }
+        );
+    }
+
+    /// A file that cannot take the patterns is `Unreadable`, with the text the command printed.
+    #[test]
+    fn a_file_that_cannot_take_patterns_is_unreadable() {
+        let rules = rules_in(b"^ads\\.;reply=IP\n").unwrap();
+        let error = with_rules("", &rules).unwrap_err();
+        assert_eq!(
+            error,
+            Untaken::Unreadable(
+                "line 1 asks for `reply=IP`, and blocking.toml names no address for a blocked \
+                 answer. Write `block_v4` or `block_v6` in it and run this again. Nothing was \
+                 imported"
+                    .to_string()
+            )
+        );
+        let written = with_rules("block_v4 = \"0.0.0.0\"\n", &rules).unwrap();
+        assert_eq!(written.address.as_deref(), Some("0.0.0.0"));
+
+        let plain = rules_in(b"^ads\\.\n").unwrap();
+        let error = with_rules("regex = \"keep me\"\n", &plain).unwrap_err();
+        assert_eq!(
+            error.said_of_rules(),
+            "blocking.toml writes `regex` as something other than a list of rules, so this \
+             cannot add to it. Nothing was imported"
+        );
+        let error = with_rules("==\n.=", &rules).unwrap_err();
+        assert!(
+            matches!(&error, Untaken::Unreadable(why) if why.starts_with("blocking.toml: ")),
+            "{error:?}"
+        );
     }
 
     /// The keys of an entry come in the order they are written, and a default is left out.

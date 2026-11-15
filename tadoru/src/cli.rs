@@ -17,7 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use config::list_import::{self, Pattern, Same, Written, fields, parsed};
+use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
 
 pub use rewrite::{RewriteStore, rewrite};
@@ -6445,8 +6445,13 @@ fn import(roots: &Roots, which: Place, from: &str) -> Result<(), String> {
 
     let place = which.named();
     let written = match &read {
-        Lines::Names(which, names) => list_import::with_names(&current, which.listed(), names)?,
-        Lines::Rules(rules) => with_rules(&current, rules)?,
+        Lines::Names(which, names) => {
+            let which = which.listed();
+            list_import::with_names(&current, which, names)
+                .map_err(|unwritten| unwritten.said_of_names(which))?
+        }
+        Lines::Rules(rules) => list_import::with_rules(&current, rules)
+            .map_err(|unwritten| unwritten.said_of_rules())?,
     };
     if written.added == 0 {
         say(format_args!(
@@ -6642,137 +6647,6 @@ fn names_in(body: &[u8], from: &str) -> Result<Vec<blocklist::Name>, String> {
 /// command prints.
 fn rules_in(body: &[u8], from: &str) -> Result<Vec<Pattern>, String> {
     list_import::rules_in(body).map_err(|refused| refused.said_of(from))
-}
-
-/// `blocking.toml` with these rules added to its `[[regex]]` entries.
-///
-/// Through `toml_edit` and in the shape the file already uses, for the reasons `with_names`
-/// gives. A rule the file already holds is counted rather than added, so a second run of the
-/// same list changes nothing.
-fn with_rules(text: &str, rules: &[Pattern]) -> Result<Written, String> {
-    let mut document = parsed(text)?;
-
-    // The address a `;reply=IP` rule answers with is the one this file already answers with.
-    // A rule with `mode = "address"` and no address of its own is refused by the configuration
-    // check, so the import cannot write the mode and leave the address to the group.
-    let file_address = |key: &str| {
-        document
-            .get(key)
-            .and_then(toml_edit::Item::as_str)
-            .map(str::to_owned)
-    };
-    let four = file_address("block_v4");
-    let six = file_address("block_v6");
-    let asking = rules.iter().find(|wanted| wanted.address);
-    if let (Some(wanted), None, None) = (asking, &four, &six) {
-        return Err(format!(
-            "line {} asks for `reply=IP`, and {} names no address for a blocked answer. Write \
-             `block_v4` or `block_v6` in it and run this again. Nothing was imported",
-            wanted.at,
-            config::blocking::FILE
-        ));
-    }
-
-    let key = "regex";
-    // A list rather than a set, because the bound below counts the entries the file writes. Two
-    // entries saying the same thing are one rule to this import and two rules to the bound.
-    let written: Vec<Same> = match document.get(key) {
-        // `[[regex]]`, one table per rule.
-        Some(toml_edit::Item::ArrayOfTables(tables)) => tables
-            .iter()
-            .map(|table| Same::of(|key| table.get(key).and_then(toml_edit::Item::as_value)))
-            .collect(),
-        // `regex = [{ pattern = "..." }]`, which is the same thing written inline.
-        Some(item) if item.as_array().is_some() => item
-            .as_array()
-            .map(|array| {
-                array
-                    .iter()
-                    .filter_map(toml_edit::Value::as_inline_table)
-                    .map(|inline| Same::of(|key| inline.get(key)))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        // Anything else under this key is a file the configuration refuses. Writing over it takes
-        // away what somebody typed and then passes the check, so this refuses and names the key.
-        Some(_) => {
-            return Err(format!(
-                "{} writes `{key}` as something other than a list of rules, so this cannot add to \
-                 it. Nothing was imported",
-                config::blocking::FILE
-            ));
-        }
-        None => Vec::new(),
-    };
-    let there = written.len();
-    let held: std::collections::BTreeSet<Same> = written.into_iter().collect();
-
-    let mut adding: Vec<&Pattern> = Vec::new();
-    let mut already = 0;
-    let mut seen = std::collections::BTreeSet::new();
-    for wanted in rules {
-        let same = Same::of_rule(wanted, four.as_deref(), six.as_deref());
-        if held.contains(&same) || !seen.insert(same) {
-            already += 1;
-            continue;
-        }
-        adding.push(wanted);
-    }
-    let total = there + adding.len();
-    if total > blocklist::pattern::MAX_PATTERNS {
-        return Err(format!(
-            "this would make {total} pattern rules, and one revision carries {}. Nothing was \
-             imported",
-            blocklist::pattern::MAX_PATTERNS
-        ));
-    }
-
-    // Added in the shape the file already uses, so an import does not rewrite how somebody
-    // chose to write their own file.
-    match document.get_mut(key) {
-        Some(toml_edit::Item::Value(value)) if value.as_array().is_some() => {
-            let array = value.as_array_mut().ok_or("an array")?;
-            for wanted in &adding {
-                let mut entry = toml_edit::InlineTable::new();
-                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
-                    entry.insert(field, value);
-                }
-                array.push(toml_edit::Value::InlineTable(entry));
-            }
-        }
-        _ => {
-            let mut tables = document
-                .get(key)
-                .and_then(toml_edit::Item::as_array_of_tables)
-                .cloned()
-                .unwrap_or_default();
-            for wanted in &adding {
-                let mut table = toml_edit::Table::new();
-                for (field, value) in fields(wanted, four.as_deref(), six.as_deref()) {
-                    table.insert(field, toml_edit::Item::Value(value));
-                }
-                tables.push(table);
-            }
-            document.insert(key, toml_edit::Item::ArrayOfTables(tables));
-        }
-    }
-
-    // What the added rules answer with, for the report. The added ones rather than every one read,
-    // because a sentence about an address is wrong where the rules that wanted one were there
-    // already and nothing this run wrote answers with it.
-    let asked = adding.iter().any(|wanted| wanted.address);
-    let address = match (asked, &four, &six) {
-        (false, _, _) => None,
-        (true, Some(four), Some(six)) => Some(format!("{four} and {six}")),
-        (true, Some(one), None) | (true, None, Some(one)) => Some(one.clone()),
-        (true, None, None) => None,
-    };
-    Ok(Written {
-        content: document.to_string(),
-        added: adding.len(),
-        already,
-        address,
-    })
 }
 
 /// The server on this runtime directory, when one is answering.
@@ -10903,7 +10777,7 @@ mod tests {
     /// A `regex` key that is not a list of rules is refused rather than written over.
     ///
     /// The configuration refuses such a file anyway. Replacing it passes the check and takes away
-    /// what somebody typed, which is the one outcome worse than a refusal. `with_rules` rather
+    /// what somebody typed, which is the one outcome worse than a refusal. `list_import::with_rules` rather
     /// than `import`, because such a file never becomes a revision to import against.
     #[test]
     fn a_regex_key_that_is_not_a_list_is_refused() {
@@ -10912,7 +10786,9 @@ mod tests {
             rule: blocklist::RegexRule::new(0, String::from("^ads\\."), blocklist::Action::Block),
             address: false,
         };
-        let said = with_rules("regex = \"keep me\"\n", &[rule]).expect_err("a key to keep");
+        let said = list_import::with_rules("regex = \"keep me\"\n", &[rule])
+            .expect_err("a key to keep")
+            .said_of_rules();
         assert!(said.contains("regex"), "{said}");
         assert!(said.contains("Nothing was imported"), "{said}");
     }
