@@ -115,7 +115,9 @@ fn rewrite_reporting(roots: &Roots, only: &[RewriteStore]) -> Result<(), String>
     // (ADR-026), so the claim alone does not keep it out. Only where `auth.sqlite` is chosen, so a
     // rewrite of the query log does not wait for one.
     let _accounts = match chosen.contains(&Store::Auth) {
-        true => Some(accounts_lock(roots, "rewrite", &root.descriptor_path())?),
+        true => Some(accounts_lock(roots, "rewrite", |waiting| {
+            root.take_accounts_waiting(waiting)
+        })?),
         false => None,
     };
     #[cfg(test)]
@@ -391,6 +393,58 @@ mod tests {
         assert_eq!(std::fs::metadata(&control).unwrap().ino(), before);
     }
 
+    /// The rewrite of a test, on a thread of its own.
+    type Rewriting = std::thread::JoinHandle<Result<(), String>>;
+
+    /// Wait for the rewrite to say that it waits for the lock. The wait has a deadline of 30
+    /// seconds. Where the sender is gone with nothing sent, the rewrite ended first, so it is
+    /// joined and its end is the answer (RW-C-003): a thread that is still on its way out has
+    /// dropped its sender, and "finished" is not yet true. Where the deadline passes, the answer
+    /// says whether the rewrite ended.
+    fn told_or_why(
+        waited: &std::sync::mpsc::Receiver<()>,
+        rewrite: &mut Option<Rewriting>,
+    ) -> Result<(), String> {
+        use std::sync::mpsc::RecvTimeoutError;
+        match waited.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(()) => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => {
+                let ended = rewrite
+                    .take()
+                    .expect("the rewrite is not joined yet")
+                    .join();
+                Err(format!("the rewrite ended first, with {ended:?}"))
+            }
+            Err(RecvTimeoutError::Timeout) => Err(format!(
+                "it said nothing in 30 seconds, and it has ended: {}",
+                rewrite.as_ref().is_some_and(Rewriting::is_finished)
+            )),
+        }
+    }
+
+    /// A rewrite that ends with an error before it waits is reported with that error, and one that
+    /// says that it waits is not an error. Break: the answer of `Disconnected` read without the
+    /// join, which says `None` or nothing of the error.
+    #[test]
+    fn a_rewrite_that_ends_early_says_how_it_ended() {
+        let (waits, waited) = std::sync::mpsc::channel();
+        let mut early: Option<Rewriting> = Some(std::thread::spawn(move || {
+            let _waits = waits;
+            Err(String::from("refused before the lock"))
+        }));
+        let words = told_or_why(&waited, &mut early).unwrap_err();
+        assert!(words.contains("refused before the lock"), "{words}");
+        assert!(early.is_none(), "the thread was joined");
+
+        let (waits, waited) = std::sync::mpsc::channel();
+        let mut waiting: Option<Rewriting> = Some(std::thread::spawn(move || {
+            waits.send(()).unwrap();
+            Ok(())
+        }));
+        told_or_why(&waited, &mut waiting).unwrap();
+        waiting.take().unwrap().join().unwrap().unwrap();
+    }
+
     /// The names in `directory`, sorted.
     fn names(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(directory)
@@ -476,7 +530,7 @@ mod tests {
         let (waits, waited) = std::sync::mpsc::channel();
         let roots = roots_at(&state_one, dir.path());
         let (moved, target, back) = (one.clone(), other.clone(), one.clone());
-        let rewrite = std::thread::spawn(move || {
+        let mut rewrite = Some(std::thread::spawn(move || {
             AFTER_THE_PIN.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || replace_the_parent(&moved, &target)));
             });
@@ -485,12 +539,12 @@ mod tests {
             });
             super::super::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
             rewrite_reporting(&roots, &[RewriteStore::Auth])
-        });
-        waited
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("the rewrite waits for the lock of the opened root");
+        }));
+        if let Err(words) = told_or_why(&waited, &mut rewrite) {
+            panic!("the rewrite does not wait for the lock of the opened root: {words}");
+        }
         drop(held);
-        rewrite.join().unwrap().unwrap();
+        rewrite.take().unwrap().join().unwrap().unwrap();
         assert_ne!(
             std::fs::metadata(&auth).unwrap().ino(),
             inode,
