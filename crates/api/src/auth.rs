@@ -101,6 +101,33 @@ impl Caller {
         )))
     }
 
+    /// Refuse unless this caller is an admin, for the guard of a row that needs one. Each handler of
+    /// such a row keeps its own check, which says what the role is needed for.
+    pub fn may_act_as_admin(&self) -> Result<(), Problem> {
+        if self.role.may_manage_accounts() {
+            return Ok(());
+        }
+        Err(Problem::forbidden(format!(
+            "{} is a {}, and this needs {}",
+            self.name,
+            self.role.label(),
+            Role::Admin.label()
+        )))
+    }
+
+    /// Refuse unless this caller may write or clear a secret of the node (ADR-343 point 8).
+    pub fn may_change_secrets(&self) -> Result<(), Problem> {
+        if self.role.may_manage_accounts() {
+            return Ok(());
+        }
+        Err(Problem::forbidden(format!(
+            "{} is a {} and changing a secret of the node needs {}",
+            self.name,
+            self.role.label(),
+            Role::Admin.label()
+        )))
+    }
+
     /// Refuse unless this caller may change who exists.
     pub fn may_manage_accounts(&self) -> Result<(), Problem> {
         if self.role.may_manage_accounts() {

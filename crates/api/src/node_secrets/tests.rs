@@ -1,0 +1,1162 @@
+//! The three routes of the secrets of the node, against a scripted task in place of the binary:
+//! the roles, the forgery token, the checks of each handler with no guard, the grammar of a body,
+//! the answers, one change at a time, and no value in any answer or line of the log, at `trace`
+//! and over a real connection (11.07 task 8c, reviews SR-P-001 to SR-P-010, SR-C-001 to SR-C-003
+//! and SR-A-001 to SR-A-007).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Role, SecretFault};
+use tower::ServiceExt as _;
+
+use super::*;
+
+const SECRET: NodeSecret = NodeSecret::TlsPkcs12Password;
+const PATH: &str = "/api/node/secrets/tls_pkcs12_password";
+const MARKER: &str = "MARKER-5ec7";
+/// The bound of every wait of these tests. None of them passes by waiting it out.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// A change that the scripted task saw: its name, its value, and who asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    secret: NodeSecret,
+    value: Option<String>,
+    actor: String,
+}
+
+/// What the scripted task does with the next change.
+enum Step {
+    Answer(ChangeAnswer),
+    /// Hold the change, its permit with it, until the test sends its answer.
+    Hold(oneshot::Receiver<ChangeAnswer>),
+    /// Drop the reply unanswered.
+    Drop,
+}
+
+/// The task of a test in place of the binary.
+#[derive(Default)]
+struct Script {
+    steps: Mutex<VecDeque<Step>>,
+    seen: Mutex<Vec<Seen>>,
+    listing: Mutex<Vec<SecretListing>>,
+}
+
+impl Script {
+    fn then(&self, step: Step) {
+        self.steps.lock().unwrap().push_back(step);
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// `state` with a scripted task behind its routes, whose answers wait at most `wait`.
+fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
+    let (control, mut asks) = SecretControl::channel();
+    let script = Arc::new(Script::default());
+    let answering = Arc::clone(&script);
+    tokio::spawn(async move {
+        while let Some(ask) = asks.recv().await {
+            let ChangeAsk {
+                secret,
+                change,
+                actor,
+                reply,
+                permit,
+            } = match ask {
+                SecretAsk::List(reply) => {
+                    let _ = reply.send(answering.listing.lock().unwrap().clone());
+                    continue;
+                }
+                SecretAsk::Change(ask) => ask,
+            };
+            let value = match &change {
+                SecretChange::Write(value) => Some(value.expose().to_owned()),
+                SecretChange::Clear => None,
+            };
+            answering.seen.lock().unwrap().push(Seen {
+                secret,
+                value,
+                actor,
+            });
+            let step = answering.steps.lock().unwrap().pop_front();
+            match step.unwrap_or(Step::Answer(Ok(ChangeDone {
+                reload: Reload::None,
+                durable: true,
+            }))) {
+                Step::Answer(answer) => {
+                    drop(permit);
+                    let _ = reply.send(answer);
+                }
+                Step::Hold(release) => {
+                    tokio::spawn(async move {
+                        let answer = release.await.unwrap_or(Err(ChangeFailed::Stopping));
+                        drop(permit);
+                        let _ = reply.send(answer);
+                    });
+                }
+                Step::Drop => drop((permit, reply)),
+            }
+        }
+    });
+    let state = ApiState {
+        node_secrets: Some(control.with_wait(wait)),
+        ..state
+    };
+    (state, script)
+}
+
+/// A server with a caller of `role`, its token, and a scripted task.
+fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Arc<Script>) {
+    let (dir, state, _manager, token) = crate::testing::served_as(role);
+    let (state, script) = scripted(state, DEADLINE);
+    (dir, state, token, script)
+}
+
+/// How a request proves its caller.
+#[derive(Clone, Copy)]
+enum Proof<'a> {
+    Nobody,
+    Token(&'a str),
+    Session {
+        cookie: &'a str,
+        csrf: Option<&'a str>,
+    },
+}
+
+fn request(method: &str, path: &str, proof: Proof<'_>, body: Option<&[u8]>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    match proof {
+        Proof::Nobody => {}
+        Proof::Token(token) => builder = builder.header("authorization", format!("Bearer {token}")),
+        Proof::Session { cookie, csrf } => {
+            builder = builder.header("cookie", cookie);
+            if let Some(csrf) = csrf {
+                builder = builder.header(crate::auth::CSRF_HEADER, csrf);
+            }
+        }
+    }
+    match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_vec()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+fn put(proof: Proof<'_>, body: &[u8]) -> Request<Body> {
+    request("PUT", PATH, proof, Some(body))
+}
+
+fn delete(proof: Proof<'_>) -> Request<Body> {
+    request("DELETE", PATH, proof, None)
+}
+
+fn get(proof: Proof<'_>) -> Request<Body> {
+    request("GET", "/api/node/secrets", proof, None)
+}
+
+/// The JSON body of a write of `value`.
+fn body_of(value: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "value": value })).unwrap()
+}
+
+/// The status, the headers as text, and the body of one call.
+async fn call(router: &axum::Router, request: Request<Body>) -> (StatusCode, String, String) {
+    let response = tokio::time::timeout(DEADLINE, router.clone().oneshot(request))
+        .await
+        .expect("the route answered within the deadline")
+        .unwrap();
+    let status = response.status();
+    let headers = format!("{:?}", response.headers());
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+fn kind(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["type"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A session cookie of the tester, whose forgery token is `the-forgery-token`.
+fn session(state: &ApiState) -> String {
+    let now = crate::routes::now_seconds();
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let tester = state.auth.account_named("tester").unwrap().unwrap();
+    let verifier = tester.verifier.clone().unwrap();
+    assert!(
+        state
+            .auth
+            .start_session(
+                &state::Session {
+                    id: presented.id.clone(),
+                    verifier: tadoru_core::hash_token(&presented.secret),
+                    account: tester.id.clone(),
+                    csrf: String::from("the-forgery-token"),
+                    created_at: now,
+                    expires_at: now + 600,
+                },
+                &verifier,
+            )
+            .unwrap()
+    );
+    format!("tadoru_session={}", whole.expose())
+}
+
+/// No credential is 401 on all three. A viewer gets 403 on all three, an operator reads the list
+/// and gets 403 on a change, and an admin does all three. Only the changes of the admin reach the
+/// task. Break: give `PUT` the need of an operator.
+#[tokio::test]
+async fn each_role_gets_what_its_row_says() {
+    for (role, read, change) in [
+        (Role::Viewer, StatusCode::FORBIDDEN, StatusCode::FORBIDDEN),
+        (Role::Operator, StatusCode::OK, StatusCode::FORBIDDEN),
+        (Role::Admin, StatusCode::OK, StatusCode::OK),
+    ] {
+        let (_dir, state, token, script) = served(role);
+        let router = crate::testing::router(state, crate::Door::Api);
+        for proof in [Proof::Nobody, Proof::Token(&token)] {
+            let unproved = matches!(proof, Proof::Nobody);
+            let expect = |status| {
+                if unproved {
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    status
+                }
+            };
+            let (status, _, body) = call(&router, get(proof)).await;
+            assert_eq!(status, expect(read), "{role:?} GET: {body}");
+            let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
+            assert_eq!(status, expect(change), "{role:?} PUT: {body}");
+            let (status, _, body) = call(&router, delete(proof)).await;
+            assert_eq!(status, expect(change), "{role:?} DELETE: {body}");
+        }
+        let seen = script.seen().len();
+        assert_eq!(seen, if role == Role::Admin { 2 } else { 0 }, "{role:?}");
+    }
+}
+
+/// The rows of the guard of the three routes: what each needs, no socket until task 9, and the
+/// limit of a body. The handlers refuse the same callers, so this alone holds the rows. Break:
+/// give `PUT` the need of an operator, or the list the socket.
+#[test]
+fn the_rows_of_the_guard() {
+    use crate::guard::{Needs, SMALL_BODY, row};
+    use axum::http::Method;
+    let list = row(&Method::GET, "/api/node/secrets").unwrap();
+    assert_eq!(
+        (list.needs, list.socket, list.body),
+        (Needs::Operator, false, 0)
+    );
+    for method in [Method::PUT, Method::DELETE] {
+        let change = row(&method, "/api/node/secrets/{name}").unwrap();
+        assert_eq!(
+            (change.needs, change.socket, change.body),
+            (Needs::Admin, false, SMALL_BODY),
+            "{method}"
+        );
+    }
+}
+
+/// The guard's refusal of an admin row names no account work, and the handler of a secret names
+/// the secret. Break: keep `may_manage_accounts` in the guard.
+#[tokio::test]
+async fn the_refusal_of_an_operator_says_that_it_needs_an_admin() {
+    let (_dir, state, token, _script) = served(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let (status, _, body) = call(&router, put(Proof::Token(&token), &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("this needs admin"), "{body}");
+    assert!(!body.contains("who exists"), "{body}");
+}
+
+/// On the socket, the kernel's word proves nobody for these routes until task 9, and a token
+/// there still decides. Break: give the rows `socket: true`.
+#[tokio::test]
+async fn the_socket_alone_proves_nobody_here_yet() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let local = |mut request: Request<Body>| {
+        request.extensions_mut().insert(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        request
+    };
+    for request in [
+        get(Proof::Nobody),
+        put(Proof::Nobody, &body_of("pass")),
+        delete(Proof::Nobody),
+    ] {
+        let (status, _, body) = call(&router, local(request)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    }
+    assert!(script.seen().is_empty());
+    let (status, _, body) = call(&router, local(put(Proof::Token(&token), &body_of("pass")))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A session changes a secret with its forgery token alone, and reads the list without it.
+/// Break: read the change with `Changes::No`.
+#[tokio::test]
+async fn a_session_changes_with_its_forgery_token_and_reads_without_it() {
+    let (_dir, state, _token, script) = served(Role::Admin);
+    let cookie = session(&state);
+    let router = crate::testing::router(state, crate::Door::Api);
+    for csrf in [None, Some("another-token")] {
+        let proof = Proof::Session {
+            cookie: &cookie,
+            csrf,
+        };
+        let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{csrf:?}: {body}");
+        let (status, _, body) = call(&router, delete(proof)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{csrf:?}: {body}");
+    }
+    assert!(script.seen().is_empty());
+    let read = Proof::Session {
+        cookie: &cookie,
+        csrf: None,
+    };
+    assert_eq!(call(&router, get(read)).await.0, StatusCode::OK);
+    let proof = Proof::Session {
+        cookie: &cookie,
+        csrf: Some("the-forgery-token"),
+    };
+    assert_eq!(
+        call(&router, put(proof, &body_of("pass"))).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(call(&router, delete(proof)).await.0, StatusCode::OK);
+    assert_eq!(script.seen().len(), 2);
+}
+
+/// The routes with no guard of the role, with the door and the client of a TCP door in each
+/// request, so each handler is held to its own checks (review SR-P-010).
+fn unguarded(state: ApiState) -> axum::Router {
+    async fn remote(mut request: axum::extract::Request) -> axum::extract::Request {
+        let peer =
+            tadoru_core::PeerAddress::new(std::net::SocketAddr::from(([192, 0, 2, 9], 40000)))
+                .expect("not mapped");
+        request.extensions_mut().insert(crate::guard::Remote {
+            peer,
+            client: peer.ip(),
+        });
+        request
+    }
+    axum::Router::new()
+        .nest("/api", crate::routes::router())
+        .with_state(state)
+        .layer(axum::middleware::map_request(remote))
+        .layer(axum::Extension(crate::Door::Api))
+}
+
+/// With no guard, an operator's change, a viewer's read, and an admin session's change with no
+/// forgery token are each refused by the handler, and nothing reaches the task. Break: drop
+/// `may_change_secrets`, the operator check of the list, or `Changes::Yes`, one at a time.
+#[tokio::test]
+async fn each_handler_checks_its_caller_on_its_own() {
+    let (_dir, state, token, script) = served(Role::Operator);
+    let router = unguarded(state);
+    let (status, _, body) = call(&router, put(Proof::Token(&token), &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _, body) = call(&router, delete(Proof::Token(&token))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(script.seen().is_empty());
+
+    let (_dir, state, token, _script) = served(Role::Viewer);
+    let router = unguarded(state);
+    let (status, _, body) = call(&router, get(Proof::Token(&token))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (_dir, state, token, script) = served(Role::Admin);
+    let cookie = session(&state);
+    let router = unguarded(state);
+    let proof = Proof::Session {
+        cookie: &cookie,
+        csrf: None,
+    };
+    let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _, body) = call(&router, delete(proof)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(script.seen().is_empty());
+    // The control: an admin token passes the handler.
+    let (status, _, body) = call(&router, put(Proof::Token(&token), &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A name outside the closed set is 404 for a write and a clear, with no echo of the name, and
+/// nothing reaches the task. Break: compare the names with no case.
+#[tokio::test]
+async fn a_name_outside_the_set_is_404() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    for name in [
+        "TLS_PKCS12_PASSWORD",
+        "tls_pkcs12",
+        MARKER,
+        "tls_pkcs12_password%20",
+    ] {
+        let path = format!("/api/node/secrets/{name}");
+        for method in ["PUT", "DELETE"] {
+            let request = request(method, &path, Proof::Token(&token), Some(&body_of("pass")));
+            let (status, _, body) = call(&router, request).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {name}: {body}");
+            assert!(!body.contains(MARKER), "{body}");
+        }
+    }
+    let request = request(
+        "PUT",
+        "/api/node/secrets/",
+        Proof::Token(&token),
+        Some(b"{}"),
+    );
+    assert_eq!(call(&router, request).await.0, StatusCode::NOT_FOUND);
+    assert!(script.seen().is_empty());
+}
+
+/// A value of 1024 bytes goes to the task whole. Past 1024 bytes it is 413, an empty value and a
+/// NUL or a line break are 422, and a body past 16 KiB is 413 from the guard. No refusal reaches
+/// the task. Break: let 1025 bytes through, or check the value after the send.
+#[tokio::test]
+async fn the_bounds_of_a_value() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let longest = "a".repeat(1024);
+    assert_eq!(
+        call(&router, put(proof, &body_of(&longest))).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(script.seen()[0].value.as_deref(), Some(longest.as_str()));
+    for (value, status, word) in [
+        (
+            "a".repeat(1025),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "secret-too-long",
+        ),
+        (
+            "€".repeat(342),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "secret-too-long",
+        ),
+        (
+            String::new(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+        ),
+        (
+            String::from("pass\nword"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+        ),
+        (
+            String::from("pass\rword"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+        ),
+        (
+            String::from("pass\0word"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+        ),
+    ] {
+        let (answered, _, body) = call(&router, put(proof, &body_of(&value))).await;
+        assert_eq!(answered, status, "{body}");
+        assert_eq!(kind(&body), format!("/problems/{word}"), "{body}");
+    }
+    let large = body_of(&"a".repeat(17 * 1024));
+    let (status, _, body) = call(&router, put(proof, &large)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    assert_eq!(kind(&body), "/problems/body-too-large");
+    assert_eq!(script.seen().len(), 1);
+}
+
+/// The bodies that read, each to the value it holds, the escapes of JSON decoded.
+const VALID: &[(&str, &str)] = &[
+    (r#"{"value":"pass"}"#, "pass"),
+    (" \n{ \"value\" :\t\"pass\" } \r\n", "pass"),
+    (r#"{"value":"a\"b\\c\/d"}"#, "a\"b\\c/d"),
+    (r#"{"value":"\u00e9t\u00E9"}"#, "été"),
+    (r#"{"value":"\ud83d\ude00"}"#, "😀"),
+    (r#"{"value":"tab\there"}"#, "tab\there"),
+    (r#"{"value":"€uro"}"#, "€uro"),
+];
+
+/// The bodies that do not read. Each is the one fixed problem, and none reaches the task.
+const INVALID: &[&[u8]] = &[
+    b"",
+    b" ",
+    b"null",
+    b"\"pass\"",
+    b"[\"pass\"]",
+    b"[[\"pass\"]]",
+    b"[{\"value\":\"pass\"}]",
+    b"{}",
+    b"{\"value\":\"pass\",\"value\":\"other\"}",
+    b"{\"value\":\"pass\",\"other\":1}",
+    b"{\"other\":1,\"value\":\"pass\"}",
+    b"{\"Value\":\"pass\"}",
+    b"{\"value \":\"pass\"}",
+    b"{\"value\":1}",
+    b"{\"value\":null}",
+    b"{\"value\":true}",
+    b"{\"value\":[\"pass\"]}",
+    b"{\"value\":{\"value\":\"pass\"}}",
+    b"{\"value\":\"pass\"} x",
+    b"{\"value\":\"pass\"}{}",
+    b"{\"value\":\"pass\"",
+    b"{\"value\":\"pass",
+    b"{'value':'pass'}",
+    b"{value:\"pass\"}",
+    b"{\"value\":\"pa\xffss\"}",
+    b"{\"value\":\"\\ud83d\"}",
+    b"{\"value\":\"\\x41\"}",
+    b"{\"value\":\"pass\",}",
+];
+
+/// The grammar of a body: each valid body reaches the task with its value, and each invalid one is
+/// 400 `unreadable-body`, the same problem byte for byte, with nothing sent (review SR-P-004).
+/// Break: derive `Deserialize` for the body, so an array reads, or skip `end`.
+#[tokio::test]
+async fn a_body_is_one_object_with_one_string_member() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    for (at, (body, value)) in VALID.iter().enumerate() {
+        let (status, _, answer) = call(&router, put(proof, body.as_bytes())).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        assert_eq!(script.seen()[at].value.as_deref(), Some(*value), "{body}");
+        assert_eq!(body::read(body.as_bytes()).unwrap().expose(), *value);
+    }
+    let (_, _, first) = call(&router, put(proof, INVALID[0])).await;
+    for body in INVALID {
+        let (status, _, answer) = call(&router, put(proof, body)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+        assert_eq!(answer, first, "{}", String::from_utf8_lossy(body));
+        assert_eq!(body::read(body), Err(body::Unreadable));
+    }
+    assert_eq!(kind(&first), "/problems/unreadable-body");
+    assert_eq!(script.seen().len(), VALID.len());
+}
+
+/// A body that is not JSON by its type is 415, and a type with a parameter is JSON. Break: drop the
+/// check of the type.
+#[tokio::test]
+async fn a_body_is_json_by_its_type() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    for (kind_of, status) in [
+        (None, StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        (Some("text/plain"), StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        (Some("application/json; charset=utf-8"), StatusCode::OK),
+    ] {
+        let mut builder = Request::builder()
+            .method("PUT")
+            .uri(PATH)
+            .header("authorization", format!("Bearer {token}"));
+        if let Some(kind_of) = kind_of {
+            builder = builder.header("content-type", kind_of);
+        }
+        let request = builder.body(Body::from(body_of("pass"))).unwrap();
+        assert_eq!(call(&router, request).await.0, status, "{kind_of:?}");
+    }
+    assert_eq!(script.seen().len(), 1);
+}
+
+/// Each body that holds the marker, in a value, a member name or an escape, as each refusal.
+fn marked_bodies() -> Vec<Vec<u8>> {
+    let escaped: String = MARKER
+        .chars()
+        .map(|c| format!("\\u{:04x}", u32::from(c)))
+        .collect();
+    [
+        format!("[\"{MARKER}\"]"),
+        format!("{{\"{MARKER}\":\"pass\"}}"),
+        format!("{{\"value\":\"{MARKER}\",\"{MARKER}\":1}}"),
+        format!("{{\"value\":\"{MARKER}\",\"value\":\"{MARKER}\"}}"),
+        format!("{{\"value\":\"{MARKER}\"}} {MARKER}"),
+        format!("{{\"value\":\"{MARKER}"),
+        format!("{{\"value\":[\"{MARKER}\"]}}"),
+        format!("{{\"value\":\"{escaped}\",\"x\":1}}"),
+        format!("{{\"{escaped}\":\"pass\"}}"),
+        format!("{{\"value\":\"{MARKER}\\n\"}}"),
+        format!("{{\"value\":\"{MARKER}\\u0000\"}}"),
+        format!("{{\"value\":\"{}{MARKER}\"}}", "a".repeat(1024)),
+    ]
+    .into_iter()
+    .map(String::into_bytes)
+    .collect()
+}
+
+/// What each answer of the task becomes: the status, the type, and the body of a success.
+fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
+    let done = |reload, durable| Ok(ChangeDone { reload, durable });
+    vec![
+        (
+            done(Reload::Served, true),
+            StatusCode::OK,
+            r#"{"reload":"served"}"#,
+        ),
+        (
+            done(Reload::Failed(ReloadFailure::DoesNotOpen), true),
+            StatusCode::OK,
+            r#"{"reload":"failed","reason":"does_not_open"}"#,
+        ),
+        (
+            done(Reload::Failed(ReloadFailure::Moved), true),
+            StatusCode::OK,
+            r#"{"reload":"failed","reason":"moved"}"#,
+        ),
+        (
+            done(Reload::NextRequest, true),
+            StatusCode::OK,
+            r#"{"reload":"next_request"}"#,
+        ),
+        (
+            done(Reload::None, true),
+            StatusCode::OK,
+            r#"{"reload":"none"}"#,
+        ),
+        (
+            done(Reload::Served, false),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "/problems/secret-uncertain",
+        ),
+        (
+            Err(ChangeFailed::Refused(Refusal::DoesNotOpen)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/secret-refused",
+        ),
+        (
+            Err(ChangeFailed::Refused(Refusal::SourceUnread)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/secret-refused",
+        ),
+        (
+            Err(ChangeFailed::BadValue(BadValue::TooLong)),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "/problems/secret-too-long",
+        ),
+        (
+            Err(ChangeFailed::BadValue(BadValue::LineBreak)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "/problems/invalid-secret",
+        ),
+        (
+            Err(ChangeFailed::Unwritten),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "/problems/secret-unwritten",
+        ),
+        (
+            Err(ChangeFailed::Stopping),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "/problems/secret-unwritten",
+        ),
+        (
+            Err(ChangeFailed::Unknown),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "/problems/secret-uncertain",
+        ),
+    ]
+}
+
+/// Each answer of the task, for a write and for a clear: its status, and its body or its type.
+/// A reply that the task drops is 503 `secret-uncertain`. Break: map `Unknown` to
+/// `secret-unwritten`, or drop `reason`.
+#[tokio::test]
+async fn each_answer_of_the_task_has_its_status() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    for (answer, status, said) in answers() {
+        for clear in [false, true] {
+            script.then(Step::Answer(answer));
+            let request = if clear {
+                delete(proof)
+            } else {
+                put(proof, &body_of("pass"))
+            };
+            let (answered, _, body) = call(&router, request).await;
+            assert_eq!(answered, status, "{answer:?}: {body}");
+            match status {
+                StatusCode::OK => assert_eq!(body, said),
+                _ => assert_eq!(kind(&body), said, "{body}"),
+            }
+        }
+    }
+    script.then(Step::Drop);
+    let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(kind(&body), "/problems/secret-uncertain");
+    // A dropped reply promises nothing: the change may finish or not (review SR-K-001).
+    assert!(body.contains("took the change"), "{body}");
+    assert!(body.contains("may still finish or not"), "{body}");
+    assert!(!body.contains("finishes it"), "{body}");
+    assert!(
+        script
+            .seen()
+            .iter()
+            .all(|seen| seen.actor == script.seen()[0].actor)
+    );
+    assert!(!script.seen()[0].actor.is_empty());
+}
+
+/// The list shows each state of a name, with no value. Break: answer `set: false` for an
+/// unreadable secret.
+#[tokio::test]
+async fn the_list_shows_each_state() {
+    let (_dir, state, token, script) = served(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Api);
+    for (state, said) in [
+        (
+            SecretState::Unset,
+            r#"{"name":"tls_pkcs12_password","set":false,"readable":true}"#,
+        ),
+        (
+            SecretState::Set {
+                changed_at: Some(1_763_100_000),
+            },
+            r#"{"name":"tls_pkcs12_password","set":true,"readable":true,"changed_at":1763100000}"#,
+        ),
+        (
+            SecretState::Set { changed_at: None },
+            r#"{"name":"tls_pkcs12_password","set":true,"readable":true}"#,
+        ),
+        (
+            SecretState::Unreadable(SecretFault::Unsettled),
+            r#"{"name":"tls_pkcs12_password","set":true,"readable":false,"reason":"unsettled"}"#,
+        ),
+        (
+            SecretState::Unreadable(SecretFault::WrongMode),
+            r#"{"name":"tls_pkcs12_password","set":true,"readable":false,"reason":"wrong_mode"}"#,
+        ),
+    ] {
+        *script.listing.lock().unwrap() = vec![SecretListing {
+            secret: SECRET,
+            state,
+        }];
+        let (status, _, body) = call(&router, get(Proof::Token(&token))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, format!(r#"{{"secrets":[{said}]}}"#));
+    }
+}
+
+/// With nothing behind the routes, as in the binary until 8d, all three are 503 `unavailable`.
+/// Break: answer a change with no channel as written.
+#[tokio::test]
+async fn with_no_channel_each_route_is_unavailable() {
+    let (_dir, state, _manager, token) = crate::testing::served();
+    assert!(state.node_secrets.is_none());
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    for request in [get(proof), put(proof, &body_of("pass")), delete(proof)] {
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(kind(&body), "/problems/unavailable");
+    }
+}
+
+/// A channel whose room stays full for the whole wait, while its task lives: a write is 503
+/// `secret-unwritten` with the busy writer in its words, the list is 503 `unavailable` the same
+/// way, the change never reaches the channel, and the permit goes back (review SR-K-002). Break:
+/// answer a full channel as a stop.
+#[tokio::test]
+async fn a_channel_that_stays_full_refuses_with_the_value_of_before() {
+    let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+    let (control, mut asks) = SecretControl::channel();
+    let control = control.with_wait(Duration::from_millis(300));
+    // Two lists fill the room of the channel, and nothing reads it.
+    let mut lists = Vec::new();
+    for _ in 0..2 {
+        let (reply, answer) = oneshot::channel();
+        control.asks.try_send(SecretAsk::List(reply)).unwrap();
+        lists.push(answer);
+    }
+    let changing = Arc::clone(&control.changing);
+    let state = ApiState {
+        node_secrets: Some(control),
+        ..state
+    };
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (status, _, body) = call(&router, put(proof, &body_of("pass"))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(kind(&body), "/problems/secret-unwritten", "{body}");
+    assert!(body.contains("busy for the whole wait"), "{body}");
+    assert!(!body.contains("stopping"), "{body}");
+    assert_eq!(changing.available_permits(), 1);
+    let (status, _, body) = call(&router, get(proof)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(body.contains("busy for the whole wait"), "{body}");
+    // The channel holds the two lists alone: the change never reached it.
+    for _ in 0..2 {
+        assert!(matches!(asks.try_recv(), Ok(SecretAsk::List(_))));
+    }
+    assert!(asks.try_recv().is_err());
+    drop(lists);
+}
+
+/// A channel that nothing reads any more, as after the stop of the task of the binary while the
+/// API still serves: a write and a clear are 503 `secret-unwritten`, the list is 503 `unavailable`
+/// with the stop in its words, and the permit goes back each time (reviews SR-C-001 and
+/// SR-A-001). Break: answer an ask that was not sent as not answered.
+#[tokio::test]
+async fn a_channel_that_nothing_reads_refuses_with_the_value_of_before() {
+    let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+    let (control, asks) = SecretControl::channel();
+    drop(asks);
+    let changing = Arc::clone(&control.changing);
+    let state = ApiState {
+        node_secrets: Some(control),
+        ..state
+    };
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    for request in [put(proof, &body_of("pass")), delete(proof)] {
+        let (status, _, body) = call(&router, request).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(kind(&body), "/problems/secret-unwritten", "{body}");
+        assert!(body.contains("value of before stands"), "{body}");
+        assert_eq!(changing.available_permits(), 1);
+    }
+    let (status, _, body) = call(&router, get(proof)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(kind(&body), "/problems/unavailable", "{body}");
+    assert!(body.contains("stopping"), "{body}");
+}
+
+/// One change at a time: while the task holds one, a second change is 429 with `Retry-After`,
+/// also after the first answered 503 at the end of its wait. Once the task answers it, the
+/// permit is free. A list still answers while the change is held. Break: drop the permit at the
+/// send, or give the control two permits.
+#[tokio::test]
+async fn one_change_at_a_time_until_the_task_answers() {
+    let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+    let (state, script) = scripted(state, Duration::from_millis(300));
+    let control = state.node_secrets.clone().unwrap();
+    let router = crate::testing::router(state, crate::Door::Api);
+    let proof = Proof::Token(&token);
+    let (release, held) = oneshot::channel();
+    script.then(Step::Hold(held));
+    let first = tokio::spawn({
+        let router = router.clone();
+        let request = put(proof, &body_of("pass"));
+        async move { call(&router, request).await }
+    });
+    assert!(crate::testing::within(DEADLINE, || script.seen().len() == 1).await);
+    let (status, headers, body) = call(&router, put(proof, &body_of("other"))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(headers.contains(r#""retry-after": "1""#), "{headers}");
+    assert_eq!(call(&router, get(proof)).await.0, StatusCode::OK);
+
+    let (status, _, body) = tokio::time::timeout(DEADLINE, first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(kind(&body), "/problems/secret-uncertain");
+    assert!(body.contains("the wait"), "{body}");
+    assert_eq!(
+        call(&router, delete(proof)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    release
+        .send(Ok(ChangeDone {
+            reload: Reload::None,
+            durable: true,
+        }))
+        .unwrap();
+    let changing = Arc::clone(&control.changing);
+    assert!(crate::testing::within(DEADLINE, || changing.available_permits() == 1).await);
+    assert_eq!(call(&router, delete(proof)).await.0, StatusCode::OK);
+    assert_eq!(script.seen().len(), 2);
+}
+
+/// A body of a `DELETE` is read by the guard and dropped, and a body that never ends is 408 before
+/// anything reaches the task (review SR-P-006). Break: give the `DELETE` row a body of 0.
+#[tokio::test]
+async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
+    let (_dir, state, token, script) = served(Role::Admin);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let request = request("DELETE", PATH, Proof::Token(&token), Some(b"anything"));
+    assert_eq!(call(&router, request).await.0, StatusCode::OK);
+    assert_eq!(script.seen().len(), 1);
+    let request = Request::builder()
+        .method("DELETE")
+        .uri(PATH)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::new(Stalled))
+        .unwrap();
+    // The guard waits 10 seconds for a body, so this one call waits longer than `DEADLINE`.
+    let answered = tokio::time::timeout(DEADLINE * 3, router.clone().oneshot(request))
+        .await
+        .expect("the guard answered")
+        .unwrap();
+    let status = answered.status();
+    let bytes = axum::body::to_bytes(answered.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{body}");
+    assert_eq!(kind(&body), "/problems/body-too-slow");
+    assert_eq!(script.seen().len(), 1);
+}
+
+/// A capture of the log at `trace`, every target, in the text form or the JSON form, for the run
+/// of `run` on a runtime of one thread. The dispatcher goes to each blocking thread, and spawned
+/// tasks run on the thread of the capture. A second dispatcher is registered first, so a callsite
+/// that another test met first is not read as never wanted (decision 607). Each run writes three
+/// control lines, from the thread, a spawned task and a blocking thread, which the capture must
+/// hold.
+fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce() -> F) -> String {
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = crate::testing::Kept::default();
+    let sink = kept.clone();
+    let builder = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || sink.clone());
+    let dispatch = match json {
+        true => tracing::Dispatch::new(builder.json().finish()),
+        false => tracing::Dispatch::new(builder.finish()),
+    };
+    tracing::dispatcher::with_default(&dispatch, || {
+        let inherited = dispatch.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(4)
+            .on_thread_start(move || {
+                std::mem::forget(tracing::dispatcher::set_default(&inherited));
+            })
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tracing::trace!(control = "thread", "a control line");
+            tokio::spawn(async { tracing::trace!(control = "task", "a control line") })
+                .await
+                .unwrap();
+            tokio::task::spawn_blocking(|| tracing::trace!(control = "blocking", "a control line"))
+                .await
+                .unwrap();
+            run().await;
+        });
+    });
+    let text = kept.text();
+    for control in ["thread", "task", "blocking"] {
+        assert!(
+            text.contains(control),
+            "the capture lost the control line of {control}: {text}"
+        );
+    }
+    text
+}
+
+/// The capture sees a line at `trace` with the marker from each place a value can be logged, so a
+/// test that finds no marker would find one (review SR-P-003). Break: capture at `info`.
+#[test]
+fn the_capture_sees_a_marker_at_trace() {
+    for json in [false, true] {
+        let text = traced(json, || async move {
+            tokio::task::spawn_blocking(|| tracing::trace!(value = MARKER, "injected"))
+                .await
+                .unwrap();
+        });
+        assert!(text.contains(MARKER), "{text}");
+    }
+}
+
+/// A value with the marker, in each bad body and through each answer of the task, the wait that
+/// passes and the reply that drops: no answer and no line of the log at `trace`, in either form,
+/// holds it (review SR-P-003). Break: put the error of the parser in the detail, or log the body.
+#[test]
+fn no_answer_and_no_line_holds_a_value() {
+    for json in [false, true] {
+        let mut answered = Vec::new();
+        let kept = &mut answered;
+        let text = traced(json, || async move {
+            let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+            let (state, script) = scripted(state, Duration::from_millis(300));
+            let router = crate::testing::router(state, crate::Door::Api);
+            let proof = Proof::Token(&token);
+            for body in marked_bodies() {
+                kept.push(call(&router, put(proof, &body)).await);
+            }
+            for (answer, _, _) in answers() {
+                script.then(Step::Answer(answer));
+                kept.push(call(&router, put(proof, &body_of(MARKER))).await);
+            }
+            script.then(Step::Drop);
+            kept.push(call(&router, put(proof, &body_of(MARKER))).await);
+            let (release, held) = oneshot::channel();
+            script.then(Step::Hold(held));
+            kept.push(call(&router, put(proof, &body_of(MARKER))).await);
+            let _ = release.send(Err(ChangeFailed::Unknown));
+        });
+        assert!(!text.contains(MARKER), "{text}");
+        assert_eq!(answered.len(), marked_bodies().len() + answers().len() + 2);
+        for (status, headers, body) in &answered {
+            assert!(!headers.contains(MARKER), "{headers}");
+            assert!(!body.contains(MARKER), "{status}: {body}");
+        }
+    }
+}
+
+/// One `PUT` of `body` with the admin token, as a client of `hyper` sends it.
+fn put_over(token: &str, body: Vec<u8>) -> hyper::Request<Body> {
+    hyper::Request::builder()
+        .method("PUT")
+        .uri(format!("https://console.example.test{PATH}"))
+        .header("host", "console.example.test")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Each marked body, then a write that the task refuses and a write that it takes, over one
+/// connection of `sender`. No answer holds the marker.
+async fn send_marked<B>(
+    mut send: impl FnMut(hyper::Request<Body>) -> B,
+    token: &str,
+    script: &Script,
+) where
+    B: std::future::Future<Output = hyper::Result<hyper::Response<hyper::body::Incoming>>>,
+{
+    let before = script.seen().len();
+    let mut bodies = marked_bodies();
+    script.then(Step::Answer(Err(ChangeFailed::Refused(
+        Refusal::DoesNotOpen,
+    ))));
+    bodies.push(body_of(MARKER));
+    bodies.push(body_of(MARKER));
+    for body in bodies {
+        let (headers, bytes) = whole(DEADLINE, send(put_over(token, body)))
+            .await
+            .expect("the whole answer within the deadline");
+        assert!(!headers.contains(MARKER));
+        assert!(!String::from_utf8_lossy(&bytes).contains(MARKER));
+    }
+    assert_eq!(script.seen().len(), before + 2);
+}
+
+/// The head and the whole body of one answer, all within `bound`, or `None` past it (review
+/// SR-C-003).
+async fn whole<B, F>(bound: Duration, answer: F) -> Option<(String, axum::body::Bytes)>
+where
+    F: std::future::Future<Output = hyper::Result<hyper::Response<B>>>,
+    B: axum::body::HttpBody<Data = axum::body::Bytes> + Send + 'static,
+    B::Error: Into<axum::BoxError>,
+{
+    tokio::time::timeout(bound, async {
+        let answer = answer.await.unwrap();
+        let headers = format!("{:?}", answer.headers());
+        let bytes = axum::body::to_bytes(Body::new(answer.into_body()), 1 << 20)
+            .await
+            .unwrap();
+        (headers, bytes)
+    })
+    .await
+    .ok()
+}
+
+/// A body that never sends a byte.
+struct Stalled;
+
+impl axum::body::HttpBody for Stalled {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Pending
+    }
+}
+
+/// An answer whose head comes and whose body never ends fails the read within its bound, so the
+/// test over a real connection cannot hang on one. Break: bound the head alone.
+#[tokio::test]
+async fn a_stalled_answer_fails_within_its_bound() {
+    let answer = async { Ok::<_, hyper::Error>(hyper::Response::new(Stalled)) };
+    let read = tokio::time::timeout(DEADLINE, whole(Duration::from_millis(200), answer))
+        .await
+        .expect("the read ended within its bound, long before the deadline");
+    assert!(read.is_none());
+}
+
+/// The same over real connections: HTTP/1.1 on the socket that `crate::serve` serves, and HTTP/2
+/// over TLS on a door of `console_listen`, so the transports log at `trace` too, and none of their
+/// lines holds the value (review SR-P-003). `hyper` writes no line without its unstable `cfg`, and
+/// `rustls` writes to `log` and not to `tracing`. `h2` writes lines, which the capture must hold. Break: log the body in a layer of the router.
+#[test]
+fn no_line_of_a_real_connection_holds_a_value() {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    for json in [false, true] {
+        let text = traced(json, || async move {
+            let (dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
+            let (state, script) = scripted(state, DEADLINE);
+
+            let runtime_dir = dir.path().join("run");
+            let socket = runtime_dir.join(crate::SOCKET);
+            let on_socket = state.clone();
+            let serving = tokio::spawn(async move { crate::serve(&runtime_dir, on_socket).await });
+            assert!(crate::testing::within(DEADLINE, || socket.exists()).await);
+            let (mut sender, connection) = tokio::time::timeout(DEADLINE, async {
+                let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap()
+            })
+            .await
+            .expect("the connection to the socket within the deadline");
+            let connection = tokio::spawn(connection);
+            send_marked(|request| sender.send_request(request), &token, &script).await;
+            drop(sender);
+            let _ = tokio::time::timeout(DEADLINE, connection).await;
+            serving.abort();
+
+            let (tls, root) = crate::tcp::tests::certificate();
+            let (address, _stop, _task) = crate::tcp::tests::door(state, tls, false);
+            let (mut sender, connection) = tokio::time::timeout(DEADLINE, async {
+                let stream = crate::tcp::tests::connect(address, &root, b"h2").await;
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                    .await
+                    .unwrap()
+            })
+            .await
+            .expect("the connection over TLS within the deadline");
+            let connection = tokio::spawn(connection);
+            send_marked(|request| sender.send_request(request), &token, &script).await;
+            drop(sender);
+            let _ = tokio::time::timeout(DEADLINE, connection).await;
+        });
+        assert!(!text.contains(MARKER), "{text}");
+        assert!(text.contains("h2::"), "the capture holds no line of h2");
+    }
+}

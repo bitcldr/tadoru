@@ -700,7 +700,7 @@ impl Failures {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
     use tokio::io::AsyncReadExt as _;
@@ -740,7 +740,7 @@ mod tests {
 
     /// A certificate for `console.example.test`, as the slot of the door and as the root of a
     /// client.
-    fn certificate() -> (crate::tls::Live, CertificateDer<'static>) {
+    pub(crate) fn certificate() -> (crate::tls::Live, CertificateDer<'static>) {
         let key = rcgen::KeyPair::generate().unwrap();
         let params =
             rcgen::CertificateParams::new(vec!["console.example.test".to_owned()]).unwrap();
@@ -755,7 +755,7 @@ mod tests {
     }
 
     /// A door on loopback that serves until `stop` fires, and the task that serves it.
-    fn door(
+    pub(crate) fn door(
         state: ApiState,
         tls: crate::tls::Live,
         exempt: bool,
@@ -849,7 +849,7 @@ mod tests {
     }
 
     /// A TLS connection to `address` that offers `alpn`.
-    async fn connect(
+    pub(crate) async fn connect(
         address: SocketAddr,
         root: &CertificateDer<'static>,
         alpn: &[u8],

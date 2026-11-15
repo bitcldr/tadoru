@@ -71,6 +71,12 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
+        .route("/node/secrets", get(crate::node_secrets::read_node_secrets))
+        .route(
+            "/node/secrets/{name}",
+            put(crate::node_secrets::write_node_secret)
+                .delete(crate::node_secrets::clear_node_secret),
+        )
         .route("/blocking/check", post(crate::dry_run::check_blocking))
         .route("/clients/check", post(crate::dry_run::check_clients))
         .route("/revisions", get(revisions))
@@ -182,6 +188,8 @@ pub const PATHS: &[&str] = &[
     "/api/node",
     "/api/server/check",
     "/api/node/check",
+    "/api/node/secrets",
+    "/api/node/secrets/{name}",
     "/api/blocking",
     "/api/blocking/check",
     "/api/accounts",
@@ -7863,8 +7871,17 @@ pub(crate) fn now_seconds() -> i64 {
         crate::zone_freeze::thaw,
         crate::zone_clock_resume::resume,
         crate::zone_checkpoint::checkpoint,
+        crate::node_secrets::read_node_secrets,
+        crate::node_secrets::write_node_secret,
+        crate::node_secrets::clear_node_secret,
     ),
     components(schemas(
+        crate::node_secrets::NodeSecrets,
+        crate::node_secrets::NodeSecretEntry,
+        crate::node_secrets::SecretValue,
+        crate::node_secrets::SecretChanged,
+        crate::node_secrets::SecretReload,
+        crate::node_secrets::SecretReloadReason,
         config::raw::Server,
         ServerPatch,
         config::raw::ZoneDefaults,

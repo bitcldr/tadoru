@@ -1025,7 +1025,7 @@ brackets.
       the seeds, the oracle and the replay of the regressions. [about 150]
 - [x] 8b. `api`: the channel to the secret task, `SecretControl` with its one permit, the asks and
       the answers in words, and the schemas of the answers, dormant until 8c. [about 250]
-- [ ] 8c. `api`: the three routes, their problems and their rows of the guard, dormant until 8d:
+- [x] 8c. `api`: the three routes, their problems and their rows of the guard, dormant until 8d:
       the binary passes no channel, so the three answer 503 `unavailable`. `manual/api.md` and
       `manual/accounts.md`. Tests: the grammar of a body apart from the redaction, the marker at
       `trace` over a real connection, the roles, the forgery token and the checks of each handler

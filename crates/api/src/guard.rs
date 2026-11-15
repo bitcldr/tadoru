@@ -540,6 +540,24 @@ pub const ROUTES: &[Route] = &[
         false,
         SMALL_BODY,
     ),
+    // The secrets of the node (ADR-343 point 8). No socket until task 9 of
+    // `11-console-parity/07-web-service.md` grants it to all three. A `DELETE` keeps a limit, and
+    // the guard reads and drops what it sends.
+    read("/api/node/secrets", Needs::Operator, false),
+    change(
+        Method::PUT,
+        "/api/node/secrets/{name}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::DELETE,
+        "/api/node/secrets/{name}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
     change(
         Method::POST,
         "/api/accounts",
@@ -685,7 +703,7 @@ impl Asked {
             // the same as that of a change (task 8b, review Q2 of the plan).
             (Needs::Operator, crate::auth::Changes::No) => caller.may_read_as_operator(),
             (Needs::Operator, crate::auth::Changes::Yes) => caller.may_write(),
-            (Needs::Admin, _) => caller.may_manage_accounts(),
+            (Needs::Admin, _) => caller.may_act_as_admin(),
         }
     }
 }
