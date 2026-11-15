@@ -167,6 +167,10 @@ pub struct ApiState {
     /// (`08-encrypted-transports/08-discovery-of-designated-resolvers.md`). `None` where the state
     /// is built by hand, and then the `discovery` object is absent.
     pub discovery: Option<Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>>,
+    /// Each secret of the node that is unreadable, which the secret task of the binary publishes at
+    /// the start and after each change (`11-console-parity/07-web-service.md`). `None` where the
+    /// state is built by hand, and then the `secrets` list is absent.
+    pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
     /// The stub routes that the query path has in force, which it publishes with each policy that
     /// it puts in force, for `GET /api/zones/{id}` (`09-authoritative-zones/07-zone-types.md`). So
     /// the route shows the servers that the walk starts at, of the revision it names. Empty where
@@ -1132,6 +1136,7 @@ pub(crate) mod testing {
             anchors: None,
             certificates: None,
             discovery: None,
+            secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,
@@ -1408,6 +1413,7 @@ pub(crate) mod testing {
             anchors: None,
             certificates: None,
             discovery: None,
+            secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,

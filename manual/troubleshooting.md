@@ -2214,6 +2214,47 @@ change of a file. It also reads them every hour, for a file system that does not
 certbot names the pair `fullchain.pem` and `privkey.pem`. `cert.pem` holds the leaf alone and
 works too. `chain.pem` holds no leaf, and its key never matches.
 
+## A secret of the node that is unreadable
+
+A secret of the node is a file under `secrets/node/` of the state root, such as
+`secrets/node/tls_pkcs12_password`. A start reads each one. It reads a file only where the file is
+a regular file of the account that runs the server, with mode 0600, in directories `secrets/` and
+`secrets/node/` of that account with mode 0700. A file that fails is not read. The secret then
+counts as unreadable, not as not set. No setting reads a secret of the node yet. The start goes on,
+and the log shows one warning for each such secret:
+
+```
+WARN tadoru::secrets: a secret of the node is unreadable, so it counts as unreadable and not as not set: the mode of the file is not 0600 secret=tls_pkcs12_password file=secrets/node/tls_pkcs12_password reason="wrong_mode"
+```
+
+The health report, for a caller with a credential, names it in `secrets`, with the same word in
+`reason`. The server never changes the mode or the owner of a file or a directory of the secrets
+itself. Fix it, then restart the server:
+
+| `reason`                                                            | What to change                                                                                                  |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `wrong_mode`, `directory_wrong_mode`                                | `chmod 600` the file, or `chmod 700` the directory                                                              |
+| `wrong_owner`, `directory_wrong_owner`                              | `chown` it, as root, to the account that runs the server. A file of root is refused unless root runs the server |
+| `link`, `not_a_file`, `directory_link`, `directory_not_a_directory` | Put a regular file or a directory at the name                                                                   |
+| `empty`, `too_large`, `not_utf8`, `bad_character`                   | The value: 1 to 1024 bytes of UTF-8, with no NUL and no line break, at the end too                              |
+| `unread`, `directory_unread`                                        | The permissions of the state root, or the disk                                                                  |
+| `unsettled`                                                         | Nothing: the last change did not end in a known state, and the next change reads the file again                 |
+
+A file that cannot be fixed can be removed. The secret is then not set.
+
+## A secret of the node in a core dump
+
+The server holds each secret of the node in its memory while it runs. It wipes a value when it lets
+it go, but a core dump writes the memory that the server holds at that moment, and so it can hold a
+secret. The server does not turn core dumps off. That is the choice of the operator:
+
+- With systemd, add `LimitCORE=0` to the `[Service]` section of the unit, such as with
+  `systemctl edit tadoru`, and restart the server.
+- In a shell that starts the server, run `ulimit -c 0` first.
+
+A core dump that the system already wrote, such as under `/var/lib/systemd/coredump/`, can hold a
+secret too. Delete it, or keep it as you keep the secret.
+
 ## An ACME setting the server will not take
 
 The settings that start with `acme_` are checked when a revision is applied, as every setting is.

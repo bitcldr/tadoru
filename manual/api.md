@@ -4810,6 +4810,7 @@ Whether the server is answering, and what it is answering with.
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |
+| `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
@@ -5928,6 +5929,35 @@ answer has none.
 | `list` | string | no | The source that holds the rule. Absent for an entry of your own, a pattern and a built-in. |
 | `origin` | string | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
 | `rule` | string | no | The rule. Absent for `canary` and `private-relay`. |
+
+<a id="schema-secrethealth"></a>
+
+### SecretHealth
+
+A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
+of the file: no value, path, mode or user.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | [`SecretName`](#schema-secretname) | yes | The name of the secret. |
+| `reason` | [`SecretHealthReason`](#schema-secrethealthreason) | yes | Why it is unreadable. |
+
+<a id="schema-secrethealthreason"></a>
+
+### SecretHealthReason
+
+Why a secret of the node is unreadable. The words that start with `directory_` are about
+`secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+
+One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `empty`, `too_large`, `not_utf8`, `bad_character`, `unread`, `directory_link`, `directory_not_a_directory`, `directory_wrong_owner`, `directory_wrong_mode`, `directory_unread`, `unsettled`.
+
+<a id="schema-secretname"></a>
+
+### SecretName
+
+A secret of the node, by its name. The set is closed.
+
+One of `tls_pkcs12_password`.
 
 <a id="schema-serialscheme"></a>
 

@@ -566,6 +566,35 @@ routes. Each prints the result of the reload.
   A file of root counts as unreadable at the next start, and stops it again. The manual runs the
   command as the service account (review A343-008).
 
+**As built (task 7, after the plan pass of decision 600).**
+
+- The files are `tadoru/src/secrets/files.rs`, the task is `tadoru/src/secrets.rs`, and the names
+  and words are `tadoru_core::node_secret`. Each secret has one temporary name,
+  `secrets/node/.<name>.tmp`, because one writer holds the directory.
+- `secrets/` and `secrets/node/` are each opened with no-follow and judged on their descriptor:
+  the account that runs the server, mode exactly 0700. A write makes a missing one with mode
+  0700 and judges it the same way: the code never changes the mode of a directory and never
+  removes one by its name (decision 610, after review SK-C2-001 and SK-C2-002). So a directory
+  that a umask narrowed, or that another process put at the name, is refused with its word and
+  left as it is. A file is judged the same way: a regular file, mode 0600, 1 to 1024 bytes, and
+  the rule of a value.
+- A write or a clear ends committed, uncommitted or unknown. After an error of a rename or an
+  unlink, a look at the name by device and inode decides, and only `ENOENT` proves an absence. An
+  unknown result makes the name unreadable with `unsettled`, and the next change reads the disk
+  first. Each write syncs `secrets/node/`, `secrets/` and the state root.
+- The book holds each name with its generation behind a read and write lock. A publish of task 15
+  checks the generation with `SecretBook::while_current`, after the lock of the revision and the
+  slots of the certificates. The task takes the write lock alone, to swap the book.
+- The hook has no reader yet, so the try passes and the reload is `none`. A clear of a secret that
+  is not set tries nothing, and its answer comes from the sync of `secrets/node/`.
+- The stop of the server stops the task after the snapshot of the cache, and before the writers of
+  the configuration, the runtime and the owner lock. It warns after 30 seconds and waits on. A
+  change in progress finishes, and each change that waits is refused.
+- The health gives `secrets`, a list of `{name, reason}` with words of closed sets alone, to a
+  caller with a credential. The line of the start gives the file and the word too.
+- No answer of the task holds text: a step and a code of the system, or a word. The test of a write
+  of one name that leaves another name alone waits for the second name, in feature 08 task 13.
+
 ### A certificate that the server makes (decisions 326 and 330)
 
 `tls_self_signed = true` in `node.toml` is a fourth source. The check refuses it beside another
@@ -970,14 +999,16 @@ brackets.
       - the stop waits for a write that it holds, and refuses the rest
       - a marker in a value is in no answer and no log line, the lines of blocking threads too
         [about 470]
-- [ ] 7e. `tadoru` and `api`: the read at the start under the owner lock, the stop of the task
+- [x] 7e. `tadoru` and `api`: the read at the start under the owner lock, the stop of the task
       before the runtime and the owner lock, and the entry `secrets` of the health, a name and a
       word for each unreadable secret, for a caller with a credential. `manual/api.md`, regenerated,
       and `manual/troubleshooting.md`. Tests: the health with no credential, a bad credential, a
       credential and the socket, and each word of the schema [about 230]
-- [ ] 7f. `manual/troubleshooting.md`: a core dump of the server can hold a secret of the node, and
+- [x] 7f. `manual/troubleshooting.md`: a core dump of the server can hold a secret of the node, and
       an operator turns dumps off with `LimitCORE=0` in the service unit or with `ulimit -c 0`. No
       code and no ADR: the server changes nothing (decision 608).
+      As built: the section "A secret of the node in a core dump" follows "A secret of the node
+      that is unreadable". `packaging/tadoru.service` is not changed.
 - [ ] 8. `api` and `tadoru`: the three routes, the fixed parser and its problems, the result of the
       reload with its four values, `next_request` included, and the log line. `manual/api.md`,
       regenerated with the four values, and `manual/accounts.md`. Tests:
