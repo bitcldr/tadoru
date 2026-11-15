@@ -1533,7 +1533,7 @@ top. The estimate of each is in brackets.
       - a Bogus bare denial: a failure for `failure_ttl`
       - a revision from 300 to 0: no bare denial served after it
       - a revision to 0 while a resolution runs: the resolution stores nothing [about 300]
-- [ ] 14. `core`, `config` and `resolver`: `tcp://`, the form of the entry, its checks, and
+- [x] 14. `core`, `config` and `resolver`: `tcp://`, the form of the entry, its checks, and
       `Pool<TcpConnection>` with the rule of settled entries. `manual/configuration.md`, and RFC
       7766 in the index with phase 11. Tests:
       - an entry with and without a port, and each refusal of a plain entry
