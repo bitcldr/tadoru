@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included."
+description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included. It also holds a reader of PKCS #12 files, which judges no certificate."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS (`docs/00-project/01-architecture.md`).
@@ -58,6 +58,14 @@ tokio = { workspace = true, features = ["sync"] }
 # `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
 # suspend of the host (ADR-156 point 9).
 rustix = { workspace = true, features = ["time"] }
+# The reader of a PKCS #12 file (`src/pkcs12.rs`, ADR-343): the types of the file and the KDF of
+# PKCS #12, the HMAC and SHA-1 of its MAC, and the decoder of DER. `zeroize` wipes the bytes of the
+# password that a KDF takes, and the key of the MAC.
+pkcs12.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+der.workspace = true
+zeroize.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of

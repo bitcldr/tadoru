@@ -1,0 +1,866 @@
+//! The rules of the reader before the decryption, over files that OpenSSL 1.1.1w, 3.6.5 and 1.0.2k
+//! wrote (`testdata/pkcs12/README.md`), and over files that the encoder below changes. Each
+//! refusal of the preflight is held to make no call of a KDF.
+
+use ::pkcs12::authenticated_safe::AuthenticatedSafe;
+use ::pkcs12::pfx::Pfx;
+use der::asn1::{Any, ObjectIdentifier, OctetString};
+use der::{Decode, Encode};
+use tadoru_core::Secret;
+
+use super::{
+    Bounds, Budget, DATA, Form, MAX_FILE, Opened, Safe, Unopened, open, open_within, password_bytes,
+};
+
+mod files;
+
+/// Counts each call of the KDF of the MAC, as the reader makes it.
+pub(super) mod trace {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CALLS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(in crate::pkcs12) fn record(rounds: u32) {
+        CALLS.with(|calls| calls.borrow_mut().push(rounds));
+    }
+
+    /// The result of `f`, and the iterations of each call of a KDF that it made, in order.
+    pub(super) fn calls<T>(f: impl FnOnce() -> T) -> (T, Vec<u32>) {
+        CALLS.with(|calls| calls.borrow_mut().clear());
+        let result = f();
+        (
+            result,
+            CALLS.with(|calls| std::mem::take(&mut *calls.borrow_mut())),
+        )
+    }
+}
+
+macro_rules! file {
+    ($name:literal) => {
+        include_bytes!(concat!("../../testdata/pkcs12/", $name)).as_slice()
+    };
+}
+
+const OPENSSL3: &[u8] = file!("openssl3.p12");
+const OPENSSL3_EMPTY: &[u8] = file!("openssl3-empty.p12");
+const OPENSSL11: &[u8] = file!("openssl11.p12");
+const BARE_EMPTY: &[u8] = file!("bare-empty.p12");
+
+/// The password of every file but the empty and the wide ones.
+const SECRET: &str = "secret";
+/// A password that opens none of the files.
+const WRONG: &str = "not-the-password-of-this-file";
+/// The password outside ASCII, with a character outside the BMP.
+const WIDE: &str = "pässwörd✓🔑";
+
+const PBMAC1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.14");
+const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+const ENVELOPED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.3");
+const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
+fn secret(text: &str) -> Secret {
+    Secret::new(text)
+}
+
+/// The file opened with its password, within the bounds of a server, and the calls of a KDF that
+/// it took. So every test but the two of `open` itself passes in a fuzz build too.
+fn opened<'a>(file: &'a [u8], password: &str) -> (Result<Opened<'a>, Unopened>, Vec<u32>) {
+    opened_within(file, password, Bounds::FILE)
+}
+
+fn opened_within<'a>(
+    file: &'a [u8],
+    password: &str,
+    bounds: Bounds,
+) -> (Result<Opened<'a>, Unopened>, Vec<u32>) {
+    trace::calls(|| open_within(file, &secret(password), bounds))
+}
+
+/// A refusal that the preflight gives: the variant, and no call of a KDF.
+fn refused_before_any_kdf(file: &[u8], password: &str) -> Unopened {
+    let (result, calls) = opened(file, password);
+    let refusal = result.expect_err("a refusal");
+    assert_eq!(calls, Vec::<u32>::new(), "{refusal:?} ran a KDF");
+    refusal
+}
+
+/// The budget that a file left, after it opened.
+fn left(opened: &Opened<'_>) -> u32 {
+    opened.budget.left
+}
+
+// ----- The encoder of the tests -----
+
+/// A file, decoded with the types of `pkcs12` and `cms`, to change and to write again.
+struct Edit {
+    pfx: Pfx,
+    safes: AuthenticatedSafe<'static>,
+}
+
+impl Edit {
+    fn of(file: &[u8]) -> Self {
+        let pfx = Pfx::from_der(file).unwrap();
+        let content = pfx.auth_safe.content.decode_as::<OctetString>().unwrap();
+        let safes = AuthenticatedSafe::from_der(content.as_bytes()).unwrap();
+        Self { pfx, safes }
+    }
+
+    /// The file, with its MAC computed again over the new content with these password bytes.
+    fn write(self, password: &[u8]) -> Vec<u8> {
+        let content = self.safes.to_der().unwrap();
+        self.write_content(content, password)
+    }
+
+    /// The file with this content in place of the authenticated safe, and its MAC again.
+    fn write_content(mut self, content: Vec<u8>, password: &[u8]) -> Vec<u8> {
+        if let Some(mac_data) = self.pfx.mac_data.as_mut() {
+            let digest = mac(
+                mac_data.mac.algorithm.oid,
+                password,
+                mac_data.mac_salt.as_bytes(),
+                mac_data.iterations,
+                &content,
+            );
+            mac_data.mac.digest = OctetString::new(digest).unwrap();
+        }
+        self.pfx.auth_safe.content = Any::encode_from(&OctetString::new(content).unwrap()).unwrap();
+        self.pfx.to_der().unwrap()
+    }
+}
+
+/// The MAC of a content: the KDF of PKCS #12, then HMAC. Of the tests' own, from RFC 7292.
+fn mac(
+    oid: ObjectIdentifier,
+    password: &[u8],
+    salt: &[u8],
+    iterations: i32,
+    content: &[u8],
+) -> Vec<u8> {
+    use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
+    use hmac::{Hmac, Mac};
+    if oid == SHA1 {
+        let key = derive_key::<sha1::Sha1>(password, salt, Pkcs12KeyType::Mac, iterations, 20);
+        let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(&key).unwrap();
+        mac.update(content);
+        mac.finalize().into_bytes().to_vec()
+    } else {
+        let key = derive_key::<sha2::Sha256>(password, salt, Pkcs12KeyType::Mac, iterations, 32);
+        let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&key).unwrap();
+        mac.update(content);
+        mac.finalize().into_bytes().to_vec()
+    }
+}
+
+/// A password as UTF-16BE with its terminator, written here from RFC 7292 appendix B.1.
+fn terminated(text: &str) -> Vec<u8> {
+    let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    bytes.extend([0, 0]);
+    bytes
+}
+
+fn any<T: der::EncodeValue + der::Tagged>(value: &T) -> Option<Any> {
+    Some(Any::encode_from(value).unwrap())
+}
+
+/// A TLV of DER, with a length in its short or long form.
+fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![tag];
+    let length = content.len();
+    if length < 0x80 {
+        bytes.push(length as u8);
+    } else {
+        let octets: Vec<u8> = length
+            .to_be_bytes()
+            .into_iter()
+            .skip_while(|&b| b == 0)
+            .collect();
+        bytes.push(0x80 | octets.len() as u8);
+        bytes.extend(octets);
+    }
+    bytes.extend(content);
+    bytes
+}
+
+// ----- Files that open -----
+
+#[test]
+fn a_file_of_openssl_3_opens_with_its_two_safes_and_its_budget() {
+    let (result, calls) = opened(OPENSSL3, SECRET);
+    let opened = result.unwrap();
+    assert_eq!(calls, vec![2048]);
+    assert_eq!(opened.form, Form::Terminated);
+    // The MAC, one call. The schemes of the safes come with task 11b.
+    assert_eq!(left(&opened), 400_000 - 2048);
+    let [Safe::Encrypted(sealed), Safe::Plain(plain)] = opened.safes.as_slice() else {
+        panic!("an encrypted safe, then a plain one");
+    };
+    assert!(!sealed.value().is_empty() && !plain.is_empty());
+}
+
+#[test]
+fn a_file_of_openssl_1_1_opens_with_a_mac_of_sha1() {
+    let (result, calls) = opened(OPENSSL11, SECRET);
+    let opened = result.unwrap();
+    assert_eq!(calls, vec![2048]);
+    assert_eq!(left(&opened), 400_000 - 2048);
+    assert!(matches!(
+        opened.safes.as_slice(),
+        [Safe::Encrypted(_), Safe::Plain(_)]
+    ));
+}
+
+#[test]
+fn the_other_writers_open_too() {
+    for (name, file) in [
+        ("openssl3-legacy", file!("openssl3-legacy.p12")),
+        ("openssl10", file!("openssl10.p12")),
+    ] {
+        let (result, calls) = opened(file, SECRET);
+        let opened = result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        assert_eq!(
+            (calls, opened.form),
+            (vec![2048], Form::Terminated),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_empty_password_opens_in_each_form() {
+    for (name, file) in [
+        ("openssl3-empty", OPENSSL3_EMPTY),
+        ("openssl11-empty", file!("openssl11-empty.p12")),
+    ] {
+        let (result, calls) = opened(file, "");
+        assert_eq!(result.unwrap().form, Form::Terminated, "{name}");
+        assert_eq!(calls, vec![2048], "{name}: the first form passes");
+    }
+    // The bare form: the first try fails, and the second is charged before it runs.
+    let (result, calls) = opened(BARE_EMPTY, "");
+    let opened = result.unwrap();
+    assert_eq!((opened.form, calls), (Form::Bare, vec![2048, 2048]));
+    assert_eq!(left(&opened), 400_000 - 2 * 2048);
+    assert!(matches!(
+        opened.safes.as_slice(),
+        [Safe::Encrypted(_), Safe::Plain(_)]
+    ));
+}
+
+#[test]
+fn a_password_outside_ascii_opens_files_of_pbes1_and_pbes2() {
+    for (name, file) in [
+        ("openssl3-wide", file!("openssl3-wide.p12")),
+        ("openssl3-wide-pbes1", file!("openssl3-wide-pbes1.p12")),
+        ("openssl11-wide", file!("openssl11-wide.p12")),
+        ("openssl11-wide-aes", file!("openssl11-wide-aes.p12")),
+    ] {
+        let (result, calls) = opened(file, WIDE);
+        let opened = result.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        assert_eq!(
+            (calls, opened.form),
+            (vec![2048], Form::Terminated),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_password_of_openssl_1_0_outside_ascii_does_not_open() {
+    // OpenSSL 1.0 takes each byte of UTF-8 as one unit of UTF-16, which is not RFC 7292.
+    let (result, calls) = opened(file!("openssl10-wide.p12"), WIDE);
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048])
+    );
+}
+
+#[test]
+fn the_password_takes_its_final_size_before_its_bytes() {
+    for (text, bytes) in [
+        ("", vec![0x00, 0x00]),
+        ("A", vec![0x00, 0x41, 0x00, 0x00]),
+        ("é", vec![0x00, 0xE9, 0x00, 0x00]),
+        ("✓", vec![0x27, 0x13, 0x00, 0x00]),
+        ("🔑", vec![0xD8, 0x3D, 0xDD, 0x11, 0x00, 0x00]),
+        ("a🔑", vec![0x00, 0x61, 0xD8, 0x3D, 0xDD, 0x11, 0x00, 0x00]),
+    ] {
+        let written = password_bytes(text, Form::Terminated);
+        assert_eq!(*written, bytes, "{text:?}");
+        assert_eq!(written.capacity(), bytes.len(), "{text:?}: no room to grow");
+    }
+    assert!(password_bytes("", Form::Bare).is_empty());
+}
+
+#[test]
+fn the_mac_takes_both_digests_and_both_forms_of_its_parameters() {
+    // NULL parameters, as OpenSSL writes them.
+    assert!(opened(OPENSSL3, SECRET).0.is_ok());
+    // Absent parameters.
+    let mut edit = Edit::of(OPENSSL3);
+    edit.pfx.mac_data.as_mut().unwrap().mac.algorithm.parameters = None;
+    let file = edit.write(&terminated(SECRET));
+    let (result, calls) = opened(&file, SECRET);
+    assert_eq!(
+        (result.map(|opened| (opened.form, left(&opened))), calls),
+        (Ok((Form::Terminated, 400_000 - 2048)), vec![2048])
+    );
+    // Parameters that are not NULL.
+    let mut edit = Edit::of(OPENSSL3);
+    edit.pfx.mac_data.as_mut().unwrap().mac.algorithm.parameters = any(&SHA1);
+    let file = edit.write(&terminated(SECRET));
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::MacAlgorithm
+    );
+}
+
+#[test]
+fn a_mac_of_one_iteration_and_no_salt_opens() {
+    let mut edit = Edit::of(OPENSSL3);
+    let mac_data = edit.pfx.mac_data.as_mut().unwrap();
+    // One is the DEFAULT of the field, so DER leaves it out.
+    mac_data.iterations = 1;
+    mac_data.mac_salt = OctetString::new(Vec::new()).unwrap();
+    let file = edit.write(&terminated(SECRET));
+    let (result, calls) = opened(&file, SECRET);
+    assert_eq!((result.unwrap().form, calls), (Form::Terminated, vec![1]));
+}
+
+#[test]
+fn a_file_with_four_safes_opens() {
+    let mut edit = Edit::of(OPENSSL3);
+    edit.safes.extend(edit.safes.clone());
+    let file = edit.write(&terminated(SECRET));
+    let (result, calls) = opened(&file, SECRET);
+    let opened = result.unwrap();
+    assert_eq!((opened.safes.len(), calls), (4, vec![2048]));
+    assert_eq!(left(&opened), 400_000 - 2048);
+}
+
+#[test]
+fn a_file_of_exactly_64_kib_opens_and_one_byte_more_is_refused() {
+    let at = |padding: usize| {
+        let mut edit = Edit::of(OPENSSL3);
+        let mut plain = edit.safes[1].clone();
+        plain.content = Any::encode_from(&OctetString::new(vec![0x5A; padding]).unwrap()).unwrap();
+        edit.safes.push(plain);
+        edit.write(&terminated(SECRET))
+    };
+    // The length of a length moves with the padding, so a few steps find the size.
+    let mut padding = MAX_FILE - OPENSSL3.len();
+    let mut file = at(padding);
+    for _ in 0..8 {
+        if file.len() == MAX_FILE {
+            break;
+        }
+        padding = padding + MAX_FILE - file.len();
+        file = at(padding);
+    }
+    assert_eq!(file.len(), MAX_FILE);
+    assert_eq!(opened(&file, SECRET).0.unwrap().safes.len(), 3);
+    let file = at(padding + 1);
+    assert_eq!(file.len(), MAX_FILE + 1);
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::TooLarge { size: MAX_FILE + 1 }
+    );
+}
+
+// ----- Refusals that run no KDF -----
+
+#[test]
+fn a_file_past_64_kib_is_refused_before_its_parse() {
+    let mut file = OPENSSL3.to_vec();
+    file.resize(MAX_FILE + 1, 0);
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::TooLarge { size: 65_537 }
+    );
+    // The control: at the bound, the same bytes are read, and their padding is refused.
+    file.truncate(MAX_FILE);
+    assert!(matches!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn a_file_in_ber_is_refused_with_the_command() {
+    let refusal = refused_before_any_kdf(file!("openssl3-ber.p12"), SECRET);
+    assert_eq!(refusal, Unopened::Ber);
+    let text = refusal.to_string();
+    assert!(
+        text.contains("openssl pkcs12 -in FILE -nodes | openssl pkcs12 -export -out NEW"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_length_not_stated_inside_the_authenticated_safe_is_ber_too() {
+    let edit = Edit::of(OPENSSL3);
+    let safes: Vec<Vec<u8>> = edit
+        .safes
+        .iter()
+        .map(|safe| safe.to_der().unwrap())
+        .collect();
+    // The SEQUENCE of the safes.
+    let mut content = vec![0x30, 0x80];
+    content.extend(safes.concat());
+    content.extend([0, 0]);
+    let file = Edit::of(OPENSSL3).write_content(content, &terminated(SECRET));
+    assert_eq!(refused_before_any_kdf(&file, SECRET), Unopened::Ber);
+    // The `[0] EXPLICIT` of the plain safe.
+    let plain = edit.safes[1].content.decode_as::<OctetString>().unwrap();
+    let mut wrapper = vec![0xA0, 0x80];
+    wrapper.extend(tlv(0x04, plain.as_bytes()));
+    wrapper.extend([0, 0]);
+    let info = tlv(0x30, &[DATA.to_der().unwrap(), wrapper].concat());
+    let content = tlv(0x30, &[safes[0].clone(), info].concat());
+    let file = Edit::of(OPENSSL3).write_content(content, &terminated(SECRET));
+    assert_eq!(refused_before_any_kdf(&file, SECRET), Unopened::Ber);
+    // An OCTET STRING in pieces, as BER can write it, has a tag that DER does not know, which `der`
+    // refuses before it reads the length. It is unreadable, and not BER (decision 642, Q3).
+    let mut string = vec![0x24, 0x80];
+    string.extend(tlv(0x04, plain.as_bytes()));
+    string.extend([0, 0]);
+    let info = tlv(0x30, &[DATA.to_der().unwrap(), tlv(0xA0, &string)].concat());
+    let content = tlv(0x30, &[safes[0].clone(), info].concat());
+    let file = Edit::of(OPENSSL3).write_content(content, &terminated(SECRET));
+    assert!(matches!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn bytes_that_are_not_a_pfx_are_unreadable() {
+    let mut trailing = OPENSSL3.to_vec();
+    trailing.push(0);
+    let mut version = OPENSSL3.to_vec();
+    // 30 82 LL LL, then the INTEGER 3 of the version: 02 01 03.
+    assert_eq!(&version[4..7], &[0x02, 0x01, 0x03]);
+    version[6] = 2;
+    for (name, file) in [
+        ("empty", &[][..]),
+        ("trailing", &trailing),
+        ("version 2", &version),
+        ("half", &OPENSSL3[..OPENSSL3.len() / 2]),
+    ] {
+        assert!(
+            matches!(
+                refused_before_any_kdf(file, SECRET),
+                Unopened::Unreadable { .. }
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_authenticated_safe_signed_with_a_key_is_refused() {
+    let mut edit = Edit::of(OPENSSL3);
+    edit.pfx.auth_safe.content_type = SIGNED_DATA;
+    let file = edit.write(&terminated(SECRET));
+    assert_eq!(refused_before_any_kdf(&file, SECRET), Unopened::NotData);
+}
+
+#[test]
+fn a_file_with_no_mac_is_refused() {
+    assert_eq!(
+        refused_before_any_kdf(file!("openssl3-nomac.p12"), SECRET),
+        Unopened::NoMac
+    );
+}
+
+#[test]
+fn a_mac_past_its_bounds_is_refused_before_its_kdf() {
+    assert_eq!(
+        refused_before_any_kdf(file!("openssl3-iter-100001.p12"), SECRET),
+        Unopened::Iterations {
+            iterations: 100_001,
+            bound: 100_000
+        }
+    );
+    assert_eq!(
+        refused_before_any_kdf(file!("openssl3-salt-65.p12"), SECRET),
+        Unopened::Salt { length: 65 }
+    );
+    assert_eq!(
+        refused_before_any_kdf(file!("openssl3-pbmac1.p12"), SECRET),
+        Unopened::MacAlgorithm
+    );
+    // The control at both bounds: 100,000 iterations and a salt of 64 bytes.
+    let (result, calls) = opened(file!("openssl3-iter-100000.p12"), SECRET);
+    assert_eq!(
+        (result.map(|opened| left(&opened)), calls),
+        (Ok(400_000 - 100_000), vec![100_000])
+    );
+}
+
+#[test]
+fn a_mac_of_no_iteration_is_refused() {
+    for iterations in [0, -1] {
+        let mut edit = Edit::of(OPENSSL3);
+        edit.pfx.mac_data.as_mut().unwrap().iterations = iterations;
+        let file = edit.write(&[]);
+        assert_eq!(
+            refused_before_any_kdf(&file, SECRET),
+            Unopened::Iterations {
+                iterations: i128::from(iterations),
+                bound: 100_000
+            }
+        );
+    }
+}
+
+#[test]
+fn a_mac_of_2_pow_31_iterations_is_refused_by_its_rule() {
+    // `pkcs12` holds the count in an `i32`. The reader reads it wider, so a count past `i32` is a
+    // count past its bound, and not a file that does not read. The MacData is written by hand: a
+    // DigestInfo, the salt, and the INTEGER 2^31, 02 05 00 80 00 00 00.
+    let edit = Edit::of(OPENSSL3);
+    let mac_data = edit.pfx.mac_data.as_ref().unwrap();
+    let mac = tlv(
+        0x30,
+        &[
+            mac_data.mac.to_der().unwrap(),
+            mac_data.mac_salt.to_der().unwrap(),
+            vec![0x02, 0x05, 0x00, 0x80, 0x00, 0x00, 0x00],
+        ]
+        .concat(),
+    );
+    let file = tlv(
+        0x30,
+        &[
+            vec![0x02, 0x01, 0x03],
+            edit.pfx.auth_safe.to_der().unwrap(),
+            mac,
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        refused_before_any_kdf(&file, SECRET),
+        Unopened::Iterations {
+            iterations: 2_147_483_648,
+            bound: 100_000
+        }
+    );
+}
+
+#[test]
+fn a_mac_of_the_wrong_length_is_refused() {
+    for (file, length) in [(OPENSSL3, 19), (OPENSSL3, 33), (OPENSSL11, 32)] {
+        let mut edit = Edit::of(file);
+        edit.pfx.mac_data.as_mut().unwrap().mac.digest = OctetString::new(vec![1; length]).unwrap();
+        let content = edit.safes.to_der().unwrap();
+        edit.pfx.auth_safe.content = Any::encode_from(&OctetString::new(content).unwrap()).unwrap();
+        let file = edit.pfx.to_der().unwrap();
+        assert_eq!(
+            refused_before_any_kdf(&file, SECRET),
+            Unopened::MacLength { length }
+        );
+    }
+    let mut edit = Edit::of(OPENSSL3);
+    edit.pfx.mac_data.as_mut().unwrap().mac.algorithm.oid = PBMAC1;
+    assert_eq!(
+        refused_before_any_kdf(&edit.write(&[]), SECRET),
+        Unopened::MacAlgorithm
+    );
+}
+
+#[test]
+fn five_safes_and_none_are_refused() {
+    let mut edit = Edit::of(OPENSSL3);
+    let first = edit.safes[0].clone();
+    edit.safes.extend([first.clone(), first.clone(), first]);
+    assert_eq!(
+        refused_before_any_kdf(&edit.write(&terminated(SECRET)), SECRET),
+        Unopened::TooManySafes { count: 5 }
+    );
+    let mut edit = Edit::of(OPENSSL3);
+    edit.safes.clear();
+    assert_eq!(
+        refused_before_any_kdf(&edit.write(&terminated(SECRET)), SECRET),
+        Unopened::NoSafe
+    );
+}
+
+#[test]
+fn a_safe_of_another_type_is_refused() {
+    let mut edit = Edit::of(OPENSSL3);
+    edit.safes[1].content_type = ENVELOPED_DATA;
+    assert_eq!(
+        refused_before_any_kdf(&edit.write(&terminated(SECRET)), SECRET),
+        Unopened::SafeType {
+            oid: ENVELOPED_DATA
+        }
+    );
+}
+
+#[test]
+fn the_bounds_of_a_fuzz_build_hold() {
+    let (result, calls) = opened_within(OPENSSL3, SECRET, Bounds::FUZZ);
+    assert_eq!(
+        result.unwrap_err(),
+        Unopened::Iterations {
+            iterations: 2048,
+            bound: 16
+        }
+    );
+    assert_eq!(calls, Vec::<u32>::new());
+    let (result, calls) = opened_within(file!("openssl3-iter-8.p12"), SECRET, Bounds::FUZZ);
+    assert_eq!(
+        (result.map(|opened| left(&opened)), calls),
+        (Ok(64 - 8), vec![8])
+    );
+}
+
+/// `open` takes the bounds of the build, so a fuzz build refuses a file of OpenSSL that a server
+/// opens. Run with `RUSTFLAGS="--cfg fuzzing" cargo test -p config --lib pkcs12`.
+#[cfg(fuzzing)]
+#[test]
+fn open_takes_the_bounds_of_a_fuzz_build() {
+    assert_eq!(
+        open(OPENSSL3, &secret(SECRET)).unwrap_err(),
+        Unopened::Iterations {
+            iterations: 2048,
+            bound: 16
+        }
+    );
+    assert!(open(file!("openssl3-iter-8.p12"), &secret(SECRET)).is_ok());
+}
+
+#[cfg(not(fuzzing))]
+#[test]
+fn open_takes_the_bounds_of_a_server() {
+    assert!(open(OPENSSL3, &secret(SECRET)).is_ok());
+    assert_eq!(
+        open(file!("openssl3-iter-100001.p12"), &secret(SECRET)).unwrap_err(),
+        Unopened::Iterations {
+            iterations: 100_001,
+            bound: 100_000
+        }
+    );
+}
+
+// ----- The MAC -----
+
+#[test]
+fn a_wrong_password_is_refused() {
+    let (result, calls) = opened(OPENSSL3, WRONG);
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048])
+    );
+    // The empty text on a file of a password: both forms are tried, and both fail.
+    let (result, calls) = opened(OPENSSL3, "");
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048, 2048])
+    );
+    // A password that is set never tries the bare form, even where the bare form opens the file.
+    let (result, calls) = opened(BARE_EMPTY, SECRET);
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048])
+    );
+}
+
+#[test]
+fn a_changed_byte_is_refused() {
+    let (result, _) = opened(OPENSSL3, SECRET);
+    let Some(Safe::Encrypted(sealed)) = result.unwrap().safes.into_iter().next() else {
+        panic!("an encrypted safe first");
+    };
+    // A byte near the end of the encrypted safe, which is its ciphertext, from the slice that the
+    // preflight took of it.
+    let at =
+        sealed.value().as_ptr() as usize - OPENSSL3.as_ptr() as usize + sealed.value().len() - 5;
+    let mut file = OPENSSL3.to_vec();
+    file[at] ^= 0x01;
+    let (result, calls) = opened(&file, SECRET);
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048])
+    );
+    // A byte of the MAC itself.
+    let mut edit = Edit::of(OPENSSL3);
+    let mac_data = edit.pfx.mac_data.as_mut().unwrap();
+    let mut digest = mac_data.mac.digest.as_bytes().to_vec();
+    digest[31] ^= 0x80;
+    mac_data.mac.digest = OctetString::new(digest).unwrap();
+    let file = edit.pfx.to_der().unwrap();
+    let (result, calls) = opened(&file, SECRET);
+    assert_eq!(
+        (result.unwrap_err(), calls),
+        (Unopened::Refused, vec![2048])
+    );
+}
+
+#[test]
+fn the_second_try_of_the_empty_password_stops_where_the_budget_ends() {
+    // The first try takes 2048, so the bare try needs 2048 more.
+    let (result, calls) = opened_within(
+        BARE_EMPTY,
+        "",
+        Bounds {
+            iterations: 2048,
+            budget: 2 * 2048 - 1,
+        },
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        Unopened::OverBudget {
+            asked: 2048,
+            left: 2047,
+            budget: 2 * 2048 - 1
+        }
+    );
+    assert_eq!(calls, vec![2048], "the bare try never ran");
+    let (result, calls) = opened_within(
+        BARE_EMPTY,
+        "",
+        Bounds {
+            iterations: 2048,
+            budget: 2 * 2048,
+        },
+    );
+    assert_eq!(
+        (result.map(|opened| (opened.form, left(&opened))), calls),
+        (Ok((Form::Bare, 0)), vec![2048, 2048])
+    );
+}
+
+// ----- The budget -----
+
+#[test]
+fn the_budget_charges_each_call_and_refuses_past_it() {
+    let mut budget = Budget::new(Bounds::FILE);
+    for _ in 0..4 {
+        assert!(budget.charge(100_000).is_ok());
+    }
+    assert_eq!(
+        budget.charge(1),
+        Err(Unopened::OverBudget {
+            asked: 1,
+            left: 0,
+            budget: 400_000
+        })
+    );
+    let mut budget = Budget::new(Bounds::FILE);
+    assert_eq!(
+        budget.charge(100_001),
+        Err(Unopened::Iterations {
+            iterations: 100_001,
+            bound: 100_000
+        })
+    );
+    assert_eq!(
+        budget.charge(i128::from(i32::MIN)),
+        Err(Unopened::Iterations {
+            iterations: -2_147_483_648,
+            bound: 100_000
+        })
+    );
+    // A refused call charges nothing.
+    assert_eq!(budget.left, 400_000);
+    assert_eq!(budget.charge(7).map(|rounds| rounds.as_i32()), Ok(7));
+    assert_eq!(budget.left, 399_993);
+}
+
+// ----- What a refusal says -----
+
+/// One refusal of each kind, made with this password. `kind` fails to compile when a kind is
+/// added, so each new one joins the list.
+fn every_refusal(password: &str) -> Vec<Unopened> {
+    let edited = |change: &dyn Fn(&mut Edit)| {
+        let mut edit = Edit::of(OPENSSL3);
+        change(&mut edit);
+        edit.write(&terminated(SECRET))
+    };
+    let mut large = OPENSSL3.to_vec();
+    large.resize(MAX_FILE + 1, 0);
+    let files: Vec<Vec<u8>> = vec![
+        large,
+        file!("openssl3-ber.p12").to_vec(),
+        vec![0x30, 0x03, 0x02, 0x01, 0x02],
+        edited(&|edit| edit.pfx.auth_safe.content_type = SIGNED_DATA),
+        file!("openssl3-nomac.p12").to_vec(),
+        file!("openssl3-pbmac1.p12").to_vec(),
+        {
+            // The MAC is not computed again, which would give it its right length.
+            let mut edit = Edit::of(OPENSSL3);
+            edit.pfx.mac_data.as_mut().unwrap().mac.digest = OctetString::new(vec![1; 19]).unwrap();
+            edit.pfx.to_der().unwrap()
+        },
+        file!("openssl3-salt-65.p12").to_vec(),
+        file!("openssl3-iter-100001.p12").to_vec(),
+        OPENSSL3.to_vec(),
+        edited(&|edit| edit.safes.clear()),
+        edited(&|edit| {
+            let first = edit.safes[0].clone();
+            edit.safes.extend([first.clone(), first.clone(), first]);
+        }),
+        edited(&|edit| edit.safes[1].content_type = ENVELOPED_DATA),
+    ];
+    let mut refusals: Vec<Unopened> = files
+        .iter()
+        .map(|file| opened(file, password).0.unwrap_err())
+        .collect();
+    let tight = Bounds {
+        iterations: 2048,
+        budget: 2047,
+    };
+    refusals.push(opened_within(OPENSSL3, password, tight).0.unwrap_err());
+    refusals
+}
+
+fn kind(refusal: &Unopened) -> usize {
+    match refusal {
+        Unopened::TooLarge { .. } => 0,
+        Unopened::Ber => 1,
+        Unopened::Unreadable { .. } => 2,
+        Unopened::NotData => 3,
+        Unopened::NoMac => 4,
+        Unopened::MacAlgorithm => 5,
+        Unopened::MacLength { .. } => 6,
+        Unopened::Salt { .. } => 7,
+        Unopened::Iterations { .. } => 8,
+        Unopened::OverBudget { .. } => 9,
+        Unopened::Refused => 10,
+        Unopened::NoSafe => 11,
+        Unopened::TooManySafes { .. } => 12,
+        Unopened::SafeType { .. } => 13,
+    }
+}
+
+/// The count of the kinds of `Unopened`.
+const KINDS: usize = 14;
+
+#[test]
+fn no_refusal_holds_the_password_and_no_debug_holds_a_safe() {
+    const MARKER: &str = "Tadoru-Leak-Marker-q7Z9";
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let utf8 = hex(MARKER.as_bytes());
+    let utf16 = hex(&terminated(MARKER));
+    let refusals = every_refusal(MARKER);
+    let mut kinds: Vec<usize> = refusals.iter().map(kind).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, (0..KINDS).collect::<Vec<_>>(), "{refusals:?}");
+    for refusal in &refusals {
+        for text in [refusal.to_string(), format!("{refusal:?}")] {
+            for marker in [
+                MARKER,
+                &utf8,
+                &utf8.to_uppercase(),
+                &utf16,
+                &utf16.to_uppercase(),
+            ] {
+                assert!(!text.contains(marker), "{text}");
+            }
+        }
+    }
+    let opened = opened(OPENSSL3, SECRET).0.unwrap();
+    assert_eq!(format!("{opened:?}"), "Opened { safes: 2, .. }");
+}

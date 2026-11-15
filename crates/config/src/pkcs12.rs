@@ -1,0 +1,502 @@
+//! The reader of a PKCS #12 file: the container of a certificate chain and its key (RFC 7292).
+//!
+//! The format logic is ours, over the parts of RustCrypto (ADR-001, ADR-343). `der` decodes, the
+//! types of `pkcs12` name the fields, and the KDF of `pkcs12` and `hmac` check the MAC. This file
+//! holds the rules of `11-console-parity/07-web-service.md` that come before the decryption: the
+//! PFX in DER (rule 1), its MAC (rules 2 and 3) and the count and type of the safes (rule 4). The
+//! reader does no IO, and it judges no certificate: `tadoru/src/certificates.rs` does that.
+//!
+//! **The order.** A preflight reads the values of the MAC and the count and type of each safe. It
+//! checks each one against its rule and against the budget of the KDFs, before any KDF runs. Then
+//! the MAC runs. A file that a rule of the preflight refuses costs no KDF. Nothing of the preflight
+//! is trusted before the MAC passes. Task 11b adds the scheme of each encrypted safe to the
+//! preflight, and task 12 the scheme of each shrouded key in a plain safe. The second half of rule
+//! 4, rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
+//!
+//! **The budget.** It counts the iterations of each call of a KDF, and a key and its IV are two
+//! calls. It does not count the blocks of output of a call. A key longer than one digest costs up
+//! to two blocks, and HMAC takes two hashes for each iteration. Nor does it count the length of the
+//! password, which the secret of a node bounds (`NodeSecret::LARGEST`, 1,024 bytes).
+//!
+//! **The copies of a key.** The reader decodes the file in place. A safe in the clear can hold a
+//! key, and its bytes stay in the buffer of the caller. The reader owns two buffers of secret
+//! bytes: the password as a KDF takes it, and the key of the MAC. It wipes both when they drop. The
+//! state of HMAC, which a key derives, and the hashes inside the KDF of `pkcs12` are not wiped.
+
+use std::num::NonZeroU32;
+
+use ::pkcs12::digest_info::DigestInfo;
+use ::pkcs12::kdf::{Pkcs12KeyType, derive_key};
+use ::pkcs12::pfx::Version;
+use der::asn1::{AnyRef, ContextSpecific, ObjectIdentifier, OctetStringRef};
+use der::{Decode, Reader, SliceReader, TagNumber};
+use hmac::{Hmac, Mac};
+use zeroize::Zeroizing;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
+
+/// The largest file, in bytes. A chain and its key take a few KiB.
+pub const MAX_FILE: usize = 64 * 1024;
+/// The longest salt of a MAC or of a KDF, in bytes, in every build.
+pub const MAX_SALT: usize = 64;
+/// The most safes that the authenticated safe holds.
+pub const MAX_SAFES: usize = 4;
+
+const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
+const ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");
+const SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
+const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+/// The bounds of rule 7: the iterations of one KDF, and of all the KDFs of one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Bounds {
+    iterations: u32,
+    budget: u32,
+}
+
+impl Bounds {
+    /// The bounds of a file that the server reads.
+    const FILE: Self = Self {
+        iterations: 100_000,
+        budget: 400_000,
+    };
+    /// The bounds of a fuzz build, so that a target runs fast.
+    const FUZZ: Self = Self {
+        iterations: 16,
+        budget: 64,
+    };
+    /// The bounds of this build.
+    const OF_BUILD: Self = if cfg!(fuzzing) {
+        Self::FUZZ
+    } else {
+        Self::FILE
+    };
+}
+
+/// The iterations that the KDFs of one file can still spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Budget {
+    bounds: Bounds,
+    left: u32,
+}
+
+impl Budget {
+    fn new(bounds: Bounds) -> Self {
+        Self {
+            bounds,
+            left: bounds.budget,
+        }
+    }
+
+    /// Checks one call of a KDF against the bound of one call and against what is left, and
+    /// charges it. It runs before the call, so a refused call never runs.
+    fn charge(&mut self, iterations: i128) -> Result<Rounds, Unopened> {
+        let rounds = u32::try_from(iterations)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .filter(|rounds| rounds.get() <= self.bounds.iterations)
+            .ok_or(Unopened::Iterations {
+                iterations,
+                bound: self.bounds.iterations,
+            })?;
+        self.left = self
+            .left
+            .checked_sub(rounds.get())
+            .ok_or(Unopened::OverBudget {
+                asked: rounds.get(),
+                left: self.left,
+                budget: self.bounds.budget,
+            })?;
+        Ok(Rounds(rounds))
+    }
+}
+
+/// The iterations of one call of a KDF, which the budget charged. At most 100,000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rounds(NonZeroU32);
+
+impl Rounds {
+    /// The count as the KDF of `pkcs12` takes it. The bound of one call keeps it far below
+    /// `i32::MAX`.
+    fn as_i32(self) -> i32 {
+        i32::try_from(self.0.get()).unwrap_or(i32::MAX)
+    }
+}
+
+/// Why a PKCS #12 file does not open. No text holds a secret or a byte of the content of the file:
+/// only identifiers, tags, lengths and offsets of its structure.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unopened {
+    #[error("it is {size} bytes, and a PKCS #12 file of a certificate is at most {MAX_FILE}")]
+    TooLarge { size: usize },
+    #[error(
+        "it is in BER, with lengths that it does not state. Write it again in DER: \
+         openssl pkcs12 -in FILE -nodes | openssl pkcs12 -export -out NEW"
+    )]
+    Ber,
+    #[error("it is not a PKCS #12 file of version 3 in DER ({reason})")]
+    Unreadable { reason: String },
+    #[error("its contents are signed with a public key, not sealed by a password")]
+    NotData,
+    #[error("it has no MAC, so nothing proves that the password is the one it was written with")]
+    NoMac,
+    #[error("its MAC is not HMAC with SHA-1 or SHA-256")]
+    MacAlgorithm,
+    #[error("its MAC is {length} bytes, which its digest does not give")]
+    MacLength { length: usize },
+    #[error("it has a salt of {length} bytes, and the bound is {MAX_SALT}")]
+    Salt { length: usize },
+    #[error("a KDF of the file asks for {iterations} iterations, and the bound is 1 to {bound}")]
+    Iterations { iterations: i128, bound: u32 },
+    #[error("its KDFs ask for more than {budget} iterations in all")]
+    OverBudget { asked: u32, left: u32, budget: u32 },
+    #[error("the password does not open the file, or the file changed after it was written")]
+    Refused,
+    #[error("it holds no safe")]
+    NoSafe,
+    #[error("it holds {count} safes, and the bound is {MAX_SAFES}")]
+    TooManySafes { count: usize },
+    #[error("it holds a safe of type {oid}, and a safe is data or encrypted data")]
+    SafeType { oid: ObjectIdentifier },
+}
+
+impl Unopened {
+    /// The refusal of an error of `der`. Every decode of the reader goes through it, so a length
+    /// that is not stated is `Ber` wherever it is.
+    fn of_der(error: der::Error) -> Self {
+        match error.kind() {
+            der::ErrorKind::IndefiniteLength => Self::Ber,
+            _ => Self::Unreadable {
+                reason: error.to_string(),
+            },
+        }
+    }
+}
+
+/// What passed the rules of this file and the MAC. The next part of the reader decrypts its safes,
+/// with the budget that is left.
+pub struct Opened<'a> {
+    safes: Vec<Safe<'a>>,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "task 12 derives with the form of the MAC")
+    )]
+    form: Form,
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 12 charges what is left"))]
+    budget: Budget,
+}
+
+/// A safe can hold a key in the clear, so its bytes never reach a log through `Debug`.
+impl std::fmt::Debug for Opened<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opened")
+            .field("safes", &self.safes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One safe of the authenticated safe, in the buffer of the caller.
+#[cfg_attr(not(test), expect(dead_code, reason = "task 12 decrypts the safes"))]
+enum Safe<'a> {
+    /// A safe of type data: the DER of its bags, which can hold a key in the clear.
+    Plain(&'a [u8]),
+    /// A safe of type encryptedData: its content, which the next part checks and decrypts.
+    Encrypted(AnyRef<'a>),
+}
+
+/// The bytes that the KDF of PKCS #12 takes from the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// UTF-16BE with a terminator of two NUL bytes (RFC 7292 appendix B.1).
+    Terminated,
+    /// No bytes at all: the other form of the empty password, which some exporters write.
+    Bare,
+}
+
+/// The digest of a MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Digest {
+    Sha1,
+    Sha256,
+}
+
+impl Digest {
+    const fn length(self) -> usize {
+        match self {
+            Self::Sha1 => 20,
+            Self::Sha256 => 32,
+        }
+    }
+}
+
+/// Opens a PKCS #12 file with its password: the empty text where no password is set.
+pub fn open<'a>(file: &'a [u8], password: &tadoru_core::Secret) -> Result<Opened<'a>, Unopened> {
+    open_within(file, password, Bounds::OF_BUILD)
+}
+
+fn open_within<'a>(
+    file: &'a [u8],
+    password: &tadoru_core::Secret,
+    bounds: Bounds,
+) -> Result<Opened<'a>, Unopened> {
+    let mut budget = Budget::new(bounds);
+    let preflight = preflight(file, &mut budget)?;
+    let form = check_mac(&preflight, password.expose(), &mut budget)?;
+    Ok(Opened {
+        safes: preflight.safes,
+        form,
+        budget,
+    })
+}
+
+/// What the preflight read and charged, untrusted until the MAC passes.
+struct Preflight<'a> {
+    /// The content of the authenticated safe, which the MAC covers.
+    content: &'a [u8],
+    digest: Digest,
+    salt: Vec<u8>,
+    mac: Vec<u8>,
+    /// The first try of the MAC, which the preflight charged.
+    rounds: Rounds,
+    /// The iterations of the MAC as the file gives them, for the charge of a second try.
+    iterations: i128,
+    safes: Vec<Safe<'a>>,
+}
+
+/// Rules 1 to 4, over every value in the clear, with the MAC charged and not run.
+fn preflight<'a>(file: &'a [u8], budget: &mut Budget) -> Result<Preflight<'a>, Unopened> {
+    if file.len() > MAX_FILE {
+        return Err(Unopened::TooLarge { size: file.len() });
+    }
+    // Rule 1: a PFX of version 3, in DER, with an authenticated safe of type data.
+    let (content_type, content, mac_data) = read_pfx(file).map_err(Unopened::of_der)?;
+    if content_type != DATA {
+        return Err(Unopened::NotData);
+    }
+    let content = content
+        .decode_as::<OctetStringRef<'a>>()
+        .map_err(Unopened::of_der)?
+        .as_bytes();
+    // Rule 2.
+    let mac_data = mac_data.ok_or(Unopened::NoMac)?;
+    // Rule 3.
+    let algorithm = &mac_data.digest.algorithm;
+    if algorithm
+        .parameters
+        .as_ref()
+        .is_some_and(|parameters| !parameters.is_null())
+    {
+        return Err(Unopened::MacAlgorithm);
+    }
+    let digest = match algorithm.oid {
+        SHA1 => Digest::Sha1,
+        SHA256 => Digest::Sha256,
+        _ => return Err(Unopened::MacAlgorithm),
+    };
+    let mac = mac_data.digest.digest.as_bytes();
+    if mac.len() != digest.length() {
+        return Err(Unopened::MacLength { length: mac.len() });
+    }
+    let salt = mac_data.salt;
+    check_salt(salt)?;
+    let iterations = mac_data.iterations;
+    let rounds = budget.charge(iterations)?;
+    // Rule 4.
+    let infos = read_safes(content).map_err(Unopened::of_der)?;
+    if infos.is_empty() {
+        return Err(Unopened::NoSafe);
+    }
+    if infos.len() > MAX_SAFES {
+        return Err(Unopened::TooManySafes { count: infos.len() });
+    }
+    let mut safes = Vec::with_capacity(infos.len());
+    for (content_type, content) in infos {
+        let safe = match content_type {
+            DATA => Safe::Plain(
+                content
+                    .decode_as::<OctetStringRef<'a>>()
+                    .map_err(Unopened::of_der)?
+                    .as_bytes(),
+            ),
+            ENCRYPTED_DATA => Safe::Encrypted(content),
+            oid => return Err(Unopened::SafeType { oid }),
+        };
+        safes.push(safe);
+    }
+    Ok(Preflight {
+        content,
+        digest,
+        salt: salt.to_vec(),
+        mac: mac.to_vec(),
+        rounds,
+        iterations,
+        safes,
+    })
+}
+
+/// The PFX, in place: its version, the type and content of its authenticated safe, and its MAC.
+fn read_pfx(file: &[u8]) -> der::Result<(ObjectIdentifier, AnyRef<'_>, Option<MacView<'_>>)> {
+    let mut reader = SliceReader::new(file)?;
+    let pfx = reader.sequence(|pfx| {
+        // The enum of `pkcs12` has version 3 alone, so any other version does not decode.
+        Version::decode(pfx)?;
+        let (content_type, content) = read_content_info(pfx)?;
+        let mac_data = if pfx.is_finished() {
+            None
+        } else {
+            Some(read_mac(pfx)?)
+        };
+        Ok((content_type, content, mac_data))
+    })?;
+    reader.finish(pfx)
+}
+
+/// The `MacData` of RFC 7292, in place.
+struct MacView<'a> {
+    digest: DigestInfo,
+    salt: &'a [u8],
+    /// As wide as a count that a file can hold, so that a count past `i32` is refused by its rule.
+    iterations: i128,
+}
+
+/// The `MacData`, whose count of iterations is 1 where the file leaves it out (its DEFAULT).
+fn read_mac<'a, R: Reader<'a>>(reader: &mut R) -> der::Result<MacView<'a>> {
+    reader.sequence(|mac| {
+        let digest = DigestInfo::decode(mac)?;
+        let salt = OctetStringRef::decode(mac)?.as_bytes();
+        let iterations = if mac.is_finished() {
+            1
+        } else {
+            i128::decode(mac)?
+        };
+        Ok(MacView {
+            digest,
+            salt,
+            iterations,
+        })
+    })
+}
+
+/// A `ContentInfo` of RFC 5652, in place: its type and its content of `[0] EXPLICIT`.
+fn read_content_info<'a, R: Reader<'a>>(
+    reader: &mut R,
+) -> der::Result<(ObjectIdentifier, AnyRef<'a>)> {
+    reader.sequence(|info| {
+        let content_type = ObjectIdentifier::decode(info)?;
+        let content = ContextSpecific::<AnyRef<'a>>::decode_explicit(info, TagNumber::N0)?
+            .map(|field| field.value)
+            .ok_or_else(|| {
+                der::Tag::ContextSpecific {
+                    constructed: true,
+                    number: TagNumber::N0,
+                }
+                .value_error()
+            })?;
+        Ok((content_type, content))
+    })
+}
+
+/// The `AuthenticatedSafe`, in place: a sequence of `ContentInfo`.
+fn read_safes(content: &[u8]) -> der::Result<Vec<(ObjectIdentifier, AnyRef<'_>)>> {
+    let mut reader = SliceReader::new(content)?;
+    let safes = reader.sequence(|list| {
+        let mut safes = Vec::new();
+        while !list.is_finished() {
+            safes.push(read_content_info(list)?);
+        }
+        Ok(safes)
+    })?;
+    reader.finish(safes)
+}
+
+fn check_salt(salt: &[u8]) -> Result<(), Unopened> {
+    if salt.len() > MAX_SALT {
+        return Err(Unopened::Salt { length: salt.len() });
+    }
+    Ok(())
+}
+
+/// Checks the MAC, in each form that the password has, and charges a second try before it runs.
+/// The answer is the form that passed, which every later KDF of PKCS #12 takes.
+fn check_mac(
+    preflight: &Preflight<'_>,
+    password: &str,
+    budget: &mut Budget,
+) -> Result<Form, Unopened> {
+    if mac_passes(
+        preflight,
+        &password_bytes(password, Form::Terminated),
+        preflight.rounds,
+    ) {
+        return Ok(Form::Terminated);
+    }
+    if password.is_empty() {
+        let rounds = budget.charge(preflight.iterations)?;
+        if mac_passes(preflight, &password_bytes(password, Form::Bare), rounds) {
+            return Ok(Form::Bare);
+        }
+    }
+    Err(Unopened::Refused)
+}
+
+fn mac_passes(preflight: &Preflight<'_>, password: &[u8], rounds: Rounds) -> bool {
+    let length = preflight.digest.length();
+    let key = derive(preflight.digest, password, &preflight.salt, rounds, length);
+    match preflight.digest {
+        Digest::Sha1 => verify::<Hmac<sha1::Sha1>>(&key, preflight),
+        Digest::Sha256 => verify::<Hmac<sha2::Sha256>>(&key, preflight),
+    }
+}
+
+/// HMAC over the content, compared in constant time.
+fn verify<M: Mac + hmac::digest::KeyInit>(key: &[u8], preflight: &Preflight<'_>) -> bool {
+    let Ok(mut mac) = <M as Mac>::new_from_slice(key) else {
+        return false;
+    };
+    mac.update(preflight.content);
+    mac.verify_slice(&preflight.mac).is_ok()
+}
+
+/// The KDF of PKCS #12, for the key of the MAC. Each call goes through here, so a test counts them.
+fn derive(
+    digest: Digest,
+    password: &[u8],
+    salt: &[u8],
+    rounds: Rounds,
+    length: usize,
+) -> Zeroizing<Vec<u8>> {
+    #[cfg(test)]
+    tests::trace::record(rounds.0.get());
+    Zeroizing::new(match digest {
+        Digest::Sha1 => {
+            derive_key::<sha1::Sha1>(password, salt, Pkcs12KeyType::Mac, rounds.as_i32(), length)
+        }
+        Digest::Sha256 => {
+            derive_key::<sha2::Sha256>(password, salt, Pkcs12KeyType::Mac, rounds.as_i32(), length)
+        }
+    })
+}
+
+/// The password as the KDF of PKCS #12 takes it. The buffer has its final size before the first
+/// byte goes in, so it never grows and leaves no copy behind in freed memory.
+fn password_bytes(password: &str, form: Form) -> Zeroizing<Vec<u8>> {
+    match form {
+        Form::Bare => Zeroizing::new(Vec::new()),
+        Form::Terminated => {
+            // Two bytes for each unit of UTF-16, and the terminator: the last two zeros. The secret
+            // of a node is at most 1,024 bytes, far from an overflow.
+            let units = password.encode_utf16().count();
+            let mut bytes = Zeroizing::new(vec![0; units.saturating_mul(2).saturating_add(2)]);
+            for (pair, unit) in bytes
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(password.encode_utf16())
+            {
+                *pair = unit.to_be_bytes();
+            }
+            bytes
+        }
+    }
+}

@@ -27,6 +27,7 @@ pub mod moment;
 pub mod node;
 pub mod notify;
 pub mod patterns;
+pub mod pkcs12;
 pub mod projected;
 pub mod raw;
 pub mod roots;
