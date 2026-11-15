@@ -513,6 +513,175 @@ pub fn normalized(text: &str) -> String {
     }
 }
 
+/// The keys one `[[regex]]` entry is written with, in the order they are written.
+///
+/// A default is left out. `action = "block"` is the one exception, because an imported rule
+/// blocks and a reader of this file has no other way to see which of the two it is.
+#[must_use]
+pub fn fields(
+    wanted: &Pattern,
+    four: Option<&str>,
+    six: Option<&str>,
+) -> Vec<(&'static str, toml_edit::Value)> {
+    let rule = &wanted.rule;
+    let mut out: Vec<(&'static str, toml_edit::Value)> = vec![
+        ("pattern", rule.pattern.as_str().into()),
+        ("action", "block".into()),
+    ];
+    if let Some(types) = &rule.qtype {
+        let mut array = toml_edit::Array::new();
+        for qtype in types {
+            array.push(qtype.to_string());
+        }
+        out.push(("qtype", toml_edit::Value::Array(array)));
+    }
+    if rule.invert {
+        out.push(("invert", true.into()));
+    }
+    if let Some(mode) = &rule.mode {
+        out.push(("mode", mode.mode().into()));
+    } else if wanted.address {
+        out.push(("mode", "address".into()));
+        if let Some(four) = four {
+            out.push(("block_v4", four.into()));
+        }
+        if let Some(six) = six {
+            out.push(("block_v6", six.into()));
+        }
+    }
+    out
+}
+
+/// The fields of a `[[regex]]` entry that decide whether two entries are the same rule.
+///
+/// Every field a rule does anything with, so an import that changes one of them adds a rule
+/// rather than counting the old one as this one. `note` is not here: it is for the person
+/// reading the file, and nothing reads it.
+///
+/// `groups` is here, and it is the one that costs something to leave out. An imported rule applies
+/// to every group, so a file already holding the same pattern for one group is a different rule.
+/// Without this field the import counts that rule as this one, and the household keeps a rule that
+/// covers one group.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Same {
+    pattern: String,
+    action: String,
+    qtype: Vec<String>,
+    groups: Vec<String>,
+    invert: bool,
+    mode: String,
+    v4: String,
+    v6: String,
+}
+
+impl Same {
+    /// The key of an entry the file already holds.
+    ///
+    /// A missing key reads as its default, because a file that writes `action = "block"` and a
+    /// file that leaves `action` out say the same thing. Comparing the text of the entry would
+    /// add a second rule for one the configuration already holds.
+    #[must_use]
+    pub fn of<'a>(get: impl Fn(&str) -> Option<&'a toml_edit::Value>) -> Self {
+        let text = |key: &str| {
+            get(key)
+                .and_then(toml_edit::Value::as_str)
+                .map(str::to_owned)
+        };
+        let words = |key: &str, how: fn(&str) -> String| {
+            get(key)
+                .and_then(toml_edit::Value::as_array)
+                .map(|array| {
+                    array
+                        .iter()
+                        .filter_map(toml_edit::Value::as_str)
+                        .map(how)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            pattern: text("pattern").unwrap_or_default(),
+            action: text("action").unwrap_or_else(|| String::from("block")),
+            qtype: sorted(words("qtype", type_text)),
+            groups: sorted(words("groups", str::to_owned)),
+            invert: get("invert")
+                .and_then(toml_edit::Value::as_bool)
+                .unwrap_or(false),
+            mode: text("mode").unwrap_or_default(),
+            v4: text("block_v4")
+                .as_deref()
+                .map(address_text)
+                .unwrap_or_default(),
+            v6: text("block_v6")
+                .as_deref()
+                .map(address_text)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The key of a rule this import will write, with the addresses it will write.
+    #[must_use]
+    pub fn of_rule(wanted: &Pattern, four: Option<&str>, six: Option<&str>) -> Self {
+        let mut same = Self {
+            pattern: wanted.rule.pattern.clone(),
+            action: String::from("block"),
+            qtype: sorted(
+                wanted
+                    .rule
+                    .qtype
+                    .iter()
+                    .flatten()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
+            // Empty, because an imported rule names no group and so applies to all of them.
+            groups: Vec::new(),
+            invert: wanted.rule.invert,
+            mode: String::new(),
+            v4: String::new(),
+            v6: String::new(),
+        };
+        match (&wanted.rule.mode, wanted.address) {
+            (Some(mode), _) => same.mode = mode.mode().to_owned(),
+            (None, true) => {
+                same.mode = String::from("address");
+                same.v4 = four.map(address_text).unwrap_or_default();
+                same.v6 = six.map(address_text).unwrap_or_default();
+            }
+            (None, false) => {}
+        }
+        same
+    }
+}
+
+/// One query type as this server writes it, so `aaaa` and `AAAA` are one type.
+///
+/// A word this server cannot read keeps its own text, because the configuration check refuses
+/// that file anyway and this is only deciding whether a rule is already there.
+fn type_text(text: &str) -> String {
+    match blocklist::RecordType::parse(text) {
+        Some(qtype) => qtype.to_string(),
+        None => text.to_owned(),
+    }
+}
+
+/// One address as the standard library writes it, so `::1` and `0:0:0:0:0:0:0:1` are one address.
+///
+/// A text this cannot parse keeps itself, for the reason `type_text` gives.
+fn address_text(text: &str) -> String {
+    match text.parse::<std::net::IpAddr>() {
+        Ok(address) => address.to_string(),
+        Err(_) => text.to_owned(),
+    }
+}
+
+/// The same list, sorted and without repeats, because a type named twice is one type.
+fn sorted(mut types: Vec<String>) -> Vec<String> {
+    types.sort();
+    types.dedup();
+    types
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -731,6 +900,53 @@ mod tests {
         assert_eq!(rules[0].rule.qtype.as_ref().map(Vec::len), Some(2));
         assert_eq!((rules[1].at, rules[1].address), (5, false));
         assert_eq!(rules[1].rule.mode, Some(tadoru_core::Blocked::NoData));
+    }
+
+    /// The keys of an entry come in the order they are written, and a default is left out.
+    #[test]
+    fn an_entry_is_written_with_its_keys_in_order() {
+        let rules =
+            rules_in(b"^a\\.;querytype=aaaa,A;reply=IP;invert\n^b\\.;reply=nxdomain\n^c\\.\n")
+                .unwrap();
+        let keys = |at: usize| -> Vec<&'static str> {
+            fields(&rules[at], Some("0.0.0.0"), Some("::"))
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        assert_eq!(
+            keys(0),
+            [
+                "pattern", "action", "qtype", "invert", "mode", "block_v4", "block_v6"
+            ]
+        );
+        assert_eq!(keys(1), ["pattern", "action", "mode"]);
+        assert_eq!(keys(2), ["pattern", "action"]);
+    }
+
+    /// A type and an address are compared as the server writes them, and a missing key reads as
+    /// its default.
+    #[test]
+    fn the_same_rule_is_found_under_another_spelling() {
+        let document = parsed(
+            "[[regex]]\npattern = \"^a\\\\.\"\nqtype = [\"aaaa\", \"A\"]\nmode = \"address\"\nblock_v6 = \"0:0:0:0:0:0:0:0\"\n",
+        )
+        .unwrap();
+        let tables = document
+            .get("regex")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .unwrap();
+        let held = Same::of(|key| {
+            tables
+                .get(0)
+                .unwrap()
+                .get(key)
+                .and_then(toml_edit::Item::as_value)
+        });
+        let rules = rules_in(b"^a\\.;querytype=A,AAAA;reply=IP\n").unwrap();
+        assert!(held == Same::of_rule(&rules[0], None, Some("::")));
+        // Another address is another rule.
+        assert!(held != Same::of_rule(&rules[0], None, Some("::1")));
     }
 
     /// An export is sorted, and writes a note as a comment above its name.
