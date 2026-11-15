@@ -5,7 +5,7 @@ import {
   RiTimeFill,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
@@ -46,6 +46,10 @@ type ReviewProps = {
   onSave: () => Promise<void>
 }
 
+// Each entry of a list in the review, with a hanging indent: the lines of an
+// entry that wraps start further in, so they do not look like the next entry.
+const ENTRY = "pl-[2ch] -indent-[2ch]"
+
 const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> = {
   busy: { icon: RiLoader4Line, color: "text-muted-foreground animate-spin motion-reduce:animate-none" },
   pine: { icon: RiCheckboxCircleFill, color: "text-pine" },
@@ -58,7 +62,7 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
 // value. A setting that applies only after a restart says so in its row, and
 // the line of restartPhrase is above the list. As it opens, the review sends
 // the dry run of the server, and shows its answer above the list: a refused
-// setting shows the words of the server in its row. The answer never locks
+// setting shows the words of the server under its row. The answer never locks
 // "Save changes", which sends one PATCH (ADR-016, ADR-036). The review opens
 // from the save bar, not from a form, so "Back" closes the drawer and the
 // draft stays on the page. While the save runs, the review says "Saving",
@@ -145,11 +149,18 @@ export function Review(props: ReviewProps) {
               </p>
             )}
             {restart ? <p className="text-sm">{t(restart.key, restart.values)}</p> : null}
+            {/* Each column takes a third of the table, whatever the others
+                hold. A value breaks at any letter, so with an automatic
+                layout a long list or refusal squeezed a short value to one
+                letter, such as "24/5" and "6" (RF-A-004). On a phone, the
+                label takes its own line over the two values, so each value
+                has half of the drawer. A refusal takes its own row under its
+                change, as wide as the table. */}
             <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/50 text-left">
-                  <tr>
-                    <th scope="col" className="px-3 py-1.5 font-normal">
+              <table className="w-full table-fixed text-sm max-md:block">
+                <thead className="bg-muted/50 text-left max-md:block">
+                  <tr className="max-md:grid max-md:grid-cols-2">
+                    <th scope="col" className="px-3 py-1.5 font-normal max-md:sr-only">
                       {t("settings.reviewSetting")}
                     </th>
                     <th scope="col" className="px-3 py-1.5 font-normal">
@@ -160,25 +171,34 @@ export function Review(props: ReviewProps) {
                     </th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="max-md:block">
                   {changes.map((change) => (
-                    <tr key={change.key} className="border-t align-top">
-                      <th scope="row" className="px-3 py-2 text-left font-normal">
-                        <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
-                        {waitsForRestart(file, check, change) ? (
-                          <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
-                        ) : null}
-                      </th>
-                      <td className="px-3 py-2">
-                        <ValueView value={change.old} field={tableOf(file, change.key)} />
-                      </td>
-                      <td className="px-3 py-2">
-                        <ValueView value={change.new} field={tableOf(file, change.key)} sent />
-                        {refused?.field === change.key ? (
-                          <p className="text-crimson mt-1 text-xs break-words">{problemText(refused.problem, t)}</p>
-                        ) : null}
-                      </td>
-                    </tr>
+                    <Fragment key={change.key}>
+                      <tr className="border-t align-top max-md:grid max-md:grid-cols-2">
+                        <th
+                          scope="row"
+                          className="px-3 py-2 text-left font-normal break-words max-md:col-span-2 max-md:pb-0"
+                        >
+                          <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
+                          {waitsForRestart(file, check, change) ? (
+                            <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
+                          ) : null}
+                        </th>
+                        <td className="px-3 py-2">
+                          <ValueView value={change.old} field={tableOf(file, change.key)} entry={ENTRY} />
+                        </td>
+                        <td className="px-3 py-2">
+                          <ValueView value={change.new} field={tableOf(file, change.key)} entry={ENTRY} sent />
+                        </td>
+                      </tr>
+                      {refused?.field === change.key ? (
+                        <tr className="max-md:block">
+                          <td colSpan={3} className="text-crimson px-3 pb-2 text-xs break-words max-md:block">
+                            {problemText(refused.problem, t)}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
