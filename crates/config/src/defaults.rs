@@ -661,8 +661,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: How many queries one client address can send in a minute, and that many
 #: times rate_window_minutes in its window. Past it, this server drops the rest
 #: until the window ends, with no answer over UDP and a REFUSED over TCP. The
-#: subnet around the address, a /24 for IPv4 and a /56 for IPv6, is allowed
-#: eight times as many. Zero turns the limit off.
+#: subnet of rate_prefix around the address, a /24 for IPv4 and a /56 for IPv6
+#: by default, is allowed eight times as many. Zero turns the limit off.
 #:
 #: Between 0 and 1000000.
 
@@ -708,6 +708,17 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #: Between 1 and 60 minutes.
 
 # rate_window_minutes = 1
+
+#: The two prefix lengths that group the clients of the limits above, IPv4
+#: then IPv6. The subnet of those lengths around each client address is allowed
+#: eight times the limits of one address. "32/128" makes the subnet the
+#: address, so two addresses are never counted together. A change applies at
+#: once: each subnet starts its window again from the counts of its addresses.
+#: The limits of a zone transfer keep a /24 and a /56.
+#:
+#: IPv4 from 8 to 32, and IPv6 from 32 to 128.
+
+# rate_prefix = "24/56"
 
 #: The largest answer over UDP that this server sends to a client, in bytes,
 #: and the size that its answers offer. A client that offers less gets that
@@ -1886,7 +1897,7 @@ mod tests {
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            51
+            52
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");

@@ -3947,7 +3947,7 @@ A client that sends too many queries in its window gets no answer over UDP until
 ends. Its lookups time out, and it sees no refusal to read. Over TCP it gets REFUSED, and the
 connection closes. The limit is `rate_queries_per_minute` in `server.toml`, 1000 queries a
 minute per address by default, times `rate_window_minutes`, which is one minute by default. The
-/24 or /56 around the address gets eight times that.
+subnet of `rate_prefix` around the address, a /24 or a /56 by default, gets eight times that.
 
 The log names the client once a window for each limit, not once per query.
 

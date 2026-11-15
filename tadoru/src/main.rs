@@ -2371,9 +2371,12 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // The window those limits count over, which `config` held to 1 to 60 minutes
         // (`11-console-parity/06-transport-settings.md`).
         rate_window: pipeline::rate::Window::of_minutes(settings.rate_window_minutes()),
-        // The grouping of the clients of those limits: the /24 and the /56 of before
-        // (`11-console-parity/06-transport-settings.md`, "The prefix").
-        rate_prefix: pipeline::rate::Grouping::DEFAULT,
+        // The grouping of the clients of those limits, whose lengths `config` held to 8 to 32 and
+        // 32 to 128 (`11-console-parity/06-transport-settings.md`, "The prefix").
+        rate_prefix: pipeline::rate::Grouping::of_lengths(
+            settings.rate_prefix().v4(),
+            settings.rate_prefix().v6(),
+        ),
         // The largest answer over UDP, and the size that each answer offers, which `handle` takes
         // under the cap of the listener (`11-console-parity/06-transport-settings.md`).
         edns_answer_payload: settings.edns_answer_payload(),
@@ -5710,6 +5713,32 @@ mod tests {
         assert_eq!(window(""), 1);
         assert_eq!(window("rate_window_minutes = 7\n"), 7);
         assert_eq!(window("rate_window_minutes = 60\n"), 60);
+    }
+
+    /// `rate_prefix` of `server.toml` reaches the policy of each revision, IPv4 then IPv6, and a
+    /// /24 and a /56 where it is absent. Break: leave `rate_prefix` of `build_settings` at its
+    /// default.
+    #[test]
+    fn the_rate_prefix_reaches_the_policy() {
+        let lengths = |text: &str| {
+            let raw: config::raw::Server = toml::from_str(text).unwrap();
+            let server =
+                config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+            let snapshot = config::Snapshot::new(
+                1,
+                config::Node::default(),
+                server,
+                config::Blocking::default(),
+                Default::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            );
+            let grouping = build_settings(&snapshot, &Walking::default()).rate_prefix;
+            (grouping.v4(), grouping.v6())
+        };
+        assert_eq!(lengths(""), (24, 56));
+        assert_eq!(lengths("rate_prefix = \"16/48\"\n"), (16, 48));
+        assert_eq!(lengths("rate_prefix = \"32/128\"\n"), (32, 128));
     }
 
     /// A server of one node answers IXFR with the differences that it published, and keeps the

@@ -954,6 +954,23 @@ mod tests {
                 ("adsé", false),
             ],
         },
+        // The form of `rate_prefix`. The pattern takes "7/56" too, and the read refuses its range,
+        // so the cases that the pattern takes are all in range.
+        Written {
+            setting: "rate_prefix",
+            pattern: "^[0-9]{1,3}/[0-9]{1,3}$",
+            cases: &[
+                ("24/56", true),
+                ("8/32", true),
+                ("032/128", true),
+                ("24", false),
+                ("24/56/1", false),
+                ("+24/56", false),
+                (" 24/56", false),
+                ("0024/56", false),
+                ("２4/56", false),
+            ],
+        },
     ];
 
     /// The strings of one pattern, each with whether the pattern takes it.
