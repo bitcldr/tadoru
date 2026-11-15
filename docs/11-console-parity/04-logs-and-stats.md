@@ -967,6 +967,28 @@ As built (tasks 14a and 14b, reviews SP-P and SP-A, Zeus decisions 602 and 605):
 - No code turns telemetry off yet. The start does it in task 15, and the prune in task 19. Until
   then `Unfit` is a value that the tests read.
 
+As built (task 15a1, plan pass SS-P, reviews SS-C and SS-A, Zeus decisions 617, 623 and 624):
+
+- `state::telemetry::mount` settles the place. On the disk it is the state root, with no check,
+  as before. The checks of memory are in `mount/memory.rs`, built on Linux alone. Elsewhere
+  memory mode is `NotLinux`, before any call, so the crate builds off Linux. They run in this
+  order:
+  1. the id (`NoStoreId`), and the counts (`Unfit`);
+  2. both roots held, and the kind of the mount (`NotMemory`, `Ramfs`);
+  3. its size limit (`Unbounded` where `f_blocks` is 0);
+  4. one directory (`OneDirectory`), and the trusted path to the runtime root (`OpenPath`, task
+     15a2);
+  5. the directory of the store and its files (`Directory`, `StoreFile` from task 15a2), and the
+     room (`NoRoom`);
+  6. the directory made last, 0700.
+- A refusal before the make makes nothing. After the make, a refusal or a failure leaves the
+  directory as it is. Nothing proves that what has the name then is the directory that was made,
+  so no start removes a directory by its name, as for the secrets (decision 610, review SS-C-003).
+  The empty directory costs no room, and the next start with that id takes it.
+- The store directory must not be the state root, must be on the device of the runtime root, and
+  must be a tmpfs itself. So a bind of the state root, or of a disk directory, is refused. A bind
+  from the same tmpfs is taken: it is memory, on the same room.
+
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
 `RuntimeDirectory=tadoru`. So this feature adds `RuntimeDirectoryPreserve=yes` to the unit. The
@@ -1518,18 +1540,37 @@ top. The estimate of each is in brackets.
       - the check on the requested place of a revision that waits for a restart
       - a running place that does not read, `Adopt` and a rollback pass. A refused save keeps its
         row, and a dry run keeps none (reviews SP-P-001, SP-P-002 and SP-P-006) [about 300]
-- [ ] 15. `tadoru` and `state`: the start of the store at its place, 1 of 2. It checks the memory
-      mount on the held directory, counts the room with the store that the mount holds, and refuses
-      `ramfs`. It makes the directory `telemetry-<id>`, compares the identities of the two roots,
-      and turns telemetry off with its reason. No public setting yet. Tests:
-      - a start on a `tmpfs`, on a disk, on `ramfs`, on a mount too small, and with one directory
-        for both roots
-      - a start, a store that fills, and a restart on the same mount: telemetry stays on (review
-        LG-A-003)
+- [x] 15a1. `state`: the checks of the mount, 1 of 5 (task 15 is split into 15a1 to 15a4 and
+      15b, Zeus decisions 617 and 623). On the held runtime root it checks for a tmpfs with a size
+      limit and refuses `ramfs`, compares the identities of the two roots and of the store
+      directory, measures the room, makes `telemetry-<id>`, and gives the reason of telemetry
+      off. Linux alone. Tests:
+      - a start on a `tmpfs`, on a disk, on `ramfs`, on a mount too small or with no limit, and
+        with one directory for both roots
       - two state roots on one runtime root: two directories, and neither touches the other
         (review LG-A-018)
-      - a start in memory mode whose counts of `stats_retention_days` do not fit the room: DNS
-        runs, and telemetry is off with the reason of `Unfit` (review SP-A-001) [about 350]
+      - memory mode whose counts of `stats_retention_days` do not fit the room: `Unfit` (review
+        SP-A-001)
+      - a directory replaced right after the make: refused, and kept (review SS-C-003) [about 650]
+- [ ] 15a2. `state`: the trusted path and the store that the mount holds, 2 of 5. Tests: a path
+      that another user can change, a file of the store with a second name, a link or no regular
+      file, and a store that fills and a restart on the same mount: it settles (review LG-A-003)
+      [about 150]
+- [ ] 15a3. `state`: the held directory, 3 of 5. The open of SQLite with no create and the check
+      that this process holds the file, and each read-only open checked before and after. Tests: a
+      read of a directory swapped in is refused, and a file that SQLite found in a directory
+      swapped in and back is refused (review SS-P-001) [about 270]
+- [ ] 15a4. `state`: the writer settles its place, 4 of 5. `start_unplaced`, `Writer::place`, the
+      check before `Ready`, the bound of the data in memory, and `off`. Tests: the log waits while
+      its place settles, a directory swapped before the open and before `Ready` (reviews SS-P-001
+      and SS-P-002), a restart that keeps its rows (review LG-A-003), two state roots with their
+      own rows (review LG-A-018), `Unfit` turns the log off (review SP-A-001), the bound through
+      every reload, and a stop and a panic before the place (reviews SS-P-010 and SS-A-002) [about
+      500]
+- [ ] 15b. `tadoru`: the start asks for the place of the running revision, after the reconcile,
+      with no public setting and no id yet, 5 of 5. Tests: DNS and the API answer while a gate
+      holds the place before it settles (review SS-P-008), and a request of the test whose peer
+      never answers ends at its deadline (review SS-K-001) [about 60]
 - [ ] 16. `tadoru` and `state`: the start of the store at its place, 2 of 2: `telemetry.place`,
       written atomically, missing, damaged, or of another identity after a reboot. `temp_store`, the
       checkpoint, `journal_size_limit`, `SQLITE_FULL`, and a copy migration that does not fit, which
