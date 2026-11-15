@@ -848,6 +848,25 @@ closed channel gives `Gone`. The actor is the account name, or `token:` and the 
 token. It is cut to 64 octets at the boundary of a character. Task 16 carries the identifier of the
 token through `auth::Caller`.
 
+**As built in task 14a.** The list of the DNS listeners is the set of their leases, not a copy of
+the running set (review CT-P-002). Each task that serves DNS holds a lease of its transport at its
+address (`tadoru/src/listeners/dns_leases.rs`). A plain listener has one for UDP and one for TCP,
+because the two tasks end on their own. DoT, DoH and DoQ each have one. DNS over HTTP/3, plain
+HTTP, `doh.sock` and the doors have none, because the DNS client does not speak them. A listener
+bound to a device has none, `lo` included. With `SO_BINDTODEVICE`, a socket takes only the packets
+of its device, and another process can bind the same port on another device, so the rule trusts no
+listener with a device on loopback. A lease is made once its socket is bound, just before its task
+starts. A `Hold` keeps the lease and strong handles of the sockets. The commit makes it once the
+sockets are bound, before the start of a QUIC endpoint, which drops its socket where it fails, and
+before the spawn. A future that serves drops its own sockets as it returns and as a panic unwinds
+it, so the handles keep the port bound until the lease has gone (reviews CT-C-001 and CT-K-001).
+The lease goes first and the handles after it: at a failed start, at a return, at a panic and at an
+abort, one before the first poll included. A revision that drops a listener withdraws its leases before it aborts the
+tasks. Each change of the set and the publish of the list happen under one lock, and an id is
+never used twice. So no publish brings back a descriptor that the end of its task took out. A
+socket that the preflight bound and no commit served has no lease. `Listeners::dns_listeners`
+gives the reader of the list.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1399,6 +1418,15 @@ route, so the route lands with its whole behavior (review DC-P-014).
         permit drops after the last socket closes
       - the log line with `store_names` on and off, and the switch turned off during a query
       - a query that panics answers `503`, and the next query runs
+      - [x] 14a. `tadoru`: the leases of the DNS listeners and the list that the rule reads, with
+            the end of a task at a return, a panic and an abort, UDP and TCP apart (review CT-P-002)
+      - [ ] 14b. `tadoru`: the shape of the answer from what the attempts of `ask` gave: the
+            server, each attempt and the outcome of the query, with no task yet
+      - [ ] 14c. `tadoru`: the task, with the rule, the acceptance, the network part in a task of
+            its own, the cleanup that keeps the permit until the sockets close, the drain warning
+            and the supervisor of each task (reviews CT-P-003 to CT-P-006)
+      - [ ] 14d. `tadoru`: the log lines with an allowlist of their problems, and
+            `dns_client_attempts_total` (review CT-P-001)
 - [ ] 15. `tadoru`: a server named by its host name, looked up through `flatten_lookup` for AAAA and
       A at the same time, inside the deadline, with the rule of the target on each address and the
       address pinned. Tests:
