@@ -361,13 +361,14 @@ pub struct DnsService {
     switch: Arc<ArcSwap<tadoru_core::Switch>>,
     /// How much each client has asked in its window (`05-recursive-resolver/07-rate-limiting.md`).
     ///
-    /// Shared by every clone and kept across a reload. A generation changes the limits and the
-    /// window, and a client that was over them stays counted. A builder gives the service it builds
+    /// Shared by every clone and kept across a reload. A generation changes the limits, the window
+    /// and the grouping, and a client that was over them stays counted. A builder gives the service it builds
     /// a table of its own, as it gives it a policy of its own, so it never changes the window of
     /// the service it was cloned from (review RW-P-004).
     rates: Arc<rate::RateTable>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
-    /// for a second (`05-recursive-resolver/07-rate-limiting.md`).
+    /// for a second (`05-recursive-resolver/07-rate-limiting.md`). Shared by every clone. It holds
+    /// the grouping of its prefixes, so a builder gives the service it builds one of its own.
     suppressed: Arc<rate::Suppressed>,
     /// The failures of chases across routes, held for the question that met them (ADR-179).
     holds: Arc<ChaseHolds>,
@@ -588,6 +589,10 @@ pub struct Settings {
     /// (`11-console-parity/06-transport-settings.md`, "The window"). One minute by default. A reload
     /// puts it in the rate table, which every reader of the window reads.
     pub rate_window: rate::Window,
+    /// The two prefix lengths that group clients beside their address: a `/24` and a `/56` by
+    /// default (`11-console-parity/06-transport-settings.md`, "The prefix"). A reload that changes
+    /// it regroups the rate table and the suppression, under the write guard of the table.
+    pub rate_prefix: rate::Grouping,
     /// The largest answer over UDP that this server sends, and the size that the OPT record of
     /// each answer offers, from `edns_answer_payload` in `server.toml`. [`DnsService::handle`] and
     /// [`DnsService::handle_stream`] fold it into [`QueryContext::max_udp_payload`], under the cap
@@ -965,6 +970,7 @@ impl Default for Settings {
             encrypted_listener: false,
             rates: tadoru_core::RateLimits::default(),
             rate_window: rate::Window::ONE_MINUTE,
+            rate_prefix: rate::Grouping::DEFAULT,
             edns_answer_payload: Edns::DEFAULT_PAYLOAD_SIZE,
             subnets: tadoru_core::SubnetPolicy::default(),
             max_resolutions: DnsService::DEFAULT_MAX_RESOLUTIONS,
@@ -5315,9 +5321,14 @@ impl DnsService {
             (policy, false) => policy,
         };
         self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
-        // A table of its own, as the policy is: the window of these settings, and no count of the
-        // service this was cloned from (review RW-P-004).
-        self.rates = Arc::new(rate::RateTable::with_window(policy.settings.rate_window));
+        // A table of its own, as the policy is: the window and the grouping of these settings, and
+        // no count of the service this was cloned from (review RW-P-004). The holds of the
+        // suppression are its own for the same reason: they carry the grouping.
+        self.rates = Arc::new(rate::RateTable::with_shape(
+            policy.settings.rate_window,
+            policy.settings.rate_prefix,
+        ));
+        self.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
         self.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
     }
@@ -5425,6 +5436,8 @@ impl DnsService {
         };
         let cache_generation = policy.cache_generation;
         let window = policy.settings.rate_window;
+        let grouping = policy.settings.rate_prefix;
+        let limits = policy.settings.rates.clone();
         // The flattened sets take the revision before any query reads it, so no query under the
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
         // or whose chain the new policy refuses, and no lookup under the old one writes a set after
@@ -5432,10 +5445,13 @@ impl DnsService {
         self.flattened.hand_over(revision, &dropped, |owner, set| {
             policy.keeps_set(owner, set)
         });
-        // The window and the policy go in force under one write guard of the table, so a query
-        // that loads this policy reads this window (review RW-P-001).
+        // The window, the grouping and its regroup, the grouping of the suppression and the policy
+        // go in force under one write guard of the table, in that order, so a query that loads
+        // this policy reads this window and this grouping (reviews RW-P-001 and RP-P-003).
         self.rates
-            .set_window_and(window, || self.put_in_force(policy));
+            .set_shape_and(window, grouping, &limits, &self.suppressed, || {
+                self.put_in_force(policy)
+            });
         // Spans answer names they are not stored under, so no lookup under the new generation
         // reaches the old zones, and the store drops them now rather than at eviction. A proof in
         // flight under the old generation can still write one zone after this. It is never read,

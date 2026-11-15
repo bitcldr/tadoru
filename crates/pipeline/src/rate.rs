@@ -1,14 +1,16 @@
 //! How much each client has asked in its window, and whether it may ask more.
 //!
 //! The access list says who may ask. This table says how much. Each client is counted twice: once
-//! by its own address and once by the prefix around it, a `/24` for IPv4 and a `/56` for IPv6,
-//! which [`Grouping::DEFAULT`] holds. Both have to pass. See `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts
-//! `rate_window_minutes` (`docs/11-console-parity/06-transport-settings.md`, "The window").
+//! by its own address and once by the prefix around it, whose lengths the policy sets, a `/24`
+//! for IPv4 and a `/56` for IPv6 by default. Both have to pass. See
+//! `docs/05-recursive-resolver/07-rate-limiting.md`. The window lasts `rate_window_minutes`
+//! (`docs/11-console-parity/06-transport-settings.md`, "The window" and "The prefix").
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::ops::RangeInclusive;
+use std::ops::{Deref, RangeInclusive};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
@@ -64,7 +66,7 @@ impl Default for Window {
 }
 
 /// The two prefix lengths that group the clients of the limits beside their address
-/// (the grouping of the policy): one for IPv4, from 8 to 32, and one for IPv6, from 32 to 128. A length of 32 or
+/// (`Settings::rate_prefix`): one for IPv4, from 8 to 32, and one for IPv6, from 32 to 128. A length of 32 or
 /// 128 makes the prefix the address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grouping {
@@ -258,7 +260,7 @@ enum Cost {
 }
 
 /// The limits of one key over its window, where `None` is a limit that is off, and the window they
-/// count over. A call of the table builds one, once, under its read of the window, so every part of
+/// count over. A call of the table builds one, once, under its read of the shape, so every part of
 /// that call reads one length.
 #[derive(Debug, Clone, Copy)]
 struct Budget {
@@ -435,6 +437,22 @@ impl Spend {
         self.release(cost);
     }
 
+    /// Add the counts of `address` to this entry of its prefix, in a regroup: the counts of its
+    /// window, and its counts of now. The entry was last used when its latest address was.
+    fn add(&mut self, address: &Self) {
+        self.queries = self.queries.saturating_add(address.queries);
+        self.resolutions = self.resolutions.saturating_add(address.resolutions);
+        self.connections = self.connections.saturating_add(address.connections);
+        self.in_flight = self.in_flight.saturating_add(address.in_flight);
+        self.open = self.open.saturating_add(address.open);
+        self.used = self.used.max(address.used);
+    }
+
+    /// Whether the entry holds a count of now, which a permit gives back.
+    fn is_live(&self) -> bool {
+        self.in_flight > 0 || self.open > 0
+    }
+
     /// Whether eviction may take this entry: nothing running, and its window ended or it is under
     /// half of every limit. An entry over a limit is pinned until its window ends, so an attacker
     /// who invents a million keys cannot evict the entry of the client being limited. One just
@@ -446,8 +464,7 @@ impl Spend {
         let under = |count: u32, limit: Option<u32>| {
             limit.is_none_or(|limit| count.saturating_mul(2) < limit)
         };
-        self.in_flight == 0
-            && self.open == 0
+        !self.is_live()
             && (now.saturating_duration_since(self.since) >= budget.window.length()
                 || (under(self.queries, budget.queries)
                     && under(self.resolutions, budget.resolutions)
@@ -466,6 +483,14 @@ enum Landed {
     Skipped,
 }
 
+/// Where the two charges of one client landed: its address, and then its prefix. A prefix is
+/// `Skipped` where its address landed in the shared bucket, which stands for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Charged {
+    address: Landed,
+    prefix: Landed,
+}
+
 /// The table.
 #[derive(Debug)]
 struct Keys {
@@ -482,21 +507,61 @@ struct Keys {
     most: usize,
 }
 
+/// What the lock of the table holds: the window, the grouping of the clients, and the epoch of
+/// that grouping, which each regroup moves on by one.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    window: Window,
+    grouping: Grouping,
+    epoch: u64,
+}
+
 /// How much each client has asked in its window.
 #[derive(Debug)]
 pub struct RateTable {
     shards: Vec<Mutex<Keys>>,
     hasher: RandomState,
-    /// The window in force. Each public call takes the read side once, at its start, builds one
-    /// [`Budget`] from it, and holds it to its end, the refund of a refused prefix included. So a
-    /// change of the window waits for the calls that run, and no call reads two lengths. No inner
-    /// function takes it again: the `RwLock` of std lets a waiting writer go first, so a nested
-    /// read waits for the writer, which waits for the outer read. The drop of a [`Permit`] does not
-    /// take it, because it gives back counts of now alone.
-    window: RwLock<Window>,
-    /// What a test runs in the middle of a charge, between the address and the prefix.
+    /// The window, the grouping and its epoch in force. Each public call takes the read side once,
+    /// at its start, builds one [`Budget`] from it, and holds it to its end, the refund of a
+    /// refused prefix included. So a change waits for the calls that run, and no call reads two
+    /// shapes. The drop of a counted [`Permit`] takes the read side too, before any lock of a
+    /// shard, so it gives back wholly before a regroup or wholly after it. No inner function takes
+    /// it again: the `RwLock` of std lets a waiting writer go first, so a nested read waits for the
+    /// writer, which waits for the outer read. So no permit drops while its thread holds this
+    /// lock, and debug builds check it (see [`tripwire`]).
+    shape: RwLock<Shape>,
+    /// What a test runs at a stage of a call.
     #[cfg(test)]
-    between: Mutex<Option<fn(&RateTable)>>,
+    hook: Mutex<Option<Hook>>,
+}
+
+/// What a test runs at a stage of a call, with the stage.
+#[cfg(test)]
+#[derive(Clone)]
+struct Hook(Arc<HookFn>);
+
+/// The function of a [`Hook`].
+#[cfg(test)]
+type HookFn = dyn Fn(&RateTable, Stage) + Send + Sync;
+
+#[cfg(test)]
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
+}
+
+/// Where a call of the table runs the hook of a test.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// In a charge, between the address and the prefix, under the read side.
+    Between,
+    /// In the drop of a permit, after it read the epoch and before it gives back, under the read
+    /// side.
+    Snapshot,
+    /// In the drop of a permit, after its address got its count back and before its prefix.
+    Address,
 }
 
 impl Default for RateTable {
@@ -513,19 +578,24 @@ impl Default for RateTable {
 /// is the burst the in-flight limit bounds.
 #[derive(Debug)]
 pub struct Permit {
-    table: Option<Arc<RateTable>>,
     cost: Cost,
-    held: Vec<(Key, Landed)>,
+    /// Where a counted permit landed. `None` for a permit no limit counts.
+    held: Option<Held>,
+}
+
+/// Where the charges of a counted permit landed, and the epoch of the grouping they read.
+#[derive(Debug)]
+struct Held {
+    table: Arc<RateTable>,
+    client: IpAddr,
+    charged: Charged,
+    epoch: u64,
 }
 
 impl Permit {
     /// A permit no limit counts.
     fn free(cost: Cost) -> Self {
-        Self {
-            table: None,
-            cost,
-            held: Vec::new(),
-        }
+        Self { cost, held: None }
     }
 
     /// A connection permit no limit counts, for a sender the operator exempts from the
@@ -547,12 +617,33 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some(table) = &self.table {
-            for (key, landed) in &self.held {
-                table.release(*key, *landed, self.cost);
-            }
+        if let Some(held) = &self.held {
+            held.table.give_back(held, self.cost);
         }
     }
+}
+
+/// A read of the shape, which debug builds mark as held by this thread.
+struct ShapeRead<'a> {
+    shape: RwLockReadGuard<'a, Shape>,
+    _holding: tripwire::Holding,
+}
+
+impl Deref for ShapeRead<'_> {
+    type Target = Shape;
+
+    fn deref(&self) -> &Shape {
+        &self.shape
+    }
+}
+
+/// What one regroup did, for its log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Regrouped {
+    from: Grouping,
+    to: Grouping,
+    kept: usize,
+    dropped: usize,
 }
 
 impl RateTable {
@@ -574,49 +665,197 @@ impl RateTable {
                 })
                 .collect(),
             hasher: RandomState::new(),
-            window: RwLock::new(Window::ONE_MINUTE),
+            shape: RwLock::new(Shape {
+                window: Window::ONE_MINUTE,
+                grouping: Grouping::DEFAULT,
+                epoch: 0,
+            }),
             #[cfg(test)]
-            between: Mutex::new(None),
+            hook: Mutex::new(None),
         }
     }
 
-    /// An empty table that counts over `window`, for a service a builder makes: it has a policy of
-    /// its own, so it has a table of its own.
-    pub(crate) fn with_window(window: Window) -> Self {
+    /// An empty table that counts over `window` and groups by `grouping`, for a service a builder
+    /// makes: it has a policy of its own, so it has a table of its own.
+    pub(crate) fn with_shape(window: Window, grouping: Grouping) -> Self {
         let table = Self::default();
-        table.set_window(window);
+        {
+            let mut shape = table.shape.write().unwrap_or_else(PoisonError::into_inner);
+            shape.window = window;
+            shape.grouping = grouping;
+        }
         table
     }
 
     /// The window in force, for a test. A call of the table reads it once through its guard.
     #[cfg(test)]
     fn window(&self) -> Window {
-        *self.read()
+        self.read().window
     }
 
-    /// Put `window` in force for every key at once. A key's window ends at its start plus this
-    /// length: a longer one extends each window that runs, with its counts, and a shorter one ends
-    /// each window whose start plus it is past, at the next charge of that key. No entry is
-    /// touched here.
-    pub(crate) fn set_window(&self, window: Window) {
-        self.set_window_and(window, || ());
+    /// The grouping and its epoch in force, for a test.
+    #[cfg(test)]
+    fn grouping(&self) -> (Grouping, u64) {
+        let shape = self.read();
+        (shape.grouping, shape.epoch)
     }
 
-    /// [`RateTable::set_window`], and `publish` after it under the same write guard, so no call of
-    /// the table runs between the two. The reload stores its policy here, so a query that loads
-    /// the new policy reads the new window. A query that loaded the old policy before and reaches
-    /// the table after counts the limits of a minute of that policy over the new window. `publish`
-    /// must not call the table, or it waits for itself.
-    pub(crate) fn set_window_and<T>(&self, window: Window, publish: impl FnOnce() -> T) -> T {
-        let mut held = self.window.write().unwrap_or_else(PoisonError::into_inner);
-        *held = window;
-        let published = publish();
-        drop(held);
+    /// Put `window` in force for every key at once, and keep the grouping, for a test. The reload
+    /// calls [`RateTable::set_shape_and`].
+    #[cfg(test)]
+    fn set_window(&self, window: Window) {
+        self.shape
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .window = window;
+    }
+
+    /// Group by `grouping` with the limits of `limits`, and keep the window, for a test.
+    #[cfg(test)]
+    fn regroup(&self, grouping: Grouping, limits: &RateLimits, now: Instant) -> Option<Regrouped> {
+        let mut shape = self.shape.write().unwrap_or_else(PoisonError::into_inner);
+        let _holding = tripwire::Holding::of(self.address());
+        self.rebuild(&mut shape, grouping, limits, now)
+    }
+
+    /// Put `window` and `grouping` in force for every key at once, then `publish`, all under one
+    /// write guard, so no call of the table runs between them. In this order
+    /// (review RP-P-003):
+    ///
+    /// 1. The window. A key's window ends at its start plus this length: a longer one extends
+    ///    each window that runs, with its counts, and a shorter one ends each window whose start
+    ///    plus it is past, at the next charge of that key. No entry is touched for it.
+    /// 2. Where the grouping changes, the regroup of [`RateTable::rebuild`], with the limits of
+    ///    the new policy, and the next epoch.
+    /// 3. The grouping of `suppressed`. The lock order is this shape, then the suppression.
+    /// 4. `publish`. The reload stores its policy here, so a query that loads the new policy reads
+    ///    the new window, the new grouping and the new suppression. A query that loaded the old
+    ///    policy before and reaches the table after counts the limits of a minute of that policy
+    ///    over the new window and the new grouping.
+    ///
+    /// `publish` must not call the table, and must drop no counted [`Permit`] of it, or it waits
+    /// for itself. Debug builds panic where it drops one. A regroup writes its line once the write
+    /// guard is gone.
+    pub(crate) fn set_shape_and<T>(
+        &self,
+        window: Window,
+        grouping: Grouping,
+        limits: &RateLimits,
+        suppressed: &Suppressed,
+        publish: impl FnOnce() -> T,
+    ) -> T {
+        let (published, regrouped) = {
+            let mut shape = self.shape.write().unwrap_or_else(PoisonError::into_inner);
+            let _holding = tripwire::Holding::of(self.address());
+            shape.window = window;
+            let regrouped = self.rebuild(&mut shape, grouping, limits, Instant::now());
+            suppressed.regroup(grouping);
+            (publish(), regrouped)
+        };
+        if let Some(regrouped) = regrouped {
+            tracing::info!(
+                from = %format!("{}/{}", regrouped.from.v4, regrouped.from.v6),
+                to = %format!("{}/{}", regrouped.to.v4, regrouped.to.v6),
+                kept = regrouped.kept,
+                dropped = regrouped.dropped,
+                "the rate limits group clients by a new prefix, and each prefix starts its window \
+                 again from the counts of its addresses"
+            );
+        }
         published
     }
 
-    fn read(&self) -> RwLockReadGuard<'_, Window> {
-        self.window.read().unwrap_or_else(PoisonError::into_inner)
+    /// Group the clients by `grouping`, where it is not the grouping of `shape`: drop every prefix
+    /// entry, and build new ones from the address entries (`06-transport-settings.md`, "A live
+    /// regroup keeps the counts of what runs"). Runs under the write guard of `shape`, so no
+    /// charge and no permit runs, and takes the lock of one shard at a time.
+    ///
+    /// Each address entry is rolled first with the window of `shape`, so a window that ended adds
+    /// nothing. It adds its counts, of its window and of now, to the entry of its new prefix, whose
+    /// window starts at `now`. Eviction never takes an address with a count of now, so the counts of
+    /// now of each new prefix are those of its addresses, which is what each permit gives back.
+    /// Every new prefix with a count of now is kept, past the bound of its shard if it has to be.
+    /// The others fill the room of their shard: first those that eviction cannot take under
+    /// `limits`, then the most recently used. The rest are dropped, and start afresh.
+    fn rebuild(
+        &self,
+        shape: &mut Shape,
+        grouping: Grouping,
+        limits: &RateLimits,
+        now: Instant,
+    ) -> Option<Regrouped> {
+        if shape.grouping == grouping {
+            return None;
+        }
+        let length = shape.window.length();
+        let mut sums: HashMap<Prefix, Spend> = HashMap::new();
+        for shard in &self.shards {
+            let mut keys = lock(shard);
+            let keys = &mut *keys;
+            keys.spends.retain(|key, _| matches!(key, Key::Address(_)));
+            keys.slots.clear();
+            for (key, spend) in &mut keys.spends {
+                spend.slot = keys.slots.len();
+                keys.slots.push(*key);
+                let Key::Address(address) = *key else {
+                    continue;
+                };
+                spend.roll(now, length);
+                sums.entry(prefix_within(address, grouping))
+                    .or_insert_with(|| Spend {
+                        used: spend.used,
+                        ..Spend::fresh(now, 0)
+                    })
+                    .add(spend);
+            }
+        }
+        let budget = Budget::of(limits, shape.window);
+        let (live, mut rest): (Vec<_>, Vec<_>) =
+            sums.into_iter().partition(|(_, spend)| spend.is_live());
+        let mut kept = live.len();
+        for (prefix, spend) in live {
+            let key = Key::Prefix(prefix);
+            self.lock(key).put(key, spend);
+        }
+        rest.sort_by_key(|(prefix, spend)| {
+            (
+                spend.evictable(budget.scaled(Key::Prefix(*prefix)), now),
+                Reverse(spend.used),
+            )
+        });
+        let mut dropped = 0;
+        for (prefix, spend) in rest {
+            let key = Key::Prefix(prefix);
+            let mut keys = self.lock(key);
+            if keys.spends.len() < keys.most {
+                keys.put(key, spend);
+                kept += 1;
+            } else {
+                dropped += 1;
+            }
+        }
+        let from = shape.grouping;
+        shape.grouping = grouping;
+        shape.epoch = shape.epoch.wrapping_add(1);
+        Some(Regrouped {
+            from,
+            to: grouping,
+            kept,
+            dropped,
+        })
+    }
+
+    fn read(&self) -> ShapeRead<'_> {
+        let shape = self.shape.read().unwrap_or_else(PoisonError::into_inner);
+        ShapeRead {
+            shape,
+            _holding: tripwire::Holding::of(self.address()),
+        }
+    }
+
+    /// Where this table sits in memory, which names it to the tripwire of debug builds.
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
     }
 
     /// Charge one query from `client`, or say which key refused it.
@@ -635,8 +874,9 @@ impl RateTable {
         if limits.queries_per_minute().is_none() || limits.bypasses(client) {
             return Ok(());
         }
-        let window = self.read();
-        self.charge_both(client, Cost::Query, Budget::of(limits, *window), now)
+        let shape = self.read();
+        let budget = Budget::of(limits, shape.window);
+        self.charge_both(client, Cost::Query, budget, shape.grouping, now)
             .map(|_| ())
     }
 
@@ -651,10 +891,7 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Result<Permit, Over> {
-        let window = self.read();
-        let budget = Budget::of(limits, *window);
-        let off = budget.resolutions.is_none() && budget.in_flight.is_none();
-        self.permit(client, limits, budget, Cost::Resolution, off, now)
+        self.permit(client, limits, Cost::Resolution, now)
     }
 
     /// Admit one prefetch paid for by `client`, or refuse it with nothing counted
@@ -672,25 +909,25 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Option<Permit> {
-        let window = self.read();
-        let budget = Budget::of(limits, *window);
+        let shape = self.read();
+        let budget = Budget::of(limits, shape.window);
         let off = budget.resolutions.is_none() && budget.in_flight.is_none();
         if off || limits.bypasses(client) {
             return Some(Permit::free(Cost::Resolution));
         }
         let address = Key::Address(client);
-        let prefix = Key::Prefix(prefix_within(client, Grouping::DEFAULT));
+        let prefix = Key::Prefix(prefix_within(client, shape.grouping));
         if !self.under_half(address, budget, now) || !self.under_half(prefix, budget, now) {
             return None;
         }
-        let held = self
-            .charge_both(client, Cost::Resolution, budget, now)
+        let charged = self
+            .charge_both(client, Cost::Resolution, budget, shape.grouping, now)
             .ok()?;
-        Some(Permit {
-            table: Some(Arc::clone(self)),
-            cost: Cost::Resolution,
-            held,
-        })
+        let epoch = shape.epoch;
+        // The guard goes before the permit is made, so no path of this call can drop a permit
+        // under it.
+        drop(shape);
+        Some(self.counted(Cost::Resolution, client, charged, epoch))
     }
 
     /// Whether `key` has spent less than half of its resolutions of the window and of its
@@ -723,16 +960,7 @@ impl RateTable {
         limits: &RateLimits,
         now: Instant,
     ) -> Result<Permit, Over> {
-        let window = self.read();
-        let off = limits.connections_open().is_none();
-        self.permit(
-            client,
-            limits,
-            Budget::of(limits, *window),
-            Cost::Connection,
-            off,
-            now,
-        )
+        self.permit(client, limits, Cost::Connection, now)
     }
 
     /// Whether [`RateTable::open_connection`] admits `client` now, without taking a permit. The
@@ -743,8 +971,8 @@ impl RateTable {
         if limits.connections_open().is_none() || limits.bypasses(client) {
             return true;
         }
-        let window = self.read();
-        let budget = Budget::of(limits, *window);
+        let shape = self.read();
+        let budget = Budget::of(limits, shape.window);
         let address = Key::Address(client);
         // Bound first, so the address's lock is gone before the prefix's is taken. Two keys can
         // share a shard, as `charge_both` says.
@@ -756,7 +984,7 @@ impl RateTable {
             // The shared bucket stands for the prefix as well, as in a charge.
             Some(Landed::Shared) => true,
             Some(_) => {
-                let prefix = Key::Prefix(prefix_within(client, Grouping::DEFAULT));
+                let prefix = Key::Prefix(prefix_within(client, shape.grouping));
                 self.lock(prefix)
                     .admits(prefix, Cost::Connection, budget, Full::Skip, now)
                     .is_some()
@@ -764,36 +992,61 @@ impl RateTable {
         }
     }
 
-    /// A permit of `cost`, charged with the one `budget` of the call that asks for it.
+    /// A permit of `cost`, charged with the one budget of the shape that this call reads.
     fn permit(
         self: &Arc<Self>,
         client: IpAddr,
         limits: &RateLimits,
-        budget: Budget,
         cost: Cost,
-        off: bool,
         now: Instant,
     ) -> Result<Permit, Over> {
+        let shape = self.read();
+        let budget = Budget::of(limits, shape.window);
+        let off = match cost {
+            Cost::Query => true,
+            Cost::Resolution => budget.resolutions.is_none() && budget.in_flight.is_none(),
+            Cost::Connection => budget.open.is_none(),
+        };
         if off || limits.bypasses(client) {
             return Ok(Permit::free(cost));
         }
-        let held = self.charge_both(client, cost, budget, now)?;
-        Ok(Permit {
-            table: Some(Arc::clone(self)),
-            cost,
-            held,
-        })
+        let charged = self.charge_both(client, cost, budget, shape.grouping, now)?;
+        let epoch = shape.epoch;
+        // The guard goes before the permit is made, so no path of this call can drop a permit
+        // under it.
+        drop(shape);
+        Ok(self.counted(cost, client, charged, epoch))
     }
 
-    /// Charge `cost` to the address and then to the prefix of `client`, and answer where each
-    /// landed.
+    /// The permit of a charge that landed as `charged`, in the grouping of `epoch`.
+    fn counted(
+        self: &Arc<Self>,
+        cost: Cost,
+        client: IpAddr,
+        charged: Charged,
+        epoch: u64,
+    ) -> Permit {
+        Permit {
+            cost,
+            held: Some(Held {
+                table: Arc::clone(self),
+                client,
+                charged,
+                epoch,
+            }),
+        }
+    }
+
+    /// Charge `cost` to the address and then to the prefix of `client` by `grouping`, and answer
+    /// where each landed.
     fn charge_both(
         &self,
         client: IpAddr,
         cost: Cost,
         budget: Budget,
+        grouping: Grouping,
         now: Instant,
-    ) -> Result<Vec<(Key, Landed)>, Over> {
+    ) -> Result<Charged, Over> {
         let address = Key::Address(client);
         let (landed, period) = self
             .lock(address)
@@ -806,42 +1059,45 @@ impl RateTable {
                 first,
             })?;
         #[cfg(test)]
-        self.between();
-        let mut held = vec![(address, landed)];
+        self.at(Stage::Between);
         // An address the full table could not hold was charged to the shared bucket, which
         // stands for its prefix as well. Charging the bucket twice for one query halved it.
         if landed == Landed::Shared {
-            return Ok(held);
+            return Ok(Charged {
+                address: landed,
+                prefix: Landed::Skipped,
+            });
         }
-        let around = prefix_within(client, Grouping::DEFAULT);
-        let prefix = Key::Prefix(around);
+        let prefix = prefix_within(client, grouping);
+        let key = Key::Prefix(prefix);
         // Bound first, so the prefix's lock is gone before the address's is taken again below.
         // Two keys can share a shard, and a lock held across the match locked it twice, which
         // deadlocks, and under the single flight's lock at that. Found by review.
-        let charged = self
-            .lock(prefix)
-            .charge(prefix, cost, budget, Full::Skip, now);
+        let charged = self.lock(key).charge(key, cost, budget, Full::Skip, now);
         match charged {
-            Ok((landed, _)) => held.push((prefix, landed)),
+            Ok((prefix, _)) => Ok(Charged {
+                address: landed,
+                prefix,
+            }),
             Err((limit, first)) => {
                 self.refund(address, landed, period, cost);
-                return Err(Over {
+                Err(Over {
                     limit,
                     scope: Scope::Prefix,
-                    key: around.first,
-                    length: around.length,
+                    key: prefix.first,
+                    length: prefix.length,
                     first,
-                });
+                })
             }
         }
-        Ok(held)
     }
 
     /// Take back a resolution or a connection `key` was charged for in window `period` and never
     /// started: the count of the window, where that window still runs, and the count running. A
     /// refused attempt otherwise spent the address's budget for something that never ran. Found by
     /// review. Another call can roll the window between the charge and this refund, and the count
-    /// of the new window is then not this charge's (review RW-P-002).
+    /// of the new window is then not this charge's (review RW-P-002). It runs inside the call, under
+    /// its read of the shape, so no regroup comes between the charge and the refund.
     fn refund(&self, key: Key, landed: Landed, period: u32, cost: Cost) {
         let mut keys = self.lock(key);
         match landed {
@@ -853,6 +1109,37 @@ impl RateTable {
             Landed::Shared => keys.shared.refund(cost, period),
             Landed::Skipped => {}
         }
+    }
+
+    /// Give back the counts of now of a permit (`06-transport-settings.md`, "A permit knows where
+    /// it landed"), under one read of the shape, so a regroup comes wholly before or wholly after.
+    ///
+    /// - An address in the shared bucket gives back to the bucket, and charged no prefix.
+    /// - In the epoch of its charge, the grouping is the one of the charge, so the prefix is the
+    ///   key it charged, and a prefix that was skipped gets nothing.
+    /// - In a later epoch, the last regroup built the prefix of the address under the grouping in
+    ///   force from the address entry, which still held this count, because eviction never takes
+    ///   an address with a count of now. So that prefix gets it back, whatever the charge landed.
+    fn give_back(&self, held: &Held, cost: Cost) {
+        if !tripwire::may_release(self.address()) {
+            return;
+        }
+        let shape = self.read();
+        #[cfg(test)]
+        self.at(Stage::Snapshot);
+        let charged = held.charged;
+        self.release(Key::Address(held.client), charged.address, cost);
+        if charged.address == Landed::Shared {
+            return;
+        }
+        #[cfg(test)]
+        self.at(Stage::Address);
+        let landed = match shape.epoch == held.epoch {
+            true => charged.prefix,
+            false => Landed::Tracked,
+        };
+        let prefix = Key::Prefix(prefix_within(held.client, shape.grouping));
+        self.release(prefix, landed, cost);
     }
 
     /// Give back one running resolution or one open connection of `key`.
@@ -886,13 +1173,86 @@ impl RateTable {
         lock(&self.shards[index])
     }
 
-    /// Run the hook of a test, where one is set.
+    /// Run the hook of a test at `stage`, where one is set. The hook is cloned out first, so its
+    /// mutex is not held while it runs. A hook runs under the read of the shape at every stage, so
+    /// a permit it drops panics in a debug build.
     #[cfg(test)]
-    fn between(&self) {
-        let hook = *lock_held(&self.between);
-        if let Some(hook) = hook {
-            hook(self);
+    fn at(&self, stage: Stage) {
+        let hook = lock_held(&self.hook).clone();
+        if let Some(Hook(hook)) = hook {
+            hook(self, stage);
         }
+    }
+}
+
+/// The check of debug builds that no counted permit drops while its thread holds the lock of the
+/// shape of its table, read or write (review RP-P-002, Q5). Such a drop takes the read side, and
+/// waits for itself or for a writer that waits for it, so the server hangs. Here it panics, with
+/// the address of the table. The mark is a guard that drops on unwind too, so a panic leaves no
+/// mark behind, and a mark names one table, so the lock of another table does not trip it.
+#[cfg(debug_assertions)]
+mod tripwire {
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The tables whose shape lock this thread holds, one entry per guard.
+        static HELD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The mark of one guard of the shape of the table at this address.
+    pub(super) struct Holding(usize);
+
+    impl Holding {
+        pub(super) fn of(table: usize) -> Self {
+            HELD.with_borrow_mut(|held| held.push(table));
+            Self(table)
+        }
+    }
+
+    impl Drop for Holding {
+        fn drop(&mut self) {
+            HELD.with_borrow_mut(|held| {
+                if let Some(at) = held.iter().rposition(|table| *table == self.0) {
+                    held.remove(at);
+                }
+            });
+        }
+    }
+
+    /// Whether a permit of the table at `table` may take its shape lock to give back. Where this
+    /// thread holds that lock, it panics. During the unwind of that panic, or of any other, it
+    /// answers `false` rather than panic again, so a second permit that the unwind drops skips
+    /// its release in place of waiting for the lock that its own thread holds (review RP-C-002).
+    /// The first panic is the one that is reported. The counts of a skipped release stay, which
+    /// is the cost of a fault that a debug build alone reaches.
+    pub(super) fn may_release(table: usize) -> bool {
+        let held = HELD.with_borrow(|held| held.contains(&table));
+        if !held {
+            return true;
+        }
+        if std::thread::panicking() {
+            return false;
+        }
+        panic!(
+            "a permit of the rate table at {table:#x} dropped while its thread holds the lock of \
+             that table's shape, which waits for itself"
+        );
+    }
+}
+
+/// The twin of the check for a release build, which checks nothing.
+#[cfg(not(debug_assertions))]
+mod tripwire {
+    pub(super) struct Holding;
+
+    impl Holding {
+        pub(super) fn of(_table: usize) -> Self {
+            Self
+        }
+    }
+
+    pub(super) fn may_release(_table: usize) -> bool {
+        true
     }
 }
 
@@ -918,6 +1278,10 @@ impl Keys {
     /// Charge `key` against its own limits, which `budget` gives for an address and eight times
     /// that for a prefix, making room for it where it is new and the table is full. Answers where
     /// it landed and in which window of that entry.
+    ///
+    /// A new entry goes in only where the shard holds fewer than its bound after the one eviction
+    /// of the charge. A regroup can leave a shard past its bound, and an eviction there makes no
+    /// room, so the shard shrinks back one eviction at a time and never grows (review RP-P-001).
     fn charge(
         &mut self,
         key: Key,
@@ -932,7 +1296,10 @@ impl Keys {
                 .charge(cost, own, now)
                 .map(|period| (Landed::Tracked, period));
         }
-        if self.spends.len() >= self.most && !self.evict(budget, now) {
+        if self.spends.len() >= self.most {
+            self.evict(budget, now);
+        }
+        if self.spends.len() >= self.most {
             return match full {
                 Full::Share => self
                     .shared
@@ -941,12 +1308,19 @@ impl Keys {
                 Full::Skip => Ok((Landed::Skipped, 0)),
             };
         }
-        let slot = self.slots.len();
-        self.slots.push(key);
-        let spend = self.spends.entry(key).or_insert(Spend::fresh(now, slot));
+        let spend = self.put(key, Spend::fresh(now, 0));
         spend
             .charge(cost, own, now)
             .map(|period| (Landed::Tracked, period))
+    }
+
+    /// Make `spend` the entry of `key`, at the end of the slots, and answer it.
+    fn put(&mut self, key: Key, spend: Spend) -> &mut Spend {
+        let slot = self.slots.len();
+        self.slots.push(key);
+        let entry = self.spends.entry(key).or_insert(spend);
+        entry.slot = slot;
+        entry
     }
 
     /// Whether [`Keys::charge`] takes `cost` for `key` now, and where it lands, without charging
@@ -1103,8 +1477,9 @@ type HeldKey = (Prefix, Name<'static>, RecordType);
 /// prefix is the address.
 ///
 /// The grouping sits under the one mutex of the holds, so a hold always reads the grouping in force,
-/// whichever policy its query loaded. No call here takes another lock, and none holds the mutex
-/// across an await.
+/// whichever policy its query loaded. [`RateTable::set_shape_and`] sets it under the write side of
+/// the shape, so the lock order is the shape, then this. No call here takes the shape, and none
+/// holds the mutex across an await.
 #[derive(Debug, Default)]
 pub struct Suppressed {
     held: Mutex<Holds>,
@@ -1127,8 +1502,6 @@ struct Hold {
 
 impl Suppressed {
     /// An empty table of holds whose prefixes are of `grouping`, for a service a builder makes.
-    /// Only a test calls it until the reload regroups the clients, in task 16a2.
-    #[allow(dead_code)]
     pub(crate) fn grouped(grouping: Grouping) -> Self {
         Self {
             held: Mutex::new(Holds {
@@ -1168,15 +1541,19 @@ impl Suppressed {
     }
 
     /// Group the holds by `grouping`. A change clears them: a hold lasts one second, so the cost
-    /// is one more walk of a failing name for each prefix at most, just after the change. Only a
-    /// test calls it until the reload regroups the clients, in task 16a2.
-    #[allow(dead_code)]
+    /// is one more walk of a failing name for each prefix at most, just after the change.
     pub(crate) fn regroup(&self, grouping: Grouping) {
         let mut held = lock_held(&self.held);
         if held.grouping != grouping {
             held.grouping = grouping;
             held.map.clear();
         }
+    }
+
+    /// The grouping in force, for a test.
+    #[cfg(test)]
+    fn grouping(&self) -> Grouping {
+        lock_held(&self.held).grouping
     }
 
     pub fn len(&self) -> usize {
@@ -1251,6 +1628,11 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    /// Run `hook` at each stage of each call of `table`.
+    fn set_hook(table: &RateTable, hook: impl Fn(&RateTable, Stage) + Send + Sync + 'static) {
+        *lock_held(&table.hook) = Some(Hook(Arc::new(hook)));
     }
 
     fn charge_times(table: &RateTable, client: &str, limit: u32, times: u32, now: Instant) -> u32 {
@@ -1952,10 +2334,13 @@ mod tests {
 
     /// Runs between the address and the prefix of a charge: the write side of the window cannot
     /// be taken there, so no change of the window comes in the middle of a call.
-    fn held_across(table: &RateTable) {
+    fn held_across(table: &RateTable, stage: Stage) {
+        if stage != Stage::Between {
+            return;
+        }
         assert!(
             matches!(
-                table.window.try_write(),
+                table.shape.try_write(),
                 Err(std::sync::TryLockError::WouldBlock)
             ),
             "the read of the window was let go in the middle of the call"
@@ -1969,7 +2354,7 @@ mod tests {
     #[test]
     fn a_call_holds_its_window_to_its_end() {
         let table = Arc::new(RateTable::default());
-        *lock_held(&table.between) = Some(held_across);
+        set_hook(&table, held_across);
         let now = Instant::now();
         let client = ip("192.0.2.1");
         assert!(table.charge_query(client, &limits(10), now).is_ok());
@@ -1982,11 +2367,8 @@ mod tests {
         let connection = table.open_connection(client, &connecting(2), now).unwrap();
         assert_eq!(HELD.load(std::sync::atomic::Ordering::SeqCst), 4);
         drop((resolution, prefetch, connection));
-        *lock_held(&table.between) = None;
-        assert!(
-            table.window.try_write().is_ok(),
-            "no read outlives its call"
-        );
+        *lock_held(&table.hook) = None;
+        assert!(table.shape.try_write().is_ok(), "no read outlives its call");
     }
 
     /// A change of the window touches no entry and takes no lock of a shard: it ends while a shard
@@ -2011,8 +2393,10 @@ mod tests {
         };
         let waited = finished.recv_timeout(Duration::from_secs(5));
         drop(held);
-        worker.join().unwrap();
+        // A worker whose end did not come is not joined, so the test fails and does not hang
+        // (review RP-C-003).
         assert!(waited.is_ok(), "the change waited for a shard");
+        worker.join().unwrap();
         let after = entry(&table, key);
         assert_eq!(
             (after.queries, after.since, after.period),
@@ -2369,7 +2753,10 @@ mod tests {
         let early = finished.recv_timeout(Duration::from_millis(300));
         let revision = service.revision();
         drop(held);
-        let late = finished.recv_timeout(Duration::from_secs(5));
+        let ended = early.is_ok() || finished.recv_timeout(Duration::from_secs(5)).is_ok();
+        // A worker whose end did not come is not joined, so the test fails and does not hang
+        // (review RP-C-003).
+        assert!(ended, "the reload did not end after the call");
         worker.join().unwrap();
         assert!(
             early.is_err(),
@@ -2379,7 +2766,6 @@ mod tests {
             revision, 0,
             "the policy went in force while a call held the window"
         );
-        assert!(late.is_ok(), "the reload did not end after the call");
         assert_eq!((service.revision(), service.rates.window()), (1, five()));
     }
 
@@ -2392,6 +2778,27 @@ mod tests {
     /// The key of the prefix of `client` under `grouping`.
     fn prefix_key(client: &str, grouping: Grouping) -> Key {
         Key::Prefix(prefix_within(ip(client), grouping))
+    }
+
+    /// The counts of now of `key`, or `None` where the table holds no entry for it.
+    fn live(table: &RateTable, key: Key) -> Option<(u32, u32)> {
+        table
+            .lock(key)
+            .spends
+            .get(&key)
+            .map(|spend| (spend.in_flight, spend.open))
+    }
+
+    /// The counts of the window of `key`: queries, resolutions and connections.
+    fn spent(table: &RateTable, key: Key) -> (u32, u32, u32) {
+        let spend = entry(table, key);
+        (spend.queries, spend.resolutions, spend.connections)
+    }
+
+    /// The counts of now of the shared bucket of the shard of `key`.
+    fn shared_live(table: &RateTable, key: Key) -> (u32, u32) {
+        let keys = table.lock(key);
+        (keys.shared.in_flight, keys.shared.open)
     }
 
     /// Lengths that are not whole octets mask both sides of their edge, in both families, and the
@@ -2434,6 +2841,60 @@ mod tests {
         assert_eq!((held.v4(), held.v6()), (8, 32));
         let held = Grouping::of_lengths(33, 129);
         assert_eq!((held.v4(), held.v6()), (32, 128));
+    }
+
+    /// Nine addresses of one `/24` at their limit of 10: the default holds them to 80 between them,
+    /// and the refusal names the prefix and its length. At `"32/128"` each is counted apart, so all
+    /// 90 pass. The same for nine addresses of one `/56`. Break: `charge_both` keys the prefix by
+    /// `prefix_of`.
+    #[test]
+    fn with_32_128_two_addresses_of_one_24_are_counted_apart() {
+        let now = Instant::now();
+        for (hosts, first, length) in [
+            (
+                (1..=9)
+                    .map(|host| format!("192.0.2.{host}"))
+                    .collect::<Vec<_>>(),
+                "192.0.2.0",
+                24,
+            ),
+            (
+                (1..=9)
+                    .map(|host| format!("2001:db8:0:1::{host}"))
+                    .collect(),
+                "2001:db8::",
+                56,
+            ),
+        ] {
+            let table = RateTable::with_shape(Window::ONE_MINUTE, Grouping::DEFAULT);
+            let answered: u32 = hosts[..8]
+                .iter()
+                .map(|host| charge_times(&table, host, 10, 10, now))
+                .sum();
+            assert_eq!(answered, 80, "{first}");
+            let over = table
+                .charge_query(ip(&hosts[8]), &limits(10), now)
+                .unwrap_err();
+            assert_eq!(
+                (over.scope, over.key, over.length),
+                (Scope::Prefix, ip(first), length)
+            );
+            let over = table
+                .charge_query(ip(&hosts[0]), &limits(10), now)
+                .unwrap_err();
+            let whole = if length == 24 { 32 } else { 128 };
+            assert_eq!(
+                (over.scope, over.key, over.length),
+                (Scope::Address, ip(&hosts[0]), whole)
+            );
+
+            let apart = RateTable::with_shape(Window::ONE_MINUTE, grouped(32, 128));
+            let answered: u32 = hosts
+                .iter()
+                .map(|host| charge_times(&apart, host, 10, 10, now))
+                .sum();
+            assert_eq!(answered, 90, "{first} at 32/128");
+        }
     }
 
     /// At `"32/128"` a hold is for its address alone, and at the default for its `/24`. A regroup
@@ -2488,6 +2949,612 @@ mod tests {
         };
         assert_eq!(charge(narrow), 80);
         assert_eq!(charge(wide), 80, "a key of its own");
+    }
+
+    /// A table of one shard with room for three: one resolution of 192.0.2.1 holds its address and
+    /// its `/24`, and one of 198.51.100.1 holds its address alone, its prefix skipped.
+    fn skipped_prefix(table: &Arc<RateTable>, now: Instant) -> (Permit, Permit) {
+        let limits = resolving(100, 100);
+        let first = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let skipped = table
+            .start_resolution(ip("198.51.100.1"), &limits, now)
+            .unwrap();
+        assert_eq!(
+            skipped.held.as_ref().map(|held| held.charged),
+            Some(Charged {
+                address: Landed::Tracked,
+                prefix: Landed::Skipped,
+            })
+        );
+        (first, skipped)
+    }
+
+    /// A permit whose prefix was skipped gives nothing to the entry that the prefix gets later in
+    /// the same epoch, because that entry never held its count. Break: give back to a skipped
+    /// prefix in the epoch of the charge.
+    #[test]
+    fn a_skipped_prefix_gives_nothing_to_a_later_prefix_entry() {
+        let table = Arc::new(RateTable::holding(3, 1));
+        let now = Instant::now();
+        let (first, skipped) = skipped_prefix(&table, now);
+        drop(first);
+        // The two entries of 192.0.2.1 can go now, so the next resolution of the `/24` of
+        // 198.51.100.1 makes its address and its prefix.
+        let later = table
+            .start_resolution(ip("198.51.100.2"), &resolving(100, 100), now)
+            .unwrap();
+        let prefix = prefix_key("198.51.100.1", Grouping::DEFAULT);
+        assert_eq!(live(&table, prefix), Some((1, 0)));
+        drop(skipped);
+        assert_eq!(live(&table, prefix), Some((1, 0)), "the later count stays");
+        drop(later);
+        assert_eq!(live(&table, prefix), Some((0, 0)));
+    }
+
+    /// Across a regroup, the same permit gives back to the new prefix of its address, which the
+    /// regroup gave its count, though its old prefix was skipped. A permit of the shared bucket
+    /// gives back to the bucket alone. Breaks: the row of an older epoch reads the landing of the
+    /// prefix, and a regroup that keeps the epoch.
+    #[test]
+    fn a_skipped_prefix_across_a_regroup_gives_back_to_the_new_prefix() {
+        let table = Arc::new(RateTable::holding(3, 1));
+        let now = Instant::now();
+        let limits = resolving(100, 100);
+        let (first, skipped) = skipped_prefix(&table, now);
+        table.regroup(grouped(16, 56), &limits, now).unwrap();
+        let wide = prefix_key("198.51.100.1", grouped(16, 56));
+        assert_eq!(live(&table, wide), Some((1, 0)), "from its address");
+        assert_eq!(table.len(), 4, "two addresses and two live prefixes");
+        drop(skipped);
+        assert_eq!(live(&table, wide), Some((0, 0)));
+        assert_eq!(live(&table, Key::Address(ip("198.51.100.1"))), Some((0, 0)));
+        drop(first);
+        assert_eq!(
+            live(&table, prefix_key("192.0.2.1", grouped(16, 56))),
+            Some((0, 0))
+        );
+
+        // The shared bucket: a table of room for two, both live.
+        let table = Arc::new(RateTable::holding(2, 1));
+        let first = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let shared = table
+            .start_resolution(ip("203.0.113.1"), &limits, now)
+            .unwrap();
+        let address = Key::Address(ip("203.0.113.1"));
+        assert_eq!(shared_live(&table, address), (1, 0));
+        table.regroup(grouped(16, 56), &limits, now).unwrap();
+        let other = prefix_key("192.0.2.1", grouped(16, 56));
+        assert_eq!(live(&table, other), Some((1, 0)));
+        drop(shared);
+        assert_eq!(shared_live(&table, address), (0, 0));
+        assert_eq!(live(&table, other), Some((1, 0)), "no prefix changed");
+        assert_eq!(
+            live(&table, prefix_key("203.0.113.1", grouped(16, 56))),
+            None
+        );
+        drop(first);
+    }
+
+    /// A regroup to `"32/128"` on a full shard of resolutions running and a connection open keeps
+    /// every live prefix, past the bound, and each permit gives back to it. Then the shard holds
+    /// more than its bound, and a new address lands in the shared bucket rather than in a place
+    /// that an eviction made (review RP-P-001). Rounds of charges, drops and regroups hold the
+    /// addresses to the bound, with exact counts of now. Breaks: a bound on the live prefixes of a
+    /// regroup; an entry made after an eviction that left the shard full.
+    #[test]
+    fn a_regroup_on_a_full_table_keeps_every_live_prefix() {
+        let table = Arc::new(RateTable::holding(4, 1));
+        let now = Instant::now();
+        let resolutions = resolving(100, 100);
+        let held = vec![
+            table
+                .start_resolution(ip("192.0.2.1"), &resolutions, now)
+                .unwrap(),
+            table
+                .start_resolution(ip("192.0.2.2"), &resolutions, now)
+                .unwrap(),
+            table
+                .open_connection(ip("198.51.100.1"), &connecting(20), now)
+                .unwrap(),
+        ];
+        assert_eq!(
+            table.len(),
+            4,
+            "three addresses and one prefix, the second skipped"
+        );
+        let apart = grouped(32, 128);
+        let regrouped = table.regroup(apart, &resolutions, now).unwrap();
+        assert_eq!((regrouped.kept, regrouped.dropped), (3, 0));
+        assert_eq!(table.len(), 6, "past the bound of four");
+        for (client, counts) in [
+            ("192.0.2.1", (1, 0)),
+            ("192.0.2.2", (1, 0)),
+            ("198.51.100.1", (0, 1)),
+        ] {
+            assert_eq!(
+                live(&table, prefix_key(client, apart)),
+                Some(counts),
+                "{client}"
+            );
+        }
+        drop(held);
+        for client in ["192.0.2.1", "192.0.2.2", "198.51.100.1"] {
+            assert_eq!(
+                live(&table, prefix_key(client, apart)),
+                Some((0, 0)),
+                "{client}"
+            );
+            assert_eq!(
+                live(&table, Key::Address(ip(client))),
+                Some((0, 0)),
+                "{client}"
+            );
+        }
+
+        // Six entries, each one evictable now: one eviction leaves five, which is still past four.
+        let newcomer = ip("203.0.113.1");
+        let shared = table.start_resolution(newcomer, &resolutions, now).unwrap();
+        assert_eq!(table.len(), 5, "one entry went, and none came");
+        assert_eq!(live(&table, Key::Address(newcomer)), None);
+        assert_eq!(shared_live(&table, Key::Address(newcomer)), (1, 0));
+        drop(shared);
+
+        let many = resolving(10_000, 1_000);
+        let mut draws = Draws(7);
+        for round in 0..40u32 {
+            let grouping =
+                [grouped(32, 128), Grouping::DEFAULT, grouped(16, 48)][draws.below(3) as usize];
+            let permits: Vec<Permit> = (0..3)
+                .map(|_| {
+                    let client =
+                        IpAddr::V4(Ipv4Addr::from(0x0a00_0000 | (draws.below(1 << 16) as u32)));
+                    table.start_resolution(client, &many, now).unwrap()
+                })
+                .collect();
+            let _ = table.regroup(grouping, &many, now);
+            let addresses = lock(&table.shards[0])
+                .spends
+                .keys()
+                .filter(|key| matches!(key, Key::Address(_)))
+                .count();
+            assert!(addresses <= 4, "round {round}: {addresses} addresses");
+            drop(permits);
+            let keys = lock(&table.shards[0]);
+            assert!(
+                keys.spends.values().all(|spend| !spend.is_live()),
+                "round {round}"
+            );
+            assert_eq!((keys.shared.in_flight, keys.shared.open), (0, 0));
+        }
+    }
+
+    /// At a full regroup, the prefixes with counts of their window alone fill the room that is
+    /// left: first those that eviction cannot take under the new limits, then the latest used.
+    /// From `"8/56"` to the default, ten entries: five addresses of `10.1.0.0/24` at their limit,
+    /// whose `/24` then holds 50 of its 80 and is pinned, one address of each of `10.3.0.0/24` and
+    /// `10.2.0.0/24`, asked in that order, and a resolution of 192.0.2.1. With room for one prefix
+    /// after the live one, the pinned one stays. With room for two, the latest used stays too.
+    /// Break: an order by the time of use alone.
+    #[test]
+    fn a_full_regroup_keeps_the_pinned_prefixes_first() {
+        let t0 = Instant::now();
+        for (most, kept) in [
+            (10, ["10.1.0.1"].as_slice()),
+            (11, &["10.1.0.1", "10.2.0.1"]),
+        ] {
+            let table = Arc::new(RateTable::holding(most, 1));
+            let limits = RateLimits::new(10, Vec::new()).with_resolutions(100, 100);
+            // An empty table regroups with nothing to build, which sets its grouping.
+            table.regroup(grouped(8, 56), &limits, t0).unwrap();
+            for host in 1..=5 {
+                assert_eq!(
+                    charge_times(&table, &format!("10.1.0.{host}"), 10, 10, t0),
+                    10
+                );
+            }
+            charge_times(&table, "10.3.0.1", 10, 1, t0 + Duration::from_secs(1));
+            charge_times(&table, "10.2.0.1", 10, 1, t0 + Duration::from_secs(2));
+            let running = table
+                .start_resolution(ip("192.0.2.1"), &limits, t0 + Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(table.len(), 10);
+            let at = t0 + Duration::from_secs(4);
+            let regrouped = table.regroup(Grouping::DEFAULT, &limits, at).unwrap();
+            assert_eq!(regrouped.kept, 1 + kept.len(), "room for {most}");
+            assert_eq!(regrouped.dropped, 3 - kept.len());
+            for client in ["10.1.0.1", "10.2.0.1", "10.3.0.1"] {
+                let key = prefix_key(client, Grouping::DEFAULT);
+                let held = table.lock(key).spends.contains_key(&key);
+                assert_eq!(
+                    held,
+                    kept.contains(&client),
+                    "{client} with room for {most}"
+                );
+            }
+            assert_eq!(
+                spent(&table, prefix_key("10.1.0.1", Grouping::DEFAULT)),
+                (50, 0, 0)
+            );
+            drop(running);
+        }
+    }
+
+    /// One window of one minute: 192.0.2.1 asks 3 queries at three minutes, and 192.0.2.2 asks 2
+    /// at the start and holds a resolution. At six minutes the window becomes five minutes and
+    /// the grouping a `/16`. The regroup rolls each address with five minutes: the window of the
+    /// first runs on, and the second's ended, though its resolution still counts. The new `/16`
+    /// holds 3 queries, no resolution of its window and the one in flight, from six minutes on
+    /// (review RP-P-004). Break: a roll with one minute, or none.
+    #[test]
+    fn a_regroup_rolls_with_the_new_window() {
+        let table = Arc::new(RateTable::default());
+        let t0 = Instant::now();
+        let limits = RateLimits::new(10, Vec::new()).with_resolutions(10, 10);
+        charge_times(&table, "192.0.2.2", 10, 2, t0);
+        let running = table
+            .start_resolution(ip("192.0.2.2"), &limits, t0)
+            .unwrap();
+        charge_times(&table, "192.0.2.1", 10, 3, t0 + 3 * MINUTE);
+        table.set_window(five());
+        let at = t0 + 6 * MINUTE;
+        table.regroup(grouped(16, 56), &limits, at).unwrap();
+        let first = Key::Address(ip("192.0.2.1"));
+        let second = Key::Address(ip("192.0.2.2"));
+        assert_eq!(spent(&table, first), (3, 0, 0));
+        assert_eq!(spent(&table, second), (0, 0, 0), "its window ended");
+        assert_eq!(
+            live(&table, second),
+            Some((1, 0)),
+            "and its resolution counts"
+        );
+        let wide = prefix_key("192.0.2.1", grouped(16, 56));
+        assert_eq!(spent(&table, wide), (3, 0, 0));
+        assert_eq!(live(&table, wide), Some((1, 0)));
+        assert_eq!(entry(&table, wide).since, at);
+        drop(running);
+        assert_eq!(live(&table, wide), Some((0, 0)));
+    }
+
+    /// The worked case of review RP-P-007: 1000 queries of one address at its limit of 1000, then
+    /// at 30 seconds a regroup to `"32/128"` and a limit of 10, so 80 for the prefix. At 61 seconds
+    /// the address rolled, and its own prefix, whose window started at the regroup with the 1000,
+    /// still refuses. At 91 seconds that window ends too. So `"32/128"` stops the grouping of two
+    /// addresses, and the counts that a change carries can refuse for one window.
+    #[test]
+    fn the_counts_that_a_regroup_carries_refuse_for_one_window() {
+        let table = RateTable::default();
+        let t0 = Instant::now();
+        assert_eq!(charge_times(&table, "192.0.2.1", 1000, 1000, t0), 1000);
+        table
+            .regroup(grouped(32, 128), &limits(10), t0 + Duration::from_secs(30))
+            .unwrap();
+        let over = table
+            .charge_query(ip("192.0.2.1"), &limits(10), t0 + Duration::from_secs(61))
+            .unwrap_err();
+        assert_eq!(
+            (over.scope, over.key, over.length),
+            (Scope::Prefix, ip("192.0.2.1"), 32)
+        );
+        assert!(
+            table
+                .charge_query(ip("192.0.2.1"), &limits(10), t0 + Duration::from_secs(91))
+                .is_ok()
+        );
+    }
+
+    /// Three regroups, the last back to the grouping of the charge, and a second permit of the
+    /// last epoch on the same address. Each count is asserted before the last drop, so a
+    /// saturating subtraction cannot hide a wrong refund. A drop before a regroup leaves the new
+    /// prefix with nothing of now. Breaks: an older permit that gives back to the prefix it
+    /// charged; a regroup that keeps the epoch.
+    #[test]
+    fn a_permit_gives_back_across_many_regroups() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(100, 100);
+        let client = ip("192.0.2.1");
+        let address = Key::Address(client);
+        let old = table.start_resolution(client, &limits, now).unwrap();
+        for grouping in [grouped(16, 56), grouped(32, 128), Grouping::DEFAULT] {
+            table.regroup(grouping, &limits, now).unwrap();
+        }
+        assert_eq!(table.grouping(), (Grouping::DEFAULT, 3));
+        let new = table.start_resolution(client, &limits, now).unwrap();
+        let prefix = prefix_key("192.0.2.1", Grouping::DEFAULT);
+        assert_eq!(
+            (live(&table, address), live(&table, prefix)),
+            (Some((2, 0)), Some((2, 0)))
+        );
+        drop(old);
+        assert_eq!(
+            (live(&table, address), live(&table, prefix)),
+            (Some((1, 0)), Some((1, 0)))
+        );
+        drop(new);
+        assert_eq!(
+            (live(&table, address), live(&table, prefix)),
+            (Some((0, 0)), Some((0, 0)))
+        );
+
+        // A drop, then a regroup: the new prefix holds the count of the window and nothing of now.
+        let gone = table.start_resolution(client, &limits, now).unwrap();
+        drop(gone);
+        table.regroup(grouped(16, 56), &limits, now).unwrap();
+        let wide = prefix_key("192.0.2.1", grouped(16, 56));
+        assert_eq!(live(&table, wide), Some((0, 0)));
+        assert_eq!(spent(&table, wide), (0, 3, 0));
+    }
+
+    /// How long a test waits for a step that has to come.
+    const STEP: Duration = Duration::from_secs(5);
+
+    /// How long a test waits to see that a step does not come.
+    const QUIET: Duration = Duration::from_millis(300);
+
+    /// A drop paused at `stage`, under its read of the shape, and a regroup in another worker.
+    /// The regroup cannot end until the drop goes on, and the counts end exact. Every wait has a
+    /// deadline, the drop is let go before any assert, and a worker is joined only once its end
+    /// came, so a broken table fails the test and does not hang it (review RP-P-002).
+    fn a_regroup_waits_for_a_drop_paused_at(stage: Stage) {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(100, 100);
+        let permit = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let (paused, at_pause) = std::sync::mpsc::sync_channel(1);
+        let (resume, resumed) = std::sync::mpsc::sync_channel::<()>(1);
+        let resumed = Mutex::new(resumed);
+        set_hook(&table, move |_, at| {
+            if at == stage {
+                let _ = paused.send(());
+                let _ = lock_held(&resumed).recv_timeout(STEP);
+            }
+        });
+        let (dropped, drop_ended) = std::sync::mpsc::sync_channel(1);
+        let dropping = std::thread::spawn(move || {
+            drop(permit);
+            let _ = dropped.send(());
+        });
+        let reached = at_pause.recv_timeout(STEP);
+        // The drop is paused here. Its read of the shape has to be held, whatever the scheduler
+        // does with the regroup below, so the write side is refused now (review RP-C-001). A
+        // guard that the probe gets drops at once, at the end of this statement.
+        let held = matches!(
+            table.shape.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        let (regrouped, regroup_ended) = std::sync::mpsc::sync_channel(1);
+        let regrouping = {
+            let table = Arc::clone(&table);
+            let limits = limits.clone();
+            std::thread::spawn(move || {
+                let _ = table.regroup(grouped(16, 56), &limits, now);
+                let _ = regrouped.send(());
+            })
+        };
+        let early = regroup_ended.recv_timeout(QUIET);
+        let _ = resume.send(());
+        let drop_end = drop_ended.recv_timeout(STEP);
+        let regroup_end = match early {
+            Ok(()) => Ok(()),
+            Err(_) => regroup_ended.recv_timeout(STEP),
+        };
+        *lock_held(&table.hook) = None;
+        if drop_end.is_ok() {
+            dropping.join().unwrap();
+        }
+        if regroup_end.is_ok() {
+            regrouping.join().unwrap();
+        }
+        assert!(reached.is_ok(), "the drop did not reach {stage:?}");
+        assert!(
+            held,
+            "the drop paused at {stage:?} held no read of the shape"
+        );
+        assert!(
+            early.is_err(),
+            "the regroup ended while a drop was paused at {stage:?}"
+        );
+        assert!(
+            drop_end.is_ok() && regroup_end.is_ok(),
+            "a worker did not end"
+        );
+        assert_eq!(table.grouping().1, 1);
+        assert_eq!(live(&table, Key::Address(ip("192.0.2.1"))), Some((0, 0)));
+        let wide = prefix_key("192.0.2.1", grouped(16, 56));
+        assert_eq!(live(&table, wide), Some((0, 0)));
+        assert_eq!(
+            live(&table, prefix_key("192.0.2.1", Grouping::DEFAULT)),
+            None
+        );
+    }
+
+    /// A drop paused after it read the epoch holds off the regroup. Break: a drop that reads the
+    /// epoch with no read held across its counts, which leaves the new prefix at 1 for ever.
+    #[test]
+    fn a_regroup_waits_for_a_drop_after_its_snapshot() {
+        a_regroup_waits_for_a_drop_paused_at(Stage::Snapshot);
+    }
+
+    /// A drop paused between its address and its prefix holds off the regroup too. Break: a read
+    /// let go after the address.
+    #[test]
+    fn a_regroup_waits_for_a_drop_between_its_two_keys() {
+        a_regroup_waits_for_a_drop_paused_at(Stage::Address);
+    }
+
+    /// The text of a panic that `f` ends with, or `None` where it ends. For the tests of the
+    /// tripwire, which a debug build alone has.
+    #[cfg(debug_assertions)]
+    fn panic_of(f: impl FnOnce()) -> Option<String> {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        ended.err().map(|cause| {
+            cause
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| cause.downcast_ref::<&str>().map(ToString::to_string))
+                .unwrap_or_default()
+        })
+    }
+
+    /// R1: a counted permit dropped inside a call, under its read of the shape, panics in a debug
+    /// build rather than waits for a writer that waits for it. The mark goes with the read, so a
+    /// drop after the call gives back as it should. Break: a `ShapeRead` with no mark.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_permit_dropped_under_a_read_of_its_table_panics() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let resolutions = resolving(100, 100);
+        let inside = Arc::new(Mutex::new(Some(
+            table
+                .start_resolution(ip("192.0.2.1"), &resolutions, now)
+                .unwrap(),
+        )));
+        let held = Arc::clone(&inside);
+        set_hook(&table, move |_, stage| {
+            if stage == Stage::Between {
+                drop(lock_held(&held).take());
+            }
+        });
+        let panicked = panic_of(|| {
+            let _ = table.charge_query(ip("198.51.100.1"), &limits(10), now);
+        });
+        *lock_held(&table.hook) = None;
+        assert!(
+            panicked.is_some_and(|text| text.contains("dropped while its thread holds")),
+            "no panic of the tripwire"
+        );
+        // A permit of another table dropped under this table's read does not trip it.
+        let other = Arc::new(RateTable::default());
+        let theirs = other
+            .start_resolution(ip("192.0.2.1"), &resolutions, now)
+            .unwrap();
+        let shape = table.read();
+        drop(theirs);
+        drop(shape);
+        let after = table
+            .start_resolution(ip("192.0.2.1"), &resolutions, now)
+            .unwrap();
+        drop(after);
+        assert_eq!(
+            live(&table, Key::Address(ip("192.0.2.1"))),
+            Some((1, 0)),
+            "the permit that panicked"
+        );
+        assert_eq!(live(&other, Key::Address(ip("192.0.2.1"))), Some((0, 0)));
+    }
+
+    /// R2: a counted permit dropped in the publication of `set_shape_and`, under the write guard,
+    /// panics in a debug build, and the mark goes on unwind, so the next drop on that thread gives
+    /// back. Without the mark the drop waits for its own write guard, so the whole case runs in a
+    /// worker, and the test waits for its answer with a deadline and touches the table only once
+    /// the answer came. Break: a `set_shape_and` with no mark, which then fails at the deadline.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_permit_dropped_in_a_publication_panics() {
+        let table = Arc::new(RateTable::default());
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        let worker = {
+            let table = Arc::clone(&table);
+            std::thread::spawn(move || {
+                let now = Instant::now();
+                let limits = resolving(100, 100);
+                let inside = table
+                    .start_resolution(ip("192.0.2.1"), &limits, now)
+                    .unwrap();
+                let suppressed = Suppressed::default();
+                let panicked = panic_of(|| {
+                    table.set_shape_and(
+                        Window::ONE_MINUTE,
+                        Grouping::DEFAULT,
+                        &limits,
+                        &suppressed,
+                        || {
+                            drop(inside);
+                        },
+                    );
+                });
+                let next = table
+                    .start_resolution(ip("192.0.2.2"), &limits, now)
+                    .unwrap();
+                drop(next);
+                let _ = answer.send(panicked);
+            })
+        };
+        let panicked = answered.recv_timeout(STEP);
+        assert!(
+            panicked.is_ok(),
+            "the publication hung on the drop of a permit"
+        );
+        worker.join().unwrap();
+        assert!(
+            panicked
+                .unwrap()
+                .is_some_and(|text| text.contains("dropped while its thread holds")),
+            "no panic of the tripwire"
+        );
+        assert_eq!(live(&table, Key::Address(ip("192.0.2.2"))), Some((0, 0)));
+    }
+
+    /// R2 with two permits: the first panics, and the unwind drops the second under the same write
+    /// guard. The second skips its release rather than wait for the lock of its own thread, so the
+    /// worker ends, the panic of the first is the one that comes back, and the counts of both stay
+    /// (review RP-C-002). The case runs in a worker with a deadline. Break: a check that lets a
+    /// permit take the lock during any unwind, which then fails at the deadline.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn two_permits_dropped_in_a_publication_panic_once_and_end() {
+        let table = Arc::new(RateTable::default());
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        let worker = {
+            let table = Arc::clone(&table);
+            std::thread::spawn(move || {
+                let now = Instant::now();
+                let limits = resolving(100, 100);
+                let both: Vec<Permit> = ["192.0.2.1", "198.51.100.1"]
+                    .iter()
+                    .map(|client| table.start_resolution(ip(client), &limits, now).unwrap())
+                    .collect();
+                let suppressed = Suppressed::default();
+                let panicked = panic_of(|| {
+                    table.set_shape_and(
+                        Window::ONE_MINUTE,
+                        Grouping::DEFAULT,
+                        &limits,
+                        &suppressed,
+                        || {
+                            drop(both);
+                        },
+                    );
+                });
+                let _ = answer.send(panicked);
+            })
+        };
+        let panicked = answered.recv_timeout(STEP);
+        assert!(
+            panicked.is_ok(),
+            "the unwind hung on the drop of the second permit"
+        );
+        worker.join().unwrap();
+        assert!(
+            panicked
+                .unwrap()
+                .is_some_and(|text| text.contains("dropped while its thread holds")),
+            "not the panic of the first permit"
+        );
+        for client in ["192.0.2.1", "198.51.100.1"] {
+            assert_eq!(
+                live(&table, Key::Address(ip(client))),
+                Some((1, 0)),
+                "{client}"
+            );
+        }
     }
 
     /// The warning line of a refusal names its length: 24 for the `/24` of the default, and 32 for
@@ -2558,5 +3625,240 @@ mod tests {
             "{}",
             lines[1]
         );
+    }
+
+    /// The publication of `set_shape_and` comes last: by then the new prefixes are built, and the
+    /// suppression reads the new grouping (review RP-P-003). The checks run inside the publication
+    /// and come back out, so no assert fails under the write guard. Break: the regroup of the
+    /// suppression after `publish`.
+    #[test]
+    fn the_publication_comes_after_the_regroup_and_the_suppression() {
+        let table = Arc::new(RateTable::default());
+        let now = Instant::now();
+        let limits = resolving(100, 100);
+        let permit = table
+            .start_resolution(ip("192.0.2.1"), &limits, now)
+            .unwrap();
+        let suppressed = Suppressed::default();
+        let apart = grouped(32, 128);
+        let wide = prefix_key("192.0.2.1", apart);
+        let (built, grouping) = table.set_shape_and(five(), apart, &limits, &suppressed, || {
+            (live(&table, wide), suppressed.grouping())
+        });
+        assert_eq!(built, Some((1, 0)), "the prefixes were built before");
+        assert_eq!(grouping, apart, "the suppression was regrouped before");
+        assert_eq!(table.grouping(), (apart, 1));
+        assert_eq!(table.window(), five());
+        // The same shape again: no regroup, and the epoch stays.
+        table.set_shape_and(five(), apart, &limits, &suppressed, || ());
+        assert_eq!(table.grouping(), (apart, 1));
+        drop(permit);
+        assert_eq!(live(&table, wide), Some((0, 0)));
+    }
+
+    /// A service regroups at a revision that changes `Settings::rate_prefix`, once, and keeps its epoch at a
+    /// revision that does not. A builder on a clone gets a table and a suppression of its own, so
+    /// the grouping of the origin stays. Breaks: no regroup in `set_shape_and`, a regroup at each
+    /// reload, and a builder that shares the suppression.
+    #[test]
+    fn a_revision_puts_its_grouping_in_force_and_a_builder_keeps_its_own() {
+        let service = crate::DnsService::new();
+        let with = |grouping: Grouping| crate::Settings {
+            rate_prefix: grouping,
+            ..crate::Settings::default()
+        };
+        let apart = grouped(32, 128);
+        service.reload(1, with(apart));
+        assert_eq!(service.rates.grouping(), (apart, 1));
+        assert_eq!(service.suppressed.grouping(), apart);
+        service.reload(2, with(apart));
+        assert_eq!(
+            service.rates.grouping(),
+            (apart, 1),
+            "no change, no regroup"
+        );
+
+        let other = grouped(16, 48);
+        let built = service.clone().built_with(with(other));
+        assert_eq!(built.rates.grouping(), (other, 0));
+        assert_eq!(built.suppressed.grouping(), other);
+        assert_eq!(
+            service.rates.grouping(),
+            (apart, 1),
+            "the origin keeps its table"
+        );
+        assert_eq!(service.suppressed.grouping(), apart, "and its suppression");
+    }
+
+    /// Each live permit, and where the oracle says its counts of now sit.
+    struct Live {
+        permit: Permit,
+        cost: Cost,
+        client: IpAddr,
+        /// Whether the prefix of the grouping in force holds its count: its prefix landed
+        /// `Tracked` at its charge, or a regroup came after its charge. False for an address in
+        /// the shared bucket.
+        in_prefix: bool,
+        /// Whether its address entry holds its count, rather than the shared bucket.
+        tracked: bool,
+    }
+
+    /// For random charges of resolutions and connections over a small table, drops, times and
+    /// regroups, the counts of now of each entry equal an oracle written from the events alone:
+    /// an address holds its live permits that were tracked, and a prefix those of them whose
+    /// prefix under the grouping in force holds them. After each regroup, each prefix holds the
+    /// sum of its addresses. After the last drop, every count of now is 0. Breaks: a drop that
+    /// gives back to the prefix of its charge, and a regroup that keeps the epoch.
+    #[test]
+    fn after_a_regroup_each_prefix_holds_the_sum_of_its_addresses() {
+        let groupings = [
+            Grouping::DEFAULT,
+            grouped(16, 48),
+            grouped(32, 128),
+            grouped(8, 32),
+        ];
+        let clients = [
+            "192.0.2.1",
+            "192.0.2.2",
+            "192.0.3.1",
+            "192.1.0.1",
+            "198.51.100.1",
+            "2001:db8::1",
+            "2001:db8:0:1::1",
+            "2001:db8:1::1",
+        ];
+        let limits = RateLimits::new(0, Vec::new())
+            .with_resolutions(1000, 1000)
+            .with_connections(200);
+        for seed in 0..300u64 {
+            let mut draws = Draws(seed);
+            let table = Arc::new(RateTable::holding(2 + draws.below(10) as usize, 1));
+            let mut grouping = Grouping::DEFAULT;
+            let mut now = Instant::now();
+            let mut held: Vec<Live> = Vec::new();
+            for step in 0..80 {
+                match draws.below(10) {
+                    0 => {
+                        grouping = groupings[draws.below(4) as usize];
+                        if table.regroup(grouping, &limits, now).is_none() {
+                            continue;
+                        }
+                        for live in &mut held {
+                            live.in_prefix = live.tracked;
+                        }
+                        // The sum of the addresses, read from the table alone.
+                        let keys = lock(&table.shards[0]);
+                        let mut sums: HashMap<Prefix, (u32, u32)> = HashMap::new();
+                        for (key, spend) in &keys.spends {
+                            if let Key::Address(address) = key {
+                                let sum =
+                                    sums.entry(prefix_within(*address, grouping)).or_default();
+                                *sum = (sum.0 + spend.in_flight, sum.1 + spend.open);
+                            }
+                        }
+                        for (key, spend) in &keys.spends {
+                            if let Key::Prefix(prefix) = key {
+                                assert_eq!(
+                                    (spend.in_flight, spend.open),
+                                    sums.get(prefix).copied().unwrap_or_default(),
+                                    "seed {seed}, step {step}, {prefix:?}"
+                                );
+                            }
+                        }
+                        // And each sum with a count of now has its entry: a live prefix is
+                        // never dropped (review RP-A-001).
+                        for (prefix, sum) in &sums {
+                            if *sum != (0, 0) {
+                                assert!(
+                                    keys.spends.contains_key(&Key::Prefix(*prefix)),
+                                    "seed {seed}, step {step}: {prefix:?} holds {sum:?} and no entry"
+                                );
+                            }
+                        }
+                    }
+                    1 => now += Duration::from_secs(draws.below(90)),
+                    2..=4 if !held.is_empty() => {
+                        let at = draws.below(held.len() as u64) as usize;
+                        drop(held.swap_remove(at).permit);
+                    }
+                    _ => {
+                        let client = ip(clients[draws.below(clients.len() as u64) as usize]);
+                        let cost = [Cost::Resolution, Cost::Connection][draws.below(2) as usize];
+                        let charged = match cost {
+                            Cost::Connection => table.open_connection(client, &limits, now),
+                            _ => table.start_resolution(client, &limits, now),
+                        };
+                        let permit = charged.unwrap();
+                        let landed = permit.held.as_ref().unwrap().charged;
+                        held.push(Live {
+                            permit,
+                            cost,
+                            client,
+                            in_prefix: landed.prefix == Landed::Tracked,
+                            tracked: landed.address == Landed::Tracked,
+                        });
+                    }
+                }
+                let count = |cost: Cost, of: &dyn Fn(&Live) -> bool| {
+                    held.iter()
+                        .filter(|live| live.cost == cost && of(live))
+                        .count() as u32
+                };
+                let keys = lock(&table.shards[0]);
+                for (key, spend) in &keys.spends {
+                    let of: Box<dyn Fn(&Live) -> bool> = match *key {
+                        Key::Address(address) => {
+                            Box::new(move |live: &Live| live.tracked && live.client == address)
+                        }
+                        Key::Prefix(prefix) => Box::new(move |live: &Live| {
+                            live.in_prefix && prefix_within(live.client, grouping) == prefix
+                        }),
+                    };
+                    assert_eq!(
+                        (spend.in_flight, spend.open),
+                        (count(Cost::Resolution, &*of), count(Cost::Connection, &*of)),
+                        "seed {seed}, step {step}, {key:?}"
+                    );
+                }
+                // Each live permit has the entries that hold its count, so no count of now sits
+                // in a key that is gone (review RP-A-001).
+                for live in &held {
+                    if live.tracked {
+                        assert!(
+                            keys.spends.contains_key(&Key::Address(live.client)),
+                            "seed {seed}, step {step}: no entry of {}",
+                            live.client
+                        );
+                    }
+                    if live.in_prefix {
+                        let prefix = Key::Prefix(prefix_within(live.client, grouping));
+                        assert!(
+                            keys.spends.contains_key(&prefix),
+                            "seed {seed}, step {step}: no entry of {prefix:?}"
+                        );
+                    }
+                }
+                let shared = |live: &Live| !live.tracked;
+                assert_eq!(
+                    (keys.shared.in_flight, keys.shared.open),
+                    (
+                        count(Cost::Resolution, &shared),
+                        count(Cost::Connection, &shared)
+                    ),
+                    "seed {seed}, step {step}, the shared bucket"
+                );
+            }
+            drop(held);
+            let keys = lock(&table.shards[0]);
+            assert!(
+                keys.spends.values().all(|spend| !spend.is_live()),
+                "seed {seed}"
+            );
+            assert_eq!(
+                (keys.shared.in_flight, keys.shared.open),
+                (0, 0),
+                "seed {seed}"
+            );
+        }
     }
 }

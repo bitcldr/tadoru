@@ -95,8 +95,9 @@ enum Key {
 }
 
 impl Key {
-    /// The two keys of `client`: its address, and its prefix by the rule of the rate table, a `/24`
-    /// of IPv4 or a `/56` of IPv6.
+    /// The two keys of `client`: its address, and its prefix by [`crate::rate::prefix_of`], a `/24`
+    /// of IPv4 or a `/56` of IPv6. The grouping of the policy groups the clients of the rate table, not the
+    /// peers of a transfer, so it does not change this.
     fn of(client: IpAddr) -> [Self; 2] {
         [
             Self::Address(client),
