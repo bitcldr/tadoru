@@ -80,7 +80,7 @@ limit }, signal?, send?)` in `lib/api/queries.ts`. It sends `device` as `client`
 ### The layout
 
 From top to bottom: the title with "Clear", one row with the time range and the poll bar, the
-row of the name field, the row of the filters that have no column, the line of dropped rows, the line of new rows, the table,
+row of the filters that have no column, the line of dropped rows, the line of new rows, the table,
 and the pager. The range is at the left of its row, and the poll bar at the right, as on the
 overview. Each row wraps, so on a narrow screen the poll bar goes under the range. The page does
 not scroll to the side at 360 px.
@@ -90,23 +90,20 @@ not scroll to the side at 360 px.
 | Query log                                                                     [Clear] |
 | [Last hour] [Last 24 hours] [Last 7 days] [Last 30 days] [Everything]                 |
 |                                                Read at 21:40:12 [Pause] [Read now]    |
-| Name                                                                                  |
-| [Any name       ]  [ ] And the names under it  [Apply]                                |
 | Blocking       Group                                                                  |
 | [Any       v]  [Any group v]                                                          |
 | 3 new queries. Show the newest                                                        |
-| Time v   Device v      Name                     Type * v  Result v  Code v  Time taken |
+| Time v   Device v      Name * v                 Type * v  Result v  Code v  Time taken |
 | ...                                                                                   |
 | Rows per page [100 v]                        [Back to newest] [< Newer] [Older >]     |
 +---------------------------------------------------------------------------------------+
 ```
 
-- The filters of the columns, but Name, sit in the head of the table (decision 620, "The heads").
-  `*` is the dot of a filtered head.
+- The filters of the columns sit in the head of the table (decision 620, "The heads"). `*` is the
+  dot of a filtered head.
 - The poll bar belongs to the poll, and a new poll mounts for new filters and after a clear. So
   the filters keep an empty place at the end of the row of the range, and the poll puts its bar
-  there with a portal. The bar of the filters does not mount again, and a typed name that is not
-  applied yet stays when the range or a choice changes.
+  there with a portal. The bar of the filters does not mount again.
 - The place has the height of the range, so the buttons of the poll bar line up with it.
 - While the device or the name is refused, the page reads nothing, so the place stays empty.
   The table shows its head, and each error in the place of the rows.
@@ -144,8 +141,7 @@ not scroll to the side at 360 px.
 
 The maintainer chose this on 2026-11-14 (decision 620). Each filter that has a column is in the
 head of that column, as the shadcn guide of the data table puts the controls of a column in its
-head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them. Name follows in
-the next commit of the task.
+head. `ColumnHead` and `PhoneHeads` of `features/query-log/heads.tsx` draw them.
 
 - The head of a filter is a button with the name of the column and the arrow of a list, in the
   look of the button of a sort: gray, and in the color of the text where its filter holds a value.
@@ -155,7 +151,7 @@ the next commit of the task.
   "Type, filtered".
 - "Device", "Type", "Result" and "Code" are the combobox of shadcn in its pattern "Popup": the
   head is the trigger, and the search field is at the top of the list (`ComboboxInput` with
-  `showTrigger={false}` in `ComboboxContent`).
+  `showTrigger={false}` in `ComboboxContent`). "Name" is a popover with a text field.
 - "Code" is the response code. It has no column, so it sits in the head of Result, beside it,
   because the column Result names the code of a failure ("Failed: SERVFAIL"). Its button says
   "Code", and its name is "Response code". The column Result is `w-48`, so both fit.
@@ -173,7 +169,7 @@ the next commit of the task.
   `aria-label`.
 - The table shows its head in every state: loading, empty, failed and refused. So a filter that
   leaves no row can change again. The state fills one row under the head.
-- A phone has no head, so the four filters are small outline buttons in one row over the rows,
+- A phone has no head, so the five filters are small outline buttons in one row over the rows,
   with the same lists, in the order of the columns. The row is a group named "Filters of the
   columns".
 - Each popup is at most as wide as the screen (`max-w-(--available-width)`), so it works at
@@ -181,28 +177,30 @@ the next commit of the task.
 
 ### The name field
 
-- The field has the label "Name", the placeholder "Any name", the mono face and the width
-  `w-64`, in the bar under the range. The box "And the names under it" and "Apply" follow it.
-  The name and the box are one form: Enter in the field and "Apply" apply both. An empty field
-  applies "Any name".
+- The head "Name" opens a popover with the field "Name", the placeholder "Any name", the mono
+  face, the box "Include subdomains (www.example.com for example.com)" and "Apply". Enter in the
+  field and "Apply" apply the name and the box together. An empty field applies "Any name". A close
+  without "Apply" drops what the popover holds, and the next open shows the applied filter.
+- The name is an exact match, because the server has no match of a part of a name yet. A later
+  task of the server adds one, and then the console replaces the box (decision 620,
+  `server-requests.md`).
 - The text goes to the server as typed, without the spaces around it. The server folds the case,
   and takes a name with or without its last dot.
 - `isLogName` takes letters, digits and signs of ASCII, with no space. A name in other letters
   marks the field invalid, and the error "Type one name with no space, such as example.com.
   Write a name with other letters in its xn-- form." shows in the place of the rows, as the error
-  of the device does, named by `aria-describedby` of the field. The server checks the rest, such
-  as the length of a label, and its 400 shows in the place of the rows.
+  of the device does. The server checks the rest, such as the length of a label, and its 400 shows
+  in the place of the rows.
 - The box sends `subtree=true` with the name. The root `.` with the box covers every name, and
   the server refuses it, so the read sends no name at all.
-- The form mounts again for each new name or box of the query string.
 
 ### The choices
 
 - "Type", "Result" and "Code" are in the heads ("The heads"). "Blocking" and "Group" have no
-  column, so they stay native selects in one row under the name field, as "Rows per page" is a native
+  column, so they stay native selects in one row under the range, as "Rows per page" is a native
   select. `Choice` of `features/query-log/filters.tsx` draws each one. A select is as wide as its
-  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply". Each list starts with "Any", and the console sends one value of
-  each, though the server takes 16.
+  longest option. The row wraps on a narrow screen. A pick applies at once, with no "Apply".
+  Each list starts with "Any", and the console sends one value of each, though the server takes 16.
 - The search field of a head finds an item by its words or by its description, in any case
   (`itemMatches` in `features/query-log/choices.ts`). So "mail" finds MX. Where nothing matches,
   the list says "Nothing matches."
@@ -214,9 +212,8 @@ the next commit of the task.
   know each name of the table. The address and the list keep the name.
 - "Result" offers "Any result", then the words of the table: Answered, Cached, Local, Blocked,
   Failed and Stale, each with what it means under it (`RESULT_INFO_KEYS`, decision 241). Local
-  says that it holds the dynamic updates too. `RESULT_READS` in
-  `features/query-log/paging.ts` gives what each word asks of the server, by the rules of
-  `resultOf`:
+  says that it holds the dynamic updates too. `RESULT_READS` in `features/query-log/paging.ts`
+  gives what each word asks of the server, by the rules of `resultOf`:
 
 | Word     | Sent                                      |
 | -------- | ----------------------------------------- |
@@ -675,7 +672,7 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.deviceApply`               | Apply                                                    |
 | `queries.name`                      | Name                                                     |
 | `queries.nameAny`                   | Any name                                                 |
-| `queries.subtree`                   | And the names under it                                   |
+| `queries.subtree`                   | Include subdomains (www.example.com for example.com)     |
 | `queries.type`                      | Type                                                     |
 | `queries.typeAny`                   | Any type                                                 |
 | `queries.resultLabel`               | Result                                                   |
@@ -944,7 +941,11 @@ The lines that say what a result, a code or a step of the path means, with an ex
         close with no pick and no "Apply" drops the typed text, because the list shows the
         applied device. A refused device or name shows its error in the place of the rows,
         under the head, so the filter can change there.
-  - [ ] Name in its head, with the box "Include subdomains (www.example.com for example.com)".
+  - [x] Name in its head, with the box "Include subdomains (www.example.com for example.com)".
+        As built: "Name" is a popover with the field, the box and "Apply", because a name is
+        typed. The box keeps its job under plainer words, because the name stays an exact match
+        until the server has a match of a part (`server-requests.md`). A close without "Apply"
+        drops what the popover holds, as the list of Device does.
   - [ ] Blocking and Group in the bar as the choice box of the console, so no native select is
         left on the page.
 
@@ -1029,8 +1030,8 @@ The lines that say what a result, a code or a step of the path means, with an ex
   failed read of a page, and a refused cursor after a restore of the query log.
 - By hand, the filters: a name with and without the box, a name in other letters, Enter in the
   name field, each of the five choices, the search of a head, a group that the file does not hold,
-  a close of the list of Device with a text that is not applied, and a filter that leaves no row,
-  with its head still there. Each one at 360 px and wide, in both themes.
+  a close of a popup with a text that is not applied, and a filter that leaves no row, with its
+  head still there. Each one at 360 px and wide, in both themes.
 - By hand, the device field: the list of the busiest devices, a typed address that the list does
   not hold, a pick with the pointer and with the keyboard, Escape with typed text, and an address
   that does not parse, with its error in the place of the rows. A named device shows its name over

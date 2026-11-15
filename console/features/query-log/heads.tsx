@@ -1,9 +1,11 @@
+import { RiArrowDownSLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button, buttonVariants } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Combobox,
   ComboboxCollection,
@@ -16,6 +18,9 @@ import {
   ComboboxList,
   ComboboxTrigger,
 } from "@/components/ui/combobox"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   appliedText,
   deviceOf,
@@ -39,13 +44,12 @@ import {
 import { offeredQuery } from "@/features/query-log/reads"
 import { devicesQuery } from "@/lib/api/devices"
 import type { Translate } from "@/lib/feedback/problem-message"
-import { LOG_CODES, LOG_RESULTS, type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
+import { LOG_CODES, LOG_RESULTS, type LogFilters, type LogRange, logHref, nameOf } from "@/lib/polling/log-filters"
 import { QUERY_TYPES, recordTypeInfoKey } from "@/lib/query-rows"
 import { cn } from "@/lib/utils"
 
 // The ids of the errors of a refused device and a refused name, or null where
-// the text is not refused. The errors show in the place of the rows. The
-// name field names its error from the bar (filters.tsx).
+// the text is not refused. The errors show in the place of the rows.
 export type Refusals = { device: string | null; name: string | null }
 
 // What each filter of a header needs: the filters of the page, the ids of the
@@ -69,10 +73,10 @@ function focusProps(head: FilterHead, focus: HeadFocus) {
 
 // The filters in the head of a column of the wide table. Response code sits
 // in the head of Result, beside it, because the column Result names the code
-// of a failure. Time and Time taken sort, so they have no filter. Name is in
-// the bar over the table.
-export function ColumnHead({ column, ...props }: HeadProps & { column: "device" | "type" | "result" }) {
+// of a failure. Time and Time taken sort, so they have no filter.
+export function ColumnHead({ column, ...props }: HeadProps & { column: "device" | "name" | "type" | "result" }) {
   if (column === "device") return <DeviceHead {...props} />
+  if (column === "name") return <NameHead {...props} />
   if (column === "type") return <TypeHead {...props} />
   return (
     <span className="flex items-center gap-3">
@@ -89,6 +93,7 @@ export function PhoneHeads(props: Omit<HeadProps, "chip">) {
   return (
     <div role="group" aria-label={t("queries.head.label")} className="flex flex-wrap gap-2">
       <DeviceHead {...props} chip />
+      <NameHead {...props} chip />
       <TypeHead {...props} chip />
       <ResultHead {...props} chip />
       <CodeHead {...props} chip />
@@ -412,3 +417,70 @@ function useOfferedDevices(range: LogRange): OfferedDevice[] {
 }
 
 const NO_ADDRESSES: string[] = []
+
+// "Name": a popup with the name field, the box of the names under it and
+// "Apply". The name is an exact match, so the box adds the names under it.
+// Enter in the field and "Apply" apply both. An empty field gives any name. A
+// close without "Apply" drops what the popup holds.
+function NameHead({ filters, refusals, focus, chip }: HeadProps) {
+  const { t } = useTranslation()
+  const apply = useApply(filters, "name", focus)
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(filters.name ?? "")
+  const [subtree, setSubtree] = useState(filters.subtree)
+  const filtered = headFiltered("name", filters)
+  const label = headName(t, t("queries.name"), filtered)
+  const errorId = refusals.name
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setOpen(false)
+    apply({ name: nameOf(name), subtree })
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) return
+        setName(filters.name ?? "")
+        setSubtree(filters.subtree)
+      }}
+    >
+      <PopoverTrigger
+        render={<button type="button" className={headClass(chip, filtered)} aria-label={label} />}
+        {...focusProps("name", focus)}
+      >
+        <HeadLabel label={t("queries.name")} filtered={filtered} />
+        <RiArrowDownSLine aria-hidden="true" className="text-muted-foreground pointer-events-none size-4" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 max-w-(--available-width)">
+        <form onSubmit={onSubmit} className="flex flex-col gap-3">
+          <Field data-invalid={errorId === null ? undefined : true}>
+            <FieldLabel htmlFor={`${id}-name`}>{t("queries.name")}</FieldLabel>
+            <Input
+              id={`${id}-name`}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t("queries.nameAny")}
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+              aria-invalid={errorId === null ? undefined : true}
+              aria-describedby={errorId ?? undefined}
+            />
+          </Field>
+          <Field orientation="horizontal">
+            <Checkbox id={`${id}-subtree`} checked={subtree} onCheckedChange={(next) => setSubtree(next === true)} />
+            <FieldLabel htmlFor={`${id}-subtree`}>{t("queries.subtree")}</FieldLabel>
+          </Field>
+          <Button type="submit" size="sm" className="self-end">
+            {t("queries.deviceApply")}
+          </Button>
+        </form>
+      </PopoverContent>
+    </Popover>
+  )
+}

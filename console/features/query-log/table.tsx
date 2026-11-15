@@ -364,10 +364,9 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
                           end={id === "elapsed"}
                           onClick={() => onSort(by)}
                         />
-                      ) : id === "device" || id === "type" || id === "result" ? (
+                      ) : id === "time" || id === "elapsed" ? null : (
+                        // The other columns have their filter in the head.
                         <ColumnHead column={id} filters={filters} refusals={refusals} focus={focus} chip={false} />
-                      ) : (
-                        <table.FlexRender header={header} />
                       )}
                     </th>
                   )
