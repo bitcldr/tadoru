@@ -59,12 +59,15 @@ tokio = { workspace = true, features = ["sync"] }
 # suspend of the host (ADR-156 point 9).
 rustix = { workspace = true, features = ["time"] }
 # The reader of a PKCS #12 file (`src/pkcs12.rs`, ADR-343): the types of the file and the KDF of
-# PKCS #12, the HMAC and SHA-1 of its MAC, and the decoder of DER. `zeroize` wipes the bytes of the
-# password that a KDF takes, and the key of the MAC.
+# PKCS #12, the HMAC and SHA-1 of its MAC, the decoder of DER, and the types of the schemes of an
+# encrypted safe. `zeroize` wipes the bytes of the password that a KDF takes, and the key of the
+# MAC.
 pkcs12.workspace = true
+pkcs5.workspace = true
 hmac.workspace = true
 sha1.workspace = true
 der.workspace = true
+spki.workspace = true
 zeroize.workspace = true
 
 [features]
@@ -96,6 +99,9 @@ tracing-subscriber.workspace = true
 # The tests of the metrics of the serial witness read what a move and a stop record, as
 # `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true
+# The encoder of the tests of the PKCS #12 reader writes an encrypted safe with a scheme that no
+# exporter writes.
+cms.workspace = true
 
 [lints]
 workspace = true

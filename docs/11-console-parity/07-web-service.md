@@ -376,7 +376,7 @@ dependencies below in `config`, adds 22 packages:
 | Crate         | Version | Features                              | What the reader takes from it                         |
 | ------------- | ------- | ------------------------------------- | ----------------------------------------------------- |
 | `pkcs12`      | 0.1.0   | `kdf`                                 | The types of a PFX, its MAC and its bags, and the KDF |
-| `pkcs5`       | 0.7.1   | `pbes2`, `alloc`, `3des`, `sha1-insecure` | PBES2 with PBKDF2. `sha1-insecure` gives HMAC-SHA-1 of rule 5 |
+| `pkcs5`       | 0.7.1   | `pbes2`, `alloc`, `sha1-insecure`     | PBES2 with PBKDF2. `sha1-insecure` gives HMAC-SHA-1 of rule 5. `3des` stays off (decision 646) |
 | `hmac`        | 0.12.1  | none                                  | The MAC                                               |
 | `sha1`        | 0.10.7  | none                                  | SHA-1 of the MAC and of the KDF                       |
 | `aes`, `cbc`  | 0.8.4, 0.1.2 | none                             | AES-CBC of PBES2                                      |
@@ -411,14 +411,15 @@ ciphers.
 
 **As built, task 11 (decision 642, the plan pass PK-P-001 to PK-P-010).**
 
-- **A preflight first.** The reader reads the values of the MAC and the count and type of each
-  safe before any KDF runs. It checks each value against rules 1 to 4, and charges the budget. A
-  refusal of the preflight runs no KDF, and a test counts the calls. Nothing of the preflight counts
-  as trusted before the MAC passes. Task 11b adds the scheme of each encrypted safe, and task 12 the
-  scheme of each shrouded key in a plain safe. The second half of rule 4, rule 6 and rules 8 to 11
-  read what only the MAC makes trusted, so they come after it.
-- **A count of iterations** is read as wide as DER writes it, so a count past `i32` is refused by
-  its bound, and not as a file that does not read.
+- **A preflight first.** The reader reads the values of the MAC, the count and type of each safe,
+  and the scheme, salt and iterations of each encrypted safe, before any KDF runs. It checks each
+  value against rules 1 to 5 and 7, and charges the budget. A refusal of the preflight runs no KDF,
+  and a test counts the calls. Nothing of the preflight counts as trusted before the MAC passes.
+  The checked scheme of each encrypted safe goes on to task 12, which charges no KDF of a safe
+  again. Task 12 adds the scheme of each shrouded key in a plain safe. The second half of rule 4,
+  rule 6 and rules 8 to 11 read what only the MAC makes trusted, so they come after it.
+- **A count of iterations** is read as wide as DER writes it, so a count past `i32` or `u32` is
+  refused by its bound, and not as a file that does not read.
 - **The unit of the budget** is the iterations of one call of a KDF. A key and its IV are two
   calls, so a scheme of PBES1 costs its iterations twice. The budget does not count the blocks of
   output of a call. A key longer than one digest takes up to two blocks, and HMAC takes two hashes
@@ -426,8 +427,8 @@ ciphers.
   holds to 1,024 bytes.
 - **The empty password.** Each try is charged before it runs. The terminated form comes first, and
   a file that the budget allows no second try is refused.
-- **In place.** The reader decodes the PFX and the authenticated safe with the reader of `der` and
-  its borrowed types. A safe in the clear can
+- **In place.** The reader decodes the PFX, the authenticated safe and each encrypted safe with the
+  reader of `der`, its borrowed types and the types of `pkcs5` and `spki`. A safe in the clear can
   hold a key. Its bytes stay in the buffer of the caller, and the reader owns no copy of them. Of
   `pkcs12`, it takes the KDF, the version and the MAC. The types of `pkcs12` own their bytes, and
   the bytes of an owned type cannot be wiped. The reader wipes two buffers that it owns, the
@@ -437,12 +438,21 @@ ciphers.
 - **BER** is the refusal of a length that is not stated, wherever `der` meets it. An OCTET STRING
   in pieces has a tag that DER does not know, and `der` refuses it before its length, so it is
   unreadable.
+- **The cipher before `pkcs5`.** `pkcs5` 0.7.1, with the feature `3des`, slices the IV of Triple DES
+  of PBES2 without a check of its length. So that feature stays off (decision 646). The reader also
+  checks the identifier of each cipher against rule 5 before `pkcs5` reads its IV. It reads the
+  fields of PBKDF2 itself. So a PRF outside the set, or one with no parameters, is a scheme outside
+  the set before `pkcs5` sees it. Tests hold both.
 - **Rule 4** has two halves. Task 11 checks the count and the type of each safe: data or
-  encryptedData. A bag of safe contents, a safe inside a safe, is a bag, so task 12
+  encryptedData, holding data. A bag of safe contents, a safe inside a safe, is a bag, so task 12
   refuses it with the bags of every safe.
+- **A shrouded key in a plain safe.** OpenSSL 3 puts its shrouded key in a safe of type data, not in
+  an encrypted one. So its scheme sits in the clear too, and task 12 adds it to the preflight.
 - **The crates** come with the task that uses them, because Rust 1.100 warns about a dependency
   that no code uses: `pkcs12`, `hmac`, `sha1` and `der` with task 11a, and `pkcs5` and `spki` with
   11b. The rest come with tasks 12 and 13. `zeroize` is already in the workspace.
+  `cms` is a dependency of the tests alone, for the encoder that writes the files that no exporter
+  writes.
 - **RFC 7292 is partial.** Task 11 brings the PFX, its MAC in the mode of password integrity, and
   the authenticated safe. Tasks 12 and 13 bring the decryption and the bags. The reader refuses
   some things that the RFC allows: BER, the modes of public-key integrity and privacy, a MAC of
@@ -1138,7 +1148,7 @@ brackets.
           a password that is set never tries the bare form
         - a password outside ASCII opens files of PBES1 and PBES2
         - a file past 64 KiB, five safes, and a safe of another type: refused
-  - [ ] 11b. `config`: the preflight of the scheme of each encrypted safe, rules 5 and 7, with each
+  - [x] 11b. `config`: the preflight of the scheme of each encrypted safe, rules 5 and 7, with each
         KDF charged before the MAC runs. The crates `pkcs5` and `spki`, and `cms` for the encoder of
         the tests. Tests:
         - scrypt, AES-192, HMAC-SHA-512, RC4, and Triple DES of PBES2 with a short IV: refused, with
