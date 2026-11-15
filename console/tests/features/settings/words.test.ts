@@ -97,7 +97,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 66, node: 55, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 67, node: 55, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -222,6 +222,7 @@ const LANDED_FIELDS = [
   "server.edns_answer_payload",
   "server.edns_upstream_payload",
   "server.denial_without_soa_ttl",
+  "server.ecs_network",
   "node.tcp_idle_timeout_seconds",
   "node.tcp_read_timeout_seconds",
   "node.tcp_write_timeout_seconds",
@@ -391,6 +392,19 @@ test("the help of denial_without_soa_ttl quotes the labels of the settings that 
   for (const key of ["maximum_ttl", "minimum_ttl", "failure_ttl", "dnssec_validation"]) {
     assert.ok(help.includes(`"${english(`settingsFields.server.${key}.label`)}"`), key)
   }
+})
+
+// 07.01 task 5c: the fixed client network needs "Send client subnet" on, and
+// the servers of "Zones without client subnet" never get it. The help of
+// ecs_send says that a server behind one public address gains nothing from it
+// unless "Fixed client network" names that address.
+test("the help of ecs_network and of ecs_send quote the labels of the settings that act on them", () => {
+  const help = String(english("settingsFields.server.ecs_network.help"))
+  for (const key of ["ecs_send", "ecs_exclude"]) {
+    assert.ok(help.includes(`"${english(`settingsFields.server.${key}.label`)}"`), key)
+  }
+  const network = english("settingsFields.server.ecs_network.label")
+  assert.ok(String(english("settingsFields.server.ecs_send.help")).includes(`"${network}"`))
 })
 
 // The setting Blocking of the Blocking page (07.01 task 0) takes its words from

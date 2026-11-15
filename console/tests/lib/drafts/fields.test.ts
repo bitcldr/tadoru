@@ -117,7 +117,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "stale_reset_ttl",
     ],
     dnssec: ["dnssec_validation", "dnssec_sha1", "aggressive_nsec", "negative_trust_anchor"],
-    subnet: ["ecs_accept", "ecs_send", "ecs_exclude"],
+    subnet: ["ecs_accept", "ecs_send", "ecs_network", "ecs_exclude"],
     rebinding: ["rebind_protection", "rebind_allow", "rebind_inside", "rebind_nat64"],
     rateLimits: [
       "rate_queries_per_minute",

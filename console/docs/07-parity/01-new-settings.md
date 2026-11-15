@@ -107,7 +107,7 @@ When that server task has its commit, the task can start (the loop of the worksp
 | 11.05          | `forwarder_concurrency`                                                                                                          | 8            | Yes            |
 | 11.05          | `recursion_parallel`, and new help of `hedge`                                                                                    | 10           | Yes            |
 | 11.05          | `denial_without_soa_ttl`                                                                                                         | 13           | Yes            |
-| 11.05          | `ecs_network`                                                                                                                    | 18           | No             |
+| 11.05          | `ecs_network`                                                                                                                    | 18           | Yes            |
 | 11.06          | Deny entries of `allow_recursion` and `encrypted_allow_recursion`                                                                | 4            | Yes            |
 | 11.06          | Deny entries of `api_trust`                                                                                                      | 5            | Yes            |
 | 11.06          | Deny entries of `http_trust`, and its refusal of a whole family                                                                  | 6, 7         | Yes            |
@@ -805,9 +805,17 @@ Server feature 11.05:
     SOA of the name first, and that the client gets SERVFAIL where none comes.
     `manual/settings.md` alone gives the rule of which denial counts, the end by a DNSSEC proof,
     and what a lower value drops.
-- [ ] 5c. `ecs_network` in "Client subnet", after `ecs_send`, after 11.05 task 18. It lands with
+- [x] 5c. `ecs_network` in "Client subnet", after `ecs_send`, after 11.05 task 18. It lands with
       its server task where they do not land together. About 40 lines. Tests:
   - `tests/lib/drafts/fields.test.ts`: the section and its keys
+  - As built: the fixture and `lib/api/gen/` come from server 796f4a265. The field is a list, one
+    network on each line, and the limits line takes the most of 2 entries from the schema, with no
+    restart mark. The help quotes the labels of `ecs_send` and `ecs_exclude`, and the new last
+    sentence of the help of `ecs_send` quotes the label of `ecs_network`.
+    `tests/features/settings/words.test.ts` holds both. The form sends both settings in one
+    `PATCH`, so an empty list and `ecs_send` off in one save pass. The refusal of the server names
+    `ecs_network`, so its reason shows under the list. `manual/settings.md` alone gives the ranges
+    that the server refuses and the cost of privacy.
 
 Server feature 11.06:
 
