@@ -26,9 +26,13 @@ ADR-086 puts it here. "Console ADR-NNN" names an entry of the
       waits for a restart. A test holds them to the values that `config` checks.
 - [x] Routes read and write `blocking.toml` and `clients.toml`, and they create a file that the
       generation does not hold yet.
-- [ ] Each request of features 02 to 07 is a route or a field of the OpenAPI document, and the
+- [x] Each request of features 02 to 07 is a route or a field of the OpenAPI document, and the
       embedded console uses it. Three requests are outside this phase: the zone routes (#349), the
       routes between nodes (#342) and the DHCP routes (#351).
+      - Done on 2026-11-14. An audit found the routes and fields of every request in the document.
+        The console then took the last four into use: the filters of the query log (#340), the
+        servers that a resolution asked (#341), the response codes of an hour (#346) and the count
+        of failed queries of an hour.
 
 ## Features
 
