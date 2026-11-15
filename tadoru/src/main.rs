@@ -3135,6 +3135,9 @@ async fn run(
         certificates: Some(certificates),
         discovery: Some(discovery),
         secrets: Some(api::Published::new(secrets)),
+        // No channel yet: task 8d of `11-console-parity/07-web-service.md` hands the secret task to
+        // the routes, and until then the three routes of the secrets answer 503.
+        node_secrets: None,
         stubs_in_force,
         anames,
         info: Some(Arc::new(process(started))),

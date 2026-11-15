@@ -1,26 +1,36 @@
-//! The routes of the secrets of the node, `/api/node/secrets` (`11-console-parity/07-web-service.md`,
-//! "The secrets of a node", ADR-343 points 6 to 9). [`body`] reads the body of a write. Here are the
-//! channel to the task of the binary that hands a change to the secret task, the asks and the
-//! answers in words, and the schemas of the answers of the routes, which task 8c adds.
+//! The three routes of the secrets of the node: `GET /api/node/secrets`, and `PUT` and `DELETE
+//! /api/node/secrets/{name}` (`11-console-parity/07-web-service.md`, "The secrets of a node",
+//! ADR-343 points 6 to 9).
+//!
+//! The handlers write no file. A change travels over a channel to a task of the binary, which hands
+//! it to the secret task, the one writer of `secrets/node/`, and answers on a oneshot, as the cache
+//! routes reach the cache. No route returns a value, and no answer, problem or log line here holds
+//! one: a value is a [`Secret`] from the first copy that the reader of the body makes
+//! ([`body::read`]).
+//!
+//! One change runs at a time. Its permit goes with the ask and is dropped only after the task
+//! answered it and the binary logged it, so a handler that gave up at its wait does not let a
+//! second change in beside the first.
 
 pub mod body;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::IntoResponse as _;
 use serde::Serialize;
 use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
-use crate::WRITE_TIMEOUT;
-use crate::routes::{SecretHealthReason, SecretName};
+use crate::problem::Problem;
+use crate::routes::{SecretHealthReason, SecretName, now_seconds};
+use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// The end of the channel that the API holds. Every clone shares the one permit of a change.
 #[derive(Debug, Clone)]
-#[expect(
-    dead_code,
-    reason = "task 8c of 07-web-service.md reads the channel from the routes"
-)]
 pub struct SecretControl {
     asks: mpsc::Sender<SecretAsk>,
     changing: Arc<Semaphore>,
@@ -54,10 +64,6 @@ impl SecretControl {
     /// way the ask and its permit are dropped, and nothing of it ran. An ask that the channel took
     /// and that got no reply is not answered: the wait passed, or the task dropped the reply, and
     /// the task may still run it or may not.
-    #[expect(
-        dead_code,
-        reason = "task 8c of 07-web-service.md reads the channel from the routes"
-    )]
     async fn ask<T>(&self, ask: SecretAsk, answer: oneshot::Receiver<T>) -> Asked<T> {
         let deadline = tokio::time::Instant::now() + self.wait;
         match tokio::time::timeout_at(deadline, self.asks.send(ask)).await {
@@ -74,10 +80,6 @@ impl SecretControl {
 
 /// What became of one ask.
 #[derive(Debug, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "task 8c of 07-web-service.md reads the channel from the routes"
-)]
 enum Asked<T> {
     Answered(T),
     /// The channel is closed: nothing reads it any more, as at a stop. Nothing of the ask ran.
@@ -269,3 +271,325 @@ impl From<Reload> for SecretChanged {
         Self { reload, reason }
     }
 }
+
+/// Which secrets of the node are set and readable. No value: no route returns one.
+#[utoipa::path(
+    get,
+    path = "/api/node/secrets",
+    tag = "configuration",
+    responses(
+        (status = 200, body = NodeSecrets, description = "Every secret of the node, set or not", example = json!({"secrets": [{"name": "tls_pkcs12_password", "set": true, "readable": true, "changed_at": 1763100000}]})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing answers the routes of the secrets, or the list did not come within its wait"),
+    ),
+)]
+pub(crate) async fn read_node_secrets(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    if let Err(problem) = auth::operator_reader(&state, &headers, client, now_seconds).await {
+        return problem.into_response();
+    }
+    let Some(control) = state.node_secrets.clone() else {
+        return nobody_answers().into_response();
+    };
+    let (reply, answer) = oneshot::channel();
+    match control.ask(SecretAsk::List(reply), answer).await {
+        Asked::Answered(listed) => Json(NodeSecrets {
+            secrets: listed.into_iter().map(NodeSecretEntry::from).collect(),
+        })
+        .into_response(),
+        Asked::Closed => Problem::unavailable(
+            "the server is stopping, so nothing answers the list of the secrets of the node",
+        )
+        .into_response(),
+        Asked::Full => Problem::unavailable(
+            "the writer of the secrets of the node was busy for the whole wait, so the list did \
+             not come. Ask again",
+        )
+        .into_response(),
+        Asked::Unanswered => {
+            Problem::unavailable("the list of the secrets of the node did not come in time")
+                .into_response()
+        }
+    }
+}
+
+/// Write a secret of the node. The value is tried first on a source of the running revision that
+/// reads it, and the answer says what its reload did. No route returns the value.
+///
+/// A change is idempotent: the same value again ends in the same state. A retry after a change
+/// whose answer did not come writes the value of the retry, also over a change that another admin
+/// made in between.
+#[utoipa::path(
+    put,
+    path = "/api/node/secrets/{name}",
+    tag = "configuration",
+    params(("name" = SecretName, Path, description = "The name of the secret")),
+    request_body(content = SecretValue, description = "One member, `value`, and no other", example = json!({"value": "the password of the file"})),
+    responses(
+        (status = 200, body = SecretChanged, description = "The value is in place and durable, with what its reload did", example = json!({"reload": "served"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
+        (status = 413, body = Problem, content_type = "application/problem+json", description = "`secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a secret is running. The answer carries `Retry-After: 1`"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets"),
+    ),
+)]
+pub(crate) async fn write_node_secret(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+    Path(name): Path<String>,
+    // Read after the credential is checked, so a stranger learns about their rights first.
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match changer(&state, &headers, client).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let Some(secret) = NodeSecret::from_name(&name) else {
+        return no_such_secret().into_response();
+    };
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(crate::problem::says_json);
+    if !json {
+        return not_json().into_response();
+    }
+    let Ok(value) = body::read(&body) else {
+        return unreadable().into_response();
+    };
+    drop(body);
+    if let Err(bad) = secret.check(&value) {
+        return bad_value(bad).into_response();
+    }
+    change(&state, caller, secret, SecretChange::Write(value)).await
+}
+
+/// Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
+/// retry of a clear whose answer was lost ends with the secret not set, also over a write that
+/// another admin made in between. The guard reads a body of at most 16 KiB and drops it.
+#[utoipa::path(
+    delete,
+    path = "/api/node/secrets/{name}",
+    tag = "configuration",
+    params(("name" = SecretName, Path, description = "The name of the secret")),
+    responses(
+        (status = 200, body = SecretChanged, description = "The secret is not set, and durable, with what its reload did", example = json!({"reload": "none"})),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin, or a session with no forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "No secret of the node has this name"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "`secret-refused`: a running source does not open its file with no password, and the value stays"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Another change of a secret is running. The answer carries `Retry-After: 1`"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets"),
+    ),
+)]
+pub(crate) async fn clear_node_secret(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+    Path(name): Path<String>,
+) -> axum::response::Response {
+    let caller = match changer(&state, &headers, client).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let Some(secret) = NodeSecret::from_name(&name) else {
+        return no_such_secret().into_response();
+    };
+    change(&state, caller, secret, SecretChange::Clear).await
+}
+
+/// Who asks for a change: a credential of an admin, and the forgery token of a session. The guard
+/// checks both first, and this holds the handler to them on its own.
+async fn changer(
+    state: &ApiState,
+    headers: &HeaderMap,
+    client: crate::guard::Client,
+) -> Result<auth::Caller, Problem> {
+    let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
+    caller.may_change_secrets()?;
+    Ok(caller)
+}
+
+/// Send one change and answer with what it did.
+async fn change(
+    state: &ApiState,
+    caller: auth::Caller,
+    secret: NodeSecret,
+    change: SecretChange,
+) -> axum::response::Response {
+    let Some(control) = state.node_secrets.clone() else {
+        return nobody_answers().into_response();
+    };
+    let Ok(permit) = Arc::clone(&control.changing).try_acquire_owned() else {
+        return busy();
+    };
+    let (reply, answer) = oneshot::channel();
+    let ask = SecretAsk::Change(ChangeAsk {
+        secret,
+        change,
+        actor: caller.id,
+        reply,
+        permit,
+    });
+    match control.ask(ask, answer).await {
+        Asked::Answered(answered) => answer_of(answered),
+        // Nothing took the change, and its permit went back with it (reviews SR-C-001 and
+        // SR-K-002).
+        Asked::Closed => unwritten(
+            "the change did not reach the writer of the secrets, so the value of before stands. \
+             The server is stopping",
+        )
+        .into_response(),
+        Asked::Full => unwritten(
+            "the change did not reach the writer of the secrets, which was busy for the whole \
+             wait, so the value of before stands. Send it again",
+        )
+        .into_response(),
+        // Taken, and no result: the wait passed, or the task that hands it on ended (review
+        // SR-K-001).
+        Asked::Unanswered => uncertain(
+            "the writer of the secrets took the change, and its result did not come: the wait \
+             passed, or the task that hands the change on ended. Whether it took is not known, and \
+             it may still finish or not. The list shows what is in place",
+        )
+        .into_response(),
+    }
+}
+
+/// The answer of the route for what the task answered.
+fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
+    match answered {
+        Ok(ChangeDone {
+            reload,
+            durable: true,
+        }) => Json(SecretChanged::from(reload)).into_response(),
+        Ok(ChangeDone {
+            reload,
+            durable: false,
+        }) => uncertain(format!(
+            "the change is in place and serves, and the sync after it failed, so a crash can \
+             still lose it. Its reload: {}",
+            reload.word()
+        ))
+        .into_response(),
+        Err(ChangeFailed::BadValue(bad)) => bad_value(bad).into_response(),
+        Err(ChangeFailed::Refused(refusal)) => Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "secret-refused",
+            "A running source refused the value",
+            format!("{refusal}, so nothing was written and the value of before stays"),
+        )
+        .into_response(),
+        Err(ChangeFailed::Unwritten) => unwritten(
+            "a step before the change took failed, so the value of before stands. The log of the \
+             server names the step",
+        )
+        .into_response(),
+        Err(ChangeFailed::Stopping) => unwritten(
+            "the server is stopping, so this change did not start and the value of before stands",
+        )
+        .into_response(),
+        Err(ChangeFailed::Unknown) => uncertain(
+            "the server does not know whether the change took. The list shows the secret as not \
+             readable, with the reason unsettled, until the next change reads the disk",
+        )
+        .into_response(),
+    }
+}
+
+fn nobody_answers() -> Problem {
+    Problem::unavailable(
+        "nothing answers the routes of the secrets of the node, so there is nothing to read or change",
+    )
+}
+
+fn no_such_secret() -> Problem {
+    let names: Vec<&str> = NodeSecret::ALL.iter().map(|secret| secret.name()).collect();
+    Problem::not_found(format!(
+        "no secret of the node has this name. The names are: {}",
+        names.join(", ")
+    ))
+}
+
+fn not_json() -> Problem {
+    Problem::new(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "wrong-content-type",
+        "This route takes application/json",
+        "send `content-type: application/json` with the body",
+    )
+}
+
+/// The one answer of every body that does not read. It holds nothing of the body.
+fn unreadable() -> Problem {
+    Problem::new(
+        StatusCode::BAD_REQUEST,
+        "unreadable-body",
+        "The body is not one this route can use",
+        "the body is one JSON object with one member, `value`, whose value is the secret as a string",
+    )
+}
+
+fn bad_value(bad: BadValue) -> Problem {
+    match bad {
+        BadValue::TooLong => Problem::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "secret-too-long",
+            "The value is too long for a secret",
+            "a secret of the node is at most 1024 bytes of UTF-8",
+        ),
+        BadValue::Empty | BadValue::Nul | BadValue::LineBreak => Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+            "That is not a value a secret can hold",
+            format!("{bad}. A secret is 1 to 1024 bytes of UTF-8, with no NUL and no line break"),
+        ),
+    }
+}
+
+fn unwritten(detail: &str) -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "secret-unwritten",
+        "The secret was not changed",
+        detail,
+    )
+}
+
+fn uncertain(detail: impl Into<String>) -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "secret-uncertain",
+        "The change of the secret is not certain",
+        detail,
+    )
+}
+
+/// A refusal because another change of a secret is running.
+fn busy() -> axum::response::Response {
+    let mut response = Problem::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "busy",
+        "Another request of this kind is running",
+        "another change of a secret of the node is running. Try again in a second",
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

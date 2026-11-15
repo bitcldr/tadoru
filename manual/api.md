@@ -1096,6 +1096,114 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/node/secrets
+
+Which secrets of the node are set and readable. No value: no route returns one.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`NodeSecrets`](#schema-nodesecrets) as `application/json` | Every secret of the node, set or not |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/node/secrets
+```
+
+```json
+{
+  "secrets": [
+    {
+      "changed_at": 1763100000,
+      "name": "tls_pkcs12_password",
+      "readable": true,
+      "set": true
+    }
+  ]
+}
+```
+
+### DELETE /api/node/secrets/{name}
+
+Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
+retry of a clear whose answer was lost ends with the secret not set, also over a write that
+another admin made in between. The guard reads a body of at most 16 KiB and drops it.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `name` | [`SecretName`](#schema-secretname) | yes | The name of the secret |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SecretChanged`](#schema-secretchanged) as `application/json` | The secret is not set, and durable, with what its reload did |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No secret of the node has this name |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-refused`: a running source does not open its file with no password, and the value stays |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/node/secrets/{name}
+```
+
+```json
+{
+  "reload": "none"
+}
+```
+
+### PUT /api/node/secrets/{name}
+
+Write a secret of the node. The value is tried first on a source of the running revision that
+reads it, and the answer says what its reload did. No route returns the value.
+
+A change is idempotent: the same value again ends in the same state. A retry after a change
+whose answer did not come writes the value of the retry, also over a change that another admin
+made in between.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `name` | [`SecretName`](#schema-secretname) | yes | The name of the secret |
+| body | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`SecretChanged`](#schema-secretchanged) as `application/json` | The value is in place and durable, with what its reload did |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No secret of the node has this name |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-too-long`: the value is longer than 1024 bytes. `body-too-large`: the body is past 16 KiB. Or: The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, and the value of before stays |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"value":"the password of the file"}' \
+  http://localhost/api/node/secrets/{name}
+```
+
+```json
+{
+  "reload": "served"
+}
+```
+
 ### GET /api/server
 
 How this server resolves.
@@ -5356,6 +5464,30 @@ The body of `PATCH /api/node`: the settings of `node.toml` to change. A key that
 | `udp_send_buffer_kib` | integer | no | The send buffer of each UDP socket of a DNS listener, in KiB, as `udp_receive_buffer_kib`. The kernel caps it at `net.core.wmem_max`. 64 to 65536. None by default, which keeps the default of the kernel. A revision applies it to the sockets that run. |
 | `udp_workers` | integer | no | How many UDP workers to run, each with its own socket. 0 to 256, and zero means one per core, which is the default. An address that starts serving with this revision gets this count; an address already served keeps its count until a restart. |
 
+<a id="schema-nodesecretentry"></a>
+
+### NodeSecretEntry
+
+One secret of the node. It holds no value, and no route returns one.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `changed_at` | integer | no | The time of the last change of the file, in Unix seconds. Absent where no value is set, or where the time does not read. |
+| `name` | [`SecretName`](#schema-secretname) | yes |  |
+| `readable` | boolean | yes | Whether the server read the value. `false` comes with `reason`. |
+| `reason` | [`SecretHealthReason`](#schema-secrethealthreason) | no | Why the secret is unreadable, the word of the health. Absent where it reads. |
+| `set` | boolean | yes | Whether a value is set. `true` with `readable: false` means that a file is there or may be there: `unsettled` does not prove that a file exists. |
+
+<a id="schema-nodesecrets"></a>
+
+### NodeSecrets
+
+What `GET /api/node/secrets` answers: every name of the closed set, in its order.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `secrets` | array of [`NodeSecretEntry`](#schema-nodesecretentry) | yes |  |
+
 <a id="schema-noteitem"></a>
 
 ### NoteItem
@@ -5932,6 +6064,17 @@ answer has none.
 | `origin` | string | yes | The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or `private-relay`. |
 | `rule` | string | no | The rule. Absent for `canary` and `private-relay`. |
 
+<a id="schema-secretchanged"></a>
+
+### SecretChanged
+
+What a change that is in place and durable answers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | [`SecretReloadReason`](#schema-secretreloadreason) | no | Why the reload failed. Present with `reload: failed` alone. |
+| `reload` | [`SecretReload`](#schema-secretreload) | yes |  |
+
 <a id="schema-secrethealth"></a>
 
 ### SecretHealth
@@ -5960,6 +6103,32 @@ One of `link`, `not_a_file`, `wrong_owner`, `wrong_mode`, `empty`, `too_large`, 
 A secret of the node, by its name. The set is closed.
 
 One of `tls_pkcs12_password`.
+
+<a id="schema-secretreload"></a>
+
+### SecretReload
+
+What the reload after a change did.
+
+One of `served`, `failed`, `next_request`, `none`.
+
+<a id="schema-secretreloadreason"></a>
+
+### SecretReloadReason
+
+Why the reload after a change failed.
+
+One of `does_not_open`, `moved`.
+
+<a id="schema-secretvalue"></a>
+
+### SecretValue
+
+The body of a write: one JSON object with the one member `value`, and no other member.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `value` | string | yes | The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break. |
 
 <a id="schema-serialscheme"></a>
 

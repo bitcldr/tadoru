@@ -172,6 +172,10 @@ pub struct ApiState {
     /// the start and after each change (`11-console-parity/07-web-service.md`). `None` where the
     /// state is built by hand, and then the `secrets` list is absent.
     pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
+    /// The channel to the task of the binary that hands the changes of a secret of the node to the
+    /// secret task, the one writer of `secrets/node/` (`11-console-parity/07-web-service.md`).
+    /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
+    pub node_secrets: Option<node_secrets::SecretControl>,
     /// The stub routes that the query path has in force, which it publishes with each policy that
     /// it puts in force, for `GET /api/zones/{id}` (`09-authoritative-zones/07-zone-types.md`). So
     /// the route shows the servers that the walk starts at, of the revision it names. Empty where
@@ -1138,6 +1142,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            node_secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,
@@ -1415,6 +1420,7 @@ pub(crate) mod testing {
             certificates: None,
             discovery: None,
             secrets: None,
+            node_secrets: None,
             stubs_in_force: Published::default(),
             anames: Published::default(),
             info: None,
