@@ -37,11 +37,12 @@ import {
 } from "@/lib/form-close"
 import { cn } from "@/lib/utils"
 
-// The first control of the form that takes the focus as the drawer opens. An
-// input out of the tab order, such as the hidden input of a zone file, is
-// left out. A form with no such field gives the focus to its first control.
+// The first control of the form that takes the focus as the drawer opens: an
+// input, a text area or the button of a choice box (ADR-076). An input out of
+// the tab order, such as the hidden input of a zone file, is left out. A form
+// with no such field gives the focus to its first control.
 const FIRST_FIELD =
-  'input:not([type=hidden]):not([disabled]):not([tabindex="-1"]), select:not([disabled]), textarea:not([disabled])'
+  'input:not([type=hidden]):not([disabled]):not([tabindex="-1"]), button[role=combobox]:not([disabled]), textarea:not([disabled])'
 
 // What the drawer needs of its form as a close comes: whether the form holds
 // a change, whether it sends, what drops the action that it waits to run,

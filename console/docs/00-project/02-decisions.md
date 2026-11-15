@@ -2357,3 +2357,42 @@ Note: ADR-067 supersedes this decision. The help now opens from a button beside 
     share it.
   - The import makes no revision, so its toast has no link to History. The toast of the draft has
     none either.
+
+## ADR-076: A choice from a closed list is a Combobox, never a native select
+
+- **Context:** The forms and the filters of the console picked from a closed list with the native
+  `select` of `components/ui/native-select.tsx`: the role of an account, a level of the server
+  log, the type of a record, a word of a setting, the size of a page and others, 19 places in 16
+  files outside the query log. The browser draws the list of a native select. So its list does not follow the theme, a
+  value in the monospace font of the design system shows in the font of the system, and a long
+  list, such as the record types, has no search. The query log already picks a device in a
+  Combobox. On 2026-11-14 the maintainer chose that every native select of the console becomes a
+  shadcn Combobox (decision 620).
+- **Decision:**
+  1. A choice from a closed list is `ChoiceBox` of `components/forms/choice-box.tsx`. No page and
+     no component draws `NativeSelect` or a `select` element. `tests/components/choice-box.test.ts`
+     holds it.
+  2. `ChoiceBox` is the shadcn Combobox in the pattern "Popup" of its docs: an outline button
+     shows the choice, and the search box is inside the list that opens. Every box has its search
+     box, also a box of two choices. The Base UI docs say to use a Select, not a Combobox, where no
+     input shows, and the console does not use a second part for short lists.
+  3. The box keeps the keys of a select. A click, Enter, Space or an arrow key on the button opens
+     the list, and its search box takes the focus. A text narrows the list and marks its first
+     choice, and Enter picks it. A letter on the closed button picks the next choice that starts
+     with it. Escape closes the list and gives the focus back to the button.
+  4. The box keeps the value of a form as a string, as the select did. A value that no choice
+     holds shows the placeholder of the caller, such as "Not set" or "Pick one", which is not a
+     choice of the list. A choice that is a name, a key or a record type takes the monospace font.
+  5. The button is as wide as the longest choice, as a select is, and the list is as wide as the
+     button, at least 12rem, and never wider than the screen.
+- **Options rejected:**
+  - The shadcn Select for a list of two or three choices. Two parts for one job look and work in
+    two ways, and the maintainer asked for the Combobox.
+  - The search box as the field itself, as the device of the query log has it. A field that the
+    user can type in suggests a free text, and its words go back to the choice on a blur. The
+    button keeps the look of the field that the select had.
+  - A wrapper for each feature. One part gives one set of keys and one look.
+- **Consequences:**
+  - The form drawer gives its first focus to a choice box too, as it did to a select.
+  - `forms.choice.search`, `forms.choice.searchOf` and `forms.choice.none` are the words of every
+    box. The list and its search box take the name of the field, so a screen reader names them.

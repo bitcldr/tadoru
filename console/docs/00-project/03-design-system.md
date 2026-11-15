@@ -116,6 +116,9 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
   numbers (ADR-014, ADR-056). The popup of the icon names each problem. The cards differ by
   content. They do not share one shadow, and they carry no gradient.
 - A form is one column. Each field shows its name, its help text and its error, in that order.
+- A choice from a closed list is a Combobox with its search box in the list, `ChoiceBox` of
+  `components/forms/choice-box.tsx`, never a native select (ADR-076). The list follows the theme,
+  and the choice in its button is the text of a field, at 400.
 - A form that adds or edits one item opens in a drawer (ADR-049). On a wide screen, the drawer
   slides in from the right, beside the table, over a light dim with no blur. On a phone, it rises
   from the bottom. Its title and its buttons stay in place, and only the fields scroll. The review

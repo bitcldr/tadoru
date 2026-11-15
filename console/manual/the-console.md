@@ -175,6 +175,19 @@ your text.
 When you open a page with changes that you did not save, the console asks "Leave this page?"
 first, as the sidebar does.
 
+## Pick from a list
+
+A field that offers a fixed list of choices, such as the level of the server log or the type of a
+record, is a button that shows the current choice. To change it, do one of these:
+
+- Click the button or its label. Or move the focus to it and press Enter, Space, Arrow Down or
+  Arrow Up. The list opens with a search box at the top. Type a part of a choice to narrow the
+  list, and press Enter to pick the first one that is left. Or move with Arrow Down and Arrow Up,
+  or click a choice. If nothing matches, the list says "No choice matches."
+- With the focus on the closed button, type the first letter of a choice to pick it at once.
+
+Escape closes the list with no change, and the focus goes back to the button.
+
 ## Help
 
 "Help", low in the sidebar above the user menu, opens the Tadoru site,

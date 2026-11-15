@@ -1,11 +1,11 @@
 import { type FormEvent, useId, useState } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { nextShown, type Shown, takesDone } from "@/lib/form-close"
@@ -263,14 +263,16 @@ function MemberField({ id, table, member, input, error, onInput }: MemberFieldPr
       break
     case "choice":
       control = (
-        <NativeSelect {...common} value={text} onChange={(event) => onInput(member.key, event.target.value)}>
-          {/* A word of a newer server stays as one more choice. */}
-          {[...(member.choices ?? []), ...(member.choices?.includes(text) || text === "" ? [] : [text])].map((word) => (
-            <NativeSelectOption key={word} value={word}>
-              {word}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+        <ChoiceBox
+          {...common}
+          value={text}
+          placeholder={t("settings.notSet")}
+          // A word of a newer server stays as one more choice.
+          choices={[...(member.choices ?? []), ...(member.choices?.includes(text) || text === "" ? [] : [text])].map(
+            (word) => ({ value: word, label: word }),
+          )}
+          onValueChange={(word) => onInput(member.key, word)}
+        />
       )
       break
     case "list":

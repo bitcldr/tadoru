@@ -138,6 +138,20 @@ server and the error. The error is a line with `role="alert"`, and the focus mov
 through a `Blob` and an object URL. The zones use both, and the blocking lists will too
 (ADR-048.3).
 
+### A choice from a list
+
+A field that picks one word of a closed list is `ChoiceBox` of `components/forms/choice-box.tsx`,
+the shadcn Combobox with its search box in the list (ADR-076). It takes the place of every native
+select. The caller gives the value, the choices with their words, and a placeholder for a value
+that no choice holds. A choice that is a name, a key or a record type takes the monospace font.
+The button shows the choice, as wide as the longest one. A click, Enter, Space or an arrow key
+opens the list, and its search box takes the focus. A text narrows the list and marks its first
+choice for Enter. A letter on the closed button picks the next choice that starts with it, as a
+select does. A click on the label of the field opens the list too. The list is as wide as the
+button, at least 12rem, and never wider than the screen. The list and its search box take the
+name of the field as the list opens, from the aria-label of the button or the words of its labels,
+so a screen reader says "Search Log level", not "Search" alone.
+
 ### The states
 
 `components/feedback/states.tsx` has three states for a page or a panel:
@@ -159,6 +173,9 @@ through a `Blob` and an object URL. The zones use both, and the blocking lists w
 | `feedback.discardAgain`   | Click again to close without your changes.                                   |
 | `forms.file.choose`       | Choose a file                                                                |
 | `forms.file.chosen`       | {{file}}, {{size}}                                                           |
+| `forms.choice.search`     | Search                                                                       |
+| `forms.choice.searchOf`   | Search {{name}}                                                              |
+| `forms.choice.none`       | No choice matches.                                                           |
 | `problem.status.400`      | The server cannot read this request.                                         |
 | `problem.status.401`      | Your session ended. Log in again.                                            |
 | `problem.status.403`      | Your role cannot do this.                                                    |
