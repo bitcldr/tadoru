@@ -11,20 +11,26 @@
 //! the task of the ask outlives a panic there. That task keeps the cleanup's share of the permit
 //! until the network part has ended and no socket of the query is open ("The path of the permit",
 //! decision 518).
+//!
+//! The task writes the line of each query, and counts its attempts in
+//! `dns_client_attempts_total`, because the handler can be gone before the query ends. A line holds
+//! no text from outside the code that no check bounded: the problems of an attempt go through
+//! [`logged_problem`], and the answer of the route keeps them whole.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use api::dns_client::{
-    Accepted, DnsClientAsk, DnsClientAttempt, DnsClientAttemptOutcome, DnsClientRequest,
-    DnsClientServer, Expired, RefusedAddress, Unanswered, Unconverted,
+    Accepted, DnsClientActor, DnsClientAsk, DnsClientAttempt, DnsClientAttemptOutcome,
+    DnsClientRequest, DnsClientServer, Expired, RefusedAddress, Unanswered, Unconverted,
 };
 use dns_proto::IpNet;
 use resolver::Recursion;
 use resolver::dns_client::{
-    AfterTruncation, Attempt, AttemptOutcome, ClientEdns, ClientProtocol, ClientQuery, ClientReply,
-    ClientServer, Gate, Lingering, Transports,
+    AfterTruncation, Attempt, AttemptOutcome, Broken, ClientEdns, ClientProtocol, ClientQuery,
+    ClientReply, ClientServer, Gate, Lingering, Local, Timeout, Transports,
 };
 use tadoru_core::destination::{self, DnsListener};
 use tadoru_core::{ClientTarget, ClientTransport, Encryption, Transport};
@@ -177,13 +183,14 @@ where
         Decided::Pinned(server) => Some(server),
         Decided::Named => None,
         Decided::Refused(refused) => {
+            log_refused(&asking.live, ask.request(), ask.actor(), &refused);
             ask.refuse(refused);
             return;
         }
     };
     let Accepted {
         request,
-        actor: _,
+        actor,
         deadline,
         permit,
         reply,
@@ -198,14 +205,23 @@ where
     };
     #[cfg(test)]
     trip(Trip::AfterAccept, &request);
+    let started = Instant::now();
     let Some(server) = server else {
         // No socket opens, so the permit can go when this returns.
+        let shown = named_server(&request.target);
+        let ended = Ended {
+            server: &shown,
+            outcome: "unresolved",
+            attempts: &[],
+            elapsed: started.elapsed(),
+        };
         reply.send(Unconverted::unanswered(
-            named_server(&request.target),
+            shown.clone(),
             Vec::new(),
             Unanswered::Unresolved,
             Some(NOT_LOOKED_UP.to_owned()),
         ));
+        log_ended(&asking.live, &request, &actor, &ended);
         return;
     };
     let lingering = Lingering::default();
@@ -222,23 +238,44 @@ where
         lingering: lingering.clone(),
         until: deadline - CONVERSION,
     };
+    let live = Arc::clone(&asking.live);
     let running = tokio::spawn(async move {
         let server = part.query.server.clone();
-        let unconverted = match tokio::time::timeout_at(deadline, network(part)).await {
-            Ok(asked) => unconverted(&server, &asked),
+        let shown = server_of(&server);
+        match tokio::time::timeout_at(deadline, network(part)).await {
+            Ok(asked) => {
+                reply.send(unconverted(&server, &asked));
+                let attempts: Vec<&Attempt> = asked.attempts().collect();
+                for attempt in &attempts {
+                    count(attempt);
+                }
+                let ended = Ended {
+                    server: &shown,
+                    outcome: asked.outcome().label(),
+                    attempts: &attempts,
+                    elapsed: started.elapsed(),
+                };
+                log_ended(&live, &request, &actor, &ended);
+            }
             Err(_) => {
                 // `ask` ends by its own deadline, so this is a fault of the code. The attempts are
                 // cancelled, and their sockets stay in the register until they close.
                 tracing::error!("a query of the DNS client did not end by its deadline");
-                Unconverted::unanswered(
-                    server_of(&server),
+                reply.send(Unconverted::unanswered(
+                    shown.clone(),
                     Vec::new(),
                     Unanswered::Timeout,
                     Some(NOT_ENDED.to_owned()),
-                )
+                ));
+                let ended = Ended {
+                    server: &shown,
+                    outcome: "timeout",
+                    attempts: &[],
+                    elapsed: started.elapsed(),
+                };
+                log_ended(&live, &request, &actor, &ended);
             }
-        };
-        reply.send(unconverted);
+        }
     });
     if let Err(error) = running.await {
         failed(&error);
@@ -409,6 +446,190 @@ fn outcome_of(outcome: &AttemptOutcome) -> DnsClientAttemptOutcome {
 /// Whole microseconds, saturating.
 fn micros(time: Duration) -> u64 {
     u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Count `attempt` in `dns_client_attempts_total`, by its transport and its outcome.
+fn count(attempt: &Attempt) {
+    metrics::counter!(
+        resolver::telemetry::DNS_CLIENT_ATTEMPTS,
+        "transport" => attempt.transport().label(),
+        "outcome" => attempt.outcome().label(),
+    )
+    .increment(1);
+}
+
+/// What the line of the end of a query says of it.
+struct Ended<'a> {
+    server: &'a DnsClientServer,
+    /// The outcome of the network part. The conversion of the handler can still give `too-large`,
+    /// `malformed` or `timeout` after it.
+    outcome: &'static str,
+    attempts: &'a [&'a Attempt],
+    elapsed: Duration,
+}
+
+/// The line of the end of a query, at `info`. The name of the question, the host name of the target
+/// and the problems of the attempts come only while `store_names` is on, as the snapshot that runs
+/// says at this moment.
+fn log_ended(
+    live: &config::Live,
+    request: &DnsClientRequest,
+    actor: &DnsClientActor,
+    ended: &Ended<'_>,
+) {
+    let server = match ended.server.address {
+        Some(address) => std::net::SocketAddr::new(address, ended.server.port).to_string(),
+        None => format!("port {}", ended.server.port),
+    };
+    let attempts = ended
+        .attempts
+        .iter()
+        .map(|attempt| {
+            format!(
+                "{} {} {}us",
+                attempt.transport().label(),
+                attempt.outcome().label(),
+                micros(attempt.elapsed())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let question = &request.question;
+    let elapsed_ms = u64::try_from(ended.elapsed.as_millis()).unwrap_or(u64::MAX);
+    if live.snapshot().server.store_names() {
+        let problems = ended
+            .attempts
+            .iter()
+            .filter(|attempt| !matches!(attempt.outcome(), AttemptOutcome::Answered(_)))
+            .map(|attempt| logged_problem(attempt.outcome()))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let host = ended
+            .server
+            .host_name
+            .as_deref()
+            .or(ended.server.certificate_name.as_deref())
+            .unwrap_or("");
+        tracing::info!(
+            actor = actor.as_str(),
+            %server,
+            transport = request.target.transport().label(),
+            qtype = %question.qtype(),
+            class = %question.qclass(),
+            outcome = ended.outcome,
+            %attempts,
+            elapsed_ms,
+            name = %question.name(),
+            host,
+            %problems,
+            "a query of the DNS client ended"
+        );
+    } else {
+        tracing::info!(
+            actor = actor.as_str(),
+            %server,
+            transport = request.target.transport().label(),
+            qtype = %question.qtype(),
+            class = %question.qclass(),
+            outcome = ended.outcome,
+            %attempts,
+            elapsed_ms,
+            "a query of the DNS client ended"
+        );
+    }
+}
+
+/// The line of a target that the rule refused, at `warn`, with each address and its rule. The name
+/// of the question comes only while `store_names` is on.
+fn log_refused(
+    live: &config::Live,
+    request: &DnsClientRequest,
+    actor: &DnsClientActor,
+    refused: &[RefusedAddress],
+) {
+    let shown = refused
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let transport = request.target.transport().label();
+    let port = request.target.port();
+    if live.snapshot().server.store_names() {
+        tracing::warn!(
+            actor = actor.as_str(),
+            transport,
+            port,
+            refused = %shown,
+            name = %request.question.name(),
+            "the DNS client refused a target"
+        );
+    } else {
+        tracing::warn!(
+            actor = actor.as_str(),
+            transport,
+            port,
+            refused = %shown,
+            "the DNS client refused a target"
+        );
+    }
+}
+
+/// The problem of an attempt as a line of the log holds it: text that this code wrote, with
+/// numbers and the words of its rules. A reason of a library and a text that a server sent never
+/// reach the log, because either can quote a name or anything else (review CT-P-001). The answer
+/// of the route keeps them whole. Each arm names its variant, so a new one does not compile until
+/// it is sorted.
+fn logged_problem(outcome: &AttemptOutcome) -> Cow<'static, str> {
+    match outcome {
+        AttemptOutcome::Answered(_) => Cow::Borrowed("the reply answers the attempt"),
+        AttemptOutcome::Timeout(timeout) => match timeout {
+            Timeout::AfterDropped { count, last } => Cow::Owned(format!(
+                "no reply that answers came back in time, {count} datagrams were dropped, and \
+                 the last one broke a rule: {}",
+                logged_broken(last)
+            )),
+            Timeout::Silent | Timeout::NoTimeLeft | Timeout::Partial { .. } => {
+                Cow::Owned(timeout.to_string())
+            }
+        },
+        AttemptOutcome::Unreachable(_) | AttemptOutcome::Refused { .. } => {
+            Cow::Owned(outcome.to_string())
+        }
+        AttemptOutcome::Tls(_) => Cow::Borrowed("TLS failed"),
+        AttemptOutcome::Http { status, .. } => Cow::Owned(format!(
+            "the HTTP reply has the status {status}, not 200 with application/dns-message"
+        )),
+        AttemptOutcome::Malformed(broken) => logged_broken(broken),
+        AttemptOutcome::Local(local) => match local {
+            Local::Unsent(_) => Cow::Borrowed("the query was not sent"),
+            Local::NoSocketsLeft { .. } | Local::Bind(_) | Local::Socket(_) => {
+                Cow::Owned(local.to_string())
+            }
+        },
+    }
+}
+
+/// A broken rule of a reply as a line of the log holds it. Each text is the words of the rule and
+/// numbers, and the static words of a `ProtoError`, but for HTTP/2, whose text is that of h2.
+fn logged_broken(broken: &Broken) -> Cow<'static, str> {
+    match broken {
+        Broken::Http(_) => Cow::Borrowed("the reply broke a rule of HTTP/2"),
+        Broken::TooLong { .. }
+        | Broken::NoHeader(_)
+        | Broken::Id { .. }
+        | Broken::NotResponse
+        | Broken::Opcode(_)
+        | Broken::Questions(_)
+        | Broken::QuestionUnreadable(_)
+        | Broken::QuestionType(_)
+        | Broken::QuestionClass(_)
+        | Broken::QuestionName
+        | Broken::Unreadable(_)
+        | Broken::Keepalive
+        | Broken::Framing { .. }
+        | Broken::Stopped { .. }
+        | Broken::Closed { .. } => Cow::Owned(broken.to_string()),
+    }
 }
 
 /// Where a test makes the task of an ask panic: before its acceptance, or after it and before the

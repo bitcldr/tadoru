@@ -70,6 +70,12 @@ the recent lines in memory, in the ring, and an operator reads them through the 
   says.
 - A failed login names a name only where an account has that name, and says `an unknown name`
   otherwise. It never holds a password.
+- A line of the DNS client of the API names the outcome of each attempt. It holds the problem of
+  an attempt only where the server wrote that text itself. The reason of a failed TLS handshake,
+  the type of an HTTP reply and the text of a broken rule of HTTP/2 stay out, and the answer of the
+  route holds them. The name of the question, the host name of the target and the problems of the
+  attempts come only while `store_names` is on. The outcome of the line is that of the network part: the conversion of the
+  reply can still answer `too-large`, `malformed` or `timeout`.
 - The ring takes the lines of the server alone. A line of a library, such as rustls, hyper or
   quinn, never reaches the ring, at any level.
 - A span of a library exists only where `TADORU_LOG` names that library, or names a span. A
@@ -459,6 +465,8 @@ These lines say that a part of the server is not working, while the rest goes on
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 | `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
 | `a zone has used most of its serial space`                                              | The serial of the zone has less than an eighth of its room left. [A history near its end](troubleshooting.md#a-history-near-its-end) says what to do |
+| `a query of the DNS client failed`                                                      | A task of the DNS client panicked or was cancelled. The line names the task by its id, and the message of a panic is on standard error. That query gets no answer from the task. Another query can run once every socket of the failed query has closed |
+| `a socket of a query of the DNS client is still open, so the DNS client stays busy`     | A socket of a query outlived its deadline by 10 seconds. The DNS client takes no other query until the socket closes, and a restart ends it |
 
 The first start after an upgrade copies the query log once, and then gives the space of the old
 copy back to the disk, before the log is ready. While much of the file is still free space after
@@ -713,6 +721,12 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_coalesced_abandoned_total`          | counter   |                        | Shared answers that a client waited for and no client read, such as when every waiting client gave up first |
 | `dns_inflight_questions`                 | gauge     |                        | Different questions in flight now                        |
 | `dns_inflight_refused_total`             | counter   |                        | Questions refused because too many were in flight        |
+
+### The DNS client
+
+| Metric                      | Type    | Labels                  | What it counts                                           |
+| --------------------------- | ------- | ----------------------- | -------------------------------------------------------- |
+| `dns_client_attempts_total` | counter | `transport`, `outcome`  | Attempts of the DNS client of the API, one for each exchange, the retry over TCP after a truncated reply included. `transport` is `udp`, `tcp`, `tls`, `https` or `quic`. `outcome` is `answered`, `timeout`, `unreachable`, `refused`, `tls`, `http`, `malformed` or `local`. A target that the rule refuses before any attempt counts nothing |
 
 ### The walk from the root
 

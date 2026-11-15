@@ -28,6 +28,12 @@ pub const UPSTREAM_CONNECTIONS_OPEN: &str = "dns_upstream_connections_open";
 /// Answers accepted from an upstream. Labelled by protocol.
 pub const UPSTREAM_ANSWERS: &str = "dns_upstream_answers_total";
 
+/// Attempts of the DNS client of the API, one for each exchange, the retry over TCP after TC
+/// included (`11-console-parity/03-dns-client.md`). Labelled `transport` (`udp`, `tcp`, `tls`,
+/// `https` or `quic`) and `outcome`, the word of `dns_client::AttemptOutcome::label`. A target that
+/// the rule refuses before any attempt counts nothing. The task of the binary writes it.
+pub const DNS_CLIENT_ATTEMPTS: &str = "dns_client_attempts_total";
+
 /// Attempts that failed. Labelled by protocol and by the reason.
 pub const UPSTREAM_FAILURES: &str = "dns_upstream_failures_total";
 

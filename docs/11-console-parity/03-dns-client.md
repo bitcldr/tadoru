@@ -894,6 +894,17 @@ deadline and 10 seconds, it says once that a socket is still open, and waits on 
 the feature `test-lingering` and debug assertions, so the tests of the binary hold a socket of a
 query open through the real register (review CT-P-003).
 
+**As built in task 14d.** The task writes one `info` line at the end of each query that it
+accepted, "a query of the DNS client ended", and one `warn` line for a refused target, "the DNS
+client refused a target", with each address and its rule. The line reads `store_names` from the
+snapshot that runs as it is written. While it is on, the line holds the name of the question, the
+host name of the target and the problems. The problems go through an allowlist with no wildcard
+arm (review CT-P-001). The reason of TLS, the type of an HTTP reply, the text of h2 for a broken
+rule of HTTP/2 and the reason of an unsent query get a fixed text, and the answer of the route
+keeps them whole. The outcome of the line is that of the network part, because the conversion runs
+in the handler, which can be gone. `dns_client_attempts_total` counts each attempt that came back,
+by `transport` and `outcome`. A refused target, the backstop and a host name count nothing.
+
 ### TLS and the name of the certificate (decision 7, review DC-P-010)
 
 DoT, DoH and DoQ check the certificate by the strict profile of RFC 8310, with the roots of the
@@ -1433,7 +1444,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
             and `UrlPath` its path in `Debug` (reviews CC-P-001 and CC-P-002, Zeus decision 578)
       - [x] 13b. `api`: `DnsClientControl`, with its permit, its window, the ask and the decision of
             the task, which sets the deadline as it accepts (review CC-P-003, Zeus decision 578)
-- [ ] 14. `tadoru`: the task of the binary that answers the channel. It spawns a task for each
+- [x] 14. `tadoru`: the task of the binary that answers the channel. It spawns a task for each
       query. That task runs the rule on the addresses of the request, against the listeners that the
       binary holds bound. It answers `Refused`, or it accepts and charges the window, which sets
       the deadline and tells it to the handler (review CC-A-005). Then it calls `ask` with
@@ -1444,7 +1455,8 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a handler that goes away: the query ends at the deadline, its log line is written, and the
         permit drops after the last socket closes
       - the log line with `store_names` on and off, and the switch turned off during a query
-      - a query that panics answers `503`, and the next query runs
+      - a query that panics: the handler gets no answer of the task, and the next query runs. Its
+        `503` comes with the route, in task 16
       - [x] 14a. `tadoru`: the leases of the DNS listeners and the list that the rule reads, with
             the end of a task at a return, a panic and an abort, UDP and TCP apart (review CT-P-002)
       - [x] 14b. `tadoru`: the shape of the answer from what the attempts of `ask` gave: the
@@ -1452,7 +1464,7 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - [x] 14c. `tadoru`: the task, with the rule, the acceptance, the network part in a task of
             its own, the cleanup that keeps the permit until the sockets close, the drain warning
             and the supervisor of each task (reviews CT-P-003 to CT-P-006)
-      - [ ] 14d. `tadoru`: the log lines with an allowlist of their problems, and
+      - [x] 14d. `tadoru`: the log lines with an allowlist of their problems, and
             `dns_client_attempts_total` (review CT-P-001)
 - [ ] 15. `tadoru`: a server named by its host name, looked up through `flatten_lookup` for AAAA and
       A at the same time, inside the deadline, with the rule of the target on each address and the
@@ -1473,6 +1485,8 @@ route, so the route lands with its whole behavior (review DC-P-014).
       - a refused target: `422 target-refused`
       - a body past 16 KiB, a slow body, an unknown field, and a content type of text
       - a table test of each outcome and each status of the route, 408 and the 503 `busy` included
+      - a query whose task panics answers `503 dns-client-unavailable`, and the next query runs
+        (moved from task 14, review CT-A-005)
 - [ ] 17. `tadoru`: the query of `tadoru dig`, with no public command yet (review DC-C-004). A
       function of the binary does five things:
       - it builds a `ClientQuery` from the options

@@ -93,6 +93,8 @@ fn fake(
                     let _ = go.acquire().await;
                 }
                 "never.test." => std::future::pending::<()>().await,
+                "sentinel.test." => return sentinel(&network.query),
+                "retried.test." => return retried(&network.query),
                 _ => {}
             }
             let transport = network.query.server.protocol().transport();
@@ -297,13 +299,15 @@ async fn the_permit_outlives_a_panic_while_a_socket_is_open() {
     assert_eq!(answered.outcome, DnsClientOutcome::Answered);
 }
 
-/// A handler that goes away after the acceptance leaves the query to the task. The permit stays
-/// taken while a socket of the query is open, and comes back once it closes. Break: the same as
-/// above.
+/// A handler that goes away after the acceptance leaves the query to the task, which ends it and
+/// writes its line. The permit stays taken while a socket of the query is open, and comes back once
+/// it closes. Break: the same as above, or write the line only where the handler still waits
+/// (review CT-A-005).
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_permit_outlives_a_handler_that_goes_away() {
     let (control, _publish, held, go) = started(Vec::new());
+    let (_guard, read) = capture();
     let handler = {
         let control = control.clone();
         tokio::spawn(async move { control.ask(to("192.0.2.53", "wait.test"), actor()).await })
@@ -318,9 +322,17 @@ async fn the_permit_outlives_a_handler_that_goes_away() {
     handler.abort();
     assert!(handler.await.unwrap_err().is_cancelled());
     go.add_permits(1);
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
+    // The query ends with nobody waiting for it, and writes its line all the same.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !read().contains("a query of the DNS client ended") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the line of the query within five seconds");
+    let line = read();
+    assert!(line.contains("name=wait.test."), "{line}");
+    assert!(line.contains("outcome=\"answered\""), "{line}");
     let busy = control.ask(to("192.0.2.53", "a.test"), actor()).await;
     assert_eq!(busy.unwrap_err(), NotAsked::Busy);
     held.lock().unwrap().clear();
@@ -711,5 +723,288 @@ async fn the_real_ask_over_quic_never_runs_out_of_its_one_socket() {
             DnsClientOutcome::Answered,
             "round {round}: {answered:?}"
         );
+    }
+}
+
+/// The three texts from outside the code that an attempt can carry, each its own sentinel: the
+/// reason of TLS, the content type of an HTTP reply, and the text of h2 for a broken rule of
+/// HTTP/2.
+const SENTINELS: [&str; 3] = ["SENTINEL-TLS", "SENTINEL-TYPE", "SENTINEL-H2"];
+
+/// A query with three attempts is not something `ClientReply` holds, so the sentinels go in the
+/// retried pair of UDP with TC and TCP, and in one attempt of each kind elsewhere: this gives the
+/// UDP attempt an answer with TC, and the TCP retry the reason of TLS. The others come through
+/// `logged_problem` directly.
+fn sentinel(query: &ClientQuery) -> ClientReply {
+    let first = truncated(query);
+    let retry = Attempt::new(
+        Transport::Tcp,
+        AttemptOutcome::Tls(String::from(SENTINELS[0])),
+        Duration::from_micros(2),
+    );
+    ClientReply::retried(first, retry).unwrap()
+}
+
+/// The answer of a UDP attempt to `query`, with TC set.
+fn truncated(query: &ClientQuery) -> Attempt {
+    let sent = query.first().unwrap();
+    let mut octets = sent.octets().to_vec();
+    octets[2] |= 0x82;
+    let answer = sent.judge(&octets).unwrap();
+    Attempt::new(
+        Transport::Udp,
+        AttemptOutcome::Answered(answer),
+        Duration::from_micros(1),
+    )
+}
+
+/// A UDP answer with TC, and a retry over TCP that timed out.
+fn retried(query: &ClientQuery) -> ClientReply {
+    let retry = Attempt::new(
+        Transport::Tcp,
+        AttemptOutcome::Timeout(Timeout::Silent),
+        Duration::from_micros(3),
+    );
+    ClientReply::retried(truncated(query), retry).unwrap()
+}
+
+/// A live configuration with `store_names` as given.
+fn live_with(store_names: bool) -> config::Snapshot {
+    let raw: config::raw::Server =
+        toml::from_str(&format!("store_names = {store_names}\n")).unwrap();
+    let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+    let starting = config::Live::starting().snapshot();
+    config::Snapshot::new(
+        starting.revision + 1,
+        starting.node.clone(),
+        server,
+        config::Blocking::default(),
+        config::clients::Checked::default(),
+        std::collections::BTreeMap::new(),
+        Arc::default(),
+    )
+}
+
+/// No sentinel reaches a line, with `store_names` on or off, and the answer of the route keeps the
+/// reason whole. Break: write the `Display` of each outcome in the line (review CT-P-001).
+#[tokio::test]
+async fn no_text_from_outside_reaches_a_line() {
+    for store_names in [true, false] {
+        let live = Arc::new(config::Live::new(live_with(store_names)));
+        let (control, _publish, _held, _go) = started_with(Vec::new(), live);
+        let (_guard, read) = capture();
+        let answered = converted(
+            control
+                .ask(to("192.0.2.53", "sentinel.test"), actor())
+                .await,
+        )
+        .await;
+        let shown = serde_json::to_string(&answered).unwrap();
+        assert!(shown.contains(SENTINELS[0]), "{shown}");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !read().contains("a query of the DNS client ended") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the line within five seconds");
+        let line = read();
+        for sentinel in SENTINELS {
+            assert!(!line.contains(sentinel), "{store_names}: {line}");
+        }
+        assert_eq!(line.contains("TLS failed"), store_names, "{line}");
+    }
+    let http = AttemptOutcome::Http {
+        status: 503,
+        content_type: Some(String::from(SENTINELS[1])),
+    };
+    let h2 = AttemptOutcome::Malformed(Broken::Http(String::from(SENTINELS[2])));
+    for outcome in [http, h2] {
+        let logged = logged_problem(&outcome);
+        assert!(
+            SENTINELS.iter().all(|sentinel| !logged.contains(sentinel)),
+            "{logged}"
+        );
+        assert!(
+            SENTINELS
+                .iter()
+                .any(|sentinel| outcome.to_string().contains(sentinel))
+        );
+    }
+}
+
+/// Each row of the allowlist. Break: drop the status of `http`, or write the reason of an unsent
+/// query.
+#[test]
+fn each_problem_is_logged_as_its_row_says() {
+    let unsent = resolver::dns_client::Unsent::NotUdp;
+    let rows = [
+        (
+            AttemptOutcome::Timeout(Timeout::Silent),
+            "no reply came back in time",
+        ),
+        (
+            AttemptOutcome::Timeout(Timeout::AfterDropped {
+                count: std::num::NonZeroU32::new(2).unwrap(),
+                last: Broken::Http(String::from("h2 says")),
+            }),
+            "no reply that answers came back in time, 2 datagrams were dropped, and the last one broke a rule: the reply broke a rule of HTTP/2",
+        ),
+        (
+            AttemptOutcome::Unreachable(std::io::ErrorKind::ConnectionRefused),
+            "the server cannot be reached: connection refused",
+        ),
+        (
+            AttemptOutcome::Refused {
+                address: "127.0.0.1".parse().unwrap(),
+                refusal: Refusal::Address(Unsendable::Loopback),
+            },
+            "the rule of the target refuses the address: 127.0.0.1",
+        ),
+        (AttemptOutcome::Tls(String::from("a name")), "TLS failed"),
+        (
+            AttemptOutcome::Http {
+                status: 302,
+                content_type: None,
+            },
+            "the HTTP reply has the status 302, not 200 with application/dns-message",
+        ),
+        (
+            AttemptOutcome::Malformed(Broken::Id { sent: 1, got: 2 }),
+            "the reply has the ID 2, and the query had the ID 1",
+        ),
+        (
+            AttemptOutcome::Local(Local::Unsent(unsent)),
+            "the query was not sent",
+        ),
+        (
+            AttemptOutcome::Local(Local::NoSocketsLeft { limit: 4 }),
+            "the 4 sockets of the server for upstream queries are in use",
+        ),
+    ];
+    for (outcome, logged) in rows {
+        let line = logged_problem(&outcome);
+        assert!(line.starts_with(logged), "{outcome:?}: {line}");
+    }
+}
+
+/// The line of a query holds the name of the question and the host of the target only while
+/// `store_names` is on, as the snapshot says when the line is written. A query that starts with it
+/// on and ends after a revision that turns it off writes no name. Break: read `store_names` at the
+/// acceptance.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_line_follows_store_names_as_it_is_written() {
+    let live = Arc::new(config::Live::new(live_with(true)));
+    let (control, _publish, held, go) = started_with(Vec::new(), Arc::clone(&live));
+    let (_guard, read) = capture();
+    let entry =
+        |name: &str| request(json!({"server": "tls://dns.example (192.0.2.53)", "name": name}));
+    converted(control.ask(entry("hold.test"), actor()).await).await;
+    held.lock().unwrap().clear();
+    let wait_for_lines = |count: usize| {
+        let read = &read;
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while read().matches("a query of the DNS client ended").count() < count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the line within five seconds");
+        }
+    };
+    wait_for_lines(1).await;
+    assert!(read().contains("name=hold.test."), "{}", read());
+    assert!(read().contains("host=\"dns.example\""), "{}", read());
+    let handler = {
+        let control = control.clone();
+        tokio::spawn(async move {
+            ask_when_free(&control, || {
+                request(json!({"server": "tls://dns.example (192.0.2.53)", "name": "wait.test"}))
+            })
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the network part starts within five seconds");
+    live.publish(live_with(false));
+    go.add_permits(1);
+    converted(handler.await.unwrap()).await;
+    wait_for_lines(2).await;
+    let second = read();
+    let second = second
+        .lines()
+        .filter(|line| line.contains("ended"))
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    assert!(!second.contains("wait.test"), "{second}");
+    assert!(!second.contains("dns.example"), "{second}");
+    assert!(!second.contains("problems"), "{second}");
+    assert!(second.contains("outcome=\"answered\""), "{second}");
+}
+
+/// A refused target writes its warning with each address and its rule, and the name only while
+/// `store_names` is on. Break: leave the line out.
+#[tokio::test]
+async fn a_refused_target_writes_its_warning() {
+    for store_names in [true, false] {
+        let live = Arc::new(config::Live::new(live_with(store_names)));
+        let (control, _publish, _held, _go) = started_with(Vec::new(), live);
+        let (_guard, read) = capture();
+        let asked = control
+            .ask(to("127.0.0.1:5353", "refused.test"), actor())
+            .await;
+        assert!(matches!(asked, Ok(Answered::Refused(_))), "{asked:?}");
+        let line = read();
+        assert!(line.contains("the DNS client refused a target"), "{line}");
+        assert!(line.contains("127.0.0.1 is loopback"), "{line}");
+        assert!(line.contains("actor=\"operator\""), "{line}");
+        assert_eq!(line.contains("refused.test"), store_names, "{line}");
+    }
+}
+
+/// Each attempt counts once by its transport and outcome: a retry over TCP counts two. A refusal,
+/// the backstop and a host name count nothing. Break: count the query in place of each attempt.
+#[test]
+fn each_attempt_counts_once() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (control, _publish, _held, _go) = started(Vec::new());
+            converted(control.ask(to("192.0.2.53", "retried.test"), actor()).await).await;
+            let refused = control.ask(to("127.0.0.1:5353", "a.test"), actor()).await;
+            assert!(matches!(refused, Ok(Answered::Refused(_))));
+            converted(control.ask(to("192.0.2.53", "never.test"), actor()).await).await;
+            let named = request(json!({"server": "dns.example", "name": "a.test"}));
+            converted(ask_when_free(&control, || named.clone()).await).await;
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        });
+    });
+    let text = handle.render();
+    let counted: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("dns_client_attempts_total"))
+        .collect();
+    assert_eq!(counted.len(), 2, "{text}");
+    for wanted in [
+        r#"transport="udp",outcome="answered"} 1"#,
+        r#"transport="tcp",outcome="timeout"} 1"#,
+    ] {
+        assert!(counted.iter().any(|line| line.ends_with(wanted)), "{text}");
     }
 }
