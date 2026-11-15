@@ -4356,10 +4356,10 @@ mod tests {
             assert!(message.contains(words), "{entry}: {message}");
             assert!(message.contains("forwarders[0]"), "{entry}: {message}");
         };
-        // 1. A scheme that is not tls, https or quic.
+        // 1. A scheme that is not tcp, tls, https or quic.
         refused(
             "udp://dns.example.net (192.0.2.1)",
-            "other than tls, https and quic",
+            "other than tcp, tls, https and quic",
         );
         // 2. A name with no parentheses after it.
         refused("tls://dns.example.net", "never looks a forwarder up");
@@ -4413,8 +4413,9 @@ mod tests {
         let encrypted = message("udp://x (192.0.2.1)");
         assert!(
             encrypted.ends_with(
-                "udp://x has a scheme other than tls, https and quic, and an encrypted \
-                 forwarder takes one of them"
+                "udp://x has a scheme other than tcp, tls, https and quic. tcp:// asks over plain \
+                 TCP, which is not encrypted, and tls://, https:// and quic:// are the encrypted \
+                 forms"
             ),
             "{encrypted}"
         );
@@ -4585,6 +4586,79 @@ mod tests {
             "[\"tls://dns.example.net (::ffff:0.0.0.0)\"]",
             "forward[0].to[0]",
             "every address",
+        );
+    }
+
+    /// A `tcp://` entry is a plain entry of its own form, in `forwarders` and in the `to` of a
+    /// `[[forward]]`: it reads, a revision writes it back with its port, and it reads back the
+    /// same. It counts as one of the 8 of a list, a list of it and plain entries is one list, and
+    /// a list of it and an encrypted entry of any scheme is refused as mixed, under the name of
+    /// the list (review TF-P-008).
+    #[test]
+    fn a_tcp_entry_is_plain_in_both_lists() {
+        let in_forwarders = |entries: &[String]| format!("forwarders = {entries:?}\n");
+        let in_forward = |entries: &[String]| {
+            format!("[[forward]]\nsuffix = \"corp.example\"\nto = {entries:?}\n")
+        };
+        let tcp = |count: u8| -> Vec<String> {
+            (1..=count)
+                .map(|last| format!("tcp://192.0.2.{last}"))
+                .collect()
+        };
+        for (file, list) in [
+            (&in_forwarders as &dyn Fn(&[String]) -> String, "forwarders"),
+            (&in_forward, "forward[0].to"),
+        ] {
+            let eight = parse(&file(&tcp(8))).expect("eight tcp entries");
+            let written = toml::to_string(&raw::Server::from(&eight)).unwrap();
+            assert!(written.contains("tcp://192.0.2.1:53"), "{written}");
+            let again = parse(&written).expect("the written file reads");
+            assert_eq!(again.forwarders(), eight.forwarders());
+            assert_eq!(again.forwards(), eight.forwards());
+            let nine = parse(&file(&tcp(9))).expect_err("nine");
+            assert_eq!(nine.setting.as_deref(), Some(list), "{nine}");
+            assert!(nine.to_string().contains('9'), "{nine}");
+            let with_plain = vec!["tcp://192.0.2.1".to_owned(), "192.0.2.2".to_owned()];
+            assert!(parse(&file(&with_plain)).is_ok(), "{list}: tcp and plain");
+            for encrypted in [
+                "tls://dns.example (192.0.2.9)",
+                "https://dns.example/dns-query (192.0.2.9)",
+                "quic://dns.example (192.0.2.9)",
+            ] {
+                let mixed = vec!["tcp://192.0.2.1".to_owned(), encrypted.to_owned()];
+                let error = parse(&file(&mixed)).expect_err(encrypted);
+                assert_eq!(error.setting.as_deref(), Some(list), "{encrypted}");
+                assert!(
+                    error.to_string().contains("mixes plain and encrypted"),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(
+            parse(&in_forwarders(&tcp(1))).unwrap().forwarders(),
+            [tadoru_core::Forwarder::Tcp("192.0.2.1:53".parse().unwrap())]
+        );
+    }
+
+    /// A refused `tcp://` entry is named by its index, follows the entry as `tcp://` and its host,
+    /// and shows no user or password that the text held.
+    #[test]
+    fn a_refused_tcp_entry_names_its_place_and_no_secret() {
+        let error = parse("forwarders = [\"192.0.2.1\", \"tcp://user:hunter2@192.0.2.1\"]\n")
+            .expect_err("a user");
+        assert_eq!(error.setting.as_deref(), Some("forwarders[1]"));
+        let said = error.to_string();
+        assert!(
+            said.contains("tcp://192.0.2.1 names no IP address. A tcp entry is tcp://"),
+            "{said}"
+        );
+        assert!(!said.contains("hunter2"), "{said}");
+        let wildcard = parse("forwarders = [\"tcp://0.0.0.0\"]\n").expect_err("a wildcard");
+        assert!(
+            wildcard
+                .to_string()
+                .contains("0.0.0.0:53 is every address rather than one"),
+            "{wildcard}"
         );
     }
 

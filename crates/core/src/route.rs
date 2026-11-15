@@ -174,14 +174,15 @@ impl Target {
 
     /// The target of an entry of `forwarders` or of the `to` of a `[[forward]]`.
     ///
-    /// A plain entry is its address. An encrypted entry is its name, at each of its addresses. The
+    /// A plain or a `tcp://` entry is its address. An encrypted entry is its name, at each of its
+    /// addresses. The
     /// connection to each address uses the route of the whole entry, and never selects again for
     /// one address. An encrypted entry of [`Addresses::ByProxy`], which has no address, is its name
     /// at its port.
     #[must_use]
     pub fn forwarder(entry: &Forwarder) -> Self {
         match entry {
-            Forwarder::Plain(address) => Self::of_parts(
+            Forwarder::Plain(address) | Forwarder::Tcp(address) => Self::of_parts(
                 PeerName::Address(address.ip()),
                 Destination::Address(*address),
                 std::iter::empty(),

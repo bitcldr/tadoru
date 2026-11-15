@@ -706,7 +706,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_rests_total`               | counter   | `route`, `upstream`, `protocol` | Rests of an upstream, started or made longer each time a probe of the server's own got no answer |
 | `dns_upstream_suspects_total`            | counter   | `route`, `upstream`, `protocol` | Upstreams that answered nothing three times in a row, so the server asked a question of its own |
 | `dns_upstream_handshakes_total`          | counter   | `protocol`, `resumed`  | Handshakes with an encrypted upstream, and whether each resumed an earlier session |
-| `dns_upstream_connections_open`          | gauge     | `protocol`             | Connections to encrypted upstreams open now              |
+| `dns_upstream_connections_open`          | gauge     | `protocol`             | Connections to encrypted and `tcp://` upstreams open now |
 | `dns_address_bound_total`                | counter   | `step`                 | Queries a server address did not receive, because it had all three of one question over that transport. `step` says which: `initial`, `stream` (after a truncated reply), `plain` (without EDNS), `case`, `resend` or `subnet` |
 | `dns_coalesced_queries_total`            | counter   |                        | Queries that joined the same question already in flight  |
 | `dns_coalesced_answers_total`            | counter   |                        | Times a client read the shared answer of a question in flight, the client that started it included. A lookup of the server itself, a prefetch, and a client that found the answer in the cache do not count |

@@ -703,3 +703,18 @@ fn a_wildcard_destination_is_this_machine() {
         })
     );
 }
+
+/// A `tcp://` entry is its address, as a plain entry is: its identity and its one destination.
+#[test]
+fn a_tcp_entry_is_its_address() {
+    let target = of_entry("tcp://192.0.2.1:5353");
+    assert_eq!(target, of_entry("192.0.2.1:5353"));
+    assert_eq!(
+        target.identity(),
+        &PeerName::Address("192.0.2.1".parse().unwrap())
+    );
+    assert_eq!(
+        target.destinations(),
+        [Destination::Address("192.0.2.1:5353".parse().unwrap())]
+    );
+}

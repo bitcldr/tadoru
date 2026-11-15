@@ -920,3 +920,36 @@ fn no_refusal_and_no_debug_shows_a_secret_of_the_text() {
         assert_eq!(target.path().map(UrlPath::as_str), Some("/SECRET"));
     }
 }
+
+/// `tcp://` and an address is a plain target asked over TCP, with or without the transport `tcp`.
+/// Another transport disagrees with the scheme, and a name after `tcp://` is refused, as in
+/// `forwarders`.
+#[test]
+fn a_tcp_entry_is_a_plain_target_over_tcp() {
+    for transport in [None, Some(Transport::Tcp)] {
+        let ClientTarget::Plain(plain) = read("tcp://192.0.2.1", transport) else {
+            panic!("a plain target");
+        };
+        assert_eq!(
+            (plain.address(), plain.transport()),
+            (socket("192.0.2.1:53"), PlainTransport::Tcp)
+        );
+    }
+    assert_eq!(
+        parts(&read("tcp://[2001:db8::1]:5353", None)),
+        (Transport::Tcp, 5353, None, vec![ip("2001:db8::1")], None)
+    );
+    for transport in [Transport::Udp, Transport::Tls] {
+        assert_eq!(
+            refused("tcp://192.0.2.1", Some(transport)),
+            ClientTargetError::SchemeDisagrees {
+                scheme: "tcp",
+                transport,
+            }
+        );
+    }
+    assert_eq!(
+        refused("tcp://dns.example", None),
+        ClientTargetError::Entry(ForwarderError::TcpNotAnAddress("dns.example".into()))
+    );
+}

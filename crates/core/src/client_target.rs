@@ -142,7 +142,8 @@ impl ClientTarget {
     /// name of a certificate, [`PeerName::parse`], so `resolver.123` is refused.
     ///
     /// The transport agrees with the text. A scheme names its transport, so `transport` is absent
-    /// or the same. A plain address is asked over UDP, the default, or TCP. A host name with no
+    /// or the same. A plain address is asked over UDP, the default, or TCP. `tcp://` and an
+    /// address is asked over TCP. A `tcp://` entry with a name is refused here as in `forwarders`. A host name with no
     /// scheme is asked over UDP, the default, TCP, TLS or QUIC. An `https` target needs its path,
     /// so it is written as a URL.
     ///
@@ -169,6 +170,20 @@ impl ClientTarget {
                     transport: PlainTransport::Tcp,
                 }),
                 Some(other) => return Err(ClientTargetError::PlainEncrypted(other)),
+            },
+            // `tcp://` and an address: TCP alone, so a transport other than `tcp` disagrees with
+            // the scheme.
+            Ok(Forwarder::Tcp(address)) => match transport {
+                None | Some(Transport::Tcp) => Self::Plain(PlainTarget {
+                    address,
+                    transport: PlainTransport::Tcp,
+                }),
+                Some(other) => {
+                    return Err(ClientTargetError::SchemeDisagrees {
+                        scheme: "tcp",
+                        transport: other,
+                    });
+                }
             },
             Ok(Forwarder::Encrypted(entry)) => {
                 agrees(entry.protocol(), transport)?;

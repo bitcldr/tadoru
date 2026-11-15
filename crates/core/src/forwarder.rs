@@ -1,5 +1,5 @@
-//! One destination of `forwarders` or of the `to` of a `[[forward]]`: a plain resolver, or one
-//! reached over TLS, HTTPS or QUIC.
+//! One destination of `forwarders` or of the `to` of a `[[forward]]`: a plain resolver, one asked
+//! over plain TCP alone, or one reached over TLS, HTTPS or QUIC.
 //!
 //! In `core` because `config` checks a written entry and `resolver::Upstream::of` turns it into
 //! upstreams, and `config` may not depend on `resolver`. The split of [`crate::Recursion`] and
@@ -23,19 +23,24 @@ pub(crate) const PLAIN_PORT: u16 = 53;
 pub enum Forwarder {
     /// Plain UDP, with TCP for an answer that does not fit. The form of phase 02.
     Plain(SocketAddr),
+    /// Plain DNS over TCP alone, with no datagram first: `tcp://192.0.2.1` or
+    /// `tcp://192.0.2.1:5353`, port 53 by default. It serves a network that blocks UDP to a
+    /// forwarder. Like a plain entry, it is clear text, and nothing proves who answers
+    /// (`11-console-parity/05-resolver-and-forwarders.md`, "`tcp://` forwarders").
+    Tcp(SocketAddr),
     /// A resolver reached over an encrypted transport, by a name its certificate holds.
     Encrypted(EncryptedForwarder),
 }
 
 impl Forwarder {
-    /// How many upstream addresses a list holds: one for a plain entry, the addresses in the
-    /// parentheses of an encrypted one, and one for an encrypted entry that a SOCKS5 proxy
-    /// resolves. Each is an upstream of its own.
+    /// How many upstream addresses a list holds: one for a plain or a `tcp://` entry, the
+    /// addresses in the parentheses of an encrypted one, and one for an encrypted entry that a
+    /// SOCKS5 proxy resolves. Each is an upstream of its own.
     #[must_use]
     pub fn addresses_in(list: &[Self]) -> usize {
         list.iter()
             .map(|entry| match entry {
-                Self::Plain(_) => 1,
+                Self::Plain(_) | Self::Tcp(_) => 1,
                 Self::Encrypted(entry) => entry.addresses().upstreams(),
             })
             .sum()
@@ -284,10 +289,11 @@ pub struct EncryptedForwarder {
 
 /// Why an entry of `forwarders` cannot be read or built.
 ///
-/// The message of an encrypted entry follows the entry it refuses, as in
+/// The message of an entry with a scheme follows the entry it refuses, as in
 /// `tls://dns.example.net:53 names port 53, which carries plain DNS`. The message of a plain entry
 /// starts with its own words. [`ForwarderError::follows_entry`] says which. A variant named
-/// `Plain...` refuses a plain entry, and the rest refuse an encrypted one.
+/// `Plain...` refuses a plain entry or the address of a `tcp://` one, `TcpNotAnAddress` refuses
+/// the rest of a `tcp://` entry, and the others refuse an encrypted one.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ForwarderError {
     /// The entry names no address to connect to.
@@ -311,6 +317,14 @@ pub enum ForwarderError {
     /// The text names no part of the path, which can hold a token (task 8s, review LS1-A-003).
     #[error("has a path that does not read, and a path starts with / and holds no ?, # or space")]
     BadPath(Withheld),
+    /// A `tcp://` entry whose rest is not an IP address, with a port or without. The text names no
+    /// part of the entry, which can hold a user and a password before its address.
+    #[error(
+        "names no IP address. A tcp entry is tcp:// and an IP address, with a port after it or \
+         left out to use 53. A name is not accepted, because resolving one needs the resolver \
+         this file configures"
+    )]
+    TcpNotAnAddress(Withheld),
     /// A plain entry that is not an IP address, with a port or without.
     #[error(
         "{0:?} is not an address. Write an IP address, with a port after it or left out to use \
@@ -329,11 +343,12 @@ pub enum ForwarderError {
          leave the port out to use {1}"
     )]
     PlainPortZero(SocketAddr, u16),
-    /// The scheme is not `tls`, `https` or `quic`.
+    /// The scheme is not `tcp`, `tls`, `https` or `quic`.
     /// The text names no part of it: the text before `://` can hold a user and a password
     /// (review LS1F-002).
     #[error(
-        "has a scheme other than tls, https and quic, and an encrypted forwarder takes one of them"
+        "has a scheme other than tcp, tls, https and quic. tcp:// asks over plain TCP, which is \
+         not encrypted, and tls://, https:// and quic:// are the encrypted forms"
     )]
     BadScheme(Withheld),
     /// The entry has no list of addresses in parentheses.
@@ -430,20 +445,23 @@ impl ForwarderError {
             | Self::QueryInPath
             | Self::BadPort(_)
             | Self::ParenthesisInPath(_)
-            | Self::BadName(_) => true,
+            | Self::BadName(_)
+            | Self::TcpNotAnAddress(_) => true,
         }
     }
 }
 
 impl Forwarder {
-    /// Read one entry of `forwarders`: a plain address, with a port or without, or an encrypted
-    /// entry that starts with a scheme, `scheme://name[:port][/path] (address, address)`.
+    /// Read one entry of `forwarders`: a plain address, with a port or without, `tcp://` and such
+    /// an address, or an encrypted entry that starts with a scheme,
+    /// `scheme://name[:port][/path] (address, address)`.
     ///
     /// The checks of one entry alone are here: no wildcard, no port zero. The checks that need
     /// the listeners of the revision stay in `config`.
     pub fn parse(text: &str) -> Result<Self, ForwarderError> {
         match text.split_once("://") {
             None => plain(text).map(Self::Plain),
+            Some(("tcp", rest)) => tcp(rest).map(Self::Tcp),
             Some((scheme, rest)) => encrypted(scheme, rest).map(Self::Encrypted),
         }
     }
@@ -458,6 +476,18 @@ fn plain(text: &str) -> Result<SocketAddr, ForwarderError> {
             .map_err(|_| ForwarderError::PlainNotAnAddress(text.to_owned()))?,
     };
     destination(address, PLAIN_PORT)
+}
+
+/// The rest of a `tcp://` entry: the plain form, an address with an optional port, which is 53
+/// where it is left out. Its wildcard and its port zero have the refusals of a plain entry, and any
+/// other text is [`ForwarderError::TcpNotAnAddress`].
+fn tcp(rest: &str) -> Result<SocketAddr, ForwarderError> {
+    match plain(rest) {
+        Err(ForwarderError::PlainNotAnAddress(_)) => {
+            Err(ForwarderError::TcpNotAnAddress(rest.into()))
+        }
+        read => read,
+    }
 }
 
 /// The two rules of a place to send a query to: not the wildcard, which as a destination means
@@ -734,11 +764,13 @@ impl std::fmt::Display for EncryptedForwarder {
     }
 }
 
-/// The form a file writes: a plain entry as its socket address, and an encrypted one as above.
+/// The form a file writes: a plain entry as its socket address, a `tcp://` entry as `tcp://` and
+/// its socket address, with its port always, and an encrypted one as above.
 impl std::fmt::Display for Forwarder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Plain(address) => write!(f, "{address}"),
+            Self::Tcp(address) => write!(f, "tcp://{address}"),
             Self::Encrypted(entry) => write!(f, "{entry}"),
         }
     }
@@ -1261,6 +1293,7 @@ mod tests {
                 true,
             ),
             (Encryption::https("dns").unwrap_err(), true),
+            (Forwarder::parse("tcp://dns.example").unwrap_err(), true),
             (
                 EncryptedForwarder::by_proxy(https("/q(v1)"), host_name("x.example"), None)
                     .unwrap_err(),
@@ -1307,5 +1340,173 @@ mod tests {
         }
         let error = ForwarderError::ParenthesisInPath("/hunter2-f(".into());
         assert!(!format!("{error:?} {error}").contains("hunter2"));
+    }
+
+    /// `tcp://` and an address, with a port or without, is TCP alone at that socket address, with
+    /// port 53 where it names none, written by hand.
+    #[test]
+    fn a_tcp_entry_reads_to_its_socket_address() {
+        for (text, socket) in [
+            ("tcp://192.0.2.1", "192.0.2.1:53"),
+            ("tcp://192.0.2.1:5353", "192.0.2.1:5353"),
+            ("tcp://2001:db8::1", "[2001:db8::1]:53"),
+            ("tcp://[2001:db8::1]:5353", "[2001:db8::1]:5353"),
+            ("tcp://[::ffff:192.0.2.1]:53", "[::ffff:192.0.2.1]:53"),
+        ] {
+            assert_eq!(
+                Forwarder::parse(text),
+                Ok(Forwarder::Tcp(socket.parse().unwrap())),
+                "{text}"
+            );
+        }
+        // The control: the same address with no scheme is a plain entry.
+        assert_eq!(
+            Forwarder::parse("192.0.2.1"),
+            Ok(Forwarder::Plain("192.0.2.1:53".parse().unwrap()))
+        );
+    }
+
+    /// The rules of a plain entry hold for `tcp://`, and every other text after the scheme is
+    /// `TcpNotAnAddress`. The scheme is read in lower case alone, as `tls` is.
+    #[test]
+    fn a_tcp_entry_keeps_the_refusals_of_a_plain_entry() {
+        for text in ["tcp://0.0.0.0", "tcp://[::]:53", "tcp://::ffff:0.0.0.0"] {
+            assert!(
+                matches!(
+                    Forwarder::parse(text),
+                    Err(ForwarderError::PlainWildcard(_))
+                ),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Forwarder::parse("tcp://192.0.2.1:0"),
+            Err(ForwarderError::PlainPortZero(
+                "192.0.2.1:0".parse().unwrap(),
+                53
+            ))
+        );
+        for rest in [
+            "dns.example",
+            "192.0.2.1 (192.0.2.1)",
+            "192.0.2.1/dns-query",
+            " 192.0.2.1",
+            "192.0.2.1:",
+            "[2001:db8::1]",
+            "",
+        ] {
+            let text = format!("tcp://{rest}");
+            assert_eq!(
+                Forwarder::parse(&text),
+                Err(ForwarderError::TcpNotAnAddress(rest.into())),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            Forwarder::parse("TCP://192.0.2.1"),
+            Err(ForwarderError::BadScheme("TCP".into()))
+        );
+    }
+
+    /// A refused `tcp://` entry shows no part of its text, which can hold a user and a password.
+    #[test]
+    fn a_refused_tcp_entry_shows_no_part_of_its_text() {
+        let error = Forwarder::parse("tcp://user:hunter2@192.0.2.1").unwrap_err();
+        assert_eq!(
+            error,
+            ForwarderError::TcpNotAnAddress("user:hunter2@192.0.2.1".into())
+        );
+        assert!(error.follows_entry());
+        for shown in [error.to_string(), format!("{error:?}")] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    /// For every address of a grid of both families and ports, the written form of a `tcp://`
+    /// entry reads back as itself, and never as a plain entry. A property of the reader and the
+    /// writer together, over 72 cases. Break: write an IPv6 address with no brackets.
+    #[test]
+    fn the_written_form_of_a_tcp_entry_reads_back_as_itself() {
+        let addresses = [
+            "192.0.2.1",
+            "127.0.0.1",
+            "255.255.255.255",
+            "1.2.3.4",
+            "::1",
+            "2001:db8::53",
+            "fe80::1",
+            "::ffff:192.0.2.1",
+            "2620:fe::fe",
+            "10.0.0.1",
+            "fd00::1",
+            "100.64.0.1",
+        ];
+        let mut checked = 0;
+        for address in addresses {
+            for port in [1, 53, 853, 5353, 8053, 65535] {
+                let entry = Forwarder::Tcp(SocketAddr::new(address.parse().unwrap(), port));
+                let written = entry.to_string();
+                assert!(written.starts_with("tcp://"), "{written}");
+                assert_eq!(Forwarder::parse(&written), Ok(entry), "{written}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 72);
+        assert_eq!(
+            Forwarder::Tcp("[2001:db8::1]:53".parse().unwrap()).to_string(),
+            "tcp://[2001:db8::1]:53"
+        );
+        assert_eq!(
+            Forwarder::Tcp("192.0.2.1:53".parse().unwrap()).to_string(),
+            "tcp://192.0.2.1:53"
+        );
+    }
+
+    /// Text after `tcp://` from a fixed sequence of random octets of an alphabet that an address,
+    /// a port, a name, a list and a user hold never panics the reader. Each that reads is a `Tcp`
+    /// entry whose written form reads back as itself. A bounded property in place of a fuzz
+    /// target, because `core` has no fuzz workspace.
+    #[test]
+    fn the_reader_of_a_tcp_entry_never_panics_on_any_text() {
+        const ALPHABET: &[u8] = b"0123456789abcdef:.[]()@/ %,xyz";
+        // A xorshift generator with a fixed seed, so each run reads the same 20000 texts.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut read = 0;
+        for _ in 0..20_000 {
+            let length = usize::try_from(next() % 24).unwrap();
+            let rest: String = (0..length)
+                .map(|_| {
+                    let at = usize::try_from(next() % ALPHABET.len() as u64).unwrap();
+                    char::from(ALPHABET[at])
+                })
+                .collect();
+            let text = format!("tcp://{rest}");
+            match Forwarder::parse(&text) {
+                Ok(entry @ Forwarder::Tcp(_)) => {
+                    assert_eq!(Forwarder::parse(&entry.to_string()), Ok(entry), "{text}");
+                    read += 1;
+                }
+                Ok(other) => panic!("{text} read as {other:?}"),
+                Err(_) => {}
+            }
+        }
+        // The alphabet makes some addresses: the loop reads both kinds of text.
+        assert!(read > 0);
+    }
+
+    /// A `tcp://` entry is one upstream in the limit of a list, as a plain entry is.
+    #[test]
+    fn a_tcp_entry_counts_as_one_upstream() {
+        let tcp = Forwarder::parse("tcp://192.0.2.1").unwrap();
+        let listed = Forwarder::parse("tls://dns.example (192.0.2.2, 192.0.2.3)").unwrap();
+        let plain = Forwarder::parse("192.0.2.4").unwrap();
+        assert_eq!(Forwarder::addresses_in(&[tcp.clone(), listed, plain]), 4);
+        assert_eq!(Forwarder::addresses_in(&[tcp.clone(), tcp]), 2);
     }
 }

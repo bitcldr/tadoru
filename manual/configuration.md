@@ -917,6 +917,34 @@ they mean this machine, so a query sent there comes back here. A port of zero is
 at all. An entry that is one of this machine's own listening addresses is refused as the
 change is applied. That is the same check a forward's destination goes through below.
 
+### Plain DNS over TCP
+
+An entry that starts with `tcp://` asks its upstream over TCP alone, with no datagram first. It
+serves a network that blocks UDP to a forwarder:
+
+```toml
+forwarders = ["tcp://192.0.2.1", "tcp://[2001:db8::53]:5353"]
+```
+
+- The rest of the entry is an IP address, with a port after it or left out to use 53, as in a
+  plain entry. A name is refused.
+- The server shows the entry back with its port, as it shows a plain entry: `GET /api/server`
+  gives `tcp://192.0.2.1` back as `tcp://192.0.2.1:53`.
+- The entry keeps one connection open to its upstream, and several queries wait on it at once,
+  as RFC 7766 asks. The connection closes 30 to 35 seconds after its last query. A connection
+  that breaks with a query on it fails that query, or sends it once more on a new connection
+  where the old one had answered a query before that query got in line on it.
+- Each change of the configuration opens new connections, and the connections of the old
+  revision close once its last query ends. While both are open, they share the 1024 sockets of
+  the server, so on a server that has used all its sockets, a query can fail until the old
+  connections close.
+- A `tcp://` entry counts as one address of the 8, and the same checks as a plain entry refuse a
+  wildcard, port zero and a listener of this machine. A list can hold `tcp://` and plain entries
+  together. A list that holds `tcp://` and an encrypted entry is refused, as a mixed list is.
+- TCP is not encrypted. The ID, the question and the case of the name of each answer must match
+  its query, but anybody on the path can read the question and write such an answer, as over
+  UDP.
+
 ### The size of an answer over UDP
 
 `edns_answer_payload` is the largest answer over UDP that this server sends to a client, 1232
@@ -1011,7 +1039,7 @@ encrypted query never goes out in plain text. If every encrypted upstream fails,
 
 These entries are refused, and the refusal names the entry:
 
-1. A scheme other than `tls`, `https` or `quic`.
+1. A scheme other than `tcp`, `tls`, `https` or `quic`. `tcp://` is plain DNS over TCP, above.
 2. A name with no addresses in parentheses after it.
 3. An `https` entry with no path, or a `tls` or `quic` entry with one.
 4. An `https` path with a query in it. A trailing `{?dns}`, the form operators publish, is dropped
