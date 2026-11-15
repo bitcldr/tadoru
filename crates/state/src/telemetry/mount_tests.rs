@@ -1,7 +1,7 @@
-//! The checks of a memory mount (task 15a1 of `11-console-parity/04-logs-and-stats.md`). The
-//! roots are temporary directories, and the kind and the figures of the mount come from [`fake`],
-//! found by the runtime root. Two tests need more than that, are `#[ignore]`, and say what they
-//! need.
+//! The checks of a memory mount (tasks 15a1 and 15a2 of `11-console-parity/04-logs-and-stats.md`).
+//! The roots are temporary directories, and the kind and the figures of the mount come from
+//! [`fake`], found by the runtime root. Two tests need more than that, are `#[ignore]`, and say
+//! what they need.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::mount::{self, AfterMake, Asked, Figures, Off, fake};
+use super::mount::{self, AfterMake, Asked, Entry, Figures, Off, fake};
 use super::{FILE, Retention, Room, Storage, StoreId};
 
 pub(super) const MIB: u64 = 1024 * 1024;
@@ -88,6 +88,11 @@ pub(super) fn names(path: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// A file of `bytes` octets written out, so its blocks are allocated.
+fn written(path: &Path, bytes: u64) {
+    std::fs::write(path, vec![1_u8; usize::try_from(bytes).unwrap()]).unwrap();
 }
 
 /// On a tmpfs with the room, the store is `telemetry.sqlite` in `RUNTIME/telemetry-<id>`, mode
@@ -201,6 +206,36 @@ fn a_mount_with_no_size_limit_is_refused() {
     }
 }
 
+/// A tmpfs with no size limit is refused, even where the store that it holds would make the room.
+/// A bounded mount with no block free, whose store makes the room, passes. Break: read the limit
+/// from the free octets, or check it after the room.
+#[test]
+fn a_mount_with_no_limit_is_refused_and_a_full_one_counts_its_store() {
+    for blocks in [0, 1 << 20] {
+        let roots = roots();
+        let store = directory(&roots, ID);
+        std::fs::create_dir(&store).unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        written(&store.join(FILE), 17 * MIB);
+        let _fake = fake::give(
+            &roots.runtime,
+            Some(TMPFS),
+            Some(Figures { blocks, free: 0 }),
+            AfterMake::Nothing,
+        );
+        let settled = mount::settle(&memory(&roots, 16, ID));
+        match blocks {
+            0 => assert_eq!(
+                settled.unwrap_err(),
+                Off::Unbounded {
+                    path: roots.runtime.clone()
+                }
+            ),
+            _ => assert!(settled.is_ok(), "{settled:?}"),
+        }
+    }
+}
+
 /// One octet short of the room is refused, with the figures, and makes nothing. The room itself
 /// passes. Break: `>` for `>=`.
 #[test]
@@ -221,6 +256,28 @@ fn a_mount_one_octet_short_of_the_room_is_refused() {
 
     let _fake = tmpfs(&roots.runtime, 64 * MIB);
     assert!(mount::settle(&memory(&roots, 64, ID)).is_ok());
+}
+
+/// A restart on the same mount counts the store that the mount kept as room that the store has
+/// (review LG-A-003). With the same free octets, another id has no store and is refused. Break:
+/// leave the octets of the store out.
+#[test]
+fn a_restart_counts_the_store_that_the_mount_kept() {
+    let roots = roots();
+    let fake = tmpfs(&roots.runtime, 16 * MIB);
+    let placed = mount::settle(&memory(&roots, 16, ID)).unwrap();
+    written(placed.file.path(), 4 * MIB);
+    written(&directory(&roots, ID).join("telemetry.sqlite-wal"), MIB);
+    drop(placed);
+    drop(fake);
+
+    let _fake = tmpfs(&roots.runtime, 11 * MIB);
+    assert!(mount::settle(&memory(&roots, 16, ID)).is_ok());
+    assert!(matches!(
+        mount::settle(&memory(&roots, 16, OTHER)),
+        Err(Off::NoRoom { held: 0, .. })
+    ));
+    assert!(!directory(&roots, OTHER).exists());
 }
 
 /// The state root as the runtime root, a runtime root that is a link to the state root, and a
@@ -352,6 +409,100 @@ fn a_directory_of_the_store_that_is_not_one_this_server_made_is_refused() {
             _ => assert_eq!(after.permissions().mode() & 0o7777, 0o777),
         }
     }
+}
+
+/// A file of the store with a second name, a link, or no regular file is refused rather than
+/// counted or read as missing (review SS-P-004). Break: count each regular file.
+#[test]
+fn a_file_of_the_store_that_could_lend_room_is_refused() {
+    for case in ["second name", "link", "directory"] {
+        let roots = roots();
+        let _fake = tmpfs(&roots.runtime, 64 * MIB);
+        let store = directory(&roots, ID);
+        std::fs::create_dir(&store).unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let wal = store.join("telemetry.sqlite-wal");
+        match case {
+            "second name" => {
+                written(&store.join(FILE), MIB);
+                std::fs::hard_link(store.join(FILE), &wal).unwrap();
+            }
+            "link" => {
+                written(&roots.state.join("big"), MIB);
+                std::os::unix::fs::symlink(roots.state.join("big"), &wal).unwrap();
+            }
+            _ => std::fs::create_dir(&wal).unwrap(),
+        }
+        assert!(
+            matches!(
+                mount::settle(&memory(&roots, 64, ID)),
+                Err(Off::StoreFile { .. })
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// The credit of a file: only a regular file of this user with one name, on the device of its
+/// directory, in octets of 512 a block. Break: drop any one of the checks.
+#[test]
+fn a_file_is_credited_only_where_its_room_is_this_stores() {
+    let ok = Entry {
+        regular: true,
+        link: false,
+        device: 7,
+        owner: 1000,
+        links: 1,
+        blocks: 8,
+    };
+    assert_eq!(mount::credit(&ok, 7, 1000), Ok(4096));
+    for wrong in [
+        Entry { device: 8, ..ok },
+        Entry { owner: 0, ..ok },
+        Entry { links: 2, ..ok },
+        Entry {
+            regular: false,
+            link: true,
+            ..ok
+        },
+        Entry {
+            regular: false,
+            ..ok
+        },
+        Entry {
+            blocks: u64::MAX,
+            ..ok
+        },
+    ] {
+        assert!(mount::credit(&wrong, 7, 1000).is_err(), "{wrong:?}");
+    }
+}
+
+/// A directory on the path to the runtime root is trusted where root or this user owns it, and no
+/// group or other may write it unless it is sticky. Break: take any owner, or any mode.
+#[test]
+fn a_path_to_the_runtime_root_that_another_user_can_change_is_refused() {
+    assert_eq!(mount::untrusted(0, 0o755, 1000), None);
+    assert_eq!(mount::untrusted(1000, 0o700, 1000), None);
+    assert_eq!(mount::untrusted(0, 0o1777, 1000), None);
+    assert!(mount::untrusted(1001, 0o755, 1000).is_some());
+    assert!(mount::untrusted(0, 0o775, 1000).is_some());
+    assert!(mount::untrusted(1000, 0o757, 1000).is_some());
+
+    let roots = roots();
+    let open = roots.runtime.parent().unwrap();
+    std::fs::set_permissions(open, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let settled = mount::settle(&memory(&roots, 64, ID));
+    std::fs::set_permissions(open, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        settled.unwrap_err(),
+        Off::OpenPath {
+            path: open.to_path_buf(),
+            problem: String::from("its mode 770 lets another user swap the directory of the store"),
+        }
+    );
+    assert!(!directory(&roots, ID).exists());
 }
 
 /// A failure right after the make leaves the directory as it is: nothing proves that what has the

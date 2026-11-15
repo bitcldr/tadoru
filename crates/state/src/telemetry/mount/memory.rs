@@ -1,13 +1,22 @@
 //! The checks of a store in memory, on Linux alone (`11-console-parity/04-logs-and-stats.md`, "The
-//! memory mount", task 15a1). [`settle`] runs them in order and makes `telemetry-<id>` last.
+//! memory mount", tasks 15a1 and 15a2). [`settle`] runs them in order and makes `telemetry-<id>`
+//! last.
 
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, Mode, OFlags};
 
 use super::{Asked, FILE, Held, Off, Placed, Room, Storage, StoreFile, identity_of};
+
+/// The files of a store that the room counts, and that a store in memory may hold.
+const STORE_FILES: [&str; 4] = [
+    FILE,
+    "telemetry.sqlite-wal",
+    "telemetry.sqlite-shm",
+    "telemetry.sqlite-journal",
+];
 
 /// The mode of the directory of a store in memory (`05-storage-layout.md`).
 const DIRECTORY_MODE: u32 = 0o700;
@@ -42,6 +51,7 @@ pub(super) fn settle(asked: &Asked) -> Result<Placed, Off> {
             path: runtime.path.clone(),
         });
     }
+    trusted(&runtime.path)?;
     let name = id.directory_name();
     let path = runtime.path.join(&name);
     let euid = rustix::process::geteuid().as_raw();
@@ -167,6 +177,43 @@ fn magic_of(fd: &OwnedFd) -> Result<u64, rustix::io::Errno> {
     rustix::fs::fstatfs(fd).map(|stat| stat.f_type as u64 & 0xffff_ffff)
 }
 
+/// Refuse a path to the runtime root that a user other than root and this one can change: a
+/// directory of another owner, or one that a group or others can write and that is not sticky.
+fn trusted(runtime: &Path) -> Result<(), Off> {
+    let euid = rustix::process::geteuid().as_raw();
+    for directory in runtime.ancestors() {
+        let stat = rustix::fs::lstat(directory).map_err(|error| Off::Unreachable {
+            path: directory.to_path_buf(),
+            problem: std::io::Error::from(error).to_string(),
+        })?;
+        let mode = crate::open::std_mode(stat.st_mode);
+        if let Some(problem) = untrusted(stat.st_uid, mode, euid) {
+            return Err(Off::OpenPath {
+                path: directory.to_path_buf(),
+                problem,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Why a directory of the path to the runtime root is not trusted, from its owner and its mode.
+pub(crate) fn untrusted(owner: u32, mode: u32, euid: u32) -> Option<String> {
+    const STICKY: u32 = 0o1000;
+    if owner != 0 && owner != euid {
+        return Some(format!(
+            "it belongs to user {owner}, who could swap the directory of the store"
+        ));
+    }
+    if mode & 0o022 != 0 && mode & STICKY == 0 {
+        return Some(format!(
+            "its mode {:o} lets another user swap the directory of the store",
+            mode & 0o7777
+        ));
+    }
+    None
+}
+
 /// What one start checks a directory of the store against.
 struct Checks<'a> {
     runtime: &'a Root,
@@ -233,13 +280,33 @@ impl Checks<'_> {
             return Err(self.refused("it is a mount of its own, apart from the runtime root"));
         }
         memory_kind(&fd, self.path, self.fake)?;
-        // The files that the store holds count as room from task 15a2 on.
-        let bytes = 0;
+        let bytes = self.held_bytes(&fd, device_of(&stat))?;
         Ok(Some(Found {
             fd,
             identity,
             bytes,
         }))
+    }
+
+    /// The octets that the files of the store take on the mount. A file is counted only where it
+    /// is a regular file of this user with one link, on the device of the directory. Anything
+    /// else refuses, rather than read as missing.
+    fn held_bytes(&self, directory: &OwnedFd, device: u64) -> Result<u64, Off> {
+        let mut total: u64 = 0;
+        for name in STORE_FILES {
+            let refused = |problem: String| Off::StoreFile {
+                path: self.path.join(name),
+                problem,
+            };
+            let stat = match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(error) => return Err(refused(std::io::Error::from(error).to_string())),
+            };
+            let bytes = credit(&Entry::of(&stat), device, self.euid).map_err(refused)?;
+            total = total.saturating_add(bytes);
+        }
+        Ok(total)
     }
 
     /// Refuse a mount whose free room and the store it holds do not reach the room asked. An
@@ -294,6 +361,67 @@ fn placed(found: Found, path: &Path, room: Room) -> Placed {
         },
         room: Some(room),
     }
+}
+
+/// What the credit of a file reads of its `stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) regular: bool,
+    pub(crate) link: bool,
+    pub(crate) device: u64,
+    pub(crate) owner: u32,
+    pub(crate) links: u64,
+    pub(crate) blocks: u64,
+}
+
+impl Entry {
+    #[allow(
+        clippy::unnecessary_cast,
+        clippy::cast_sign_loss,
+        reason = "the types differ between platforms, and a count of blocks is never negative"
+    )]
+    fn of(stat: &rustix::fs::Stat) -> Self {
+        let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+        Self {
+            regular: kind == rustix::fs::FileType::RegularFile,
+            link: kind == rustix::fs::FileType::Symlink,
+            device: device_of(stat),
+            owner: stat.st_uid,
+            links: stat.st_nlink as u64,
+            blocks: stat.st_blocks.max(0) as u64,
+        }
+    }
+}
+
+/// The octets that a file of the store takes, where it is one that the room may count: a regular
+/// file of `euid`, with one link, on `device`. A link to another store, or a second name of one
+/// file, would lend room that is not this store's.
+pub(crate) fn credit(entry: &Entry, device: u64, euid: u32) -> Result<u64, String> {
+    if entry.link {
+        return Err(String::from("it is a link, and a store follows none"));
+    }
+    if !entry.regular {
+        return Err(String::from("it is not a regular file"));
+    }
+    if entry.owner != euid {
+        return Err(format!(
+            "it belongs to user {}, not to this server",
+            entry.owner
+        ));
+    }
+    if entry.links != 1 {
+        return Err(format!(
+            "it has {} names, so its room may be another file's",
+            entry.links
+        ));
+    }
+    if entry.device != device {
+        return Err(String::from("it is on another device than its directory"));
+    }
+    entry
+        .blocks
+        .checked_mul(512)
+        .ok_or_else(|| String::from("its size does not fit 64 bits"))
 }
 
 #[allow(
