@@ -98,6 +98,9 @@ mod page;
 mod pages;
 #[cfg(test)]
 mod pages_tests;
+mod place;
+#[cfg(test)]
+mod place_tests;
 mod prune;
 #[cfg(test)]
 mod prune_tests;
@@ -187,6 +190,7 @@ pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
+pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -249,13 +253,19 @@ impl Retention {
         self.max_bytes / SHARE_OF
     }
 
+    /// The days of [`Self::stats_max_age`], each part of a day counted as a day, to the
+    /// nanosecond: a day and one nanosecond is two days.
+    pub const fn stats_days(&self) -> u64 {
+        const DAY: u64 = 24 * 60 * 60;
+        let seconds = self.stats_max_age.as_secs();
+        let part = !seconds.is_multiple_of(DAY) || self.stats_max_age.subsec_nanos() != 0;
+        seconds / DAY + part as u64
+    }
+
     /// What the counts of [`Self::stats_max_age`] take at most, at [`Self::COUNTS_PER_DAY`] for
-    /// each day or part of one.
+    /// each day or part of one ([`Self::stats_days`]).
     pub const fn counts_bytes(&self) -> u64 {
-        self.stats_max_age
-            .as_secs()
-            .div_ceil(24 * 60 * 60)
-            .saturating_mul(Self::COUNTS_PER_DAY)
+        self.stats_days().saturating_mul(Self::COUNTS_PER_DAY)
     }
 
     /// Whether the counts fit their share. The configuration refuses bounds where they do not,
