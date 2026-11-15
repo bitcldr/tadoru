@@ -745,16 +745,7 @@ fn read_pass(
     cancel: &Arc<AtomicBool>,
     interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
 ) -> Result<Option<Read>, StoreError> {
-    let connection = Connection::open_with_flags(
-        crate::open::resolved(path)?,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-            | rusqlite::OpenFlags::SQLITE_OPEN_URI
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|error| StoreError::unopenable(path, &error))?;
-    connection
-        .busy_timeout(crate::open::BUSY_TIMEOUT)
-        .map_err(|error| StoreError::unopenable(path, &error))?;
+    let connection = super::mount::StoreFile::at(path.to_path_buf()).read_only()?;
     // A statement that runs when the cancel comes ends within `CHECK_EVERY` steps.
     let watching = Arc::clone(cancel);
     connection.progress_handler(CHECK_EVERY, Some(move || watching.load(Ordering::Acquire)));

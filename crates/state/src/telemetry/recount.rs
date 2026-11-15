@@ -177,16 +177,7 @@ impl Recount {
 
     /// Start a recount on its own thread and its own read-only connection.
     fn start(&mut self, path: &Path) -> Result<(), StoreError> {
-        let connection = Connection::open_with_flags(
-            crate::open::resolved(path)?,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|error| StoreError::unopenable(path, &error))?;
-        connection
-            .busy_timeout(crate::open::BUSY_TIMEOUT)
-            .map_err(|error| StoreError::unopenable(path, &error))?;
+        let connection = super::mount::StoreFile::at(path.to_path_buf()).read_only()?;
         let interrupt = connection.get_interrupt_handle();
         let (sender, answer) = std::sync::mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));

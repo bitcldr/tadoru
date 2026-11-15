@@ -350,28 +350,7 @@ impl Root {
         let Some(wanted) = self.identity_at(name)? else {
             return Ok(false);
         };
-        let listed = |error: rustix::io::Errno| {
-            format!("listing the open files: {}", std::io::Error::from(error))
-        };
-        let directory = rustix::fs::open(
-            "/proc/self/fd",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(listed)?;
-        for entry in rustix::fs::Dir::read_from(&directory).map_err(listed)? {
-            let entry = entry.map_err(listed)?;
-            match rustix::fs::statat(&directory, entry.file_name(), AtFlags::empty()) {
-                Ok(open) if identity_of(&open) == wanted => return Ok(true),
-                Ok(_) => {}
-                // A descriptor that another thread closed between the listing and the look. Any
-                // other refusal means that the list is not complete, and "not held" would be a
-                // guess (RW-A-001).
-                Err(rustix::io::Errno::NOENT | rustix::io::Errno::BADF) => {}
-                Err(error) => return Err(listed(error)),
-            }
-        }
-        Ok(false)
+        crate::open::process_holds(wanted)
     }
 
     /// Refuse where the path that the operator gave, or the path with no link in it, no longer
