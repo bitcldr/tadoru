@@ -1,0 +1,457 @@
+//! The checks of a memory mount (task 15a1 of `11-console-parity/04-logs-and-stats.md`). The
+//! roots are temporary directories, and the kind and the figures of the mount come from [`fake`],
+//! found by the runtime root. Two tests need more than that, are `#[ignore]`, and say what they
+//! need.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::mount::{self, AfterMake, Asked, Figures, Off, fake};
+use super::{FILE, Retention, Room, Storage, StoreId};
+
+pub(super) const MIB: u64 = 1024 * 1024;
+const EXT4: u64 = 0xef53;
+const TMPFS: u64 = 0x0102_1994;
+const RAMFS: u64 = 0x8584_58f6;
+pub(super) const ID: StoreId = StoreId::from_bytes([7; 16]);
+const OTHER: StoreId = StoreId::from_bytes([9; 16]);
+
+/// A state root and a runtime root, two directories of one temporary directory.
+pub(super) struct Roots {
+    _dir: tempfile::TempDir,
+    pub(super) state: PathBuf,
+    pub(super) runtime: PathBuf,
+}
+
+pub(super) fn roots() -> Roots {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let runtime = dir.path().join("run");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Roots {
+        state: std::fs::canonicalize(state).unwrap(),
+        runtime: std::fs::canonicalize(runtime).unwrap(),
+        _dir: dir,
+    }
+}
+
+/// 30 days of rows, 512 MiB, and `days` of counts.
+fn retention(days: u64) -> Retention {
+    Retention {
+        max_age: Duration::from_secs(30 * 86_400),
+        max_bytes: 512 * MIB,
+        stats_max_age: Duration::from_secs(days * 86_400),
+    }
+}
+
+fn room(mib: u32) -> Room {
+    Room::new(mib).unwrap()
+}
+
+pub(super) fn memory(roots: &Roots, mib: u32, id: StoreId) -> Asked {
+    Asked {
+        storage: Storage::Memory,
+        room: room(mib),
+        id: Some(id),
+        retention: retention(30),
+        state_root: roots.state.clone(),
+        runtime_root: roots.runtime.clone(),
+    }
+}
+
+/// A tmpfs of a million blocks with `free` octets free.
+pub(super) fn tmpfs(root: &Path, free: u64) -> fake::Given {
+    fake::give(
+        root,
+        Some(TMPFS),
+        Some(Figures {
+            blocks: 1 << 20,
+            free,
+        }),
+        AfterMake::Nothing,
+    )
+}
+
+pub(super) fn directory(roots: &Roots, id: StoreId) -> PathBuf {
+    roots.runtime.join(id.directory_name())
+}
+
+pub(super) fn names(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// On a tmpfs with the room, the store is `telemetry.sqlite` in `RUNTIME/telemetry-<id>`, mode
+/// 0700, with a directory held, and nothing new is in the state root. Break: answer the state root.
+#[test]
+fn a_store_in_memory_settles_in_its_own_directory_of_the_runtime_root() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let placed = mount::settle(&memory(&roots, 64, ID)).unwrap();
+
+    let expected = roots
+        .runtime
+        .join("telemetry-07070707070707070707070707070707");
+    assert_eq!(placed.file.path(), expected.join(FILE));
+    assert!(placed.file.held().is_some());
+    assert_eq!(placed.room, Some(room(64)));
+    let mode = std::fs::metadata(&expected).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700);
+    assert!(names(&roots.state).is_empty(), "the state root changed");
+    assert!(
+        names(&expected).is_empty(),
+        "a file was made in the directory"
+    );
+}
+
+/// On the disk the store is the state root, with no check of a mount and no directory held, the
+/// start of before ADR-340, even where the runtime root would refuse. Break: run the checks.
+#[test]
+fn a_store_on_the_disk_is_the_state_root_with_no_check() {
+    let roots = roots();
+    let _fake = fake::give(&roots.runtime, Some(RAMFS), None, AfterMake::Nothing);
+    let placed = mount::settle(&Asked::disk(&roots.state, retention(1826))).unwrap();
+    assert_eq!(placed.file.path(), roots.state.join(FILE));
+    assert!(placed.file.held().is_none());
+    assert_eq!(placed.room, None);
+}
+
+/// A disk and ramfs are refused, and nothing is made. A tmpfs passes. Break: take every magic.
+#[test]
+fn a_mount_that_is_not_a_tmpfs_is_refused_and_nothing_is_made() {
+    for (magic, refused) in [
+        (EXT4, Some("not memory")),
+        (RAMFS, Some("ramfs")),
+        (TMPFS, None),
+    ] {
+        let roots = roots();
+        let _fake = fake::give(
+            &roots.runtime,
+            Some(magic),
+            Some(Figures {
+                blocks: 1 << 20,
+                free: 64 * MIB,
+            }),
+            AfterMake::Nothing,
+        );
+        let settled = mount::settle(&memory(&roots, 64, ID));
+        match refused {
+            Some("not memory") => {
+                assert_eq!(
+                    settled.unwrap_err(),
+                    Off::NotMemory {
+                        path: roots.runtime.clone(),
+                        magic: EXT4
+                    }
+                );
+            }
+            Some(_) => assert_eq!(
+                settled.unwrap_err(),
+                Off::Ramfs {
+                    path: roots.runtime.clone()
+                }
+            ),
+            None => assert!(settled.is_ok(), "{magic:#x}"),
+        }
+        assert_eq!(
+            directory(&roots, ID).exists(),
+            refused.is_none(),
+            "{magic:#x}"
+        );
+    }
+}
+
+/// A tmpfs with no size limit is refused, whatever it has free, and makes nothing. The same mount
+/// with a limit passes. Break: read the limit from the free octets.
+#[test]
+fn a_mount_with_no_size_limit_is_refused() {
+    for blocks in [0, 1 << 20] {
+        let roots = roots();
+        let _fake = fake::give(
+            &roots.runtime,
+            Some(TMPFS),
+            Some(Figures {
+                blocks,
+                free: 64 * MIB,
+            }),
+            AfterMake::Nothing,
+        );
+        let settled = mount::settle(&memory(&roots, 64, ID));
+        match blocks {
+            0 => {
+                assert_eq!(
+                    settled.unwrap_err(),
+                    Off::Unbounded {
+                        path: roots.runtime.clone()
+                    }
+                );
+                assert!(!directory(&roots, ID).exists());
+            }
+            _ => assert!(settled.is_ok(), "{settled:?}"),
+        }
+    }
+}
+
+/// One octet short of the room is refused, with the figures, and makes nothing. The room itself
+/// passes. Break: `>` for `>=`.
+#[test]
+fn a_mount_one_octet_short_of_the_room_is_refused() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB - 1);
+    assert_eq!(
+        mount::settle(&memory(&roots, 64, ID)).unwrap_err(),
+        Off::NoRoom {
+            path: roots.runtime.clone(),
+            free: 64 * MIB - 1,
+            held: 0,
+            room: room(64),
+        }
+    );
+    assert!(!directory(&roots, ID).exists());
+    drop(_fake);
+
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    assert!(mount::settle(&memory(&roots, 64, ID)).is_ok());
+}
+
+/// The state root as the runtime root, a runtime root that is a link to the state root, and a
+/// state root that is the directory of the store are all one directory. Two directories pass.
+/// Break: compare the paths, or leave the state root out of the check of the store directory.
+#[test]
+fn a_store_that_would_be_in_the_state_root_is_refused() {
+    let roots = roots();
+    let _fake = tmpfs(roots.state.parent().unwrap(), 64 * MIB);
+    let alias = roots.state.parent().unwrap().join("alias");
+    std::os::unix::fs::symlink(&roots.state, &alias).unwrap();
+    for runtime in [roots.state.clone(), alias] {
+        let asked = Asked {
+            runtime_root: runtime,
+            ..memory(&roots, 64, ID)
+        };
+        assert!(
+            matches!(mount::settle(&asked), Err(Off::OneDirectory { .. })),
+            "{asked:?}"
+        );
+    }
+    assert!(names(&roots.state).is_empty());
+
+    let nested = directory(&roots, ID);
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let asked = Asked {
+        state_root: nested.clone(),
+        ..memory(&roots, 64, ID)
+    };
+    assert_eq!(
+        mount::settle(&asked).unwrap_err(),
+        Off::OneDirectory { path: nested }
+    );
+    assert!(mount::settle(&memory(&roots, 64, OTHER)).is_ok());
+}
+
+/// Two state roots on one runtime root get two directories, and a start of one leaves the files
+/// of the other as they were (review LG-A-018).
+#[test]
+fn two_state_roots_on_one_runtime_root_never_share_a_directory() {
+    let roots = roots();
+    let other_state = roots.runtime.parent().unwrap().join("other-state");
+    std::fs::create_dir(&other_state).unwrap();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let first = mount::settle(&memory(&roots, 64, ID)).unwrap();
+    let second = mount::settle(&Asked {
+        state_root: other_state,
+        ..memory(&roots, 64, OTHER)
+    })
+    .unwrap();
+    assert_ne!(first.file.path(), second.file.path());
+    std::fs::write(second.file.path(), b"the other store").unwrap();
+
+    drop(first);
+    let again = mount::settle(&memory(&roots, 64, ID)).unwrap();
+    assert_eq!(again.file.path(), directory(&roots, ID).join(FILE));
+    assert_eq!(
+        std::fs::read(second.file.path()).unwrap(),
+        b"the other store"
+    );
+    assert_eq!(names(&directory(&roots, OTHER)), [FILE]);
+}
+
+/// The default of 1826 days of counts does not fit 64 MiB: `Unfit`, with the 204 days that fit,
+/// and nothing made. On the disk the same values pass (review SP-A-001).
+#[test]
+fn counts_that_do_not_fit_the_room_turn_telemetry_off() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let asked = Asked {
+        retention: retention(1826),
+        ..memory(&roots, 64, ID)
+    };
+    match mount::settle(&asked) {
+        Err(Off::Unfit(unfit)) => {
+            assert_eq!((unfit.days(), unfit.days_that_fit()), (1826, 204));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(names(&roots.runtime).is_empty());
+    let disk = Asked {
+        storage: Storage::Disk,
+        ..asked
+    };
+    assert!(mount::settle(&disk).is_ok());
+}
+
+/// Memory with no id is refused, and makes nothing: the binary has none until task 16.
+#[test]
+fn memory_with_no_id_is_refused() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let asked = Asked {
+        id: None,
+        ..memory(&roots, 64, ID)
+    };
+    assert_eq!(mount::settle(&asked).unwrap_err(), Off::NoStoreId);
+    assert!(names(&roots.runtime).is_empty());
+}
+
+/// A directory of the store that is a link, a file, or open to others is refused and left as it
+/// is. Break: open it with links followed, or take any mode.
+#[test]
+fn a_directory_of_the_store_that_is_not_one_this_server_made_is_refused() {
+    for case in ["link", "file", "mode"] {
+        let roots = roots();
+        let _fake = tmpfs(&roots.runtime, 64 * MIB);
+        let store = directory(&roots, ID);
+        match case {
+            "link" => std::os::unix::fs::symlink(&roots.state, &store).unwrap(),
+            "file" => std::fs::write(&store, b"a file").unwrap(),
+            _ => {
+                std::fs::create_dir(&store).unwrap();
+                std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o777)).unwrap();
+            }
+        }
+        assert!(
+            matches!(
+                mount::settle(&memory(&roots, 64, ID)),
+                Err(Off::Directory { .. })
+            ),
+            "{case}"
+        );
+        let after = std::fs::symlink_metadata(&store).unwrap();
+        match case {
+            "link" => assert!(after.file_type().is_symlink()),
+            "file" => assert!(after.is_file()),
+            _ => assert_eq!(after.permissions().mode() & 0o7777, 0o777),
+        }
+    }
+}
+
+/// A failure right after the make leaves the directory as it is: nothing proves that what has the
+/// name is the directory that was made (decision 610, review SS-C-003). Control: the same start
+/// without the failure keeps it too, and settles. Break: remove the directory by its name.
+#[test]
+fn a_failure_after_the_make_leaves_the_directory_as_it_is() {
+    let roots = roots();
+    let faked = fake::give(
+        &roots.runtime,
+        Some(TMPFS),
+        Some(Figures {
+            blocks: 1 << 20,
+            free: 64 * MIB,
+        }),
+        AfterMake::Fail,
+    );
+    assert!(matches!(
+        mount::settle(&memory(&roots, 64, ID)),
+        Err(Off::Directory { .. })
+    ));
+    assert!(directory(&roots, ID).is_dir());
+    drop(faked);
+
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    assert!(mount::settle(&memory(&roots, 64, ID)).is_ok());
+    assert!(directory(&roots, ID).is_dir());
+}
+
+/// Another process moves the new directory aside right after the make, and puts in its place one
+/// that others can write: the place is refused, and both directories stay as they are, the
+/// replacement with its mode (review SS-C-003). Break: remove what has the name after a refusal.
+#[test]
+fn a_directory_replaced_after_the_make_is_refused_and_kept() {
+    let roots = roots();
+    let _fake = fake::give(
+        &roots.runtime,
+        Some(TMPFS),
+        Some(Figures {
+            blocks: 1 << 20,
+            free: 64 * MIB,
+        }),
+        AfterMake::Replace,
+    );
+    assert!(matches!(
+        mount::settle(&memory(&roots, 64, ID)),
+        Err(Off::Directory { .. })
+    ));
+    let replacement = std::fs::symlink_metadata(directory(&roots, ID)).unwrap();
+    assert!(replacement.is_dir());
+    assert_eq!(replacement.permissions().mode() & 0o7777, 0o777);
+    let made = roots.runtime.join(format!("{}.made", ID.directory_name()));
+    assert!(made.is_dir());
+}
+
+/// On a real tmpfs, with no fake. It needs `TADORU_TEST_TMPFS` to name a writable directory on a
+/// tmpfs with 64 MiB free, such as `/dev/shm`, and fails where it is not set.
+#[test]
+#[ignore = "needs TADORU_TEST_TMPFS, a writable directory on a tmpfs with 64 MiB free"]
+fn a_store_settles_on_a_real_tmpfs() {
+    let tmpfs = std::env::var_os("TADORU_TEST_TMPFS").expect("TADORU_TEST_TMPFS names a tmpfs");
+    let runtime = tempfile::tempdir_in(tmpfs).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let asked = Asked {
+        storage: Storage::Memory,
+        room: room(64),
+        id: Some(ID),
+        retention: retention(30),
+        state_root: state.path().to_path_buf(),
+        runtime_root: runtime.path().to_path_buf(),
+    };
+    let placed = mount::settle(&asked).unwrap();
+    assert!(
+        placed
+            .file
+            .path()
+            .starts_with(runtime.path().canonicalize().unwrap())
+    );
+}
+
+/// A bind mount of the state root over the directory of the store has the identity of the state
+/// root, and is refused. It needs root, for `mount --bind`.
+#[test]
+#[ignore = "needs root, for mount --bind"]
+fn a_bind_of_the_state_root_over_the_store_is_refused() {
+    let roots = roots();
+    let _fake = tmpfs(&roots.runtime, 64 * MIB);
+    let store = directory(&roots, ID);
+    std::fs::create_dir(&store).unwrap();
+    let bound = std::process::Command::new("mount")
+        .arg("--bind")
+        .arg(&roots.state)
+        .arg(&store)
+        .status()
+        .unwrap();
+    assert!(bound.success(), "mount --bind needs root");
+    let settled = mount::settle(&memory(&roots, 64, ID));
+    let _ = std::process::Command::new("umount").arg(&store).status();
+    assert!(
+        matches!(settled, Err(Off::OneDirectory { .. })),
+        "{settled:?}"
+    );
+}

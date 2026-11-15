@@ -2,8 +2,8 @@
 //! is, and the bound of its data in memory (ADR-340, `11-console-parity/04-logs-and-stats.md`,
 //! "Statistics in memory").
 //!
-//! Values alone. The start that opens the store at its place, the mount checks and the file
-//! `telemetry.place` come later, and read these.
+//! Values alone. The checks of a mount and the start of the store at its place are in `mount.rs`,
+//! and read these. The file `telemetry.place` comes later.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

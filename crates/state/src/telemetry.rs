@@ -62,6 +62,9 @@ mod live_tests;
 mod live_top_tests;
 #[cfg(test)]
 mod measure_tests;
+pub(crate) mod mount;
+#[cfg(all(test, target_os = "linux"))]
+mod mount_tests;
 
 /// A hook of the tests between the read of the buckets and the read of their lists in
 /// [`Reader::hourly`], so a test can commit a fold there and show that the read does not see it.
@@ -189,6 +192,7 @@ pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
 pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
+pub use mount::{Asked, Off};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Place, Room, Root, Storage, StoreId, Unfit};
 
