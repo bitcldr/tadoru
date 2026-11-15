@@ -939,10 +939,33 @@ default of 1826 days needs 428 MiB of data, so it does not fit 64 MiB. At 64 MiB
   memory mode does not fit the `stats_retention_days` of the revision. The refusal names the days
   that fit, and the room that the days need.
 - A change of `stats_retention_days` in `server.toml` that does not fit the memory of a node is
-  taken. That node then runs with telemetry off, from its next start or from the next prune where it
-  runs already. The health gives the reason with the days that fit.
+  taken. That node then runs with telemetry off, from its next start (task 15) or from the next
+  prune where it runs already (task 19). The health gives the reason with the days that fit.
 - The check of `node.toml` runs on the requested place, so a revision that waits for a restart is
-  judged as the next start will run it. The start checks again.
+  judged as the next start will run it. The start checks again (task 15).
+
+As built (tasks 14a and 14b, reviews SP-P and SP-A, Zeus decisions 602 and 605):
+
+- `state::telemetry` holds the values. `Storage` is `disk` or `memory`. `Room` is 16 to 4096 MiB,
+  and its data takes three quarters of it. `Place` is a `Root` (`state` or `runtime`) and a
+  `StoreId`, 32 lowercase hexadecimal digits, which names `telemetry-<id>`. `Retention::at` gives
+  the bound at a place. On the disk the bound is the same. In memory it is the smaller of
+  `retention_mib` and three quarters of the room, or the reason `Unfit` with the days that fit and
+  the room that the days need. A part of a day counts as a day, to the nanosecond, in the counts
+  too (`Retention::stats_days`). Before, the nanoseconds were dropped.
+- `Node` carries `telemetry_storage` and `telemetry_memory_mib`. No key reads them yet, so every
+  `node.toml` asks for the disk and 64 MiB until task 19 (`node::requested_place`).
+- The check is `cross_file::telemetry_counts_fit`, called from `ConfigManager::judge`, so a save and
+  a dry run meet it. `validate` does not call it, so a start, the recovery and a restore never
+  refuse on it. `Adopt` and a rollback pass. A command whose `node.toml` holds the bytes of the base
+  that it was built on passes, as does a change that keeps the place. A running `node.toml` whose
+  place does not read is not a change, and passes too. The refusal is in `node.toml`. It names
+  `telemetry_memory_mib` where the change moved the room, and `telemetry_storage` where it moved the
+  storage alone. It names each way out: the room needed, the days that fit, and the disk.
+- A refused save records its attempt and its refusal, with its revision spent. A dry run records
+  neither. Neither changes the running generation or the config root.
+- No code turns telemetry off yet. The start does it in task 15, and the prune in task 19. Until
+  then `Unfit` is a value that the tests read.
 
 **What a restart keeps (reviews LG-P-009 and LG-A-011).** The packaged unit makes `/run/tadoru` at
 every start, and removes it at every stop. `packaging/tadoru.service` says
@@ -1484,7 +1507,7 @@ top. The estimate of each is in brackets.
       - the days that fit and the room needed are tight, for every room and every day of the setting
       - the text of a `StoreId` is 32 lowercase hexadecimal digits, and nothing else reads
         [about 300]
-- [ ] 14b. `config`: the check across files of ADR-320 point 3, judged on the node, in
+- [x] 14b. `config`: the check across files of ADR-320 point 3, judged on the node, in
       `ConfigManager::judge`, with no public setting yet: every `node.toml` asks for the disk and 64
       MiB until task 19. Tests:
       - 1826 days refused at 64 MiB in a change of `node.toml`, with the days that fit and the room
@@ -1504,7 +1527,9 @@ top. The estimate of each is in brackets.
       - a start, a store that fills, and a restart on the same mount: telemetry stays on (review
         LG-A-003)
       - two state roots on one runtime root: two directories, and neither touches the other
-        (review LG-A-018) [about 350]
+        (review LG-A-018)
+      - a start in memory mode whose counts of `stats_retention_days` do not fit the room: DNS
+        runs, and telemetry is off with the reason of `Unfit` (review SP-A-001) [about 350]
 - [ ] 16. `tadoru` and `state`: the start of the store at its place, 2 of 2: `telemetry.place`,
       written atomically, missing, damaged, or of another identity after a reboot. `temp_store`, the
       checkpoint, `journal_size_limit`, `SQLITE_FULL`, and a copy migration that does not fit, which
@@ -1549,8 +1574,13 @@ top. The estimate of each is in brackets.
       container), `manual/backup.md`, `manual/cli.md`, `manual/query-log.md` and
       `manual/troubleshooting.md`. The mount of a container that `manual/install.md` gives is
       private to the container: `--tmpfs` or a `tmpfs:` entry of compose, never a named volume. It
-      is writable by uid 65532 (review A339-002). Tests:
+      is writable by uid 65532 (review A339-002). `node::requested_place` reads the two keys and
+      answers `Result<(Storage, Room), ConfigError>`: `Node::validate` passes the error on, and
+      `place_asked_by` of the write path reads it as a place not known (review SP-A-004). Tests:
       - a `PATCH` of `telemetry_storage` answers it in `waits_for_restart`
+      - a `PATCH /api/server` of `stats_retention_days` that outgrows the room of a node in memory
+        mode: taken, and telemetry turns off at the next prune with the reason of `Unfit` (review
+        SP-A-001)
       - the health on the socket names both places, and its answer of liveness on a TCP door does
         not
       - the unit file holds the line, which `tadoru/tests/packaging.rs` reads

@@ -171,6 +171,73 @@ fn zones_read_as(
     }
 }
 
+/// What the write path knows of the place of the telemetry store that the running revision asks
+/// for, which [`telemetry_counts_fit`] compares the revision with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunningPlace {
+    /// No revision runs: there is no place to compare with.
+    NoRevision,
+    /// A revision runs, and its `node.toml` does not read, so its place is not known.
+    Unknown,
+    /// The place that the `node.toml` of the running revision asks for.
+    Asked(state::telemetry::Storage, state::telemetry::Room),
+}
+
+/// The rule of ADR-320 point 3 for a store in memory, judged on the node (ADR-340 point 3, decision
+/// 290, `11-console-parity/04-logs-and-stats.md`, "The rule of ADR-320, judged on the node").
+///
+/// `server.toml` is the same on every node and `node.toml` is not, so the shared file is never
+/// refused for one node. Only a change of the place that `node` asks for, `telemetry_storage` and
+/// `telemetry_memory_mib`, is judged: a store in memory must hold the counts of the
+/// `stats_retention_days` of `server`. A place that the change keeps passes, and so does a running
+/// place that is not known, because a place not known is not a place that changed. A node whose
+/// memory a later `server.toml` outgrew will run with telemetry off (task 15), with the reason
+/// that [`state::telemetry::Unfit`] gives, and can still change its other settings.
+///
+/// The check reads the place that the revision asks for, never the place where the store runs, so
+/// a revision that waits for a restart is judged as the next start runs it. It is not part of
+/// [`check`], which every start and the recovery run: a start will judge the place itself (task
+/// 15), and turn telemetry off where it does not fit, rather than refuse a revision and stop DNS.
+///
+/// The refusal names `telemetry_memory_mib` where the change moved the room, with the storage or
+/// alone, and `telemetry_storage` where it moved the storage alone or no revision runs.
+pub(crate) fn telemetry_counts_fit(
+    root: &Path,
+    running: RunningPlace,
+    node: &Node,
+    server: &Server,
+) -> Result<(), ConfigError> {
+    let (storage, room) = (node.telemetry_storage(), node.telemetry_memory_mib());
+    let setting = match running {
+        RunningPlace::Unknown => return Ok(()),
+        RunningPlace::Asked(was, had) if (was, had) == (storage, room) => return Ok(()),
+        RunningPlace::Asked(_, had) if had != room => "telemetry_memory_mib",
+        RunningPlace::Asked(..) | RunningPlace::NoRevision => "telemetry_storage",
+    };
+    const MIB: u64 = 1024 * 1024;
+    const DAY: u64 = 24 * 60 * 60;
+    let retention = state::telemetry::Retention {
+        max_bytes: u64::from(server.retention_mib()) * MIB,
+        stats_max_age: std::time::Duration::from_secs(
+            u64::from(server.stats_retention_days()) * DAY,
+        ),
+        ..state::telemetry::Retention::default()
+    };
+    match retention.at(storage, room) {
+        Ok(_) => Ok(()),
+        Err(unfit) => Err(ConfigError::invalid(
+            &root.join(crate::node::FILE),
+            setting,
+            format!(
+                "{unfit}. Raise telemetry_memory_mib to {needed}, lower stats_retention_days to \
+                 {fit}, or set telemetry_storage = \"disk\"",
+                needed = unfit.room_needed_mib(),
+                fit = unfit.days_that_fit(),
+            ),
+        )),
+    }
+}
+
 /// Check `server.toml` against the stub zones of the set
 /// (`09-authoritative-zones/07-zone-types.md`).
 ///
@@ -3883,3 +3950,7 @@ mod tests {
         assert!(!said.contains("list9"), "{said}");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod telemetry_tests;
