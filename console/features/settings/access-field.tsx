@@ -2,9 +2,9 @@ import { RiCloseLine } from "@remixicon/react"
 import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Input as TextInput } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import {
   type AccessFocus,
   type AccessRow,
@@ -71,15 +71,16 @@ export function AccessField({ id, fieldKey, input, invalid, onInput }: AccessFie
             const names = rowNames(index)
             return (
               <li key={index} className="flex w-full items-center gap-2">
-                <NativeSelect
+                <ChoiceBox
                   className="shrink-0"
                   aria-label={t(names.action.key, names.action.values)}
                   value={row.deny ? "deny" : "allow"}
-                  onChange={(event) => set(index, { deny: event.target.value === "deny" })}
-                >
-                  <NativeSelectOption value="allow">{t("settings.access.allow")}</NativeSelectOption>
-                  <NativeSelectOption value="deny">{t("settings.access.deny")}</NativeSelectOption>
-                </NativeSelect>
+                  choices={[
+                    { value: "allow", label: t("settings.access.allow") },
+                    { value: "deny", label: t("settings.access.deny") },
+                  ]}
+                  onValueChange={(word) => set(index, { deny: word === "deny" })}
+                />
                 <TextInput
                   id={entryId(id, index)}
                   aria-label={t(names.entry.key, names.entry.values)}

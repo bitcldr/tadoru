@@ -52,6 +52,11 @@
     "file": {
       "choose": "Choose a file",
       "chosen": "{{file}}, {{size}}"
+    },
+    "choice": {
+      "search": "Search",
+      "searchOf": "Search {{name}}",
+      "none": "No choice matches."
     }
   },
   "problem": {

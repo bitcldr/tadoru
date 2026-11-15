@@ -7,10 +7,10 @@ import { ConflictChoice, conflictId } from "@/features/settings/conflict"
 import { settingId, settingRowId } from "@/features/settings/find"
 import { TableField, tableInput } from "@/features/settings/table-field"
 import { Unit, ValueView } from "@/features/settings/value"
+import { ChoiceBox } from "@/components/forms/choice-box"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Popover, PopoverDescription, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
@@ -269,7 +269,7 @@ type SettingInputProps = {
   onInput: (key: string, input: Input) => void
 }
 
-// The input of each kind: a switch, a select of the closed words, a text
+// The input of each kind: a switch, a choice box of the closed words, a text
 // area with one entry on each line, or a line of text.
 function SettingInput({ id, field, value, input, invalid, describedBy, onInput }: SettingInputProps) {
   const { t } = useTranslation()
@@ -289,19 +289,14 @@ function SettingInput({ id, field, value, input, invalid, describedBy, onInput }
       const words = [...(field.choices ?? [])]
       for (const word of [text, String(value ?? "")]) if (word !== "" && !words.includes(word)) words.push(word)
       return (
-        <NativeSelect
+        <ChoiceBox
           {...common}
           className="@4xl:w-full"
           value={text}
-          onChange={(event) => onInput(field.key, event.target.value)}
-        >
-          {text === "" ? <NativeSelectOption value="">{t("settings.notSet")}</NativeSelectOption> : null}
-          {words.map((word) => (
-            <NativeSelectOption key={word} value={word}>
-              {word}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          placeholder={t("settings.notSet")}
+          choices={words.map((word) => ({ value: word, label: word }))}
+          onValueChange={(word) => onInput(field.key, word)}
+        />
       )
     }
     case "list":
