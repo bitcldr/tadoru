@@ -5524,6 +5524,7 @@ pub(crate) mod tests {
             anchors: None,
             certificates: None,
             discovery: None,
+            secrets: None,
             stubs_in_force: api::Published::default(),
             anames: api::Published::default(),
             info: None,

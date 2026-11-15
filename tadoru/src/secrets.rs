@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "task 7e of 07-web-service.md starts the task, task 8 sends the changes, and task 15 reads the book"
+        reason = "task 8 of 07-web-service.md sends the changes, and task 15 reads the book"
     )
 )]
 

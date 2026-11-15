@@ -819,6 +819,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
     // and a restore find it with its mode whatever their umask (ADR-151).
     state::prune_lock::PruneLock::make(&roots.state.path)?;
+    // The secrets of the node, read under the owner lock and before the first revision applies,
+    // with each temporary file of a stopped write removed (`07-web-service.md`, ADR-343). An
+    // unreadable secret is a warning and an entry of the health, never a stop.
+    let secret_files = secrets::Files::new(roots.state.path.clone());
+    let secret_book = secrets::open(&secret_files);
 
     // What proves a caller (`10-auth-tokens.md`). Opened here because two things
     // need it: the API, and the setup token this start may have to write.
@@ -1486,6 +1491,10 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // (`10-web-console/05-blocking-and-clients.md`).
     let (search_control, search_asks) = api::search::SearchControl::channel();
     runtime.spawn(search_route::answer(service.clone(), search_asks));
+    // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
+    // the start, so each stop below passes its own. The handle lives to the end of the start.
+    let (_secrets, secret_task, secret_health) =
+        secrets::spawn(runtime.handle(), secret_files, secret_book);
 
     let outcome = match going_on {
         Err(error) => Err(error),
@@ -1507,6 +1516,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 anchors: &anchor_report,
                 certificates: listeners.certificate_report(),
                 discovery: listeners.discovery_report(),
+                secrets: secret_health,
                 listeners: &listeners,
                 zones: zone_handles(&service, aname_read),
                 started,
@@ -1544,6 +1554,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The cache snapshot before all of it, while the listeners still answer, with its own deadline
     // (`06-advanced-cache/03-persistent-cache.md`). A write that misses it keeps the previous file.
     snapshots.stop(&runtime);
+    // The secret task before the runtime and the owner lock: it refuses what waits, and the file
+    // work of the change in progress ends, so none outlives the lock.
+    runtime.block_on(wait_for(
+        secret_task.stop(),
+        "the stop waits for a change of a secret of the node to finish",
+        WRITERS_STOPPING,
+    ));
     //
     // The runtime before the writer of the query log, because it owns the tasks that are still
     // writing: a query being answered puts a row on the query log's queue, and the writer's drain
@@ -2933,6 +2950,8 @@ struct Parts<'a> {
     certificates: Arc<arc_swap::ArcSwap<Vec<tadoru_core::CertificateReport>>>,
     /// What each commit knows about discovery, for the health report.
     discovery: Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>,
+    /// Each unreadable secret of the node, which the secret task publishes, for the health report.
+    secrets: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
     /// The listener set, which serves the doors of the API once the API exists.
     listeners: &'a Arc<listeners::Listeners>,
     /// What `GET /api/zones/{id}` reads beside the view of the zones ([`zone_handles`]).
@@ -3001,6 +3020,7 @@ async fn run(
         anchors,
         certificates,
         discovery,
+        secrets,
         listeners,
         zones: (stubs_in_force, anames),
         started,
@@ -3098,6 +3118,7 @@ async fn run(
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
         discovery: Some(discovery),
+        secrets: Some(api::Published::new(secrets)),
         stubs_in_force,
         anames,
         info: Some(Arc::new(process(started))),

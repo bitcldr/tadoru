@@ -293,11 +293,103 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub expiry: Option<crate::expiry::ExpiryHealth>,
+    /// Each secret of the node that is unreadable, not absent, with the word of why. No setting reads
+    /// a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where
+    /// every secret is set or not set, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretHealth>,
     /// The state of the query log: `opening` while the database opens, `ready` once it is open,
     /// and `off` when it did not open or this build has no query log
     /// (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
     /// fails after `ready` shows as lost rows in the server log, not in this field.
     pub query_log: QueryLogHealth,
+}
+
+/// A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
+/// of the file: no value, path, mode or user.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SecretHealth {
+    /// The name of the secret.
+    pub name: SecretName,
+    /// Why it is unreadable.
+    pub reason: SecretHealthReason,
+}
+
+/// A secret of the node, by its name. The set is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretName {
+    /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
+    TlsPkcs12Password,
+}
+
+impl From<tadoru_core::NodeSecret> for SecretName {
+    fn from(secret: tadoru_core::NodeSecret) -> Self {
+        match secret {
+            tadoru_core::NodeSecret::TlsPkcs12Password => Self::TlsPkcs12Password,
+        }
+    }
+}
+
+/// Why a secret of the node is unreadable. The words that start with `directory_` are about
+/// `secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretHealthReason {
+    /// The file is a symbolic link.
+    Link,
+    /// The file is not a regular file.
+    NotAFile,
+    /// Another user than the one that runs the server owns the file.
+    WrongOwner,
+    /// The mode of the file is not 0600.
+    WrongMode,
+    /// The file is empty.
+    Empty,
+    /// The file is larger than 1024 bytes.
+    TooLarge,
+    /// The file is not UTF-8.
+    NotUtf8,
+    /// The file holds a NUL or a line break.
+    BadCharacter,
+    /// The file does not open or read.
+    Unread,
+    /// A directory of the secrets is a symbolic link.
+    DirectoryLink,
+    /// A directory of the secrets is not a directory.
+    DirectoryNotADirectory,
+    /// Another user than the one that runs the server owns a directory of the secrets.
+    DirectoryWrongOwner,
+    /// The mode of a directory of the secrets is not 0700.
+    DirectoryWrongMode,
+    /// A directory of the secrets does not open.
+    DirectoryUnread,
+    /// The last change of the secret did not end in a known state. The next change reads the disk
+    /// again.
+    Unsettled,
+}
+
+impl From<tadoru_core::SecretFault> for SecretHealthReason {
+    fn from(fault: tadoru_core::SecretFault) -> Self {
+        use tadoru_core::SecretFault;
+        match fault {
+            SecretFault::Link => Self::Link,
+            SecretFault::NotAFile => Self::NotAFile,
+            SecretFault::WrongOwner => Self::WrongOwner,
+            SecretFault::WrongMode => Self::WrongMode,
+            SecretFault::Empty => Self::Empty,
+            SecretFault::TooLarge => Self::TooLarge,
+            SecretFault::NotUtf8 => Self::NotUtf8,
+            SecretFault::BadCharacter => Self::BadCharacter,
+            SecretFault::Unread => Self::Unread,
+            SecretFault::DirectoryLink => Self::DirectoryLink,
+            SecretFault::DirectoryNotADirectory => Self::DirectoryNotADirectory,
+            SecretFault::DirectoryWrongOwner => Self::DirectoryWrongOwner,
+            SecretFault::DirectoryWrongMode => Self::DirectoryWrongMode,
+            SecretFault::DirectoryUnread => Self::DirectoryUnread,
+            SecretFault::Unsettled => Self::Unsettled,
+        }
+    }
 }
 
 /// Where the query log is, as the health report says it.
@@ -908,6 +1000,16 @@ async fn health(
                 .as_deref(),
             crate::expiry::timed_zones(snapshot.zones.iter()),
         ),
+        secrets: state.secrets.as_ref().map_or_else(Vec::new, |published| {
+            published
+                .load()
+                .iter()
+                .map(|problem| SecretHealth {
+                    name: problem.name.into(),
+                    reason: problem.fault.into(),
+                })
+                .collect()
+        }),
         blocking_disabled: blocking_disabled_of(
             **state.switch.load(),
             snapshot.blocking.enabled(),
@@ -8014,6 +8116,11 @@ impl utoipa::Modify for HealthIsEither {
 /// - 3: `GET /api/stats/top` answers an object, with the list in `ranks`, where it answered the
 ///   list alone, and both top lists carry `names_since` (ADR-320).
 pub const CONTRACT_VERSION: &str = "3";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/secret_health_tests.rs"]
+mod secret_health_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

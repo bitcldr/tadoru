@@ -8686,6 +8686,7 @@ mod tests {
             clock: None,
             certificates: Vec::new(),
             discovery: None,
+            secrets: Vec::new(),
             query_log: api::routes::QueryLogHealth::Ready,
             zones: vec![
                 zone(api::routes::ZoneHealthState::Off),
@@ -8727,6 +8728,7 @@ mod tests {
                 clock: None,
                 certificates: Vec::new(),
                 discovery: None,
+                secrets: Vec::new(),
                 zones: Vec::new(),
                 expiry: None,
                 query_log: state,
